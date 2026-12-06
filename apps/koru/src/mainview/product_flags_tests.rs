@@ -54,6 +54,7 @@ fn the_launcher_offers_documents_and_shells_only() {
         let before = v.tabs().len();
         for hidden in [
             MenuAction::NewAiChat,
+            MenuAction::NewBot,
             MenuAction::TaskDelegate,
             MenuAction::NewAgent,
             MenuAction::NewCanvas,
@@ -262,6 +263,7 @@ fn with_every_surface_on_the_launcher_offers_all_seven() {
             NewKind::Document,
             NewKind::Task,
             NewKind::Chat,
+            NewKind::Bot,
             NewKind::Agent,
             NewKind::Shell,
             NewKind::Import,

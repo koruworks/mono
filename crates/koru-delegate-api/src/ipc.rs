@@ -28,12 +28,33 @@ use koru_delegate_core::ArtifactDisposition;
 
 /// The frame version. Both sides are this same executable's build, so a
 /// mismatch is a stale worker, and it is refused rather than reinterpreted.
+// Version 9 adds an explicit fenced skip for a pending native question set.
+// Version 8 adds private, positively classified Run tool authority.
+// Version 7 adds the separate authenticated Bot-owner command channel.
 // Version 6 adds the complete schedule-management vocabulary and named
 // schedule projections. Version 5 added live schedule diagnostics. Version 4 added typed schedule
 // create/list/watch frames. Version 3 added the
 // authenticated, content-free native schedule wake. Version 2 preserved
 // explicit model intent on creation and every later start.
-pub const WIRE_VERSION: u8 = 6;
+// Version 10 adds scoped native-effect discovery, eligibility and drain proof.
+// Version 11 separates automatic Bot interruption from explicit owner Stop.
+// Version 12 adds the per-Bot unsettled-work read lifecycle settles from.
+// Version 13 binds queued Bot dispatch to current-owner replay for this boot.
+// Version 14 separates scoped Memory allocations/effects from saved results.
+// Version 15 registers retained Routine routes through the private Bot port.
+// Version 16 adds Bot decisions (prepare, answer, edit consume, wait read with
+// its resume) and a stable request key on the native approval answer.
+// Version 17 adds the owner control and the owner Test of one Bot Routine.
+// Version 18 adds private operations: their decision, their one-use consume,
+// their effect intent and receipt, and the dispatcher's announce.
+// Version 19 adds child requests: the ask, its read, the wait's cleanup read,
+// the child wait classification, parent provenance and the version id of a
+// saved result.
+// Version 20 adds the team pause: the `TeamBarrier` command and its reply,
+// and the refusals `bot_team_paused`, `bot_team_stale` and
+// `bot_team_conflict`.
+// Version 21 retires Bot commands and gives ordinary Run authority its own request.
+pub const WIRE_VERSION: u8 = 21;
 
 /// The product a caller names on its frames; a log line names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +69,12 @@ pub struct Caller {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum Request {
+    /// Private exact-attempt authority; Caller labels never authorize tools.
+    ResolveRunAuthority {
+        authority: crate::authority::RunAuthorityCredential,
+        run: RunId,
+        generation: koru_delegate_core::AttemptGeneration,
+    },
     /// Who is serving: the readiness probe.
     Hello,
     /// Stop, with the per-child authority the supervisor minted.
@@ -215,6 +242,7 @@ pub struct WorkerCounters {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum Response {
+    RunAuthorityConfirmed {},
     Hello(Hello),
     Stopping,
     SchedulesWoken,

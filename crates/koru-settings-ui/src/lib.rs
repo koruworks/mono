@@ -102,8 +102,9 @@ pub use reader::{
     ReaderPartlyRow, ReaderRow, ReaderStatus,
 };
 pub use state::{
-    AgentAttention, AgentDefaults, AgentProviderRow, AgentProviderStatus, AgentUpdate, AiSlot,
-    Availability, DictionaryRow, NeededVersion, Notice, RendererRow, VoiceFacts,
+    AgentAccountLimit, AgentAccountRow, AgentAccounts, AgentAttention, AgentDefaults,
+    AgentProviderRow, AgentProviderStatus, AgentUpdate, AiSlot, Availability, DictionaryRow,
+    NeededVersion, Notice, RendererRow, VoiceFacts,
 };
 
 use action::Action;
@@ -199,6 +200,7 @@ impl Sections {
                 PageId::System => self.global || self.ai,
                 PageId::Shortcuts => true,
                 PageId::AgentProviders => self.agents,
+                PageId::Bots => self.agents && self.global,
             })
             .collect()
     }
@@ -243,12 +245,17 @@ fn previewed_by(action: &Action) -> Option<(PreviewSlot, u32)> {
             PreviewSlot::Font(role.slot()),
             u32::from(theme::font_preview_value(*family)),
         )),
-        // *Follow app* on the chat's list shows the face it would follow.
-        Action::FontSetting(role, koru_settings::FontSetting::FollowDefault) => Some((
+        // *Same as documents* on the chat's list, and *Same as app* on a
+        // document font's, show the face they would follow.
+        Action::FontSetting(
+            role,
+            setting @ (koru_settings::FontSetting::FollowDefault
+            | koru_settings::FontSetting::FollowApp),
+        ) => Some((
             PreviewSlot::Font(role.slot()),
             u32::from(theme::font_preview_value(theme::resolve_font(
                 role.slot(),
-                &koru_settings::FontSetting::FollowDefault,
+                setting,
             ))),
         )),
         Action::DocTextSize(px) => Some((PreviewSlot::DocTextSize, u32::from(*px))),
@@ -353,6 +360,9 @@ pub struct SettingsSurface {
     spelling_languages: Vec<(LanguageChoice, String)>,
     /// The D6 sentence when "automatic" resolves to no dictionary.
     spelling_note: Option<String>,
+    /// *Link previews* in chat replies, host-mirrored like spelling: the
+    /// host holds the value with its preferences and feeds its chats.
+    link_previews: bool,
     /// The row offering a missing dictionary's download, when one is missing.
     dictionary: Option<DictionaryRow>,
     /// The *Recognize text and images in PDFs* card (OCR Plan 2.5), host-fed.
@@ -377,6 +387,12 @@ pub struct SettingsSurface {
     renderer: RendererRow,
     /// The coding agents on *Agent runtimes*, as the host last read them.
     agent_providers: Vec<AgentProviderRow>,
+    /// Each agent's accounts on *Agent runtimes*, as the host last read them.
+    agent_accounts: Vec<AgentAccounts>,
+    /// The agent whose accounts show under its row (*N accounts*).
+    accounts_open: Option<String>,
+    /// The account whose name is being edited, and its field.
+    renaming: Option<(String, TextInput)>,
     /// Where a new chat starts, as the host last read it.
     agent_defaults: AgentDefaults,
     /// The host's Koru AI slot. Held but **not drawn** while the card is off
@@ -442,6 +458,7 @@ impl SettingsSurface {
             voice_gesture: DictationGesture::default(),
             spelling_enabled: true,
             spelling_language: LanguageChoice::default(),
+            link_previews: true,
             spelling_languages: Vec::new(),
             spelling_note: None,
             dictionary: None,
@@ -454,6 +471,9 @@ impl SettingsSurface {
             voice: VoiceFacts::default(),
             renderer: RendererRow::none(),
             agent_providers: Vec::new(),
+            agent_accounts: Vec::new(),
+            accounts_open: None,
+            renaming: None,
             agent_defaults: AgentDefaults::default(),
             ai: AiSlot::default(),
             availability: Availability::Live,
@@ -557,6 +577,18 @@ impl SettingsSurface {
         self.spelling_note = note;
     }
 
+    /// *Link previews* as the host holds it. Answers whether it moved.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        let moved = self.link_previews != on;
+        self.link_previews = on;
+        moved
+    }
+
+    /// What the *Link previews* switch shows.
+    pub fn link_previews(&self) -> bool {
+        self.link_previews
+    }
+
     /// The missing-dictionary row, or `None` when the files are here.
     pub fn set_dictionary(&mut self, row: Option<DictionaryRow>) {
         self.dictionary = row;
@@ -587,11 +619,27 @@ impl SettingsSurface {
         self.ai = slot;
     }
 
+    /// The host's device-local Bot limit, or automatic. No machine read runs here.
+    pub fn set_bots_capacity(&mut self, value: Option<u32>) -> bool {
+        let value = value.filter(|value| *value > 0);
+        let moved = self.global.bots_session_capacity != value;
+        self.global.bots_session_capacity = value;
+        moved
+    }
+
     /// The coding agents *Agent runtimes* lists, in the host's order, each
     /// with its status and switch. Answers whether anything moved.
     pub fn set_agent_providers(&mut self, rows: Vec<AgentProviderRow>) -> bool {
         let moved = self.agent_providers != rows;
         self.agent_providers = rows;
+        moved
+    }
+
+    /// Each agent's accounts, as the host reads them. Answers whether
+    /// anything moved.
+    pub fn set_agent_accounts(&mut self, accounts: Vec<AgentAccounts>) -> bool {
+        let moved = self.agent_accounts != accounts;
+        self.agent_accounts = accounts;
         moved
     }
 
@@ -1060,6 +1108,7 @@ impl SettingsSurface {
             spelling_language,
             spelling_languages,
             spelling_note,
+            link_previews,
             dictionary,
             reader,
             personal_words,
@@ -1070,6 +1119,9 @@ impl SettingsSurface {
             voice,
             renderer,
             agent_providers,
+            agent_accounts,
+            accounts_open,
+            renaming,
             agent_defaults,
             availability,
             notice,
@@ -1106,6 +1158,7 @@ impl SettingsSurface {
             spelling_language,
             spelling_languages,
             spelling_note: spelling_note.as_deref(),
+            link_previews: *link_previews,
             dictionary: dictionary.as_ref(),
             reader: reader.as_ref(),
             personal_words: *personal_words,
@@ -1123,10 +1176,19 @@ impl SettingsSurface {
             }
             PageId::Terminal => terminal::lay_out(&mut b, lang, terminal),
             PageId::System => global::system(&mut b, &rows),
+            PageId::Bots => global::bots(&mut b, &rows),
             PageId::Shortcuts => shortcuts::lay_out(&mut b, lang, &query),
-            PageId::AgentProviders => {
-                agents::lay_out(&mut b, lang, agent_providers, agent_defaults)
-            }
+            PageId::AgentProviders => agents::lay_out(
+                &mut b,
+                lang,
+                agent_providers,
+                agent_defaults,
+                &agents::Accounts {
+                    agents: agent_accounts,
+                    open: accounts_open.as_deref(),
+                    renaming: renaming.as_ref().map(|(id, _)| id.as_str()),
+                },
+            ),
         }
         *laid = b.finish();
         // A relayout can drop the dropdown a list was opened from — the page
@@ -1333,6 +1395,27 @@ impl SettingsSurface {
         }
     }
 
+    /// **An account's name is done**: kept (Enter, a press elsewhere) as a
+    /// request to the host, or dropped (Esc).
+    fn finish_rename(&mut self, keep: bool) {
+        let Some((id, input)) = self.renaming.take() else {
+            return;
+        };
+        if keep {
+            self.requests.push(Request::RenameAgentAccount {
+                id,
+                name: input.value().trim().to_owned(),
+            });
+        }
+        self.relayout();
+    }
+
+    /// Whether an account's name is being edited: the keyboard is the
+    /// page's.
+    pub fn renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
     /// Put the keyboard in the search box with the query it holds selected,
     /// so the next thing typed replaces the last search rather than
     /// extending it. The chord's way in: `Ctrl+,` opens Settings to find
@@ -1367,6 +1450,31 @@ impl SettingsSurface {
     /// page that is not showing has no rects and cannot be pressed, and blank
     /// space cannot mutate a hidden setting.
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        // **An account's name being edited**: a press in its field places
+        // the caret; anywhere else keeps what was typed, as Enter does.
+        if self.renaming.is_some() {
+            // A colour pressed while the account is edited is applied, and
+            // the editing goes on.
+            if let Some(Pointed::Hit(index)) = self.pointed(x, y)
+                && matches!(
+                    self.laid.hits.get(index).map(|hit| &hit.target),
+                    Some(Target::Action(Action::AgentAccountColor(..)))
+                )
+            {
+                self.press_hit(index);
+                return true;
+            }
+            if let Some(field) = self.laid.rename_field {
+                let field = Rect::new(field.x, field.y - self.scroll, field.w, field.h);
+                if field.contains(x, y) {
+                    if let Some((_, input)) = self.renaming.as_mut() {
+                        input.click(&mut self.engine, field, x, y);
+                    }
+                    return true;
+                }
+            }
+            self.finish_rename(true);
+        }
         // An open list takes the next press whatever it lands on: a row
         // chooses, anything else closes it, and nothing underneath is pressed.
         if let Some(open) = self.open.take() {
@@ -1478,6 +1586,16 @@ impl SettingsSurface {
     /// Escape) and the search box's. Everything else belongs to the host,
     /// which sees it first.
     pub fn key(&mut self, key: &WinitKey, text: Option<&str>, mods: ModifiersState) -> bool {
+        if let Some((_, input)) = self.renaming.as_mut() {
+            match key {
+                WinitKey::Named(NamedKey::Enter) => self.finish_rename(true),
+                WinitKey::Named(NamedKey::Escape) => self.finish_rename(false),
+                _ => {
+                    input.key(&mut self.engine, key, text, mods);
+                }
+            }
+            return true;
+        }
         if let Some(open) = self.open.as_mut() {
             let enabled = vec![true; open.menu.items().len()];
             match key {
@@ -1885,7 +2003,14 @@ impl SettingsSurface {
                 }
             }
             Block::Card(card) => {
-                let dividers: Vec<f32> = card.rows.iter().skip(1).map(|row| row.rect.y).collect();
+                // An inset row sits in its panel, with no card divider over it.
+                let dividers: Vec<f32> = card
+                    .rows
+                    .iter()
+                    .skip(1)
+                    .filter(|row| !row.inset)
+                    .map(|row| row.rect.y)
+                    .collect();
                 let _card = Card {
                     title: card.title.as_deref(),
                     aside: card.aside.as_deref(),
@@ -1899,8 +2024,10 @@ impl SettingsSurface {
                     alpha,
                     &self.search.value(),
                 );
+                self.draw_inset_panels(scene_out, root, &card.rows, alpha);
                 for row in &card.rows {
                     self.draw_row_drag(scene_out, root, row);
+                    self.draw_row_extras(scene_out, root, row, alpha);
                     if let Some(key) = &row.mark {
                         let size = page::MARK_SIZE;
                         let at = Rect::new(
@@ -1917,7 +2044,7 @@ impl SettingsSurface {
                         continue;
                     }
                     let _row = CardRow {
-                        label: &row.label,
+                        label: if row.editor { " " } else { &row.label },
                         hint: row.hint.as_deref(),
                         link: row.link.as_ref().map(|(text, _)| text.as_str()),
                         chip: row.chip.as_deref(),
@@ -1994,6 +2121,225 @@ impl SettingsSurface {
         }
     }
 
+    /// **The panels inset rows sit in** (agent-accounts): one rounded
+    /// ground under each run of inset rows, and a hairline between two.
+    fn draw_inset_panels(
+        &mut self,
+        scene_out: &mut Scene,
+        root: Affine,
+        rows: &[page::RowLaid],
+        alpha: f32,
+    ) {
+        let p = theme::p();
+        let mut index = 0;
+        while index < rows.len() {
+            if !rows[index].inset {
+                index += 1;
+                continue;
+            }
+            let first = index;
+            while index < rows.len() && rows[index].inset {
+                index += 1;
+            }
+            let top = rows[first].rect;
+            let bottom = rows[index - 1].rect;
+            let panel = Rect::new(top.x, top.y, top.w, bottom.y + bottom.h - top.y);
+            let _panel = inspect::scope(
+                "Account panel",
+                "part",
+                root,
+                scene::rect(panel.x, panel.y, panel.w, panel.h),
+                |r| r.property("rows", index - first, "page content"),
+            );
+            scene::fill(
+                scene_out,
+                root,
+                p.status_bg.multiply_alpha(alpha),
+                &scene::rrect(panel.x, panel.y, panel.w, panel.h, 12.0),
+            );
+            for row in &rows[first + 1..index] {
+                scene::fill(
+                    scene_out,
+                    root,
+                    p.panel_border.multiply_alpha(alpha),
+                    &scene::rect(
+                        row.rect.x + CardRow::PAD_X,
+                        row.rect.y,
+                        row.rect.w - CardRow::PAD_X * 2.0,
+                        theme::BORDER_W as f32,
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Where a row's name sits: the top of its first line, as the shared
+    /// row lays it out.
+    fn row_label_top(&mut self, row: &page::RowLaid) -> f32 {
+        let r = row.text_rect();
+        let label_h = self
+            .engine
+            .simple_layout_wrapped(&row.label, theme::role::ui(), row.text_w)
+            .height();
+        let hint_h = row.hint.as_deref().map_or(0.0, |hint| {
+            2.0 + self
+                .engine
+                .simple_layout_wrapped(hint, theme::role::meta(), row.text_w)
+                .height()
+        });
+        r.y + (r.h - label_h - hint_h) * 0.5
+    }
+
+    /// **What an account row adds to the shared row**: its letter tile, the
+    /// *In use* tag after its name, its limits' bars under its text, and its
+    /// name's field while it is renamed.
+    fn draw_row_extras(
+        &mut self,
+        scene_out: &mut Scene,
+        root: Affine,
+        row: &page::RowLaid,
+        alpha: f32,
+    ) {
+        if row.tile.is_none() && row.tag.is_none() && row.bars.is_empty() && !row.editor {
+            return;
+        }
+        let p = theme::p();
+        let line = theme::role::ui().metrics.line_height;
+        let top = self.row_label_top(row);
+        if let Some((letter, color)) = &row.tile {
+            let size = page::TILE_SIZE;
+            let at = Rect::new(
+                row.rect.x + CardRow::PAD_X,
+                top + (line - size) * 0.5,
+                size,
+                size,
+            );
+            let (fill, ink) = match color {
+                Some(color) => (*color, Color::WHITE),
+                None => (p.chip_bg, p.text),
+            };
+            scene::fill(
+                scene_out,
+                root,
+                fill.multiply_alpha(alpha),
+                &scene::rrect(at.x, at.y, at.w, at.h, 7.0),
+            );
+            let layout = self.engine.simple_layout(letter, theme::role::meta());
+            let (x, y) = scene::centre_in(&layout, at);
+            scene::draw_layout(
+                scene_out,
+                root,
+                &layout,
+                x,
+                y,
+                Some(ink.multiply_alpha(alpha)),
+            );
+        }
+        if let Some(tag) = &row.tag
+            && !row.editor
+        {
+            let name_w = self
+                .engine
+                .simple_layout(&row.label, theme::role::ui())
+                .width()
+                .min(row.text_w);
+            let layout = self.engine.simple_layout(tag, theme::role::meta());
+            let w = layout.width() + 16.0;
+            let h = theme::role::meta().metrics.line_height + 2.0;
+            let at = Rect::new(
+                row.text_rect().x + CardRow::PAD_X + name_w + 8.0,
+                top + (line - h) * 0.5,
+                w,
+                h,
+            );
+            scene::fill(
+                scene_out,
+                root,
+                p.success.multiply_alpha(0.16 * alpha),
+                &scene::rrect(at.x, at.y, at.w, at.h, h * 0.5),
+            );
+            let (x, y) = scene::centre_in(&layout, at);
+            scene::draw_layout(
+                scene_out,
+                root,
+                &layout,
+                x,
+                y,
+                Some(p.success.multiply_alpha(alpha)),
+            );
+        }
+        if !row.bars.is_empty() {
+            let at = row.bars_at;
+            let _bars = inspect::scope(
+                "Account limits",
+                "part",
+                root,
+                scene::rect(at.x, at.y, at.w, at.h),
+                |r| r.property("windows", row.bars.len(), "page content"),
+            );
+            for (index, bar) in row.bars.iter().enumerate() {
+                let y = at.y + index as f32 * (page::BAR_ROW_H + page::BAR_GAP);
+                let words_ink = if bar.low { p.notice_fg } else { p.text_dim };
+                let label = self.engine.simple_layout(&bar.label, theme::role::meta());
+                let (_, ly) = scene::centre_in(&label, Rect::new(at.x, y, 52.0, page::BAR_ROW_H));
+                scene::draw_layout(
+                    scene_out,
+                    root,
+                    &label,
+                    at.x,
+                    ly,
+                    Some(p.text_dim.multiply_alpha(alpha)),
+                );
+                let words = self.engine.simple_layout(&bar.words, theme::role::meta());
+                let words_w = words.width();
+                scene::draw_layout(
+                    scene_out,
+                    root,
+                    &words,
+                    at.x + at.w - words_w,
+                    ly,
+                    Some(words_ink.multiply_alpha(alpha)),
+                );
+                let track = Rect::new(
+                    at.x + 62.0,
+                    y + (page::BAR_ROW_H - 4.0) * 0.5,
+                    (at.w - 62.0 - words_w - 10.0).max(24.0),
+                    4.0,
+                );
+                scene::fill(
+                    scene_out,
+                    root,
+                    p.panel_border.multiply_alpha(alpha),
+                    &scene::rrect(track.x, track.y, track.w, track.h, 2.0),
+                );
+                let fill_w = track.w * bar.left.clamp(0.0, 1.0);
+                if fill_w > 0.0 {
+                    scene::fill(
+                        scene_out,
+                        root,
+                        if bar.low { p.notice_fg } else { p.text }.multiply_alpha(alpha),
+                        &scene::rrect(track.x, track.y, fill_w, track.h, 2.0),
+                    );
+                }
+            }
+        }
+        if row.editor
+            && let (Some(field), Some((_, input))) =
+                (self.laid.rename_field, self.renaming.as_mut())
+        {
+            let placeholder = koru_i18n::t(self.lang, Key::AgentAccountNamePlaceholder);
+            input.draw(
+                scene_out,
+                root,
+                &mut self.engine,
+                field,
+                InputStyle::inline(),
+                Some(placeholder),
+                true,
+            );
+        }
+    }
+
     /// While an agent row is dragged: a line where it would land — the
     /// block drag's own drop indicator, two pixels in `drop_indicator`, at
     /// the target row's top edge moving up and its bottom edge moving down.
@@ -2032,7 +2378,7 @@ impl SettingsSurface {
         let on_row = row.rect.contains(pointer.0, pointer.1) && self.open.is_none();
         let focused = self.agent_focus_index() == Some(n);
         let dragged = self.agent_drag.is_some_and(|(from, _)| from == n);
-        if focused {
+        if focused && koru_draw::focus::shown() {
             scene::stroke(
                 scene_out,
                 root,
@@ -2198,12 +2544,13 @@ impl SettingsSurface {
                 rect,
                 label,
                 style,
+                icon,
                 hit,
             } => {
                 ActionButton {
                     label,
                     style: *style,
-                    trailing_icon: None,
+                    trailing_icon: *icon,
                 }
                 .draw(
                     scene_out,
@@ -2309,11 +2656,13 @@ impl SettingsSurface {
             && self.pointer.1 <= vh;
         let tw = theme::SCROLLBAR_W.min(gutter_w);
         let tx = gutter_x + gutter_w - tw;
-        scene::fill(
+        // Shown while the pointer moves over the page.
+        koru_draw::scrollbar::draw_thumb_over(
             scene_out,
             root,
-            theme::scrollbar_thumb_color(over),
-            &scene::rrect(tx, thumb_top, tw, thumb_h, tw * 0.5),
+            koru_draw::geometry::Rect::new(0.0, 0.0, vw, vh),
+            koru_draw::geometry::Rect::new(tx, thumb_top, tw, thumb_h),
+            over,
         );
     }
 }
@@ -2416,6 +2765,21 @@ impl SettingsSurface {
     /// was drawn as.
     fn perform(&mut self, action: Action) {
         match action {
+            Action::BotsCapacity(value) => {
+                if value == Some(0) {
+                    return;
+                }
+                if self.links.holds_global() {
+                    self.patch_global(GlobalPatch {
+                        bots_session_capacity: value
+                            .map_or(koru_settings::Field::Clear, koru_settings::Field::Set),
+                        ..GlobalPatch::default()
+                    });
+                } else {
+                    self.global.bots_session_capacity = value;
+                    self.requests.push(Request::SetBotsCapacity(value));
+                }
+            }
             Action::ShowPage(page) => {
                 self.clear_search();
                 self.show_page(page);
@@ -2452,6 +2816,7 @@ impl SettingsSurface {
             }
             Action::Font(role, family) => role.set(family),
             Action::DocTextSize(px) => theme::set_doc_text_size(Some(px)),
+            Action::AppTextSize(px) => theme::set_app_text_size(Some(px)),
             Action::BaseColor(dark, rgb) => theme::set_base_color(dark, rgb),
             Action::AccentColor(dark, rgb) => theme::set_accent_color(dark, rgb),
             Action::FontSetting(role, setting) => theme::set_font_setting(role.slot(), setting),
@@ -2507,6 +2872,10 @@ impl SettingsSurface {
             Action::SpellcheckLanguage(language) => {
                 self.spelling_language = language.clone();
                 self.requests.push(Request::SetSpellcheckLanguage(language));
+            }
+            Action::LinkPreviews(on) => {
+                self.link_previews = on;
+                self.requests.push(Request::SetLinkPreviews(on));
             }
             Action::ClearPersonalDictionary => self.requests.push(Request::ClearPersonalDictionary),
             Action::DownloadDictionary => self.requests.push(Request::DownloadDictionary),
@@ -2608,6 +2977,54 @@ impl SettingsSurface {
             Action::AgentGuide(url) => self.requests.push(Request::OpenAgentGuide(url)),
             Action::InstallAgent(key) => self.requests.push(Request::InstallAgent(key)),
             Action::UpdateAgent(key) => self.requests.push(Request::UpdateAgent(key)),
+            Action::UseAgentAccount(key, account) => self
+                .requests
+                .push(Request::UseAgentAccount { key, account }),
+            Action::AddAgentAccount(key) => self.requests.push(Request::AddAgentAccount(key)),
+            Action::SignInAgentAccount(id) => self.requests.push(Request::SignInAgentAccount(id)),
+            Action::RemoveAgentAccount(id) => self.requests.push(Request::RemoveAgentAccount(id)),
+            Action::ToggleAgentAccounts(key) => {
+                self.accounts_open = match self.accounts_open.take() {
+                    Some(open) if open == key => None,
+                    _ => Some(key),
+                };
+                self.relayout();
+            }
+            Action::RenameAgentAccount(id) => {
+                let current = self
+                    .agent_accounts
+                    .iter()
+                    .flat_map(|agent| &agent.rows)
+                    .find(|row| row.id.as_deref() == Some(id.as_str()))
+                    .map(|row| row.label.clone())
+                    .unwrap_or_default();
+                let mut field = TextInput::new(&mut self.engine, theme::role::row());
+                field.set_text(&mut self.engine, &current);
+                field.select_all(&mut self.engine);
+                self.search_focused = false;
+                self.renaming = Some((id, field));
+                self.relayout();
+            }
+            Action::OpenAccountSignIn(id) => self.requests.push(Request::OpenAccountSignIn(id)),
+            Action::RemoveDefaultLogin(key) => self.requests.push(Request::RemoveDefaultLogin(key)),
+            Action::ShowDefaultLogin(key) => self.requests.push(Request::ShowDefaultLogin(key)),
+            Action::AgentAccountColor(id, color) => {
+                // The tile takes it at once; the host stores it.
+                for row in self
+                    .agent_accounts
+                    .iter_mut()
+                    .flat_map(|agent| agent.rows.iter_mut())
+                    .filter(|row| row.id.as_deref() == Some(id.as_str()))
+                {
+                    row.color = Some(color.to_owned());
+                }
+                self.requests.push(Request::SetAgentAccountColor {
+                    id,
+                    color: color.to_owned(),
+                });
+                self.relayout();
+            }
+            Action::CancelAccountSignIn(id) => self.requests.push(Request::CancelAccountSignIn(id)),
             // The control moves at once; the host stores it and hands every
             // chat surface the new default.
             Action::AgentPermission(other, permission) => {
@@ -2659,8 +3076,10 @@ impl SettingsSurface {
         let Some(outstanding) = self.links.take_outstanding_global() else {
             return;
         };
-        if outstanding.start_on_login.is_some()
-            && arriving.start_on_login != self.global.start_on_login
+        if (outstanding.start_on_login.is_some()
+            && arriving.start_on_login != self.global.start_on_login)
+            || (!outstanding.bots_session_capacity.is_unchanged()
+                && arriving.bots_session_capacity != self.global.bots_session_capacity)
         {
             self.notice = Some(self.not_saved());
         }
@@ -2740,6 +3159,7 @@ fn view_mode_choice(mode: theme::ViewMode) -> ViewModeChoice {
 /// that needs a copy names the cost rather than deriving it everywhere.
 fn clone_action(action: &Action) -> Action {
     match action {
+        Action::BotsCapacity(value) => Action::BotsCapacity(*value),
         Action::ShowPage(page) => Action::ShowPage(*page),
         Action::Theme(v) => Action::Theme(*v),
         Action::CaretColor(v) => Action::CaretColor(*v),
@@ -2755,6 +3175,7 @@ fn clone_action(action: &Action) -> Action {
         Action::WorkspaceTabs(v) => Action::WorkspaceTabs(*v),
         Action::Font(role, family) => Action::Font(*role, *family),
         Action::DocTextSize(px) => Action::DocTextSize(*px),
+        Action::AppTextSize(px) => Action::AppTextSize(*px),
         Action::BaseColor(dark, rgb) => Action::BaseColor(*dark, *rgb),
         Action::AccentColor(dark, rgb) => Action::AccentColor(*dark, *rgb),
         Action::FontSetting(role, setting) => Action::FontSetting(*role, setting.clone()),
@@ -2773,6 +3194,7 @@ fn clone_action(action: &Action) -> Action {
         Action::VoiceGesture(v) => Action::VoiceGesture(*v),
         Action::SpellcheckEnabled(v) => Action::SpellcheckEnabled(*v),
         Action::SpellcheckLanguage(v) => Action::SpellcheckLanguage(v.clone()),
+        Action::LinkPreviews(v) => Action::LinkPreviews(*v),
         Action::ClearPersonalDictionary => Action::ClearPersonalDictionary,
         Action::DownloadDictionary => Action::DownloadDictionary,
         Action::ReaderTurnOn => Action::ReaderTurnOn,
@@ -2804,6 +3226,19 @@ fn clone_action(action: &Action) -> Action {
         Action::AgentGuide(url) => Action::AgentGuide(url),
         Action::InstallAgent(key) => Action::InstallAgent(key.clone()),
         Action::UpdateAgent(key) => Action::UpdateAgent(key.clone()),
+        Action::UseAgentAccount(key, account) => {
+            Action::UseAgentAccount(key.clone(), account.clone())
+        }
+        Action::AddAgentAccount(key) => Action::AddAgentAccount(key.clone()),
+        Action::SignInAgentAccount(id) => Action::SignInAgentAccount(id.clone()),
+        Action::RemoveAgentAccount(id) => Action::RemoveAgentAccount(id.clone()),
+        Action::ToggleAgentAccounts(key) => Action::ToggleAgentAccounts(key.clone()),
+        Action::RenameAgentAccount(id) => Action::RenameAgentAccount(id.clone()),
+        Action::OpenAccountSignIn(id) => Action::OpenAccountSignIn(id.clone()),
+        Action::RemoveDefaultLogin(key) => Action::RemoveDefaultLogin(key.clone()),
+        Action::ShowDefaultLogin(key) => Action::ShowDefaultLogin(key.clone()),
+        Action::AgentAccountColor(id, color) => Action::AgentAccountColor(id.clone(), color),
+        Action::CancelAccountSignIn(id) => Action::CancelAccountSignIn(id.clone()),
         Action::AgentPermission(other, permission) => Action::AgentPermission(*other, *permission),
         Action::DefaultAgent(agent) => Action::DefaultAgent(agent.clone()),
     }

@@ -31,6 +31,8 @@ impl CheckoutHandoffAb<'_> {
 #[derive(Serialize)]
 struct CheckoutHandoffRequest<'a> {
     plan: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quantity: Option<u32>,
     locale: &'a str,
     callback_port: u16,
     client_state: &'a str,
@@ -218,17 +220,28 @@ impl AccountClient {
         &self,
         authorization: &AccountAuthorization<'_>,
         plan: &str,
+        quantity: Option<u32>,
         locale: &str,
         callback_port: u16,
         client_state: &str,
         ab: CheckoutHandoffAb<'_>,
     ) -> Result<String, ClientError> {
-        if !matches!(plan, "s1" | "y1") || callback_port == 0 || client_state.is_empty() {
+        let valid_plan = matches!(
+            plan,
+            "pro" | "pro_yearly" | "s1" | "y1" | "max" | "max_yearly"
+        );
+        let normalized_qty = match quantity {
+            None | Some(1) => None,
+            Some(q @ 2..=10) if matches!(plan, "max" | "max_yearly") => Some(q),
+            Some(_) => return Err(ClientError::InvalidRequest),
+        };
+        if !valid_plan || callback_port == 0 || client_state.is_empty() {
             return Err(ClientError::InvalidRequest);
         }
         let send = |ab: CheckoutHandoffAb<'_>| -> Result<CheckoutHandoffResponse, ClientError> {
             let body = serde_json::to_vec(&CheckoutHandoffRequest {
                 plan,
+                quantity: normalized_qty,
                 locale,
                 callback_port,
                 client_state,

@@ -67,3 +67,11 @@ impl AsyncListener {
 fn create(endpoint: &Endpoint, overwrite: bool) -> io::Result<Inner> {
     crate::listener::options(endpoint, overwrite)?.create_tokio()
 }
+
+/// Open an async connection to `endpoint` inside an existing Tokio runtime.
+pub async fn connect_async(endpoint: &Endpoint) -> Result<Stream, IpcError> {
+    let name = crate::client::name_of(endpoint)?;
+    Stream::connect(name)
+        .await
+        .map_err(|e| crate::client::classify(endpoint, e))
+}

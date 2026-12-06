@@ -237,6 +237,7 @@ fn harness_with(
             resources: Arc::new(NoopResourceLifecycle),
             attachment_paths,
             managed_providers: Arc::new(ManagedProviderRegistry::default()),
+            accounts: None,
         },
         transport,
         reader,

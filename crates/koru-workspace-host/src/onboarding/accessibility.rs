@@ -103,13 +103,12 @@ use super::setup::{
     KEY_RESUME, KEY_STATUS, KEY_TILE, KEY_WORKSPACE_NAME, KEY_WORKSPACE_ROW, KEY_YOU_ROW,
 };
 use super::welcome_modal::{
-    KEY_APPLE as WM_APPLE, KEY_AVATAR as WM_AVATAR, KEY_BILLING_MONTHLY as WM_BILLING_MONTHLY,
-    KEY_BILLING_YEARLY as WM_BILLING_YEARLY, KEY_CARD as WM_CARD,
-    KEY_CLOUD_TOGGLE as WM_CLOUD_TOGGLE, KEY_CONTINUE as WM_CONTINUE,
-    KEY_EMAIL_LINK as WM_EMAIL_LINK, KEY_GOOGLE as WM_GOOGLE, KEY_LEAD as WM_LEAD,
-    KEY_NAME as WM_NAME, KEY_RECOVERY as WM_RECOVERY, KEY_SET_UP_SPACE as WM_SET_UP_SPACE,
-    KEY_SIGN_IN_LINK as WM_SIGN_IN_LINK, KEY_START_WITHOUT_CLOUD as WM_START_WITHOUT_CLOUD,
-    KEY_STATUS as WM_STATUS, KEY_TILE as WM_TILE, KEY_WORKSPACE_NAME as WM_WORKSPACE_NAME,
+    KEY_BILLING_MONTHLY as WM_BILLING_MONTHLY, KEY_BILLING_YEARLY as WM_BILLING_YEARLY,
+    KEY_CARD as WM_CARD, KEY_FREE_CTA as WM_FREE_CTA, KEY_LEAD as WM_LEAD,
+    KEY_OFFLINE_LINK as WM_OFFLINE_LINK, KEY_PAID_CTA as WM_PAID_CTA,
+    KEY_RECOVERY as WM_RECOVERY, KEY_SIGN_IN_LINK as WM_SIGN_IN_LINK, KEY_STATUS as WM_STATUS,
+    KEY_TB_DEC as WM_TB_DEC, KEY_TB_INC as WM_TB_INC, KEY_TIER_0 as WM_TIER_0,
+    KEY_TIER_1 as WM_TIER_1, KEY_TIER_2 as WM_TIER_2,
 };
 use super::{Hit, OnboardingView, Screen, WelcomeBillingInterval, WelcomePath};
 
@@ -149,6 +148,13 @@ pub mod parts {
     pub const START_WITHOUT_CLOUD: ControlPart = ControlPart::new("start-without-cloud");
     pub const BILLING_MONTHLY: ControlPart = ControlPart::new("billing-monthly");
     pub const BILLING_YEARLY: ControlPart = ControlPart::new("billing-yearly");
+    pub const CHOOSE_FREE: ControlPart = ControlPart::new("choose-free");
+    pub const CHOOSE_PAID: ControlPart = ControlPart::new("choose-paid");
+    pub const PLAN_TIER_0: ControlPart = ControlPart::new("plan-tier-0");
+    pub const PLAN_TIER_1: ControlPart = ControlPart::new("plan-tier-1");
+    pub const PLAN_TIER_2: ControlPart = ControlPart::new("plan-tier-2");
+    pub const MAX_TB_DEC: ControlPart = ControlPart::new("max-tb-dec");
+    pub const MAX_TB_INC: ControlPart = ControlPart::new("max-tb-inc");
     pub const REOPEN_CHECKOUT: ControlPart = ControlPart::new("reopen-checkout");
     pub const CANCEL_CHECKOUT: ControlPart = ControlPart::new("cancel-checkout");
     pub const RETRY_CHECKOUT: ControlPart = ControlPart::new("retry-checkout");
@@ -227,6 +233,14 @@ fn part_of(screen: Screen, hit: Hit) -> Option<ControlPart> {
         (Screen::Entry, Hit::Back) => p::BACK,
         (Screen::Entry | Screen::CheckoutIncomplete, Hit::BillingMonthly) => p::BILLING_MONTHLY,
         (Screen::Entry | Screen::CheckoutIncomplete, Hit::BillingYearly) => p::BILLING_YEARLY,
+        (Screen::Entry, Hit::ChooseFree) => p::CHOOSE_FREE,
+        (Screen::Entry, Hit::ChoosePaid) => p::CHOOSE_PAID,
+        (Screen::Entry, Hit::PlanTier(0)) => p::PLAN_TIER_0,
+        (Screen::Entry, Hit::PlanTier(1)) => p::PLAN_TIER_1,
+        (Screen::Entry, Hit::PlanTier(2)) => p::PLAN_TIER_2,
+        (Screen::Entry, Hit::MaxTbDecrement) => p::MAX_TB_DEC,
+        (Screen::Entry, Hit::MaxTbIncrement) => p::MAX_TB_INC,
+        (Screen::Entry, Hit::ContinueOffline) => p::CONTINUE_OFFLINE,
         (Screen::CheckoutPending, Hit::ReopenCheckout) => p::REOPEN_CHECKOUT,
         (Screen::CheckoutPending, Hit::CancelCheckout) => p::CANCEL_CHECKOUT,
         (Screen::CheckoutIncomplete, Hit::RetryCheckout) => p::RETRY_CHECKOUT,
@@ -279,6 +293,13 @@ fn hit_of(screen: Screen, part: ControlPart) -> Option<Hit> {
             x if x == p::BACK => Hit::Back,
             x if x == p::BILLING_MONTHLY => Hit::BillingMonthly,
             x if x == p::BILLING_YEARLY => Hit::BillingYearly,
+            x if x == p::CHOOSE_FREE => Hit::ChooseFree,
+            x if x == p::CHOOSE_PAID => Hit::ChoosePaid,
+            x if x == p::PLAN_TIER_0 => Hit::PlanTier(0),
+            x if x == p::PLAN_TIER_1 => Hit::PlanTier(1),
+            x if x == p::PLAN_TIER_2 => Hit::PlanTier(2),
+            x if x == p::MAX_TB_DEC => Hit::MaxTbDecrement,
+            x if x == p::MAX_TB_INC => Hit::MaxTbIncrement,
             x if x == p::RECOVERY => Hit::Recovery,
             x if x == p::RETRY => Hit::Retry,
             x if x == p::REVEAL_PASSWORD => Hit::RevealPassword,
@@ -325,6 +346,13 @@ fn hit_of(screen: Screen, part: ControlPart) -> Option<Hit> {
             x if x == p::BACK => Hit::Back,
             x if x == p::BILLING_MONTHLY => Hit::BillingMonthly,
             x if x == p::BILLING_YEARLY => Hit::BillingYearly,
+            x if x == p::CHOOSE_FREE => Hit::ChooseFree,
+            x if x == p::CHOOSE_PAID => Hit::ChoosePaid,
+            x if x == p::PLAN_TIER_0 => Hit::PlanTier(0),
+            x if x == p::PLAN_TIER_1 => Hit::PlanTier(1),
+            x if x == p::PLAN_TIER_2 => Hit::PlanTier(2),
+            x if x == p::MAX_TB_DEC => Hit::MaxTbDecrement,
+            x if x == p::MAX_TB_INC => Hit::MaxTbIncrement,
             x if x == p::RETRY_CHECKOUT => Hit::RetryCheckout,
             x if x == p::CONTINUE_OFFLINE => Hit::ContinueOffline,
             _ => return None,
@@ -958,154 +986,75 @@ impl OnboardingView {
             .with_children(children)
     }
 
-    /// **The unified workspace-modal welcome dialog**: either the compact
-    /// *Welcome back* sign-in view or the main setup + Koru Cloud card.
+    /// **The workspace-modal welcome plan picker (O1)**.
     fn welcome_modal_semantics(&mut self, cx: &Context) -> SemanticNode {
         let (_, frame) = self.welcome_modal_frame();
         let lang = cx.lang;
-        let finishing = self.setup_finishing;
         let none = LogicalRect::new(0.0, 0.0, 0.0, 0.0);
         let rect = |key| frame.node(key).map_or(none, |node| node.rect);
+        let catalog = self.pricing.clone();
+        let paid_view = catalog.paid_selection(
+            self.welcome_tier_index,
+            self.welcome_billing,
+            self.welcome_max_tb,
+        );
 
-        if self.welcome_signin_mode {
-            let mut children = vec![
-                label(
-                    cx.at(parts::BLURB),
-                    t(lang, Key::WelcomeSignInLead),
-                    rect(WM_LEAD),
-                ),
-                button(
-                    cx.at(parts::GOOGLE),
-                    t(lang, Key::A11yFirstRunSignInGoogle),
-                    rect(WM_GOOGLE),
-                ),
-                button(
-                    cx.at(parts::APPLE),
-                    t(lang, Key::A11yFirstRunSignInApple),
-                    rect(WM_APPLE),
-                ),
-                button(
-                    cx.at(parts::CONTINUE_WITH_EMAIL),
-                    t(lang, Key::WelcomeModalEmailSignInLink),
-                    rect(WM_EMAIL_LINK),
-                ),
-            ];
-            if frame.node(WM_STATUS).is_some() {
-                children.extend(self.status_semantics(cx, rect(WM_STATUS)));
-            }
-            children.push(button(
-                cx.at(parts::BACK),
-                t(lang, Key::WelcomeSignInSetUpSpace),
-                rect(WM_SET_UP_SPACE),
-            ));
-            return SemanticNode::new(cx.at(parts::FORM), Role::Dialog)
-                .with_label(t(lang, Key::ProfileChooserWelcomeBack))
-                .with_bounds(rect(WM_CARD))
-                .with_children(children)
-                .modal();
-        }
-
-        let (_, placeholder_key) = self.setup_owner_keys();
         let mut children = vec![
             label(
                 cx.at(parts::BLURB),
-                t(lang, self.welcome_header_variant.lead_key()),
+                t(lang, Key::WelcomePlanSubtitle),
                 rect(WM_LEAD),
             ),
             button(
-                cx.at(parts::PROFILE_ICON),
-                t(lang, Key::A11yFirstRunProfileIcon),
-                rect(WM_AVATAR),
-            )
-            .disabled(finishing),
-            field(
-                cx.at(parts::OWNER_NAME),
-                t(lang, placeholder_key),
-                self.owner_name.borrow().raw_text().to_owned(),
-            )
-            .with_bounds(rect(WM_NAME))
-            .disabled(finishing),
-            button(
-                cx.at(parts::WORKSPACE_ICON),
-                t(lang, Key::A11yFirstRunWorkspaceIcon),
-                rect(WM_TILE),
-            )
-            .disabled(finishing),
-            field(
-                cx.at(parts::WORKSPACE_NAME),
-                t(lang, Key::WorkspaceName),
-                self.workspace_name.borrow().raw_text().to_owned(),
-            )
-            .with_bounds(rect(WM_WORKSPACE_NAME))
-            .disabled(finishing),
-            button(
-                cx.at(parts::CLOUD_TOGGLE),
-                t(lang, Key::WelcomeCloudTitle),
-                rect(WM_CLOUD_TOGGLE),
-            )
-            .with_toggled(self.welcome_cloud_enabled)
-            .disabled(finishing),
-        ];
-        let billing_disabled = finishing || !self.welcome_cloud_enabled;
-        children.push(
-            button(
                 cx.at(parts::BILLING_MONTHLY),
-                t(lang, Key::WelcomeModalBillingMonthly),
+                &catalog.billing.monthly,
                 rect(WM_BILLING_MONTHLY),
-            )
-            .disabled(billing_disabled),
-        );
-        children.push(
+            ),
             button(
                 cx.at(parts::BILLING_YEARLY),
-                t(lang, Key::WelcomeModalBillingYearly),
+                &catalog.billing.yearly,
                 rect(WM_BILLING_YEARLY),
-            )
-            .disabled(billing_disabled),
-        );
+            ),
+            button(
+                cx.at(parts::CHOOSE_FREE),
+                &catalog.free.cta,
+                rect(WM_FREE_CTA),
+            ),
+        ];
+        for (i, (part, key)) in [
+            (parts::PLAN_TIER_0, WM_TIER_0),
+            (parts::PLAN_TIER_1, WM_TIER_1),
+            (parts::PLAN_TIER_2, WM_TIER_2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(tier) = catalog.paid.tiers.get(i) {
+                children.push(button(cx.at(part), &tier.storage_label, rect(key)));
+            }
+        }
+        if frame.node(WM_TB_DEC).is_some() {
+            children.push(button(cx.at(parts::MAX_TB_DEC), "−", rect(WM_TB_DEC)));
+            children.push(button(cx.at(parts::MAX_TB_INC), "+", rect(WM_TB_INC)));
+        }
+        children.push(button(
+            cx.at(parts::CHOOSE_PAID),
+            &paid_view.cta_label,
+            rect(WM_PAID_CTA),
+        ));
         if frame.node(WM_STATUS).is_some() {
             children.extend(self.status_semantics(cx, rect(WM_STATUS)));
         }
-        if self.welcome_signed_in || !self.welcome_cloud_enabled {
-            let mut primary = button(
-                cx.at(parts::CONTINUE_OFFLINE),
-                self.welcome_modal_primary_label(),
-                rect(WM_CONTINUE),
-            )
-            .disabled(!self.setup_primary_enabled());
-            if finishing {
-                primary = primary.with_live(Live::Polite);
-            }
-            children.push(primary);
-        } else {
-            children.push(button(
-                cx.at(parts::GOOGLE),
-                t(lang, Key::A11yFirstRunSignInGoogle),
-                rect(WM_GOOGLE),
-            ));
-            children.push(button(
-                cx.at(parts::APPLE),
-                t(lang, Key::A11yFirstRunSignInApple),
-                rect(WM_APPLE),
-            ));
-            children.push(button(
-                cx.at(parts::CONTINUE_WITH_EMAIL),
-                t(lang, Key::WelcomeModalUseEmailInstead),
-                rect(WM_EMAIL_LINK),
-            ));
-            children.push(button(
-                cx.at(parts::START_WITHOUT_CLOUD),
-                t(lang, Key::WelcomeModalStartWithoutCloud),
-                rect(WM_START_WITHOUT_CLOUD),
-            ));
-        }
-        if !self.welcome_signed_in {
-            children.push(button(
-                cx.at(parts::WELCOME_EXISTING),
-                t(lang, Key::WelcomeModalSignInLink),
-                rect(WM_SIGN_IN_LINK),
-            ));
-        }
+        children.push(button(
+            cx.at(parts::WELCOME_EXISTING),
+            t(lang, Key::WelcomeModalSignInLink),
+            rect(WM_SIGN_IN_LINK),
+        ));
+        children.push(button(
+            cx.at(parts::CONTINUE_OFFLINE),
+            t(lang, Key::WelcomeContinueOffline),
+            rect(WM_OFFLINE_LINK),
+        ));
         if frame.node(WM_RECOVERY).is_some() {
             children.push(button(
                 cx.at(parts::RECOVERY),
@@ -1114,7 +1063,7 @@ impl OnboardingView {
             ));
         }
         SemanticNode::new(cx.at(parts::FORM), Role::Dialog)
-            .with_label(t(lang, self.welcome_header_variant.title_key()))
+            .with_label(t(lang, Key::WelcomeModalTitle))
             .with_bounds(rect(WM_CARD))
             .with_children(children)
             .modal()

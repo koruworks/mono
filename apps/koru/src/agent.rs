@@ -1477,8 +1477,10 @@ impl AgentLink {
         }
         let request = request_for_external_url(raw)?;
         // The same answer as an in-document chat link: nothing, in a build
-        // that hides Koru AI. The Agent refuses it too.
-        if matches!(request, Request::OpenChatLink { .. }) && !koru_features::ai() {
+        // that can open no chat — Koru AI and Bots both off. With either on
+        // the Agent delivers it and the window decides by the chat's Bot
+        // label (`koru_features::chat_links`). The Agent refuses it too.
+        if matches!(request, Request::OpenChatLink { .. }) && !koru_features::chat_links() {
             return Ok(());
         }
         // A chat link comes back as `Push::OpenChat`, to the Workspace window
@@ -1492,7 +1494,7 @@ impl AgentLink {
     /// profile's most recent window, or opens one; the profile goes with it
     /// so the Agent never routes it back here.
     pub fn open_chat_elsewhere(&self, chat: String, block: Option<String>, profile: String) {
-        if !koru_features::ai() {
+        if !koru_features::chat_links() {
             return;
         }
         self.request(Request::OpenChatLink {
@@ -3201,9 +3203,11 @@ fn request_for_external_url(raw: &str) -> Result<Request, String> {
         Ok(koru_link::KoruLink::Node(_)) => {
             Err(koru_i18n::t(crate::format::lang(), koru_i18n::Key::LinkMissingDocument).into())
         }
-        Ok(koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. }) => {
-            Err(koru_i18n::t(crate::format::lang(), koru_i18n::Key::LinkUnsupported).into())
-        }
+        Ok(
+            koru_link::KoruLink::Skill { .. }
+            | koru_link::KoruLink::Command { .. }
+            | koru_link::KoruLink::Bot { .. },
+        ) => Err(koru_i18n::t(crate::format::lang(), koru_i18n::Key::LinkUnsupported).into()),
         Err(_) => Err(koru_i18n::t(crate::format::lang(), koru_i18n::Key::LinkUnsupported).into()),
     }
 }

@@ -17,6 +17,8 @@ description = "Drives a delegated run from request to terminal state through the
 # nothing that runs a process, opens a socket, serves HTTP or draws.
 # `src/tests/dependency.rs` is the fence.
 
+[features]
+default = []
 [dependencies]
 # `RunId`, `RunStatus`, `transition`, `RunHeader`, `TimelineEntry`,
 # `UsageFact` — what the orchestrator moves and records.
@@ -46,5 +48,6 @@ tracing = { workspace = true }
 koru-core = { path = "../koru-core" }
 
 [dev-dependencies]
+uuid.workspace = true
+koru-delegate-scope = { path = "../koru-delegate-scope", features = ["fixtures"] }
 koru-time-zone = { path = "../koru-time-zone" }
-uuid = { workspace = true }

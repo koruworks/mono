@@ -19,6 +19,33 @@ use crate::ChatSurface;
 
 const DOCUMENT: &str = "koru://doc/0b9c1f1e-6a0e-4b7a-9f53-2d8f0c6a7e11";
 
+#[test]
+fn bot_references_are_clickable_without_a_url_card_and_web_cards_still_work() {
+    let bot = uuid::Uuid::new_v4();
+    let url = koru_link::bot_link(bot, "Scout");
+    let mut surface = surface_with(&format!("[Scout]({url}) and [website](https://k.test/)"));
+    let point = point_on(&surface, "https://k.test/");
+    surface.mouse_move(point.0, point.1);
+    assert!(
+        surface
+            .link_card
+            .visible(Instant::now() + Duration::from_secs(1))
+    );
+    let point = point_on(&surface, &url);
+    surface.mouse_move(point.0, point.1);
+    assert!(
+        !surface
+            .link_card
+            .visible(Instant::now() + Duration::from_secs(1))
+    );
+    assert!(surface.link_card.deadline().is_none());
+    assert!(surface.mouse_down(point.0, point.1));
+    surface.mouse_up();
+    assert!(
+        matches!(surface.take_open_document_request(), Some(koru_link::KoruLink::Bot { bot: actual, .. }) if actual == bot)
+    );
+}
+
 /// A reply with a link in every kind of block a reply has: a paragraph, a
 /// list item, a quote, a heading, bold and italic, an autolink, an address
 /// written bare, and a table whose cells hold a web link and a document.
@@ -49,6 +76,7 @@ fn surface_with(markdown: &str) -> ChatSurface {
     surface.lang = koru_i18n::Lang::En;
     surface.set_viewport(Rect::new(0.0, 0.0, 1000.0, 3000.0));
     surface.transcript = Some(ChatTranscript {
+        active_attempt: None,
         sources: Vec::new(),
         chat: Chat {
             id: chat_id,
@@ -65,6 +93,7 @@ fn surface_with(markdown: &str) -> ChatSurface {
             agent_fast: None,
             pinned_at: None,
             profile_id: None,
+            bot: None,
             created_at: now,
             updated_at: now,
         },
@@ -115,7 +144,17 @@ fn point_on(surface: &ChatSurface, url: &str) -> (f32, f32) {
             let mut x = 1.0;
             while x < block.width() {
                 if block.link_at(x, y).is_some_and(|link| link.url == url) {
-                    return (ox + x, oy + y);
+                    // The middle of the link's height at this x, not its top
+                    // edge: a block below a heading starts at a fractional y,
+                    // and an edge point can round into the row above.
+                    let mut bottom = y;
+                    while block
+                        .link_at(x, bottom + 1.0)
+                        .is_some_and(|link| link.url == url)
+                    {
+                        bottom += 1.0;
+                    }
+                    return (ox + x, oy + (y + bottom) * 0.5);
                 }
                 x += 2.0;
             }
@@ -303,4 +342,121 @@ fn leaving_escape_and_a_scroll_let_the_card_go() {
     show_card(&mut surface, point);
     surface.scroll_by(MouseScrollDelta::LineDelta(0.0, -1.0));
     assert!(surface.link_card_buttons().is_empty());
+}
+
+/// **A file's path in a reply is a link** (Steven, 2026-11-25): its card
+/// says the path with Copy and Open, a picture opens in the chat's viewer
+/// and any other file in the host's preview.
+#[test]
+fn a_path_in_a_reply_opens_a_picture_in_the_viewer_and_a_file_in_the_preview() {
+    let picture = r"D:\agents\scout\post.png";
+    let notes = r"D:\agents\scout\notes.txt";
+    let mut surface = surface_with(&format!(
+        "The image: `{picture}`\n\nThe notes are at {notes} too."
+    ));
+    let picture_url = surface_url(&surface, picture);
+    let (x, y) = point_on(&surface, &picture_url);
+    let link = surface.conversation_link_at(x, y).unwrap();
+    assert_eq!(
+        crate::file_citations::address_for_card(&link.url),
+        picture,
+        "the card says the path"
+    );
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert_eq!(
+        surface.attachment_work.viewer_paths,
+        vec![Some(std::path::PathBuf::from(picture))]
+    );
+    assert!(surface.take_attachment_open_request().is_none());
+
+    let notes_url = surface_url(&surface, notes);
+    let (x, y) = point_on(&surface, &notes_url);
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert_eq!(
+        surface
+            .take_attachment_open_request()
+            .and_then(|request| request.reference_path),
+        Some(std::path::PathBuf::from(notes))
+    );
+    assert!(opened().is_empty(), "a file is not the browser's");
+}
+
+/// The link a reply drew for `path`.
+fn surface_url(surface: &ChatSurface, path: &str) -> String {
+    surface.message_layouts[0]
+        .blocks
+        .iter()
+        .flat_map(|block| block.links.iter())
+        .map(|link| link.url.clone())
+        .find(|url| {
+            crate::file_citations::path_from_link(url)
+                .is_some_and(|p| p == std::path::PathBuf::from(path))
+        })
+        .unwrap_or_else(|| panic!("no link to {path}"))
+}
+
+/// **A web link reads as its page, and its card shows the page** (Steven,
+/// 2026-11-27: "show the links in chats similar to what chatgpt and grok
+/// do"): a bare address reads as its page's title with room for the site's
+/// icon; a link written in words keeps them; resting on it, the card shows
+/// the page's preview, which opens the link when pressed. Off, the
+/// address reads as written and the card has no preview.
+#[test]
+fn a_bare_address_reads_as_its_page_and_its_card_shows_the_page() {
+    use crate::link_preview::{LEAD, Preview, insert_for_test};
+    let url = "https://preview-card.test/start";
+    let worded = "https://preview-words.test/guide";
+    insert_for_test(
+        url,
+        Preview {
+            title: Some("Koru notes".into()),
+            description: Some("Local-first notes that stay yours.".into()),
+            site: "preview-card.test".into(),
+            image: Some("https://preview-card.test/card.png".into()),
+            icon: Some("https://preview-card.test/favicon.ico".into()),
+        },
+    );
+    let markdown = format!("Read {url} first, then [the guide]({worded}).");
+    let mut surface = surface_with(&markdown);
+    let text = surface.message_layouts[0].blocks[0].text.clone();
+    assert!(text.contains(&format!("{LEAD}Koru notes")), "{text:?}");
+    assert!(
+        !text.contains(url),
+        "the address reads as its title: {text:?}"
+    );
+    assert!(
+        text.contains("the guide") && !text.contains(&format!("{LEAD}the guide")),
+        "a page that has not answered gets no icon room: {text:?}"
+    );
+
+    // Resting on it: the card, with the page under its address.
+    let point = point_on(&surface, url);
+    let card = show_card(&mut surface, point);
+    let panel = surface.link_card.panel_rect().expect("the page's preview");
+    assert!(
+        card.contains(middle(panel).0, middle(panel).1),
+        "part of the card"
+    );
+    // The pointer crosses onto it and the card stays; a press opens.
+    let (px, py) = middle(panel);
+    surface.mouse_move(px, py);
+    assert_eq!(surface.cursor_icon(), CursorIcon::Default);
+    assert!(surface.link_card.card_rect(Instant::now()).is_some());
+    let before = opened().len();
+    assert!(surface.mouse_down(px, py));
+    surface.mouse_up();
+    assert_eq!(opened().len(), before + 1);
+    assert_eq!(opened().last().map(String::as_str), Some(url));
+
+    // Off: as written, and a card without the page.
+    assert!(surface.set_link_previews(false));
+    let width = surface.conversation_rect().w;
+    surface.rebuild_messages(width);
+    let text = surface.message_layouts[0].blocks[0].text.clone();
+    assert!(text.contains(url) && !text.contains(LEAD), "{text:?}");
+    let point = point_on(&surface, url);
+    show_card(&mut surface, point);
+    assert_eq!(surface.link_card.panel_rect(), None);
 }

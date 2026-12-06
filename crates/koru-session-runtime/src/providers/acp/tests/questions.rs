@@ -278,3 +278,87 @@ fn a_generic_form_maps_in_natural_order_or_declines() {
     .unwrap();
     assert_eq!(single[0].question, "Set up the repository");
 }
+
+/// Grok's `ask_user_question` request as its CLI sent it on 2026-11-23,
+/// with a second, multi-select question added.
+fn grok_question(id: u64) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"_x.ai/ask_user_question","params":{
+        "sessionId":"<session>","toolCallId":"call-1",
+        "questions":[
+            {"question":"Tea or coffee?","options":[
+                {"label":"Tea","description":"You pick tea."},
+                {"label":"Coffee","description":"You pick coffee."}],"multiSelect":null},
+            {"question":"Which snacks?","options":[{"label":"Biscuits"},{"label":"Fruit"}],"multiSelect":true}
+        ],"mode":"default"}})
+}
+
+/// **Grok's own question request becomes a set, and the answers go back
+/// as Grok reads them** (2026-11-23): Routine runs on Grok asked through
+/// `_x.ai/ask_user_question` and were refused with *Method not found*. Each
+/// answer is keyed by its question's words — a list for a multi-select,
+/// the person's own words as they typed them — and a skip or a stop is
+/// `cancelled`. Only a Grok session that draws questions takes it.
+#[test]
+fn groks_ask_user_question_becomes_a_set_and_its_answers_go_back_by_question() {
+    let (mut h, _) = running(true);
+    h.control.config.route.dialect = super::super::routes::AcpDialect::Grok;
+    let (id, questions) = required(&ask(&mut h, grok_question(40)));
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0].question, "Tea or coffee?");
+    assert_eq!(questions[0].options[0].label, "Tea");
+    assert_eq!(questions[0].options[0].description, "You pick tea.");
+    assert!(questions.iter().all(|question| question.allow_other));
+    h.control
+        .answer_questions(
+            id,
+            Some(vec![
+                QuestionAnswer {
+                    question_id: questions[0].id.clone(),
+                    value: QuestionAnswerValue::Option {
+                        label: "Tea".into(),
+                    },
+                },
+                QuestionAnswer {
+                    question_id: questions[1].id.clone(),
+                    value: QuestionAnswerValue::Option {
+                        label: "Fruit".into(),
+                    },
+                },
+            ]),
+        )
+        .unwrap();
+    assert_eq!(
+        replies(&h, 40)[0]["result"],
+        json!({"outcome":"accepted","answers":{"Tea or coffee?":"Tea","Which snacks?":["Fruit"]}})
+    );
+
+    let (id, questions) = required(&ask(&mut h, grok_question(41)));
+    h.control
+        .answer_questions(
+            id,
+            Some(vec![QuestionAnswer {
+                question_id: questions[0].id.clone(),
+                value: QuestionAnswerValue::Text {
+                    text: "Hot chocolate".into(),
+                },
+            }]),
+        )
+        .unwrap();
+    assert_eq!(
+        replies(&h, 41)[0]["result"],
+        json!({"outcome":"accepted","answers":{"Tea or coffee?":"Hot chocolate"}})
+    );
+
+    let (id, _) = required(&ask(&mut h, grok_question(42)));
+    h.control.answer_questions(id, None).unwrap();
+    assert_eq!(replies(&h, 42)[0]["result"], json!({"outcome":"cancelled"}));
+
+    // Another agent's session, or one that draws no questions: not found.
+    let (mut other, _) = running(true);
+    ask(&mut other, grok_question(43));
+    assert_eq!(replies(&other, 43)[0]["error"]["code"], -32601);
+    let (mut quiet, _) = running(false);
+    quiet.control.config.route.dialect = super::super::routes::AcpDialect::Grok;
+    ask(&mut quiet, grok_question(44));
+    assert_eq!(replies(&quiet, 44)[0]["error"]["code"], -32601);
+}

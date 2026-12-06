@@ -9,6 +9,7 @@
 //! `TESTING.md`'s third exception covers.
 
 use super::*;
+mod bots_capacity;
 use crate::sections::GlobalSettings;
 
 #[test]
@@ -283,6 +284,10 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         // So is a document size that follows the default.
         document_text_size: crate::DocTextSizeSetting::Chosen(
             crate::DocTextSize::new(18).expect("an offered size"),
+        ),
+        // And an app text size.
+        app_text_size: crate::AppTextSizeSetting::Chosen(
+            crate::AppTextSize::new(16).expect("an offered size"),
         ),
         // And the base colors that follow the theme.
         base_color_light: crate::RgbColor::new(0xDDE7F6),
@@ -598,6 +603,26 @@ fn the_favorite_models_round_trip_through_the_roaming_file() {
         apply_preferences(odd, &mut read);
         assert!(read.favorite_models.is_empty(), "{odd:?}");
     }
+}
+
+/// **Link previews** are on by default, so a file from before the key read as
+/// on; off is written as `0` and read back, and the key is owned, not carried.
+#[test]
+fn link_previews_default_on_and_round_trip_off() {
+    let mut absent = GlobalSettings::default();
+    apply_preferences("theme=dark\n", &mut absent);
+    assert!(absent.link_previews, "a file without the key reads as on");
+
+    let settings = GlobalSettings {
+        link_previews: false,
+        ..GlobalSettings::default()
+    };
+    let written = render_preferences(&settings, &PreferencesFile::default());
+    assert!(written.contains("link_previews=0"), "{written}");
+    let mut again = GlobalSettings::default();
+    let file = apply_preferences(&written, &mut again);
+    assert!(!again.link_previews);
+    assert!(file.carried.is_empty(), "the key is owned, not carried");
 }
 
 /// **The default agent** (D40): absent is *Auto* and writes no key, a key is
@@ -1184,4 +1209,37 @@ fn accent_colors_round_trip_and_following_the_theme_writes_no_key() {
     }
     .apply(&mut loaded);
     assert_eq!(loaded.accent_color_light, None, "the theme's own is back");
+}
+
+/// **The app text size is saved as the document size is**: a chosen size is
+/// written as `app_text_size=`, following the default writes nothing, and a
+/// size not offered reads as following the default.
+#[test]
+fn an_app_text_size_round_trips_and_only_a_choice_writes_a_key() {
+    use crate::{AppTextSize, AppTextSizeSetting};
+    let written = render_preferences(&GlobalSettings::default(), &PreferencesFile::default());
+    assert!(!written.contains("app_text_size="), "{written}");
+    for px in AppTextSize::ALL {
+        let settings = GlobalSettings {
+            app_text_size: AppTextSizeSetting::Chosen(AppTextSize::new(px).unwrap()),
+            ..GlobalSettings::default()
+        };
+        let written = render_preferences(&settings, &PreferencesFile::default());
+        assert!(
+            written.contains(&format!("app_text_size={px}\n")),
+            "{written}"
+        );
+        let mut loaded = GlobalSettings::default();
+        apply_preferences(&written, &mut loaded);
+        assert_eq!(loaded, settings);
+    }
+    for value in ["13", "20", "big", ""] {
+        let mut loaded = GlobalSettings::default();
+        apply_preferences(&format!("version=2\napp_text_size={value}\n"), &mut loaded);
+        assert_eq!(
+            loaded.app_text_size,
+            AppTextSizeSetting::FollowDefault,
+            "{value:?}"
+        );
+    }
 }

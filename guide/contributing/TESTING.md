@@ -65,6 +65,53 @@ alternate-stream behavior, followed by the real adapter's metadata-preserving
 save. It also demonstrates why the default-stream lock is not an all-stream
 lock and why the original recovery artifact is retained after successful saves.
 
+The Bots engine foundation has in-memory schema/diagnostic tests in
+`crates/koru-bots-engine/src/database/tests.rs`. Its process proof is opt-in:
+`cargo test -p koru-bots-engine --test engine_process -- --run --root <new-absolute-directory>`.
+It uses the production supervisor and worker composition on disposable data;
+ordinary suite invocation skips it. The Windows `bots_containment` integration
+test in `koru-agent-worker` uses the production supervisor and provider launcher
+with a stand-in provider, and proves descendant death plus ancestor survival
+after killing each supervisor in a fresh five-process chain.
+
+`cargo test -p koru-bots-engine --test bot_process -- --run --root <new-absolute-directory>`
+proves the actual Windows engine/launcher/Bot worker registration and idle
+lifetime, registration timeout, wake during shutdown, and nested containment
+with a scripted provider. It opens new engine.db and bot.db files only under
+that fresh root. No Store or account is used; ordinary suite invocation skips it.
+
+The Bots session driver's ordinary tests use in-memory databases and scripted
+providers. Its separate Windows proof is opt-in:
+`python crates/koru-bots-engine/tests/session_process.py --run --root <new-absolute-directory> --program <installed-ACP-wrapper>`.
+Use the qualified wrapper named by the Bots provider matrix and the roadmap's
+bounded build environment. The driver starts an empty synthetic MCP endpoint,
+then runs the `session_process` Cargo target in an owned kill-on-close job.
+It sends synthetic content through two real provider processes and checks
+persisted resume, exact input evidence and replacement MCP authentication.
+It uses the provider's existing signed-in account, with built-in tools and
+inherited settings/MCP configuration disabled. No Store or real page is opened.
+Normal Cargo invocation of that target skips before any I/O. This proves the
+session library and its planned-port fixture, not production Bot admission,
+the tool door, native writes or the UI.
+
+A rejected account repair can preserve the stored credential and immediately
+restore it into a fresh held context, whose legitimate refresh changes those
+bytes. The switching fixture holds that account's existing inspection gate while
+checking cleanup's exact byte equality, then releases it and verifies restored
+sign-in. Receiving the repair result fences its cleanup, not later background
+restoration; sleeps or relaxed token comparisons do not establish that boundary.
+
+Warm-query counter tests wait for the projector's `pending == 0` and
+`sweeping == false` before taking their baseline, and refuse a failed
+projection. A sweep can make task rows visible while a commit is still in the
+debounce queue; seeing the expected rows does not mean fixture work is idle.
+The queries must still leave the document-walk counter unchanged.
+
+MCP revision assertions compare decoded Loro version vectors. Equal vectors
+can encode their entries in different orders; malformed evidence must fail,
+and a different causal vector must remain different. This does not replace
+exact-byte assertions where stored bytes or their hashes are the contract.
+
 The provider catalog serves background model listings before persisting its
 cache. Persistence assertions must wait for the expected stored value with a
 bounded deadline; a successful `serve` or a write count is not a save barrier.
@@ -671,3 +718,13 @@ against the shared drawing clip and paragraph coordinates against hit testing.
 These checks exercise the composition absent from the original zero-origin
 fixtures. They remain in-memory checks; live capture and native input results must
 still be recorded separately.
+
+### Native Bot process acceptance
+
+The old `delegate_worker_process::native_bots` fixture was retired with the
+AI/delegate Bot implementation. It does not exercise the native engine and is
+not a current acceptance command. Use the engine process and session proofs at
+the start of this guide, plus the disposable-root desktop acceptance checklist.
+Ordinary AI/delegate tests continue to cover ordinary chats and Runs. Retirement
+has no Cargo feature selector; do not add `--features active` or `--features
+bots-engine` to current commands.

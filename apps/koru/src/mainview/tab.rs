@@ -77,6 +77,11 @@ pub enum TabView {
     Notepad(crate::notepad_view::NotepadView),
     /// Koru AI, hosted as a tab rather than in the right-hand pane.
     AiChat(AiChatView),
+    /// **A Bot's tab** (Bots P1.8 S4): a header over the Bot's own
+    /// conversation, the shared chat bound to the Bot. Its own arm because a
+    /// Bot tab is named by its Bot and draws a header the chat does not;
+    /// every pass about *a chat* reaches it through [`Self::chat_view`].
+    Bot(crate::bots::BotView),
     /// Workspace social posts and scheduled publications.
     Socials(crate::socials_view::SocialsView),
     /// One delegated run: Overview, Activity and Result, and the session
@@ -90,6 +95,10 @@ pub enum TabView {
     /// strip by its own name. It has no rows and no `Body`, so
     /// `Editing::parts` could only panic down in [`Leaf`].
     Result(crate::result_view::ResultView),
+    /// **A Routine's instructions, as a note** (2026-11-24): kept in the
+    /// Bot's own database, edited as a document, saved by itself. Boxed:
+    /// it holds a text engine and a page.
+    RoutineNote(Box<crate::bots::routine_note::RoutineNoteView>),
     Ocr(crate::ocr_view::OcrView),
     /// A running shell or agent session — an ordinary tab, mixing freely with
     /// document tabs (TERMINATAB Q-E4). The view wraps the extracted
@@ -119,6 +128,43 @@ impl From<crate::canvas_view::CanvasView> for TabView {
 }
 
 impl TabView {
+    /// **The AI chat this tab shows**, whatever arm holds it. The window's
+    /// passes that are about *a chat* — which one a tab is on, its status,
+    /// what it asked the window to do, the settings pushed to it — ask this
+    /// rather than matching [`Self::AiChat`], so a container that embeds a
+    /// chat joins them by answering here. Input, drawing and the tab's own
+    /// face still go through the arm itself.
+    pub fn chat_view(&self) -> Option<&AiChatView> {
+        match self {
+            Self::AiChat(view) => Some(view),
+            // A Bot tab's conversation, once it is bound.
+            Self::Bot(view) => view.conversation(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::chat_view`], to change it.
+    pub fn chat_view_mut(&mut self) -> Option<&mut AiChatView> {
+        match self {
+            Self::AiChat(view) => Some(view),
+            Self::Bot(view) => view.conversation_mut(),
+            _ => None,
+        }
+    }
+
+    /// The chat [`Self::chat_view`] is on; `None` for a tab with no chat
+    /// and for a new chat not made yet.
+    pub fn chat_id(&self) -> Option<koru_ai_ui::ChatId> {
+        match self {
+            // **A Bot tab is its conversation**, before the Bot service has
+            // answered and while the conversation is unavailable: one chat,
+            // one container, whatever the chat itself can show. A tab that
+            // is creating a Bot has no conversation yet (S8).
+            Self::Bot(view) => view.conversation_id(),
+            _ => self.chat_view().and_then(AiChatView::chat_id),
+        }
+    }
+
     /// Retained document child for compare-first presentation context pushes.
     /// Input routing still uses the focused, document-qualified route.
     pub(super) fn retained_leaf_mut(&mut self) -> Option<&mut Leaf> {
@@ -171,6 +217,7 @@ impl TabView {
             | Self::Trash(_)
             | Self::Library(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Feedback(_) => false,
@@ -178,6 +225,7 @@ impl TabView {
             // follows the pointer out of the band exactly as it does in the
             // library's own pages (ADR-372).
             Self::Result(r) => r.is_dragging(),
+            Self::RoutineNote(n) => n.is_dragging(),
             Self::Ocr(r) => r.is_dragging(),
             // A row held on a Tasks page follows the pointer out of the page:
             // it can be dropped on a list in the sidebar.
@@ -255,7 +303,7 @@ impl TabView {
             Self::Diff(_) | Self::Notepad(_) => {}
             // The AI chat surface reads its own state through the background
             // reader; live document changes do not alter what it shows.
-            Self::AiChat(_) => {}
+            Self::AiChat(_) | Self::Bot(_) => {}
             Self::Socials(_) => {}
             // A session shows a process, not the document; nothing under it
             // can have changed.
@@ -263,7 +311,7 @@ impl TabView {
             // A run view shows a run, which is its own document read
             // through the gateway; the open workspace document is not it.
             // A result is an artifact version, which is immutable.
-            Self::Run(_) | Self::Result(_) | Self::Ocr(_) => {}
+            Self::Run(_) | Self::Result(_) | Self::RoutineNote(_) | Self::Ocr(_) => {}
             // The Leaf arm's guard, for the Leaf arm's reason: a store swap
             // hands a background tab a stranger document, and a canvas must
             // not take in changes to a tree it is not rooted in.
@@ -311,10 +359,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas reads its document again when its version has moved —
@@ -362,10 +412,12 @@ impl TabView {
             Self::Diff(d) => koru_workspace_host::View::reseat(d, ws),
             Self::Notepad(view) => View::reseat(view, ws),
             Self::AiChat(a) => koru_workspace_host::View::reseat(a, ws),
+            Self::Bot(b) => koru_workspace_host::View::reseat(b, ws),
             Self::Socials(a) => koru_workspace_host::View::reseat(a, ws),
             Self::Session(s) => koru_workspace_host::View::reseat(s, ws),
             Self::Run(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Result(r) => koru_workspace_host::View::reseat(r, ws),
+            Self::RoutineNote(n) => koru_workspace_host::View::reseat(n.as_mut(), ws),
             Self::Ocr(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Canvas(c) => koru_workspace_host::View::reseat(c, ws),
             Self::Leaf(l) => koru_workspace_host::View::reseat(l, ws),
@@ -395,6 +447,10 @@ impl TabView {
                 Some(koru_draw::brand::ProfileMark::Glyph(glyph)) => glyph,
                 _ => koru_draw::icons::CHATS_CIRCLE,
             }),
+            // A Bot tab wears its Bot's face ([`face`](Self::face)); the
+            // Bots view's robot, the roster's mark, is what it wears until
+            // the face is known, and what keeps its slot in the strip.
+            Self::Bot(_) => Some(koru_draw::icons::ROBOT),
             Self::Socials(_) => Some(koru_draw::icons::MEGAPHONE),
             // **A canvas wears its kind**, the way a note tab wears the file
             // glyph: the label names it, and the glyph says it is not a page.
@@ -435,12 +491,28 @@ impl TabView {
         }
     }
 
+    /// **The face a Bot tab wears in the strip**: which row of the face
+    /// table, and the name whose initial it wears. Beside
+    /// [`icon`](Self::icon) rather than inside it for the reason
+    /// [`brand`](Self::brand) is: a face is drawn geometry, not a `char`.
+    /// The strip asks for this before the glyph, so a Bot tab whose face is
+    /// not known yet (its Bot not read, the roster not loaded) wears the
+    /// robot and changes to the face when it is. `None` on every other tab.
+    pub fn face(&self) -> Option<(u8, &str)> {
+        match self {
+            Self::Bot(b) => b.tab_face(),
+            _ => None,
+        }
+    }
+
     /// What a chat tab's mark says about its chat (koru-ai D83): a ring in
     /// place of the mark while it works, a dot on it when it needs the
     /// person or holds something unseen. `None` on every other tab.
     pub fn status_mark(&self) -> Option<koru_shell_chrome::status_mark::StatusMark> {
         match self {
             Self::AiChat(a) => a.status_mark(),
+            // A Bot tab's mark is its conversation's: working, needs you.
+            Self::Bot(b) => b.conversation().and_then(AiChatView::status_mark),
             _ => None,
         }
     }
@@ -457,10 +529,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => None,
             Self::Canvas(c) => Some(c.root()),
@@ -489,10 +563,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas lands on the object: centred and selected.
@@ -515,10 +591,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas lands on the object: centred and selected.
@@ -542,10 +620,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // A canvas lands on the object: centred and selected.
@@ -570,10 +650,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => false,
@@ -596,10 +678,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // The canvas answers with the same name prompt, writing its root's
@@ -630,10 +714,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             // The name prompt, the text dialog or the agent menu.
@@ -669,10 +755,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Feedback(_) => false,
             Self::Canvas(c) => c.is_renaming(),
@@ -703,10 +791,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => None,
@@ -735,10 +825,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => false,
@@ -773,10 +865,12 @@ impl TabView {
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => None,
@@ -798,10 +892,12 @@ impl TabView {
             | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
+            | Self::Bot(_)
             | Self::Socials(_)
             | Self::Session(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
             | Self::Feedback(_) => 0.0,
@@ -852,8 +948,10 @@ impl TabView {
             | Self::Run(_)
             | Self::Result(_)
             | Self::Notepad(_)
+            | Self::RoutineNote(_)
             | Self::Diff(_) => false,
             Self::AiChat(a) => View::animating(a),
+            Self::Bot(b) => View::animating(b),
             Self::Socials(a) => View::animating(a),
             Self::Session(s) => View::animating(s),
             Self::Canvas(c) => View::animating(c),
@@ -874,6 +972,7 @@ impl TabView {
             // deadline of its own — an idle run costs no wake.
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             // Home's panel is driven by the frame, as the Tasks page's is.
             | Self::Home(_) => None,
             // Only while typing in the note touched a task and the rows are
@@ -888,6 +987,7 @@ impl TabView {
             // from the authority into the read-only state.
             Self::Settings(s) => View::maintenance_deadline(s),
             Self::AiChat(a) => View::maintenance_deadline(a),
+            Self::Bot(b) => View::maintenance_deadline(b),
             Self::Socials(a) => View::maintenance_deadline(a),
             // The caret's quiet interval — and `None` for every inactive
             // session tab, which is what keeps a hidden one costing no wake.
@@ -909,6 +1009,7 @@ impl TabView {
             | Self::Diff(_)
             | Self::Run(_)
             | Self::Result(_)
+            | Self::RoutineNote(_)
             | Self::Home(_) => false,
             Self::Tasks(t) => t.flush_task_touch(now),
             // The other half of the deadline above: without this the answer
@@ -918,6 +1019,7 @@ impl TabView {
             Self::Reminders(r) => View::maintain(r, ws, now),
             Self::Settings(s) => View::maintain(s, ws, now),
             Self::AiChat(a) => View::maintain(a, ws, now),
+            Self::Bot(b) => View::maintain(b, ws, now),
             Self::Socials(a) => View::maintain(a, ws, now),
             Self::Session(s) => View::maintain(s, ws, now),
             Self::Feedback(f) => View::maintain(f, ws, now),
@@ -1342,7 +1444,10 @@ impl Tab {
         Self::ai_chat_view(AiChatView::on_document(document, title))
     }
 
-    /// A Koru AI chat tab seated on an existing conversation.
+    /// A Koru AI chat tab seated on an existing conversation. Test only:
+    /// every door of the window goes through `MainView::chat_tab`, which
+    /// places a Bot's conversation in its Bot's tab.
+    #[cfg(test)]
     pub fn ai_chat_existing(id: koru_ai_ui::ChatId) -> Self {
         Self::ai_chat_existing_at(id, None)
     }
@@ -1372,6 +1477,40 @@ impl Tab {
             pinned: None,
             show_title: false,
         }
+    }
+
+    /// **A Bot's tab** (Bots P1.8 S4), named by its Bot — *Bot* until the
+    /// Bot service has said which.
+    pub fn bot(view: crate::bots::BotView) -> Self {
+        let label = view.label();
+        Self {
+            id: mint_tab_id(),
+            view: TabView::Bot(view),
+            document: None,
+            label,
+            icon: None,
+            sized: None,
+            draft: None,
+            whats_new: None,
+            home: None,
+            pinned: None,
+            show_title: false,
+        }
+    }
+
+    /// **A Bot tab's label follows its Bot's name**, which the Bot service
+    /// may say after the tab was made. `true` when it moved; a comparison
+    /// and nothing more otherwise.
+    pub fn refresh_bot_label(&mut self) -> bool {
+        let TabView::Bot(view) = &self.view else {
+            return false;
+        };
+        let label = view.label();
+        if label == self.label {
+            return false;
+        }
+        self.label = label;
+        true
     }
 
     /// **An AI chat tab's label follows its chat** (D22): it starts, takes
@@ -1412,6 +1551,14 @@ impl Tab {
     pub fn result(view: crate::result_view::ResultView, label: &str) -> Self {
         let mut tab = Self::welcome();
         tab.view = TabView::Result(view);
+        tab.label = label.to_owned();
+        tab
+    }
+
+    /// A Routine's instructions, as their own tab, labelled by the Routine.
+    pub fn routine_note(view: crate::bots::routine_note::RoutineNoteView, label: &str) -> Self {
+        let mut tab = Self::welcome();
+        tab.view = TabView::RoutineNote(Box::new(view));
         tab.label = label.to_owned();
         tab
     }
@@ -1799,6 +1946,7 @@ impl Tab {
                     | TabView::Session(_)
                     | TabView::AiChat(_)
                     | TabView::Notepad(_)
+                    | TabView::Bot(_)
                     | TabView::MiniApp(_)
                     | TabView::Ocr(_)
             )
@@ -1909,10 +2057,12 @@ impl Tab {
             TabView::Settings(v) => View::set_viewport(v, w, h),
             TabView::Home(v) => View::set_viewport(v, w, h),
             TabView::AiChat(a) => View::set_viewport(a, w, h),
+            TabView::Bot(b) => View::set_viewport(b, w, h),
             TabView::Socials(a) => View::set_viewport(a, w, h),
             TabView::Session(s) => View::set_viewport(s, w, h),
             TabView::Run(r) => View::set_viewport(r, w, h),
             TabView::Result(r) => View::set_viewport(r, w, h),
+            TabView::RoutineNote(n) => View::set_viewport(n.as_mut(), w, h),
             TabView::Ocr(r) => View::set_viewport(r, w, h),
             TabView::Feedback(v) => View::set_viewport(v, w, h),
             TabView::Canvas(c) => View::set_viewport(c, w, h),
@@ -1985,6 +2135,14 @@ mod tests {
     #[test]
     fn a_tab_stays_small_enough_to_move_on_the_window_thread() {
         assert!(std::mem::size_of::<AiChatView>() <= 256);
+        // 2 KB, and a little: a Bot's summary carrying when it was last
+        // active (2026-11-25) took it 16 bytes past. The Tab bound below is
+        // the one the window thread's stack needs.
+        assert!(
+            std::mem::size_of::<crate::bots::BotView>() <= 2304,
+            "a BotView is {} bytes",
+            std::mem::size_of::<crate::bots::BotView>()
+        );
         assert!(
             std::mem::size_of::<Tab>() <= 32 * 1024,
             "a Tab is {} bytes: box the arm that grew",

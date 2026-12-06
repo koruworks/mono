@@ -192,6 +192,33 @@ impl RecordingStore {
 }
 
 impl RunStore for RecordingStore {
+    fn pending_publication_run_anchor(
+        &self,
+    ) -> Result<Option<koru_delegate_sqlite::PendingPublicationRunCursor>, LedgerError> {
+        self.inner.lock().unwrap().pending_publication_run_anchor()
+    }
+    fn next_pending_publication_run(
+        &self,
+        after: Option<koru_delegate_sqlite::PendingPublicationRunCursor>,
+        through: koru_delegate_sqlite::PendingPublicationRunCursor,
+        before_or_at: Option<koru_delegate_sqlite::PendingPublicationRunCursor>,
+    ) -> Result<koru_delegate_sqlite::PendingPublicationRunSeek, LedgerError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .next_pending_publication_run(after, through, before_or_at)
+    }
+    fn bounded_open_publications_for(
+        &self,
+        run: RunId,
+        limit: usize,
+    ) -> Result<Vec<OpenPublication>, LedgerError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .bounded_open_publications_for(run, limit)
+    }
+
     fn validate_intent(
         &self,
         request: &DelegationRequest,
@@ -666,7 +693,8 @@ impl Default for SessionScript {
             summaries: HashMap::new(),
             observation: AgentEventObservation {
                 events: Vec::new(),
-                cursor: StreamSequence::new(1).unwrap(),
+                cursor: StreamSequence::new(koru_session_protocol::AGENT_EVENT_INITIAL_CURSOR)
+                    .unwrap(),
                 earlier_truncated: false,
                 commands: None,
                 session_cursor: None,
@@ -1090,6 +1118,7 @@ impl McpEndpoints for StubMcp {
             tools: McpToolAllowlist::new(RUN_TOOLS.iter().map(|name| name.parse().unwrap()))
                 .unwrap(),
             resume: None,
+            children_allowed: false,
         })
     }
 

@@ -591,6 +591,7 @@ fn turn(
         .client()
         .ai()
         .send_turn(&SendTurnRequest {
+            destination_workspace: None,
             mini_app_host: Some(host),
             mini_app_refinement: refinement,
             operation_id: Uuid::new_v4(),

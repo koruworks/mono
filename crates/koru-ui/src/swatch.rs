@@ -157,7 +157,7 @@ impl Swatch {
                 &ring,
             );
         }
-        if focused {
+        if focused && koru_draw::focus::shown() {
             let out = Self::FOCUS_GAP + Self::RING_W as f32 * 0.5;
             scene::stroke(
                 canvas,

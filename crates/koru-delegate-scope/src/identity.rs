@@ -72,6 +72,8 @@ pub enum ScopeRefusal {
     UnknownProject,
     ProjectHasNoRoot,
     NoTemporaryDirectory,
+    /// Scope recovery cannot yet prove that the working folder is free.
+    Busy,
     /// The relative folder resolved somewhere the project's root does not
     /// contain — a `..` chain, an absolute spelling, a junction out.
     FolderOutsideProject,
@@ -89,6 +91,7 @@ impl fmt::Display for ScopeRefusal {
             Self::UnknownProject => f.write_str("the project is not on this device"),
             Self::ProjectHasNoRoot => f.write_str("the project has no folder"),
             Self::NoTemporaryDirectory => f.write_str("no temporary directory was created"),
+            Self::Busy => f.write_str("the working folder is busy"),
             Self::FolderOutsideProject => f.write_str("the folder is outside the project"),
             Self::NotFound => f.write_str("the folder does not exist"),
             Self::NotADirectory => f.write_str("the path is not a directory"),
@@ -229,6 +232,7 @@ impl ResolvedScope {
     ) -> Result<Self, ScopeRefusal> {
         match scope {
             WorkspaceScope::None => Err(ScopeRefusal::NotAdmissible),
+            WorkspaceScope::BotFolder { .. } => Err(ScopeRefusal::NotAdmissible),
             WorkspaceScope::ProjectRoot { project } => resolved(&project_root(roots, *project)?),
             WorkspaceScope::ProjectFolder { project, folder } => {
                 let root = resolved(&project_root(roots, *project)?)?;
@@ -255,6 +259,12 @@ impl ResolvedScope {
 }
 
 impl ScopeIdentity {
+    /// Pure test fixture only. Never a caller-provided production identity.
+    #[cfg(feature = "fixtures")]
+    pub fn fixture_canonical(path: &Path) -> Self {
+        Self::from_resolved(path)
+    }
+
     /// The identity of the directory at `path`, or why there is none. The
     /// one place this crate touches the disk.
     pub fn of_directory(path: &Path) -> Result<Self, ScopeRefusal> {

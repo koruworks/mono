@@ -122,6 +122,79 @@ impl ChatSurface {
         true
     }
 
+    /// **The host's own choices for the composer's `@` picker**, listed
+    /// above the pages: a Bot's conversation feeds the Bots that Bot may
+    /// ask. This surface knows nothing about what they are. An empty
+    /// section — the default — is the picker with pages only. `true` when
+    /// what is drawn changed.
+    pub fn set_mention_choices(&mut self, section: &crate::ExtraSection) -> bool {
+        self.composer.set_extras(section)
+    }
+
+    /// The choices the host last fed: empty for a surface nobody feeds.
+    pub fn mention_choices(&self) -> &crate::ExtraSection {
+        self.composer.extras()
+    }
+
+    /// Whether the composer's `@` picker is open: when a host that feeds
+    /// it choices may want them fresh.
+    pub fn mention_picker_open(&self) -> bool {
+        self.composer.picker_open()
+    }
+
+    /// **The names the host knows mentioned Bots by now**, by id: what a
+    /// sent message's mention reads as. One the host does not name reads as
+    /// the name its link carried. `true` when a message's words changed.
+    pub fn set_mention_names(
+        &mut self,
+        names: &std::collections::HashMap<uuid::Uuid, String>,
+    ) -> bool {
+        if self.mention_names == *names {
+            return false;
+        }
+        self.mention_names = names.clone();
+        // The shown text of every message mentioning one changes, so the
+        // layout cache relays those cards and no others.
+        self.messages_dirty = true;
+        true
+    }
+
+    pub fn set_bot_faces(&mut self, faces: std::collections::HashMap<uuid::Uuid, u8>) -> bool {
+        if self.bot_faces == faces {
+            return false;
+        }
+        self.bot_faces = faces;
+        self.message_layouts.clear();
+        self.composer.set_bot_faces(&self.bot_faces);
+        self.messages_dirty = true;
+        true
+    }
+
+    /// Paint-only identity and pose for this Bot's live working label.
+    pub fn set_working_bot(
+        &mut self,
+        face: u8,
+        name: &str,
+        pose: koru_draw::face::FacePose,
+    ) -> bool {
+        if let Some(bot) = &mut self.working_bot {
+            let changed = bot.face != face || bot.name != name || bot.pose != pose;
+            bot.face = face;
+            if bot.name != name {
+                bot.name = name.to_owned();
+            }
+            bot.pose = pose;
+            changed
+        } else {
+            self.working_bot = Some(crate::work_view::WorkingBot {
+                face,
+                name: name.to_owned(),
+                pose,
+            });
+            true
+        }
+    }
+
     fn plus_menu_at(&mut self, items: Vec<PlusItem>) {
         let button = self.plus_button();
         let wide = items
@@ -154,17 +227,24 @@ impl ChatSurface {
             PlusItem::KoruContext(t(self.lang, TextKey::AiComposerKoruContext)),
             PlusItem::UploadFiles(t(self.lang, TextKey::AiComposerUploadFiles)),
         ];
-        items.push(PlusItem::AddFolder(t(
-            self.lang,
-            TextKey::AiComposerAddFolder,
-        )));
+        // A folder is attached by its path: absent where an owner does not
+        // admit path references, as the working folder is where it keeps
+        // the folder itself (`owned`).
+        let offers = self.offers();
+        if offers.path_references {
+            items.push(PlusItem::AddFolder(t(
+                self.lang,
+                TextKey::AiComposerAddFolder,
+            )));
+        }
         if self.transcript.as_ref().is_some_and(|transcript| {
             crate::agents::is_agent_provider(&transcript.chat.current_model.provider)
         }) {
-            if self
-                .transcript
-                .as_ref()
-                .is_some_and(|transcript| transcript.messages.is_empty())
+            if offers.working_folder
+                && self
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|transcript| transcript.messages.is_empty())
             {
                 items.push(PlusItem::WorkInProject(
                     t(self.lang, TextKey::AiComposerWorkInProject),
@@ -340,6 +420,11 @@ impl ChatSurface {
         match kind {
             ComputerPickerKind::Folder => self.attach_reference_path(path, AttachmentKind::Folder),
             ComputerPickerKind::WorkspaceFile => self.begin_workspace_import(path),
+            // With no path reference to choose, there is no choice: the file
+            // is stored, the one way an owned conversation takes it (`owned`).
+            ComputerPickerKind::File if !self.offers().path_references => {
+                self.begin_workspace_import(path)
+            }
             ComputerPickerKind::File => {
                 let dialog = Choice::new(
                     t(self.lang, TextKey::AiComputerFileChoiceTitle),
@@ -424,6 +509,19 @@ impl ChatSurface {
         if let Some(draft) = self.strips.draft_mut(chat, id) {
             draft.state = attachments::DraftState::Storing;
         }
+        // No grant where an owner keeps the access: what the grant's answer
+        // would have done, done now (`owned`).
+        if !self.offers().tool_access {
+            match self
+                .workspace_import_documents
+                .get(&request.attachment)
+                .copied()
+            {
+                Some(document) => self.copy_imported_workspace_file(&request, document),
+                None => self.workspace_import_request = Some(request),
+            }
+            return true;
+        }
         if self.queue_command(Command::AddGrants(
             chat,
             Some(request.workspace),
@@ -438,6 +536,9 @@ impl ChatSurface {
     }
 
     fn attach_reference_path(&mut self, path: PathBuf, kind: AttachmentKind) -> bool {
+        if !self.offers().path_references {
+            return false;
+        }
         let Some(chat) = self.shown_chat_id() else {
             return false;
         };
@@ -499,6 +600,12 @@ impl ChatSurface {
         }
         self.workspace_imports
             .insert(request.attachment, request.clone());
+        // An owner keeps the conversation's access: no grant is asked, and
+        // the import goes straight to the Files host (`owned`).
+        if !self.offers().tool_access {
+            self.workspace_import_request = Some(request);
+            return true;
+        }
         if self.queue_command(Command::AddGrants(chat, Some(workspace), Vec::new(), op)) {
             self.pending_workspace_import_grant = Some((op, request));
         } else {

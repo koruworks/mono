@@ -102,6 +102,7 @@ impl ProfilesController {
                 });
             }
             Some(Action::OpenPricing)
+            | Some(Action::OpenExternalUrl(_))
             | Some(Action::StartCheckout { .. })
             | Some(Action::CancelCheckout) => {}
             // The same four steps the first-run window raises, from the same

@@ -719,5 +719,43 @@ fn a_message_that_streamed_nothing_is_said_whole_and_once() {
             _ => None,
         })
         .collect();
-    assert_eq!(said, ["Streamed.", "Said once."]);
+    assert_eq!(said, ["Streamed.", "\n\nSaid once."]);
+}
+
+/// **A turn said in two messages reads as two paragraphs** (Steven,
+/// 2026-12-01: "No space after dot?"): the second message's words start a
+/// new paragraph, and the words of one message run on as they were sent.
+#[test]
+fn a_second_message_in_a_turn_starts_a_new_paragraph() {
+    let delta = |item: &str, text: &str| {
+        json!({
+            "method": "item/agentMessage/delta",
+            "params": {
+                "threadId": "fixture-thread",
+                "turnId": "native-turn-1",
+                "itemId": item,
+                "delta": text
+            }
+        })
+    };
+    let (mut control, _, _) = running(
+        vec![
+            delta("msg_1", "I'll check the local "),
+            delta("msg_1", "page."),
+            delta("msg_2", "The footer now links koru.do."),
+            delta("msg_3", "\nDone."),
+        ],
+        true,
+    );
+    let said: String = drain(&mut control)
+        .into_iter()
+        .filter_map(|event| match event {
+            AgentEvent::MessageDelta { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        said,
+        "I'll check the local page.\n\nThe footer now links koru.do.\nDone."
+    );
 }

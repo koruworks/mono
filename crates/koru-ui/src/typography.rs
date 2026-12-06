@@ -101,9 +101,18 @@ pub(crate) fn line(
 #[cfg(test)]
 mod tests;
 
-/// Stable optical baseline for short controls in the interface font. Using
-/// one representative ascent and descent avoids moving the baseline when
+/// The word a control's label is centred by: its capital's ink, from the
+/// baseline to the cap height. One reference keeps the baseline still when
 /// a value changes from "Automatic" to "Detect automatically".
+///
+/// Not "Hgj", which it was: the descender pulled the box it centred below
+/// the capitals, so every label sat a pixel or more high in its field
+/// (Steven, 2026-12-02: "dropdowns are not vertically centered text").
+/// Centring the cap height is what reads as centred, with or without
+/// descenders in the words.
+pub const CONTROL_LABEL_REFERENCE: &str = "H";
+
+/// Stable optical baseline for short controls in the interface font.
 pub fn control_label_y(
     engine: &mut koru_draw::text::TextEngine,
     rect: koru_draw::geometry::Rect,
@@ -117,6 +126,6 @@ pub fn control_label_y_for(
     rect: koru_draw::geometry::Rect,
     style: theme::TextStyle,
 ) -> f32 {
-    let reference = engine.simple_layout("Hgj", style);
+    let reference = engine.simple_layout(CONTROL_LABEL_REFERENCE, style);
     koru_draw::scene::centre_y_in(&reference, rect)
 }

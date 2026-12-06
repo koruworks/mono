@@ -55,6 +55,10 @@ pub mod ids;
 pub mod lifecycle;
 pub mod manifest;
 pub mod model;
+pub mod native_effect;
+pub use native_effect::{
+    NativeEffectBinding, NativeEffectDrainReceipt, NativeEffectFence, NativeEffectKind,
+};
 pub mod peer_lease;
 pub mod personal_attributes;
 pub mod ports;
@@ -87,11 +91,11 @@ pub use model::{
 };
 pub use personal_attributes::{EntityRef, PersonalAttributeValue};
 pub use ports::{
-    BackupId, BackupInfo, Backups, BlobStore, Catalog, Checkpoint, CheckpointHeader, DocumentIndex,
-    DocumentState, LocalProfileRemoval, LocalProfileRestoration, Opened, ProfileCatalogState,
-    Recovery, RootCatalogOverlay, RootCatalogUnitCommit, RootCatalogUnitRow, SeedDocument,
-    SeededDocument, StoredUpdate, UpdateBatch, WorkspacePersonalUnitState, WorkspaceReminderDue,
-    WorkspaceRepo,
+    BackupId, BackupInfo, Backups, BlobStore, Catalog, Checkpoint, CheckpointHeader,
+    CreationOrigin, CreationOriginLookup, DocumentIndex, DocumentState, LocalProfileRemoval,
+    LocalProfileRestoration, Opened, ProfileCatalogState, ProvenSeededDocument, Recovery,
+    RootCatalogOverlay, RootCatalogUnitCommit, RootCatalogUnitRow, SeedDocument, SeededDocument,
+    StoredUpdate, UpdateBatch, WorkspacePersonalUnitState, WorkspaceReminderDue, WorkspaceRepo,
 };
 pub use profile_account::{
     ProfileAccountBinding, ProfileAccountBindingOutcome, ProfileAccountClearOutcome,
@@ -110,8 +114,8 @@ pub use service::{TransportModeChoice, mint_peer_id};
 pub mod sync_digest;
 pub use service::{
     Backend, BlobStored, Committed, DictionaryCommitted, IdentityChange, IdentityCommitted,
-    ProvisionedReplica, ReminderCommitted, ReplicaPlacement, SeededCreation, Store,
-    TRASH_RETENTION_MS,
+    ProvenSeededCreation, ProvisionedReplica, ReminderCommitted, ReplicaPlacement, SeededCreation,
+    Store, TRASH_RETENTION_MS,
 };
 pub use temporal::{CalendarDate, FloatingDateTime, TemporalValue, ZonedDateTime};
 pub use text::Locale;

@@ -146,8 +146,13 @@ impl InlineObject {
             | PillKind::File
             | PillKind::Run
             | PillKind::Schedule
-            | PillKind::SchedulePaused => Role::Link,
-            PillKind::Contact | PillKind::Date | PillKind::Quote | PillKind::Skill => Role::Label,
+            | PillKind::SchedulePaused
+            | PillKind::Bot(_) => Role::Link,
+            PillKind::Contact
+            | PillKind::Date
+            | PillKind::Quote
+            | PillKind::Skill
+            | PillKind::Mention => Role::Label,
         }
     }
 

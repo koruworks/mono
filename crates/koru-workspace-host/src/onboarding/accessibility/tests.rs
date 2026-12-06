@@ -30,18 +30,6 @@ fn workspace_setup_exposes_only_the_modal_and_its_controls() {
     let flat = flatten(&nodes);
     assert!(
         flat.iter()
-            .any(|node| node.occurrence.part == parts::OWNER_NAME)
-    );
-    assert!(
-        flat.iter()
-            .any(|node| node.occurrence.part == parts::WORKSPACE_NAME)
-    );
-    assert!(
-        flat.iter()
-            .any(|node| node.occurrence.part == parts::CLOUD_TOGGLE)
-    );
-    assert!(
-        flat.iter()
             .any(|node| node.occurrence.part == parts::BILLING_MONTHLY)
     );
     assert!(
@@ -50,25 +38,28 @@ fn workspace_setup_exposes_only_the_modal_and_its_controls() {
     );
     assert!(
         flat.iter()
-            .any(|node| node.occurrence.part == parts::GOOGLE)
-    );
-    assert!(flat.iter().any(|node| node.occurrence.part == parts::APPLE));
-    assert!(
-        flat.iter()
-            .any(|node| node.occurrence.part == parts::CONTINUE_WITH_EMAIL)
+            .any(|node| node.occurrence.part == parts::CHOOSE_FREE)
     );
     assert!(
         flat.iter()
-            .any(|node| node.occurrence.part == parts::START_WITHOUT_CLOUD)
+            .any(|node| node.occurrence.part == parts::CHOOSE_PAID)
+    );
+    assert!(
+        flat.iter()
+            .any(|node| node.occurrence.part == parts::PLAN_TIER_0)
     );
     assert!(
         flat.iter()
             .any(|node| node.occurrence.part == parts::WELCOME_EXISTING)
     );
+    assert!(
+        flat.iter()
+            .any(|node| node.occurrence.part == parts::CONTINUE_OFFLINE)
+    );
     assert!(view.pending.is_none());
 
-    // Toggling Koru Cloud OFF switches the footer to the offline primary CTA.
-    view.activate(Hit::CloudToggle);
+    // Continuing offline opens the Setup modal with Profile & Workspace fields.
+    view.activate(Hit::ContinueOffline);
     let nodes = view.accessibility_semantics(window, slot);
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].role, Role::Dialog);
@@ -77,23 +68,13 @@ fn workspace_setup_exposes_only_the_modal_and_its_controls() {
     assert!(flat.iter().any(|node| node.role == Role::TextInput));
     assert!(
         flat.iter()
-            .any(|node| node.occurrence.part == parts::CONTINUE_OFFLINE)
+            .any(|node| node.occurrence.part == parts::OWNER_NAME)
     );
-    assert!(view.pending.is_none());
-
-    // Clicking "Sign in" opens the compact Welcome back sign-in dialog.
-    view.activate(Hit::WelcomeExisting);
-    let nodes = view.accessibility_semantics(window, slot);
-    assert_eq!(nodes.len(), 1);
-    assert_eq!(nodes[0].role, Role::Dialog);
-    assert!(nodes[0].modal);
-    let flat = flatten(&nodes);
     assert!(
         flat.iter()
-            .any(|node| node.occurrence.part == parts::GOOGLE)
+            .any(|node| node.occurrence.part == parts::WORKSPACE_NAME)
     );
-    assert!(flat.iter().any(|node| node.occurrence.part == parts::APPLE));
-    assert!(flat.iter().any(|node| node.occurrence.part == parts::BACK));
+    assert!(view.pending.is_none());
 
     view.screen = Screen::Recovery;
     let nodes = view.accessibility_semantics(window, slot);

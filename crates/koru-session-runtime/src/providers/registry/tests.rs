@@ -38,6 +38,7 @@ fn request(kind: &str) -> ManagedProviderRequest {
         selection: None,
         mcp_servers: Vec::new(),
         questions: false,
+        account: None,
     }
 }
 
@@ -151,6 +152,7 @@ fn explicit_model_never_reaches_a_factory_without_selection_support() {
         credential: None,
         tools: Default::default(),
         resume: None,
+        children_allowed: false,
     });
     assert_eq!(
         registry.create(request.clone()).err().unwrap().code,

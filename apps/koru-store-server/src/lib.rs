@@ -7,6 +7,7 @@
 //! future separate deployment. Embedders use [`StoreWorker`] directly.
 
 mod attributes;
+pub mod bot_peers;
 mod cli;
 pub mod cloud_inspection;
 pub mod cloud_inspection_host;
@@ -29,6 +30,7 @@ mod tagnames;
 mod tasks;
 mod tray;
 
+pub use bot_peers::{BotPeer, BotPeers, BotPeersSnapshot};
 pub use daemon::blob_sync;
 pub use daemon::cloud_driver;
 pub use daemon::cloud_sync;
@@ -39,9 +41,9 @@ pub use daemon::fake_cloud;
 pub use daemon::memory;
 pub use daemon::trash_sweep;
 pub use daemon::{
-    INTERNAL_READY_ENV, StandaloneReady, StoreJobs, StoreReply, StoreRootClaim, StoreWorker,
-    StoreWorkerClient, StoreWorkerInfo, WorkerConfig, WorkerError, WorkerExit, WorkerHandle,
-    WorkerStatus,
+    Announcements, INTERNAL_READY_ENV, StandaloneReady, StoreJobs, StoreReply, StoreRootClaim,
+    StoreWorker, StoreWorkerClient, StoreWorkerInfo, WorkerConfig, WorkerError, WorkerExit,
+    WorkerHandle, WorkerStatus,
 };
 
 /// The concrete Store owned by [`StoreWorker`]. Exposed only to its typed

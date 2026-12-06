@@ -1,5 +1,24 @@
 # Product feature flags
 
+The native engine is the only Bot runtime. Ordinary builds and root-stack
+launchers include it; there is no `bots-engine` or `active` Cargo selector.
+The UI flags below control visibility, not runtime selection. Native Bot chat
+supports messages, requests, read-only exchanges and output cards. Routines
+support scheduling, Run now, conversational triggering and repeated runs in the
+same named conversation. Bot branching is absent from the UI; connections remain
+later work. There is no old scheduler or saved-copy runtime alongside the engine.
+`koru-agent bots --root <path>` reads its database diagnostic without starting
+the engine. The existing UI flags below do not select a Bot implementation.
+
+On Windows, `& .\scripts\dev\bots-engine-review.ps1` in PowerShell builds the engine review into its own
+`target/bots-engine-review` directory and opens a fresh disposable root.
+Use `-BuildOnly` to prepare it and `-NoBuild` to launch without rebuilding.
+Ordinary development launchers use the same native runtime. Do not delete
+running executables: the Agent verifies their on-disk identity for Bot access.
+Fresh-root reviews start with empty Bot/Routine data; there is no conversion of
+an older Bot database. Use the prepared build with `-NoBuild` to begin another
+fresh review without rebuilding or deleting any existing database.
+
 **What a build shows.** Decided by the maintainers on 2026-10-08: the next release of
 Koru shows documents, files and terminal/shell session tabs — plus Welcome,
 Settings, Manage, Trash, Feedback, Search, Updates, What's New, Linked devices
@@ -33,9 +52,11 @@ decision record is ADR-450.
 All of it is in one leaf crate, [`crates/koru-features`](../../crates/koru-features/src/lib.rs):
 `koru_features::features()` (a `&'static Features` latched in a `OnceLock`) and
 one accessor per flag — `cloud_sync()`, `agents()`, `agent_views()`,
-`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`. Two answer for
-more than one flag: `agent_views()` is `agents && agent_views`, and
-`delegate()` — whether Delegate can be *started* — is `ai() && agent_views()`.
+`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`. Four answer for
+a rule over the flags: `agent_views()` is `agents && agent_views`;
+`delegate()` — whether Delegate can be *started* — is `ai() && agent_views()`;
+`bots()` — whether Bots are shown — is `agents()` alone; and `chat_links()` —
+whether a link to a chat is delivered — is `ai() || bots()`.
 
 1. **Baked in.** Each `ENABLE_*` constant is `option_env!("KORU_ENABLE_*")`
    read through koru-env's truthiness rule when `koru-features` is compiled.
@@ -128,6 +149,10 @@ inspector does not see it (it is not drawn), and session restore drops it.
 - **Session restore** drops a tab over a built-in **agent** profile (the
   session itself is untouched); shell and custom-profile tabs come back.
 - **Koru Agent's tray**: no *Agents* submenu.
+- **Bots** (`bots()`, which follows agents and nothing else): no *Bots* view,
+  no Bot tab, and a saved Bot tab is dropped at restore. A Bot's
+  conversation opened from a link, with Koru AI on, opens as an ordinary chat
+  tab.
 - Welcome's *Terminal agent* and *MCP* rows stay as they were — drawn and
   inert.
 
@@ -195,10 +220,14 @@ unaffected.
   a restored session never reopens the pane.
 - No AI chat tab: no *New AI chat* or *Chats ▸* in `+`, no Explore *Chats*
   mode (`Alt+4`); the pane surface is not booted when `+` opens.
-- A chat link opens nothing — from inside a document, from the search
-  overlay, and from another app (LaunchServices on a Mac, `koru-agent
-  koru://chat/…` on Windows), because the Agent itself answers `OpenChatLink`
-  with a silent `Ok` and pushes no window a chat when Koru AI is hidden.
+- An ordinary chat's link opens nothing — from inside a document, from the
+  search overlay, and from another app (LaunchServices on a Mac, `koru-agent
+  koru://chat/…` on Windows). With agents off too, the Agent itself answers
+  `OpenChatLink` with a silent `Ok` and pushes no window a chat
+  (`chat_links()`). **With agents on, a link is still delivered**, because it
+  may be a Bot's conversation, and Bots follow agents: the window asks whose
+  the chat is, shows nothing meanwhile, opens a Bot's conversation as its
+  Bot's tab and drops any other chat.
 - Settings › System has no Koru AI providers card; Welcome has no Koru AI row.
 - **Delegate**: no `/delegate`, no `+` *Delegate*, no document-menu *Delegate*,
   no tasks-view *Delegate…*; `begin_delegation` — the one door into the modal —

@@ -56,7 +56,9 @@ apps/koru-store-server/src/cli/tests.rs home-path * # Unicode user-name path sam
 
 # Dotted numbers that are not addresses: vector path data and version samples.
 crates/koru-draw/src/icon_pack_data.rs ipv4 * # SVG path numbers in the icon pack's data
+crates/koru-draw/assets/dicebear/open-peeps.json ipv4 * # SVG path numbers in DiceBear open-peeps avatar data
 crates/koru-release/src/mobile/tests.rs ipv4 0.1.5.1 # a malformed-version test sample
+crates/koru-ai-ui/src/link_preview/tests.rs ipv4 100.64.0.1 # RFC 6598 CGNAT address refused by link-preview SSRF test
 
 # Sample paths in a comment, not anybody's machine.
 crates/koru-ai-ui/src/tool_output/picture.rs home-path /home/a.png # file-URL sample in a doc comment

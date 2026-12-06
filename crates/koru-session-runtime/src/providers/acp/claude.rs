@@ -137,6 +137,18 @@ pub(super) fn fold_context_siblings(
     out
 }
 
+/// **Let a Bot's Claude start sub-agents** (2026-12-01): take `Agent` and
+/// `Task` off the exclusions [`enforce_child_exclusions`] made, leaving every
+/// other restriction a caller set.
+pub(super) fn allow_children(meta: &mut Value) {
+    if let Some(disallowed) = meta
+        .pointer_mut("/claudeCode/options/disallowedTools")
+        .and_then(Value::as_array_mut)
+    {
+        disallowed.retain(|tool| !matches!(tool.as_str(), Some("Agent" | "Task")));
+    }
+}
+
 /// Extend, never replace, caller restrictions. Invalid metadata cannot discard
 /// the mandatory exclusions silently.
 pub(super) fn enforce_child_exclusions(meta: &mut Value) -> Result<(), ProviderFailure> {

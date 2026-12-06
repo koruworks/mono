@@ -262,6 +262,10 @@ fn supervised_refusal(directory: &str, mangle: impl FnOnce(&mut LaunchBootstrap)
     let store_root = koru_channel::store_root_under(&root);
     std::fs::create_dir_all(&store_root).expect("the rooted store directory");
     let mut bootstrap = LaunchBootstrap {
+        device_id: None,
+        run_authority: None,
+        bots_engine: None,
+        mcp_bots_service: None,
         launch_id: uuid::Uuid::new_v4().to_string(),
         bridge_version: BRIDGE_VERSION,
         channel: segment().into(),

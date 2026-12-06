@@ -292,6 +292,17 @@ impl MainView {
         project: Option<ProjectId>,
         split: Option<koru_editor::SplitSide>,
     ) -> u64 {
+        self.open_launch_tab_in(profile, project, split, None)
+    }
+
+    /// [`Self::open_launch_tab`], started in `working_directory`.
+    pub(super) fn open_launch_tab_in(
+        &mut self,
+        profile: koru_session_profiles::LaunchProfile,
+        project: Option<ProjectId>,
+        split: Option<koru_editor::SplitSide>,
+        working_directory: Option<std::path::PathBuf>,
+    ) -> u64 {
         let label = profile.fallback_display_name().to_owned();
         let backend = self.ensure_session_backend();
         let sender = backend.map(|backend| backend.sender.clone());
@@ -302,7 +313,7 @@ impl MainView {
                     profile,
                     raw_fallback: false,
                     project,
-                    working_directory: None,
+                    working_directory: working_directory.clone(),
                     resume: false,
                 }),
             ),
@@ -316,7 +327,7 @@ impl MainView {
                         profile,
                         raw_fallback: false,
                         project,
-                        working_directory: None,
+                        working_directory,
                         resume: false,
                     }),
                 );
@@ -1344,10 +1355,22 @@ impl MainView {
                     }
                 }
                 if !events.is_empty() {
+                    let notice = events.iter().rev().find_map(|event| match &event.event {
+                        koru_session_protocol::AgentEvent::Notice { text, .. }
+                            if !text.is_empty() =>
+                        {
+                            // Provider notices are bounded UI diagnostics, never
+                            // an unbounded transcript or a new assistant reply.
+                            Some(text.chars().take(2048).collect::<String>())
+                        }
+                        _ => None,
+                    });
                     if view.surface.managed.apply_batch(events).is_err() {
                         view.surface.notice =
                             Some(t(lang, I18nKey::TerminalManagedTranscriptGap).into());
                         view.surface.record_stream_gap();
+                    } else if let Some(notice) = notice {
+                        view.surface.notice = Some(notice);
                     }
                     view.surface.delta_received = Some(std::time::Instant::now());
                 }

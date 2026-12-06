@@ -64,6 +64,10 @@ pub const UNDO: char = '\u{E038}';
 pub const RESET: char = UNDO;
 /// redo — `ph-arrow-clockwise`
 pub const REDO: char = '\u{E036}';
+/// reply to a message — `ph-arrow-bend-up-left`
+pub const REPLY: char = '\u{E024}';
+/// forward a message — `ph-arrow-bend-up-right`
+pub const FORWARD: char = '\u{E026}';
 /// heading level — `ph-text-h`
 pub const HEADING: char = '\u{E6BA}';
 /// heading level one — `ph-text-h-one`
@@ -118,6 +122,8 @@ pub const THUMBS_DOWN: char = '\u{E48C}';
 pub const THUMBS_UP: char = '\u{E48E}';
 /// branch a conversation — `ph-git-branch`.
 pub const GIT_BRANCH: char = '\u{E278}';
+/// Work details — Phosphor's anchor, retained across all compiled packs.
+pub const ANCHOR: char = '\u{E514}';
 /// store a response durably — `ph-floppy-disk`.
 pub const FLOPPY_DISK: char = '\u{E248}';
 /// edit a link — `ph-pencil-simple`
@@ -257,6 +263,10 @@ pub const WINDOW_CLOSE: char = '\u{E4F6}';
 /// what it does have, arrows pointing *in* say "come back down" without
 /// ambiguity — `ph-copy` looks closer to the Windows mark but reads as copying.
 pub const WINDOW_RESTORE: char = '\u{E1CE}';
+/// Show something at the size of its whole view — `ph-corners-out`, four
+/// arrows pointing outward: the Routine card's *Full view*, whose way back
+/// is [`WINDOW_RESTORE`]'s arrows pointing in.
+pub const CORNERS_OUT: char = '\u{E1D0}';
 // Maximise reuses [`SQUARE`]: a plain square outline is the conventional glyph
 // for "fill the screen".
 /// Pop a tab out into its own window — `ph-arrow-square-out`, a square with an
@@ -427,6 +437,10 @@ pub const SUN: char = '\u{E472}';
 /// See [`SUN`] for how these four were verified. Next's arrow, and the reason
 /// the rail no longer rotates [`ARROW_UP`] a quarter turn to fake one.
 pub const ARROW_RIGHT: char = '\u{E06C}';
+/// See [`SUN`]. A page's way back: the review page's *Back to chat*.
+pub const ARROW_LEFT: char = '\u{E058}';
+/// See [`SUN`]. A run's details: what it took and spent (`ph-pulse`).
+pub const ACTIVITY: char = '\u{E000}';
 /// See [`SUN`]. Upcoming.
 pub const CARET_DOUBLE_RIGHT: char = '\u{E12A}';
 /// See [`SUN`]. Later.
@@ -573,7 +587,7 @@ pub fn for_scheme(url: Option<&str>) -> char {
 pub const MEGAPHONE: char = '\u{e324}';
 
 /// Every icon, for tests and for a future picker.
-pub const ALL: [(&str, char); 153] = [
+pub const ALL: [(&str, char); 159] = [
     ("GRAPH", GRAPH),
     ("TERMINAL", TERMINAL),
     ("TABLE_COMPACT", TABLE_COMPACT),
@@ -591,6 +605,8 @@ pub const ALL: [(&str, char); 153] = [
     ("IMPORT", IMPORT),
     ("UNDO", UNDO),
     ("REDO", REDO),
+    ("REPLY", REPLY),
+    ("FORWARD", FORWARD),
     ("HEADING", HEADING),
     ("HEADING_1", HEADING_1),
     ("HEADING_2", HEADING_2),
@@ -610,6 +626,7 @@ pub const ALL: [(&str, char); 153] = [
     ("THUMBS_DOWN", THUMBS_DOWN),
     ("THUMBS_UP", THUMBS_UP),
     ("GIT_BRANCH", GIT_BRANCH),
+    ("ANCHOR", ANCHOR),
     ("FLOPPY_DISK", FLOPPY_DISK),
     ("PENCIL", PENCIL),
     ("PASTE", PASTE),
@@ -649,6 +666,7 @@ pub const ALL: [(&str, char); 153] = [
     ("WINDOW_MINIMISE", WINDOW_MINIMISE),
     ("WINDOW_CLOSE", WINDOW_CLOSE),
     ("WINDOW_RESTORE", WINDOW_RESTORE),
+    ("CORNERS_OUT", CORNERS_OUT),
     ("POP_OUT", POP_OUT),
     ("PUSH_PIN", PUSH_PIN),
     ("STAR", STAR),
@@ -699,6 +717,8 @@ pub const ALL: [(&str, char); 153] = [
     ("ARROW_UP", ARROW_UP),
     ("SUN", SUN),
     ("ARROW_RIGHT", ARROW_RIGHT),
+    ("ARROW_LEFT", ARROW_LEFT),
+    ("ACTIVITY", ACTIVITY),
     ("CARET_DOUBLE_RIGHT", CARET_DOUBLE_RIGHT),
     ("CLOCK_COUNTDOWN", CLOCK_COUNTDOWN),
     ("KEY_RETURN", KEY_RETURN),

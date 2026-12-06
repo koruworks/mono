@@ -22,6 +22,30 @@ use koru_session_protocol::{
 
 use super::*;
 
+#[test]
+fn stale_pump_messages_cannot_replace_current_attempt_observation() {
+    let (mut actor, _, _) = actor();
+    let run = RunId::mint();
+    let epoch = uuid::Uuid::new_v4();
+    actor.pumps.insert(
+        run,
+        Pump {
+            stop: Arc::new(AtomicBool::new(false)),
+            epoch,
+        },
+    );
+    let stale = uuid::Uuid::new_v4();
+    actor.handle(Command::Update {
+        run,
+        epoch: stale,
+        update: SessionUpdate::Closed { error: None },
+    });
+    actor.handle(Command::PumpEnded { run, epoch: stale });
+    assert_eq!(actor.pumps[&run].epoch, epoch);
+    actor.handle(Command::PumpEnded { run, epoch });
+    assert!(!actor.pumps.contains_key(&run));
+}
+
 struct NeverDocuments;
 impl RunDocuments for NeverDocuments {
     fn create(&mut self, _: WorkspaceId, _: &RunHeader) -> PortResult<DocumentId> {

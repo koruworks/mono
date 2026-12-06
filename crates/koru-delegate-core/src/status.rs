@@ -49,6 +49,8 @@ pub enum Attention {
     /// An orchestrator turn ended having registered no artifact: finished
     /// and needing attention, never a delivered result (D29).
     FinishedNeedingAttention,
+    /// Stored legacy Bot marker. No current transition creates or resumes it.
+    WaitingForBot,
 }
 
 /// The attention markers on a `Running` run. Sorted and duplicate-free.
@@ -550,6 +552,7 @@ fn running(attention: &AttentionSet, control: ControlState, event: &RunEvent) ->
         E::ApprovalResolved => approval_open
             .then(|| running(attention.without(Attention::ApprovalRequired), control))?,
         E::WaitingForInput => running(attention.with(Attention::WaitingForInput), control),
+        E::Resume => None,
         E::ChildSessionDetected => {
             running(attention.with(Attention::ChildSessionDetected), control)
         }
@@ -591,6 +594,6 @@ fn running(attention: &AttentionSet, control: ControlState, event: &RunEvent) ->
             _ => None,
         },
 
-        E::Start | E::ProviderStarted | E::StartFailed { .. } | E::Resume => None,
+        E::Start | E::ProviderStarted | E::StartFailed { .. } => None,
     }
 }

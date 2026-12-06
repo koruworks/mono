@@ -247,20 +247,20 @@ batch's counts.
 <!-- counts:begin -->
 | Count | Value |
 | --- | --- |
-| koru-ui public modules | 62 |
+| koru-ui public modules | 63 |
 | koru-ui private modules | 1 |
-| koru-draw public modules | 20 |
+| koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 388 |
-| domain crate lib.rs modules | 264 |
-| domain crate lib.rs public modules | 126 |
-| domain crate modules excluded | 79 |
+| domain crate source files | 389 |
+| domain crate lib.rs modules | 284 |
+| domain crate lib.rs public modules | 127 |
+| domain crate modules excluded | 98 |
 | app crates baselined | 5 |
 | app source files | 393 |
 | app files baselined | 31 |
-| app modules classified | 306 |
-| app modules excluded | 155 |
+| app modules classified | 324 |
+| app modules excluded | 173 |
 | records: app crates | 66 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -282,7 +282,7 @@ batch's counts.
 | kind: app-local | 61 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2473 |
+| symbols | 2475 |
 | symbols with typed recipes | 22 |
 | inspector identities | 57 |
 | inspector identity registration sites | 61 |
@@ -293,14 +293,14 @@ batch's counts.
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
 | symbol story: no story yet | 435 |
-| symbol story: nonvisual | 1719 |
+| symbol story: nonvisual | 1721 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2421 |
+| A2UI: not supported | 2423 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -1231,7 +1231,7 @@ Every module of the seven roots is in its baseline in
 | `koru-window` | `activation`, `console`, `dock`, `open_bytes`, `open_uri`, `system_locale`, `system_version` | IO: asks the OS to activate, attach, set an icon, open or report |
 | `koru-window` | `desktop_preferences`, `search_geometry` | Data: a read of `desktop-v1.json`; the global-search row's schema |
 | `koru-window` | `window_geometry` | IO: machine-local paths and the window-geometry row store, which the Lab must never touch |
-| `koru-workspace-host` | `binding_markers`, `clipboard_html`, `clipboard_rtf`, `diagram`, `environment`, `events_host`, `export`, `image_import`, `images`, `attachdebug`, `macos_urls`, `preferences`, `profile_activation`, `reveal`, `searchdebug`, `spelling`, `telemetry_consent`, `voice_devices`, `voice_install` | IO: files, the clipboard, workers, telemetry, diagnostics, downloads and OS hand-offs |
+| `koru-workspace-host` | `binding_markers`, `clipboard_html`, `clipboard_rtf`, `diagram`, `environment`, `events_host`, `export`, `image_import`, `images`, `import_log`, `attachdebug`, `macos_urls`, `preferences`, `profile_activation`, `reveal`, `searchdebug`, `spelling`, `telemetry_consent`, `voice_devices`, `voice_install` | IO: files, the clipboard, workers, telemetry, diagnostics, downloads and OS hand-offs |
 | `koru-workspace-host` | `clipboard_markdown`, `formats`, `profile_names`, `runpill`, `schedulepill`, `settings`, `url_file`, `voice_prefs` | Data: parsers, registries, books and the session file a surface reads |
 | `koru-workspace-host` | `cli`, `profile_lifecycle_decision`, `profile_runtime`, `profile_wait`, `startup`, `tasks` | Orchestration: the command line, Profile lifecycle and startup, task scheduling |
 

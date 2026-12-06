@@ -320,6 +320,7 @@ fn apply_settings(settings: &Settings) {
     theme::set_font_setting(theme::FontSlot::Code, settings.code_font.clone());
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
+    theme::set_app_text_size(settings.app_text_size);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -391,6 +392,7 @@ fn apply_pre_identity_preferences(settings: &PreIdentityPreferences) {
     theme::set_font_setting(theme::FontSlot::Code, settings.code_font.clone());
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
+    theme::set_app_text_size(settings.app_text_size);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -730,6 +732,44 @@ fn drop_unfocused_key_press(pane_focused: Option<bool>) -> bool {
 /// Ctrl/Shift/Alt/Super: holding them auto-repeats, and a repeat is not a new
 /// chord. Dispatching each one is how a Ctrl+click's held Ctrl flooded the
 /// log and kept `down_keys` from noticing the key had already come up.
+/// **Focus rings for the keyboard only** (Steven, 2026-12-03: "The active
+/// effect stays even if I click somewhere outside"): a pointer press hides
+/// them, the next key that is not a modifier shows them again
+/// ([`koru_draw::focus`]). The press and the key repaint the window anyway.
+fn note_focus_modality(event: &WindowEvent) {
+    match event {
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } => {
+            koru_draw::focus::pointer_pressed();
+        }
+        WindowEvent::KeyboardInput { event, .. }
+            if event.state == ElementState::Pressed
+                && !is_modifier_key(event.physical_key, &event.logical_key) =>
+        {
+            koru_draw::focus::key_pressed();
+        }
+        _ => {}
+    }
+}
+
+/// **Scrollbars show while the pointer moves over their pane** (Steven,
+/// 2026-12-03; [`koru_draw::scrollbar::reveal`]): the pointer's moves, the
+/// wheel and its leaving, told to the bars. Whether `window` needs a frame
+/// for a bar to start fading in or out.
+fn note_scrollbar_pointer(window: WindowId, event: &WindowEvent) -> bool {
+    let window = u64::from(window);
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            koru_draw::scrollbar::pointer_moved(window, position.x as f32, position.y as f32)
+        }
+        WindowEvent::MouseWheel { .. } => koru_draw::scrollbar::pointer_scrolled(window),
+        WindowEvent::CursorLeft { .. } => koru_draw::scrollbar::pointer_left(window),
+        _ => false,
+    }
+}
+
 fn is_modifier_key(physical: PhysicalKey, logical: &Key) -> bool {
     matches!(
         physical,
@@ -1416,11 +1456,12 @@ struct ContentImportSummary {
     reading: Option<crate::reader_offer::ImportReading>,
 }
 
-/// Report progress to the visible import toast and existing non-Evernote
-/// diagnostics. Evernote updates at note boundaries, so its routine progress
-/// is deliberately not an unconditional per-note log.
+/// Report progress to the visible import toast and to the process log. The
+/// toast gets every update; the log gets one line when a stage is entered,
+/// because an export updates at every note and the stage a stalled import was
+/// in is the fact a report needs.
 struct ContentImportProgress {
-    format: &'static str,
+    stages: crate::import_log::StageLog,
     tx: mpsc::Sender<ImportMessage>,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
     cancellation: Arc<koru_import::CancellationToken>,
@@ -1428,15 +1469,7 @@ struct ContentImportProgress {
 
 impl koru_import::ImportProgress for ContentImportProgress {
     fn update(&self, stage: koru_import::ImportStage, completed: usize, total: Option<usize>) {
-        if self.format != "evernote" {
-            let total_label = total
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unknown".into());
-            println!(
-                "[Koru][import] format={} stage={stage:?} completed={completed} total={total_label}",
-                self.format
-            );
-        }
+        self.stages.note(stage, total);
         let _ = self.tx.send(ImportMessage::ContentProgress {
             stage,
             completed,
@@ -2598,7 +2631,12 @@ struct App<H: Host> {
     renderers: HashMap<usize, Renderer>,
     /// Every open window. Keyed by id because that is what winit hands back
     /// with each event.
-    panes: HashMap<WindowId, Pane<H::V>>,
+    ///
+    /// **Boxed.** Inserting and removing panes runs on the main thread inside
+    /// `about_to_wait` / `open_pane` / `close_pane`; keeping `Pane` behind a
+    /// `Box` ensures `HashMap::insert` and `HashMap::remove` move one pointer
+    /// instead of a full `Pane<H::V>` on the 1 MB Windows stack.
+    panes: HashMap<WindowId, Box<Pane<H::V>>>,
     /// The window currently previewing a tab dragged out of **another**
     /// window's strip, so the preview is cleared when the drag moves on. The
     /// pointer keeps its capture with the source for the whole gesture, so
@@ -3021,6 +3059,8 @@ enum OnboardingCreation {
     RecoveryFailed {
         message: String,
     },
+    /// Live pricing catalog fetched from `koru.do/v1/app/pricing`.
+    PricingCatalog(crate::onboarding::pricing::PricingCatalog),
 }
 
 struct EmbeddedProfileRestore {
@@ -3375,6 +3415,12 @@ impl<H: Host> ApplicationHandler<Wake> for ContentState<H> {
             OnboardingCreation::RecoveryFailed { message } => {
                 if let Self::Onboarding(app) = self {
                     app.view.recovery_failed(message);
+                    app.request_redraw();
+                }
+            }
+            OnboardingCreation::PricingCatalog(catalog) => {
+                if let Self::Onboarding(app) = self {
+                    app.view.set_pricing_catalog(catalog);
                     app.request_redraw();
                 }
             }
@@ -3942,7 +3988,7 @@ impl<H: Host> OnboardingApp<H> {
                 self.view.account_scope(),
                 koru_agent_wire::AccountCommand::InspectAccountSession,
             );
-            if self.view.workspace_modal {
+            if self.view.workspace_modal && self.view.selected_paid_checkout().is_some() {
                 self.request_cloud_access_check();
             } else {
                 self.host.account_command_owned(
@@ -3959,11 +4005,11 @@ impl<H: Host> OnboardingApp<H> {
         self.pending_cloud_access_request = Some(request_id);
         self.host.account_command_owned(
             self.view.account_scope(),
-            koru_agent_wire::AccountCommand::InspectCloudAccess { request_id },
+            koru_agent_wire::AccountCommand::InspectCloudSubscription { request_id },
         );
     }
 
-    fn begin_onboarding_checkout(&mut self, plan: &'static str) {
+    fn begin_onboarding_checkout(&mut self, plan: String, quantity: Option<u32>) {
         if let Some(generation) = self.checkout_generation.take() {
             self.host.account_command_owned(
                 self.view.account_scope(),
@@ -3980,7 +4026,8 @@ impl<H: Host> OnboardingApp<H> {
             submission,
             self.view.account_scope(),
             koru_agent_wire::AccountCommand::StartCheckout {
-                plan: plan.to_owned(),
+                plan,
+                quantity,
                 locale,
                 ab: Some(self.view.onboarding_ab()),
             },
@@ -4322,8 +4369,11 @@ impl<H: Host> OnboardingApp<H> {
                     let url = self.view.pricing_url();
                     self.host.open_uri(&url);
                 }
-                crate::onboarding::Action::StartCheckout { plan } => {
-                    self.begin_onboarding_checkout(plan);
+                crate::onboarding::Action::OpenExternalUrl(url) => {
+                    self.host.open_uri(&url);
+                }
+                crate::onboarding::Action::StartCheckout { plan, quantity } => {
+                    self.begin_onboarding_checkout(plan, quantity);
                 }
                 crate::onboarding::Action::CancelCheckout => {
                     self.cancel_onboarding_checkout();
@@ -4784,35 +4834,41 @@ impl<H: Host> OnboardingApp<H> {
                     self.view.set_account_provider(&provider);
                     self.view.set_account_email(verified_email);
                 }
-                koru_agent_wire::AccountOperationResult::CloudAccess { request_id, active } => {
+                koru_agent_wire::AccountOperationResult::CloudSubscription {
+                    request_id,
+                    current,
+                    ..
+                } => {
                     if self.pending_cloud_access_request == Some(request_id) {
                         self.pending_cloud_access_request = None;
                         if self.view.is_checkout_pending() {
-                            match active {
+                            match current {
                                 Some(true) => {
                                     self.cancel_onboarding_checkout();
                                     self.view.set_cloud_access(true);
                                     self.bring_to_front();
-                                    if !self.view.finish_signed_in_welcome_after_checkout() {
-                                        self.host.account_command_owned(
-                                            self.view.account_scope(),
-                                            koru_agent_wire::AccountCommand::ListProfileChoices,
-                                        );
-                                    }
+                                    self.host.account_command_owned(
+                                        self.view.account_scope(),
+                                        koru_agent_wire::AccountCommand::ListProfileChoices,
+                                    );
                                 }
                                 Some(false) | None => {
                                     self.checkout_poll_at =
                                         Some(Instant::now() + Duration::from_secs(4));
                                 }
                             }
+                        } else if current == Some(true) {
+                            // Already has an active paid subscription: skip checkout.
+                            self.view.set_cloud_access(true);
+                            self.bring_to_front();
+                            self.host.account_command_owned(
+                                self.view.account_scope(),
+                                koru_agent_wire::AccountCommand::ListProfileChoices,
+                            );
+                        } else if let Some((plan, quantity)) = self.view.selected_paid_checkout() {
+                            self.bring_to_front();
+                            self.begin_onboarding_checkout(plan, quantity);
                         } else {
-                            // Post-sign-in inspection: record whether the account
-                            // already has Cloud access and list its profiles. Existing
-                            // profiles go straight to the profile chooser; accounts
-                            // with no profiles return to the signed-in Welcome screen
-                            // with inputs prefilled and ready for checkout (or direct
-                            // start when Cloud is already active).
-                            self.view.set_cloud_access(active.unwrap_or(false));
                             self.bring_to_front();
                             self.host.account_command_owned(
                                 self.view.account_scope(),
@@ -4821,18 +4877,27 @@ impl<H: Host> OnboardingApp<H> {
                         }
                     }
                 }
+                koru_agent_wire::AccountOperationResult::CloudAccess { request_id, active } => {
+                    if self.pending_cloud_access_request == Some(request_id) {
+                        self.pending_cloud_access_request = None;
+                        self.view.set_cloud_access(active.unwrap_or(false));
+                        self.bring_to_front();
+                        self.host.account_command_owned(
+                            self.view.account_scope(),
+                            koru_agent_wire::AccountCommand::ListProfileChoices,
+                        );
+                    }
+                }
                 koru_agent_wire::AccountOperationResult::CheckoutFinished { active, .. } => {
                     self.checkout_submission = None;
                     self.checkout_generation = None;
                     self.checkout_poll_at = None;
                     if active {
                         self.view.set_cloud_access(true);
-                        if !self.view.finish_signed_in_welcome_after_checkout() {
-                            self.host.account_command_owned(
-                                self.view.account_scope(),
-                                koru_agent_wire::AccountCommand::ListProfileChoices,
-                            );
-                        }
+                        self.host.account_command_owned(
+                            self.view.account_scope(),
+                            koru_agent_wire::AccountCommand::ListProfileChoices,
+                        );
                     } else if self.view.is_checkout_pending() {
                         self.view.show_checkout_incomplete();
                     }
@@ -4857,7 +4922,6 @@ impl<H: Host> OnboardingApp<H> {
                 | koru_agent_wire::AccountOperationResult::GoogleAuthorizationAdded { .. }
                 | koru_agent_wire::AccountOperationResult::AddGoogleCancelled { .. }
                 | koru_agent_wire::AccountOperationResult::AccountSelected { .. }
-                | koru_agent_wire::AccountOperationResult::CloudSubscription { .. }
                 | koru_agent_wire::AccountOperationResult::CloudPlan { .. }
                 | koru_agent_wire::AccountOperationResult::CloudUsageWorkspaces { .. }
                 | koru_agent_wire::AccountOperationResult::CloudUsageDocuments { .. }
@@ -4941,7 +5005,9 @@ impl<H: Host> OnboardingApp<H> {
             ),
             live.window.is_maximized(),
         );
+        koru_draw::scrollbar::begin_frame(u64::from(live.window.id()));
         self.view.draw(&mut self.scene, Affine::scale(scale));
+        koru_draw::scrollbar::end_frame();
         if let Some((started, frame, owner)) = inspection_frame {
             drop(owner);
             let snapshot = frame.finish();
@@ -5363,12 +5429,21 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
         self.poll_sync_probe();
         let blink = self.view.caret_blink_deadline(now);
         let tip = self.view.tooltip_deadline(now);
+        // A scrollbar fading in or out (koru_draw::scrollbar::reveal).
+        let fade = self
+            .live
+            .as_ref()
+            .and_then(|live| koru_draw::scrollbar::due(u64::from(live.window.id())));
+        if fade.is_some_and(|due| due <= now) {
+            self.request_redraw();
+        }
         let deadline = [
             account_deadline,
             blink,
             tip,
             checkout_deadline,
             self.sync_poll_at,
+            fade,
         ]
         .into_iter()
         .flatten()
@@ -5404,6 +5479,10 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
         }
         if self.live.as_ref().is_none_or(|live| live.window.id() != id) {
             return;
+        }
+        note_focus_modality(&event);
+        if note_scrollbar_pointer(id, &event) {
+            self.request_redraw();
         }
         // **The adapter sees a window event before the application does.**
         // Documented on `Adapter::process_event`; empty on Windows, where the
@@ -6048,6 +6127,28 @@ impl<H: Host> App<H> {
                     let mut view = crate::onboarding::OnboardingView::default();
                     view.observe_account_projection(&host.account_state());
                     view.show_workspace_setup();
+                    // Fetch live pricing from koru.do/v1/app/pricing off the UI
+                    // thread so O1 stays synchronized with /pricing without
+                    // delaying first paint.
+                    {
+                        let tx = creation_tx.clone();
+                        let proxy = proxy.clone();
+                        let lang = view.language();
+                        let support_url = koru_env::value(koru_env::name::KORU_SUPPORT_URL);
+                        let _ = std::thread::Builder::new()
+                            .name("koru-onboarding-pricing".into())
+                            .spawn(move || {
+                                if let Some(catalog) =
+                                    crate::onboarding::pricing::fetch_pricing_catalog(
+                                        support_url.as_deref(),
+                                        lang,
+                                    )
+                                {
+                                    let _ = tx.send(OnboardingCreation::PricingCatalog(catalog));
+                                    let _ = proxy.send_event(Wake::Onboarding);
+                                }
+                            });
+                    }
                     return Some(ContentState::Onboarding(Box::new(OnboardingApp {
                         directory_launches: std::collections::VecDeque::new(),
                         host,
@@ -8464,14 +8565,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             timing::record("gpu pipeline ready", process_started().elapsed());
         }
 
-        let mut view = view;
         view.attach_surface_host(crate::native_surface::SurfaceHost::new(
             window.clone(),
             self.wake_proxy.clone(),
         ));
         self.panes.insert(
             id,
-            Pane {
+            Box::new(Pane {
                 inspector: None,
                 inspector_window: None,
                 inspector_geometry: None,
@@ -8505,7 +8605,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 focused: false,
                 quarantine: Default::default(),
                 access,
-            },
+            }),
         );
         // Everything a new window inherits from the app is applied here.
         self.sync_pinned(id);
@@ -10538,6 +10638,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.push_entries();
                 self.invalidate_everywhere();
             }
+            PaneRequest::RestoreDocumentIn {
+                workspace,
+                document,
+            } => {
+                if let Err(e) = self
+                    .runtime
+                    .workspace
+                    .restore_document_in(workspace, document)
+                {
+                    crate::attach_debug!(
+                        "shell restore_document_in failed workspace={} id={} err={e}",
+                        workspace.to_storage(),
+                        document.to_storage()
+                    );
+                    self.report(
+                        ErrorReport::new("Couldn't restore that", "Nothing was changed.")
+                            .with_details(e),
+                    );
+                }
+                self.push_entries();
+                self.invalidate_everywhere();
+            }
             PaneRequest::PurgeDocuments(ids) => {
                 let lang = koru_i18n::Lang::for_system(
                     koru_window::system_locale::system_locale().as_deref(),
@@ -10825,7 +10947,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             }
             PaneRequest::ImportFiles(selection) => {
-                self.import_content(source, "files", selection);
+                self.import_added_files(source, selection);
             }
             PaneRequest::ImportFileAttachments { paths, document } => {
                 if !self.import_busy
@@ -10868,6 +10990,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             PaneRequest::RescanWorkspaceFiles(workspace) => self.rescan_workspace_files(workspace),
             PaneRequest::SaveDiagram(request) => self.save_diagram(source, request),
             PaneRequest::CopyDiagram(request) => self.copy_diagram(source, &request),
+            PaneRequest::SavePicture { name, bytes } => self.save_picture(name, bytes),
             PaneRequest::OpenFile(id) => {
                 crate::attach_debug!("shell drain PaneRequest::OpenFile id={}", id.to_storage());
                 self.open_file(source, id, false);
@@ -10907,6 +11030,70 @@ Nothing was written. The store starts on demand, so this usually means it could 
         true
     }
 
+    /// Files somebody *added* (the file picker, the Import Files menu row, a
+    /// paste of copied files), each sent to the importer that reads it.
+    ///
+    /// Most of what is added is only a file and goes to the file importer in
+    /// one batch, as before. A source an importer reads goes to that importer
+    /// instead ([`crate::formats::added_file_format`] says which and why), so
+    /// an export is imported and never stored whole as a blob.
+    ///
+    /// A mixed selection is several imports, and they run one after another
+    /// through the queue a multi-file drop already uses. Attaching a file to a
+    /// node or a page does not come through here: an attachment is kept as the
+    /// file it is, whatever its extension.
+    fn import_added_files(&mut self, source: WindowId, selection: crate::ImportSourceSelection) {
+        if self.import_busy {
+            return;
+        }
+        let paths = match selection {
+            crate::ImportSourceSelection::Files(paths) => paths,
+            crate::ImportSourceSelection::Picker => {
+                let Some(descriptor) = crate::formats::import_descriptor("files") else {
+                    return;
+                };
+                let Some(paths) = self.pick_import_files("files", descriptor, &[]) else {
+                    return;
+                };
+                paths
+            }
+        };
+        if paths
+            .iter()
+            .all(|path| crate::formats::added_file_format(path).is_none())
+        {
+            self.import_content(source, "files", crate::ImportSourceSelection::Files(paths));
+            return;
+        }
+        for path in paths {
+            let format = crate::formats::added_file_format(&path).unwrap_or("files");
+            tracing::info!(format, "an added file was routed to its importer");
+            queue_content_drop(&mut self.pending_content_drops, source, format, path);
+        }
+        self.start_pending_content_drop();
+    }
+
+    /// The native multi-file picker for a format that reads files.
+    fn pick_import_files(
+        &self,
+        format: &str,
+        descriptor: &'static koru_import::ImporterDescriptor,
+        extensions: &'static [&'static str],
+    ) -> Option<Vec<PathBuf>> {
+        let filter = crate::dialogs::FileFilter {
+            name: descriptor.name,
+            extensions,
+        };
+        let lang =
+            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
+        crate::dialogs::pick_open_files(
+            crate::formats::import_picker_title(format, lang).unwrap_or(descriptor.picker_title),
+            &[filter],
+            None,
+            self.primary_window(),
+        )
+    }
+
     /// Pick/accept files, convert them off the event loop and atomically add
     /// each successful document to the current workspace.
     fn import_content(
@@ -10936,23 +11123,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 };
                 match descriptor.source {
                     koru_import::SourceRequest::File { extensions }
-                    | koru_import::SourceRequest::Files { extensions } => {
-                        let filter = crate::dialogs::FileFilter {
-                            name: descriptor.name,
-                            extensions,
-                        };
-                        let lang = koru_i18n::Lang::for_system(
-                            koru_window::system_locale::system_locale().as_deref(),
-                        );
-                        crate::dialogs::pick_open_files(
-                            crate::formats::import_picker_title(format, lang)
-                                .unwrap_or(descriptor.picker_title),
-                            &[filter],
-                            None,
-                            self.primary_window(),
-                        )
-                        .map(koru_import::ImportSource::Files)
-                    }
+                    | koru_import::SourceRequest::Files { extensions } => self
+                        .pick_import_files(format, descriptor, extensions)
+                        .map(koru_import::ImportSource::Files),
                     // Remote sources have no file dialog: the importer
                     // authenticates and opens its own picker on the worker.
                     koru_import::SourceRequest::Google => Some(koru_import::ImportSource::Google),
@@ -11001,50 +11174,54 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if let Err(error) = std::thread::Builder::new()
             .name("koru-import-content".into())
             .spawn(move || {
+                let started = std::time::Instant::now();
                 match &import_source {
                     koru_import::ImportSource::Files(paths) => {
-                        println!(
-                            "[Koru][import] started format={format} workspace={} sources={}",
-                            store_workspace.to_storage(),
-                            paths.len()
+                        tracing::info!(
+                            format,
+                            workspace = %store_workspace.to_storage(),
+                            sources = paths.len(),
+                            source_bytes = crate::import_log::source_bytes(paths),
+                            "import started"
                         );
                     }
                     koru_import::ImportSource::Directory(_) | koru_import::ImportSource::Google => {
-                        println!(
-                            "[Koru][import] started format={format} workspace={}",
-                            store_workspace.to_storage()
+                        tracing::info!(
+                            format,
+                            workspace = %store_workspace.to_storage(),
+                            "import started"
                         );
                     }
                 }
                 let progress = ContentImportProgress {
-                    format,
+                    stages: crate::import_log::StageLog::new(format),
                     tx: tx.clone(),
                     proxy: proxy.clone(),
                     cancellation,
                 };
-                let result: Result<ContentImportSummary, koru_import::ImportError> = (|| {
-                    let registry = koru_import::ImportRegistry::new(crate::formats::importers(oauth_credentials))
-                        .map_err(|error| error.to_string())?;
+                let work = || -> Result<ContentImportSummary, koru_import::ImportError> {
+                    let registry = koru_import::ImportRegistry::new(crate::formats::importers(
+                        oauth_credentials,
+                    ))
+                    .map_err(|error| error.to_string())?;
                     let importer = registry
                         .get(format)
                         .ok_or_else(|| format!("no importer is registered for {format}"))?;
                     let prepared = importer
-                        .inspect(
-                            import_source,
-                            &progress,
-                        )
+                        .inspect(import_source, &progress)
                         .map_err(|error| error.to_string())?;
                     if koru_import::ImportProgress::cancelled(&progress) {
                         return Err(koru_import::ImportError::cancelled());
                     }
                     let preview = prepared.preview();
                     let has_deleted = preview_contains_trashed(&preview.documents);
-                    println!(
-                        "[Koru][import] inspected format={format} documents={} nodes={} images={} warnings={}",
-                        preview.document_count,
-                        preview.node_count,
-                        preview.image_count,
-                        preview.warnings.len()
+                    tracing::info!(
+                        format,
+                        documents = preview.document_count,
+                        nodes = preview.node_count,
+                        images = preview.image_count,
+                        warnings = preview.warnings.len(),
+                        "import inspected"
                     );
                     let client = client_at(root.as_deref()).map_err(|error| error.to_string())?;
                     let store_capabilities = client
@@ -11066,11 +11243,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     // count of pictures and PDFs it brought is taken here
                     // (OCR Plan 3.3) — a number, never a name.
                     let blobs = crate::reader_offer::CountingBlobSink::new(&store_blobs);
-                    let tags = StoreTagSink::new(
-                        segment,
-                        root.clone(),
-                        store_workspace,
-                    );
+                    let tags = StoreTagSink::new(segment, root.clone(), store_workspace);
                     let context = koru_import::ImportContext {
                         target_profile: store_profile,
                         target_workspace: Some(store_workspace),
@@ -11081,14 +11254,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let product = after_deleted_import_capability_check(
                         has_deleted,
                         &store_capabilities,
-                        || prepared.build(
-                            koru_import::ImportOptions {
-                                identity: koru_import::IdentityMode::Copy,
-                                accept_warnings: true,
-                            },
-                            &context,
-                            &progress,
-                        ),
+                        || {
+                            prepared.build(
+                                koru_import::ImportOptions {
+                                    identity: koru_import::IdentityMode::Copy,
+                                    accept_warnings: true,
+                                },
+                                &context,
+                                &progress,
+                            )
+                        },
                     )?;
                     if koru_import::ImportProgress::cancelled(&progress) {
                         return Err(koru_import::ImportError::cancelled());
@@ -11098,11 +11273,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             "that importer produced a workspace instead of documents".into()
                         );
                     };
-                    println!(
-                        "[Koru][import] converted format={format} documents={} warnings={}",
-                        content.documents.len(),
-                        content.warnings.len()
+                    tracing::info!(
+                        format,
+                        documents = content.documents.len(),
+                        warnings = content.warnings.len(),
+                        "import converted"
                     );
+                    crate::import_log::warnings(format, &content.warnings);
                     // Every blob is stored by now. If any was a picture or a
                     // PDF, ask the reader's state once so the Store reads its
                     // catalog while the documents are written, and the
@@ -11165,10 +11342,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             continue;
                         }
                         if kind != koru_core::explore::KIND_FILE && !file_remap.is_empty() {
-                            document.snapshot = remap_imported_file_references(
-                                &document.snapshot,
-                                &file_remap,
-                            )?;
+                            document.snapshot =
+                                remap_imported_file_references(&document.snapshot, &file_remap)?;
                         }
                         let trashed_at = document.trashed.then(|| {
                             document
@@ -11209,19 +11384,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     files.push((id, document.title));
                                     if let Some((hash, node)) = file_locator {
                                         known_files.entry(hash).or_default().push(KnownFile {
-                                                document: id,
-                                                node,
-                                                title: files.last().unwrap().1.clone(),
-                                            });
+                                            document: id,
+                                            node,
+                                            title: files.last().unwrap().1.clone(),
+                                        });
                                     }
                                 }
                             }
-                            Err(error) => {
-                                warning_groups
-                                    .entry(document.source)
-                                    .or_default()
-                                    .push(error.to_string())
-                            }
+                            Err(error) => warning_groups
+                                .entry(document.source)
+                                .or_default()
+                                .push(error.to_string()),
                         }
                     }
                     if succeeded == 0 && already_known == 0 {
@@ -11245,34 +11418,34 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         let fallback_parent =
                             koru_store_core::ids::DocumentId::from_uuid(root.id().as_uuid());
                         for failed in failed_import_documents(
-                                store_workspace,
-                                fallback_parent,
-                                &source_roots,
-                                warning_groups,
-                                lang,
-                            ) {
+                            store_workspace,
+                            fallback_parent,
+                            &source_roots,
+                            warning_groups,
+                            lang,
+                        ) {
                             match failed {
-                            Ok(failed) => {
-                                let source = failed.source.clone();
-                                if let Err(error) = client.import_document_at_position(
-                                    store_workspace,
-                                    failed.id,
-                                    &failed.title,
-                                    &failed.kind,
-                                    None,
-                                    failed.parent,
-                                    Some(0),
-                                    failed.snapshot,
-                                ) {
-                                    warnings.push(format!(
-                                        "{}: FAILED could not be created: {error}",
-                                        source.display()
-                                    ));
+                                Ok(failed) => {
+                                    let source = failed.source.clone();
+                                    if let Err(error) = client.import_document_at_position(
+                                        store_workspace,
+                                        failed.id,
+                                        &failed.title,
+                                        &failed.kind,
+                                        None,
+                                        failed.parent,
+                                        Some(0),
+                                        failed.snapshot,
+                                    ) {
+                                        warnings.push(format!(
+                                            "{}: FAILED could not be created: {error}",
+                                            source.display()
+                                        ));
+                                    }
                                 }
-                            }
-                            Err(error) => {
-                                warnings.push(format!("FAILED could not be created: {error}"));
-                            }
+                                Err(error) => {
+                                    warnings.push(format!("FAILED could not be created: {error}"));
+                                }
                             }
                         }
                     }
@@ -11296,21 +11469,35 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         warnings,
                         reading,
                     })
-                })();
+                };
+                // Guarded: a panic in there used to end the thread without an
+                // answer, and the window waited on it for good.
+                let result = crate::import_log::guarded(work);
+                let elapsed_ms = started.elapsed().as_millis() as u64;
                 match &result {
-                    Ok(summary) => println!(
-                        "[Koru][import] completed format={format} root={} files={} imported={} already_known={} partial_failures={} pictures_and_scans={}",
-                        summary.root.id().to_storage(),
-                        summary.files.len(),
-                        summary.imported,
-                        summary.already_known,
-                        summary.had_failures,
-                        summary
+                    Ok(summary) => tracing::info!(
+                        format,
+                        root = %summary.root.id().to_storage(),
+                        files = summary.files.len(),
+                        imported = summary.imported,
+                        already_known = summary.already_known,
+                        partial_failures = summary.had_failures,
+                        warnings = summary.warnings.len(),
+                        pictures_and_scans = summary
                             .reading
                             .as_ref()
-                            .map_or(0, |reading| reading.pictures_and_scans)
+                            .map_or(0, |reading| reading.pictures_and_scans),
+                        elapsed_ms,
+                        "import completed"
                     ),
-                    Err(_) => println!("[Koru][import] failed format={format}"),
+                    Err(_) if koru_import::ImportProgress::cancelled(&progress) => {
+                        tracing::info!(format, elapsed_ms, "import cancelled")
+                    }
+                    // The reason, in the log a person sends: until now it was
+                    // only behind *Details* on their own screen.
+                    Err(error) => {
+                        tracing::error!(format, elapsed_ms, error = %error, "import failed")
+                    }
                 }
                 let _ = tx.send(ImportMessage::ContentImported(result));
                 let _ = proxy.send_event(Wake::Import);
@@ -12409,6 +12596,46 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 if let Err(error) = &result {
                     eprintln!("[Koru][diagram] save failed: {error}");
                 }
+                let _ = tx.send(ImportMessage::FileSaved {
+                    name,
+                    destination: worker_destination,
+                    result,
+                });
+                let _ = proxy.send_event(Wake::Import);
+            })
+        {
+            self.report(
+                ErrorReport::new("Couldn't start saving the file", "Nothing was written.")
+                    .with_details(error),
+            );
+        }
+    }
+
+    /// Save a picture's bytes, already in hand, at a path the person picks:
+    /// the dialog a workspace file's Save raises, the write on a worker, and
+    /// the same notice when it lands or fails.
+    fn save_picture(&mut self, name: String, bytes: std::sync::Arc<[u8]>) {
+        // No parent window — same reason as a workspace file's Save.
+        let Some(destination) = crate::dialogs::pick_save_file(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::MenuSaveAs),
+            &name,
+            &[],
+            self.runtime.settings.last_export_dir.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        if let Some(dir) = destination.parent() {
+            self.remember_export_dir(dir.to_path_buf());
+        }
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        let worker_destination = destination.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-save-file".into())
+            .spawn(move || {
+                let result = koru_export_markdown::write_bytes_atomic(&worker_destination, &bytes)
+                    .map_err(|error| error.to_string());
                 let _ = tx.send(ImportMessage::FileSaved {
                     name,
                     destination: worker_destination,
@@ -15356,9 +15583,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         pane.window.request_redraw();
                     }
                 }
-                // The first-run window's recovery lists; an embedded restore
-                // never produces them.
-                OnboardingCreation::Recovery { .. } => {}
+                // The first-run window's recovery lists and pricing catalog;
+                // an embedded restore never produces them.
+                OnboardingCreation::Recovery { .. } | OnboardingCreation::PricingCatalog(_) => {}
             }
         }
     }
@@ -15450,10 +15677,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     ).with_details(message));
                     return;
                 }
-                // The first-run window's recovery outcomes; a connected
-                // creation never produces them.
-                OnboardingCreation::Recovery { .. } | OnboardingCreation::RecoveryFailed { .. } => {
-                }
+                // The first-run window's recovery outcomes and pricing catalog;
+                // a connected creation never produces them.
+                OnboardingCreation::Recovery { .. }
+                | OnboardingCreation::RecoveryFailed { .. }
+                | OnboardingCreation::PricingCatalog(_) => {}
             }
         }
     }
@@ -16289,6 +16517,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.runtime.settings.heading_weight = theme::chosen_heading_weight();
         // The size chosen, not one Settings is previewing; `None` follows.
         self.runtime.settings.doc_text_size = theme::chosen_doc_text_size();
+        self.runtime.settings.app_text_size = theme::chosen_app_text_size();
         self.runtime.settings.base_color_light = theme::base_color(false);
         self.runtime.settings.base_color_dark = theme::base_color(true);
         self.runtime.settings.accent_color_light = theme::accent_color(false);
@@ -18103,6 +18332,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             });
         {
             let _phase = timing::Watch::start("redraw.draw");
+            koru_draw::scrollbar::begin_frame(u64::from(id));
             pane.view.draw(
                 &mut self.scene,
                 &self.runtime.workspace,
@@ -18111,6 +18341,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 caret_on,
                 pointer,
             );
+            koru_draw::scrollbar::end_frame();
         }
         if let Some((started, frame, owner)) = inspection_frame {
             drop(owner);
@@ -19367,6 +19598,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // and it names the *kind* of event, never its content: a log somebody
         // can attach to a report must not be a record of what they typed.
         let _stall = timing::Watch::start(stall_name(&event));
+        note_focus_modality(&event);
+        if note_scrollbar_pointer(id, &event) {
+            self.request_redraw(id);
+        }
         if self.inspector_event(event_loop, id, &event) {
             return;
         }
@@ -21297,10 +21532,16 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.perform_window_request(event_loop, id, request);
             }
         }
+        // A scrollbar fading in or out (koru_draw::scrollbar::reveal) is an
+        // animation of its window's.
+        let fading = |id: &WindowId| {
+            koru_draw::scrollbar::due(u64::from(*id))
+                .is_some_and(|due| due <= now + ANIMATION_FRAME)
+        };
         let animating: Vec<WindowId> = self
             .panes
             .iter()
-            .filter(|(_, p)| p.view.animating())
+            .filter(|(id, p)| p.view.animating() || fading(id))
             .map(|(id, _)| *id)
             .collect();
         let mut deadline = if animating.is_empty() {
@@ -21339,8 +21580,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if let Some(due) = self.dictation.deadline() {
             deadline = deadline.min(due);
         }
-        for pane in self.panes.values() {
+        for (id, pane) in &self.panes {
             if let Some(due) = pane.view.maintenance_deadline() {
+                deadline = deadline.min(due);
+            }
+            // A bar shown while the pointer moved fades once it stops.
+            if let Some(due) = koru_draw::scrollbar::due(u64::from(*id)) {
                 deadline = deadline.min(due);
             }
             if let Some(moved_at) = pane.moved_at {
@@ -22550,16 +22795,19 @@ mod tests {
     /// **A Chat font change lays every window out again** (koru-ai D79), as
     /// an App font change does — the chat's finished messages included,
     /// which `ChatSurface::invalidate` lays out afresh — and it is a choice
-    /// to save. While the chat follows the App font, an App font change
-    /// moves the chat's face with it. The only test in this crate that moves
+    /// to save. While the chat follows the documents' body font (since
+    /// 2026-12-01), a body font change moves the chat's face with it, and
+    /// an App font change does not. The only test in this crate that moves
     /// the font globals, so it needs no lock of its own.
     #[test]
     fn a_chat_font_change_lays_every_window_out_again() {
         use koru_settings::FontSetting;
         let was_ui = theme::font_setting(theme::FontSlot::Ui);
+        let was_body = theme::font_setting(theme::FontSlot::Body);
         let was_chat = theme::font_setting(theme::FontSlot::Chat);
         theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
         theme::set_ui_font(theme::FontChoice::Inter);
+        theme::set_body_font(theme::FontChoice::Inter);
 
         let before = AppearanceShown::now();
         theme::set_chat_font(theme::FontChoice::Lora);
@@ -22575,13 +22823,19 @@ mod tests {
 
         theme::set_font_setting(theme::FontSlot::Chat, FontSetting::FollowDefault);
         let following = AppearanceShown::now();
-        theme::set_ui_font(theme::FontChoice::Nunito);
+        theme::set_body_font(theme::FontChoice::Nunito);
         let moved = AppearanceShown::now();
         assert!(moved.typography_moved(&following));
         assert_eq!(
             moved.faces[4],
             theme::FontChoice::Nunito,
-            "the chat followed"
+            "the chat followed the body font"
+        );
+        theme::set_ui_font(theme::FontChoice::Lora);
+        assert_eq!(
+            AppearanceShown::now().faces[4],
+            theme::FontChoice::Nunito,
+            "and not the app's"
         );
         assert_eq!(
             theme::font_setting(theme::FontSlot::Chat),
@@ -22590,6 +22844,7 @@ mod tests {
         );
 
         theme::set_font_setting(theme::FontSlot::Ui, was_ui);
+        theme::set_font_setting(theme::FontSlot::Body, was_body);
         theme::set_font_setting(theme::FontSlot::Chat, was_chat);
     }
 
@@ -23787,6 +24042,7 @@ struct AppearanceShown {
     /// an App font change moves it too while it follows.
     faces: [theme::FontChoice; 5],
     doc_text_size: f32,
+    app_text_size: f32,
     density: theme::Density,
     icon_paint: koru_draw::icons::IconPack,
     /// The base color per theme: paint only, like the icons' artwork, and
@@ -23797,7 +24053,7 @@ struct AppearanceShown {
     accent: [Option<u32>; 2],
     choices: (
         [koru_settings::FontSetting; 5],
-        Option<u8>,
+        (Option<u8>, Option<u8>),
         Option<koru_draw::icons::IconPack>,
     ),
 }
@@ -23820,6 +24076,7 @@ impl AppearanceShown {
                 theme::chat_font(),
             ],
             doc_text_size: theme::doc_text_size(),
+            app_text_size: theme::app_text_size(),
             density: theme::density(),
             icon_paint: koru_draw::icons::rendered_pack(),
             base: [theme::base_color(false), theme::base_color(true)],
@@ -23832,7 +24089,7 @@ impl AppearanceShown {
                     theme::font_setting(FontSlot::Code),
                     theme::font_setting(FontSlot::Chat),
                 ],
-                theme::chosen_doc_text_size(),
+                (theme::chosen_doc_text_size(), theme::chosen_app_text_size()),
                 koru_draw::icons::chosen_pack(),
             ),
         }
@@ -23843,6 +24100,7 @@ impl AppearanceShown {
         self.faces != before.faces
             || self.heading_weight != before.heading_weight
             || self.doc_text_size != before.doc_text_size
+            || self.app_text_size != before.app_text_size
             || self.density != before.density
             || self.accent != before.accent
     }

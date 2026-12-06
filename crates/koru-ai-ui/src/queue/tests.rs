@@ -685,6 +685,165 @@ fn a_refused_steer_stays_a_new_turn() {
     );
 }
 
+#[test]
+fn uncertain_steer_stays_paused_after_terminal_updates_until_deliberate_send() {
+    let (mut surface, mut transcript, commands) =
+        agent_surface("agent-codex", &[("agent-codex", true)]);
+    let attempt = send_and_accept(&mut surface, &commands, "first");
+    type_into(&mut surface, "possibly delivered");
+    press(&mut surface, NamedKey::Enter);
+    surface.queue_action(QueueHit::Steer(0));
+    surface.apply_update(Update::SteerFailed(crate::reader::steer_failure(Failure {
+        code: "ai_network".into(),
+        message: "The HTTP acknowledgment was lost.".into(),
+        retryable: true,
+        details: Default::default(),
+    })));
+    let chat = surface.shown_chat_id().unwrap();
+    assert_eq!(queued_texts(&surface), ["possibly delivered"]);
+    assert!(surface.queues.is_paused(chat));
+    assert!(
+        surface
+            .footer_line()
+            .is_some_and(|value| value.contains("uncertain"))
+    );
+    transcript.messages = vec![
+        stored(&transcript, 0, ChatRole::User, "first"),
+        stored(&transcript, 1, ChatRole::Assistant, "first reply"),
+    ];
+    end_reply(&mut surface, &transcript, completed(attempt));
+    surface.apply_update(Update::Transcript(transcript.clone()));
+    assert!(
+        surface
+            .footer_line()
+            .is_some_and(|value| value.contains("uncertain"))
+    );
+    assert!(
+        sends(&drain(&commands)).is_empty(),
+        "uncertainty must not become a fresh automatic send"
+    );
+    assert!(surface.queues.is_paused(chat));
+    assert_eq!(queued_texts(&surface), ["possibly delivered"]);
+    assert!(surface.queue_action(QueueHit::SendNext));
+    assert_eq!(sends(&drain(&commands)), ["possibly delivered"]);
+    assert!(!surface.queues.is_paused(chat));
+    assert!(surface.queues.pause_reason(chat).is_none());
+}
+
+#[test]
+fn paused_steer_footer_uses_each_surface_language_and_keeps_transport_detail() {
+    for lang in koru_i18n::Lang::ALL {
+        let (mut surface, _, commands) = agent_surface("agent-codex", &[("agent-codex", true)]);
+        surface.lang = lang;
+        send_and_accept(&mut surface, &commands, "first");
+        type_into(&mut surface, "possibly delivered");
+        press(&mut surface, NamedKey::Enter);
+        surface.queue_action(QueueHit::Steer(0));
+        let detail = "The HTTP acknowledgment was lost";
+        surface.apply_update(Update::SteerFailed(crate::reader::steer_failure(Failure {
+            code: "ai_network".into(),
+            message: detail.into(),
+            retryable: true,
+            details: Default::default(),
+        })));
+        surface.status = None;
+        let expected = fill(t(lang, Key::AiSteerDeliveryUncertain), &[detail]);
+        assert_eq!(surface.footer_line().as_deref(), Some(expected.as_str()));
+        assert!(!expected.contains("{}"));
+        assert!(expected.contains(detail));
+        if lang != koru_i18n::Lang::En {
+            assert!(!expected.contains("Delivery is uncertain"));
+        }
+    }
+}
+
+#[test]
+fn recovered_reply_keeps_paused_uncertainty_visible_until_its_item_is_removed() {
+    let (mut surface, mut transcript, commands) =
+        agent_surface("agent-codex", &[("agent-codex", true)]);
+    let attempt = send_and_accept(&mut surface, &commands, "first");
+    type_into(&mut surface, "possibly delivered");
+    press(&mut surface, NamedKey::Enter);
+    surface.queue_action(QueueHit::Steer(0));
+    surface.apply_update(Update::SteerFailed(Failure {
+        code: "steer_failed".into(),
+        message: "Delivery is uncertain.".into(),
+        retryable: false,
+        details: Default::default(),
+    }));
+    transcript.messages = vec![
+        stored(&transcript, 0, ChatRole::User, "first"),
+        stored(&transcript, 1, ChatRole::Assistant, "reply"),
+    ];
+    surface.apply_update(Update::Recovered {
+        attempt,
+        status: koru_ai_core::AttemptStatus::Complete,
+        transcript,
+    });
+    assert!(surface.status.is_none(), "recovery clears transient status");
+    assert!(
+        surface
+            .footer_line()
+            .is_some_and(|line| line.contains("uncertain"))
+    );
+    assert!(sends(&drain(&commands)).is_empty());
+    let chat = surface.shown_chat_id().unwrap();
+    assert!(surface.queues.is_paused(chat));
+    surface.queue_action(QueueHit::Remove(0));
+    assert!(surface.queues.pause_reason(chat).is_none());
+    assert!(
+        !surface
+            .footer_line()
+            .is_some_and(|line| line.contains("uncertain"))
+    );
+}
+
+#[test]
+fn pending_steer_keeps_second_item_and_late_cancel_cannot_send_uncertain_input() {
+    let (mut surface, mut transcript, commands) =
+        agent_surface("agent-codex", &[("agent-codex", true)]);
+    let attempt = send_and_accept(&mut surface, &commands, "first");
+    type_into(&mut surface, "A uncertain");
+    press(&mut surface, NamedKey::Enter);
+    surface.queue_action(QueueHit::Steer(0));
+    type_into(&mut surface, "B next");
+    press(&mut surface, NamedKey::Enter);
+    drain(&commands);
+    assert!(
+        !surface.queue_action(QueueHit::Steer(0)),
+        "one native steer owns the acknowledgment slot"
+    );
+    assert_eq!(queued_texts(&surface), ["B next"]);
+    assert_eq!(surface.steering.as_ref().unwrap().1.markdown, "A uncertain");
+    assert!(drain(&commands).is_empty());
+    let chat = surface.shown_chat_id().unwrap();
+    // Arm a cancel-send already in flight (for example a late callback from
+    // before uncertainty arrived). Neither terminal spelling may bypass pause.
+    surface.steer_after_cancel = Some(chat);
+    surface.apply_update(Update::SteerFailed(Failure {
+        code: "steer_failed".into(),
+        message: "Delivery is uncertain.".into(),
+        retryable: false,
+        details: Default::default(),
+    }));
+    assert_eq!(surface.steer_after_cancel, None);
+    assert_eq!(queued_texts(&surface), ["A uncertain", "B next"]);
+    transcript.messages = vec![
+        stored(&transcript, 0, ChatRole::User, "first"),
+        stored(&transcript, 1, ChatRole::Assistant, "reply"),
+    ];
+    // A stale cancel-send flag arriving late is also fenced by the pause check.
+    surface.steer_after_cancel = Some(chat);
+    end_reply(&mut surface, &transcript, cancelled(attempt));
+    end_reply(&mut surface, &transcript, completed(attempt));
+    assert!(sends(&drain(&commands)).is_empty());
+    assert!(surface.queues.is_paused(chat));
+    assert_eq!(queued_texts(&surface), ["A uncertain", "B next"]);
+    assert!(surface.queue_action(QueueHit::SendNext));
+    assert_eq!(sends(&drain(&commands)), ["A uncertain"]);
+    assert_eq!(queued_texts(&surface), ["B next"]);
+}
+
 /// **The NEW divider counts what was written, not where it reads** (D84,
 /// D99): the newest message seen can be a steer, which reads above its
 /// reply; the divider still goes above the turn that came after, not above
@@ -841,4 +1000,189 @@ fn a_taken_steer_is_walked_back_to_and_a_queued_one_is_not() {
         ["first", "steered"]
     );
     assert_eq!(queued_texts(&surface), ["queued"]);
+}
+
+/// **A client stopped mid-reply leaves nothing running** — the host's
+/// `deactivate`, as a Bot tab does when its Bot goes to the Trash. The
+/// reply's stream was the client's and will never end here, so it is no
+/// longer shown as running; the words the person had typed and not sent
+/// stay. The next boot's transcript shows the reply as the service holds it.
+#[test]
+fn a_stopped_client_leaves_no_reply_running_and_keeps_the_draft() {
+    let (mut surface, _, commands) = agent_surface("agent-codex", &[("agent-codex", false)]);
+    send_and_accept(&mut surface, &commands, "first");
+    assert!(surface.reply_streaming(), "the reply runs");
+    type_into(&mut surface, "unsent");
+    assert!(surface.deactivate(), "a client was running");
+    assert!(!surface.reply_streaming(), "nothing left running");
+    assert!(surface.attempt.is_none());
+    assert!(surface.pulse.is_none(), "no dots with nothing behind them");
+    assert!(surface.pending_user.is_none());
+    assert_eq!(surface.composer.text(), "unsent", "the draft is kept");
+}
+
+/// **A message sent and not yet accepted when the client stops** is given
+/// back to the composer, as a send that did not go is: its answer will
+/// never come here.
+#[test]
+fn a_stopped_client_gives_back_a_message_not_yet_accepted() {
+    let (mut surface, _, commands) = agent_surface("agent-codex", &[("agent-codex", false)]);
+    type_into(&mut surface, "hello");
+    assert!(press(&mut surface, NamedKey::Enter));
+    assert_eq!(sends(&drain(&commands)), ["hello"]);
+    assert!(surface.composer.text().is_empty(), "sent");
+    surface.deactivate();
+    assert_eq!(surface.composer.text(), "hello", "given back");
+    assert!(surface.pending_user.is_none());
+    assert!(!surface.waiting);
+}
+
+/// **An attachment the stopped client was copying** — a workspace file the
+/// Files host imported, whose copy (`CopyWorkspaceFile`) went to the client
+/// — is shown as not stored, so it can be tried again. One still with the
+/// host's import is not the client's, and one already stored stays stored.
+#[test]
+fn a_stopped_client_leaves_no_copy_of_an_attachment_storing() {
+    let (mut surface, transcript, commands) =
+        agent_surface("agent-codex", &[("agent-codex", false)]);
+    let chat = transcript.chat.id;
+    let path = std::path::Path::new("notes.txt");
+    let import = |surface: &mut ChatSurface| {
+        let request = crate::composer_plus::WorkspaceImportRequest {
+            op: uuid::Uuid::new_v4(),
+            chat,
+            workspace: koru_ai_core::WorkspaceId::new(),
+            attachment: koru_ai_core::ChatAttachmentId::new(),
+            path: path.to_path_buf(),
+        };
+        // As `begin_workspace_import` leaves it for the Files host.
+        surface.add_draft(
+            chat,
+            attachments::Draft::workspace_pending(request.attachment, path),
+        );
+        surface
+            .workspace_imports
+            .insert(request.attachment, request.clone());
+        request
+    };
+    let copying = import(&mut surface);
+    let with_host = import(&mut surface);
+    // The host's answer (`workspace_file_imported`) asks the client to copy.
+    assert!(surface.workspace_file_imported(copying.op, Ok(koru_ai_core::DocumentId::new())));
+    assert!(
+        drain(&commands)
+            .iter()
+            .any(|command| matches!(command, Command::CopyWorkspaceFile(..))),
+        "the copy is with the client"
+    );
+    let stored = koru_ai_core::ChatAttachmentId::new();
+    let mut done = attachments::Draft::workspace_pending(stored, path);
+    done.state = attachments::DraftState::Stored;
+    surface.add_draft(chat, done);
+    surface.deactivate();
+    let state = |id| {
+        surface
+            .strips
+            .get(chat)
+            .iter()
+            .find(|draft| draft.id == id)
+            .map(|draft| draft.state.clone())
+    };
+    assert_eq!(
+        state(copying.attachment),
+        Some(attachments::DraftState::Failed { retryable: true }),
+        "the client's copy will never answer"
+    );
+    assert_eq!(
+        state(with_host.attachment),
+        Some(attachments::DraftState::Storing),
+        "still the host's"
+    );
+    assert_eq!(state(stored), Some(attachments::DraftState::Stored));
+}
+
+/// **A title lookup the stopped client never answered is asked again** by
+/// the next client. The lookup (`Command::DocumentTitles`, which
+/// `request_document_titles` sends once per document) went to the client
+/// `deactivate` stopped, so its answer will never come; the documents it
+/// named are not marked as asked, and the client `activate` starts next asks
+/// for their titles once more. A document whose lookup was answered is not
+/// asked again.
+#[test]
+fn a_stopped_client_leaves_no_title_lookup_marked_as_asked() {
+    let (mut surface, mut transcript, commands) =
+        agent_surface("agent-codex", &[("agent-codex", false)]);
+    let (answered, unanswered) = (
+        koru_ai_core::DocumentId::new(),
+        koru_ai_core::DocumentId::new(),
+    );
+    let message = |transcript: &ChatTranscript, markdown: String| koru_ai_core::Message {
+        id: koru_ai_core::MessageId::new(),
+        chat_id: transcript.chat.id,
+        ordinal: transcript.messages.len() as u32,
+        role: ChatRole::User,
+        state: MessageState::Complete,
+        markdown,
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: Timestamp::from_millis(2),
+        completed_at: None,
+    };
+    let titles_asked = |commands: &Receiver<Command>| -> Vec<Vec<koru_ai_core::DocumentId>> {
+        drain(commands)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::DocumentTitles(asked) => Some(asked),
+                _ => None,
+            })
+            .collect()
+    };
+    // The first lookup is answered.
+    let first = message(&transcript, format!("Read [[koru://doc/{answered}]]"));
+    transcript.messages.push(first);
+    surface.transcript = Some(transcript.clone());
+    surface.request_document_titles();
+    assert_eq!(titles_asked(&commands), [vec![answered]]);
+    surface.apply_update(Update::DocumentTitles(vec![(answered, "Budget".into())]));
+    // The second is with the client when it stops.
+    let second = message(&transcript, format!("And [[koru://doc/{unanswered}]]"));
+    transcript.messages.push(second);
+    surface.transcript = Some(transcript);
+    surface.request_document_titles();
+    assert_eq!(titles_asked(&commands), [vec![unanswered]]);
+    assert!(surface.deactivate(), "a client was running");
+    // `activate`, as a host that may use the conversation again calls it
+    // (a test starts no thread, so the next client is put in its place).
+    let (reader, again, updates) = Reader::test_pair();
+    std::mem::forget(updates);
+    surface.reader = Some(reader);
+    surface.request_document_titles();
+    assert_eq!(
+        titles_asked(&again),
+        [vec![unanswered]],
+        "only the lookup nobody answered is asked again"
+    );
+}
+
+/// **A steer with the stopped client** goes back to the front of its queue,
+/// paused, as a steer whose delivery is uncertain does
+/// (`steer_refused`): it may have reached the reply, so nothing sends it
+/// again by itself.
+#[test]
+fn a_stopped_client_puts_a_steer_back_paused() {
+    let (mut surface, _transcript, commands) =
+        agent_surface("agent-codex", &[("agent-codex", true)]);
+    send_and_accept(&mut surface, &commands, "first");
+    type_into(&mut surface, "also this");
+    press(&mut surface, NamedKey::Enter);
+    assert!(surface.queue_action(QueueHit::Steer(0)));
+    assert!(surface.steering.is_some(), "with the client");
+    surface.deactivate();
+    assert!(surface.steering.is_none());
+    assert_eq!(queued_texts(&surface), ["also this"], "kept, first in line");
+    let chat = surface.shown_chat_id().expect("a chat");
+    assert!(surface.queues.is_paused(chat), "not sent again by itself");
 }

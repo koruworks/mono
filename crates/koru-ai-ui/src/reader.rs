@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
+mod managed;
+mod observation;
 
 use koru_ai_core::{
     AiProviderId, AttemptStatus, ChatId, InferenceAttemptId, ProfileId, ToolActivity,
@@ -26,8 +28,68 @@ const CLIENT_SCOPES: &[&str] = &[
     "store.edit_documents",
     "store.manage_workspaces",
 ];
+/// **The scopes of a surface a host owns** (Bots P1.8 S3,
+/// [`crate::owned`]): the ordinary ones and `bots.manage`, which the Bot
+/// owner needs to read or write a Bot's conversation at all. The gateway
+/// grants it only to a caller the Agent vouches for, so this is asked for
+/// only through `Client::connect_first_party`; an ordinary surface never
+/// holds it.
+const OWNED_CLIENT_SCOPES: &[&str] = &[
+    "ai.chat",
+    "ai.manage_providers",
+    "ai.read_usage",
+    "store.read_documents",
+    "store.edit_documents",
+    "store.manage_workspaces",
+    "bots.manage",
+];
+
+/// **Which connection a surface's threads make.** Ordinary for every
+/// surface but one a host has bound to its own conversation, whose threads
+/// connect first-party with [`OWNED_CLIENT_SCOPES`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Scopes {
+    #[default]
+    Ordinary,
+    Owned,
+}
+
+impl Scopes {
+    /// Connect as this surface connects. Ordinary is exactly what it always
+    /// was ([`connect_client`]). Owned is first-party only: it does not
+    /// start a gateway, and a vouching Agent that is not there leaves it
+    /// without `bots.manage`, which the Bot owner answers as *not found* —
+    /// the owned surface's *unavailable*, never a new chat.
+    pub(crate) fn connect(self, root: Option<&Path>) -> Result<koru_api_client::Client, String> {
+        match self {
+            Self::Ordinary => connect_client(root),
+            Self::Owned => match root {
+                Some(root) => koru_api_client::Client::connect_at_first_party(
+                    koru_channel::segment(),
+                    root,
+                    OWNED_CLIENT_SCOPES,
+                ),
+                None => koru_api_client::Client::connect_first_party(
+                    koru_channel::segment(),
+                    OWNED_CLIENT_SCOPES,
+                ),
+            }
+            .map_err(|_| "Koru AI could not connect to the local Koru service.".to_string()),
+        }
+    }
+}
 
 pub(crate) enum Command {
+    RoutineReview {
+        thread: ChatId,
+        request: uuid::Uuid,
+        command: koru_ai_wire::bot_routines::Command,
+    },
+    Engine {
+        thread: ChatId,
+        command: koru_ai_wire::bot_threads::Command,
+    },
+    EnginePoll(crate::managed::Poll),
     /// The settings, the window's profile's chats and the chat asked for
     /// (AI schema 13: the list is one profile's).
     Boot(Option<ChatId>, Option<ProfileId>),
@@ -35,6 +97,10 @@ pub(crate) enum Command {
     ListChats(Option<ProfileId>),
     Create(CreateChatRequest),
     Read(ChatId),
+    /// Observe an admitted reply reopened without its original event stream.
+    ObserveAttempt(ChatId, InferenceAttemptId, u64),
+    /// Release a reopened reply's read worker without cancelling provider work.
+    StopObserving(ChatId, InferenceAttemptId, u64),
     Rename(ChatId, RenameChatRequest),
     /// Pin the chat, or unpin it (AI schema 12).
     Pin(ChatId, koru_ai_wire::PinChatRequest),
@@ -101,12 +167,17 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
+            Self::RoutineReview { .. } => "routine_review",
+            Self::Engine { .. } => "engine_command",
+            Self::EnginePoll(_) => "engine_observe",
             Self::Boot(..) => "boot",
             Self::ListChats(_) => "list_chats",
             Self::Create(_) => "create",
             Self::Read(_) => "read",
+            Self::ObserveAttempt(..) => "observe_attempt",
+            Self::StopObserving(..) => "stop_observing",
             Self::Rename(_, _) => "rename",
             Self::Pin(_, _) => "pin",
             Self::UpdateModel(_, _) => "update_model",
@@ -158,6 +229,26 @@ pub(crate) struct DestinationOption {
 
 #[derive(Debug)]
 pub(crate) enum Update {
+    RoutineReview {
+        thread: ChatId,
+        request: uuid::Uuid,
+        result: Result<koru_ai_wire::bot_routines::Response, koru_ai_wire::Failure>,
+    },
+    EngineOpened(Box<crate::managed::Opened>),
+    EngineRefreshed(Box<crate::managed::Refreshed>),
+    EngineReply {
+        thread: ChatId,
+        reply: koru_ai_wire::bot_threads::Response,
+    },
+    EngineFailed {
+        thread: ChatId,
+        command: koru_ai_wire::bot_threads::Command,
+        failure: koru_ai_wire::Failure,
+    },
+    EnginePollFailed {
+        thread: ChatId,
+        failure: koru_ai_wire::Failure,
+    },
     Boot {
         settings: ProviderSettingsResponse,
         chats: Vec<koru_ai_core::Chat>,
@@ -173,6 +264,16 @@ pub(crate) enum Update {
     /// The window's profile's chats, listed again.
     Listed(Vec<koru_ai_core::Chat>),
     Transcript(ChatTranscript),
+    /// Fences receipts from an observer retired before the same reply reopened.
+    Observation {
+        generation: u64,
+        attempt: InferenceAttemptId,
+        update: Box<Update>,
+    },
+    Observed {
+        attempt: InferenceAttemptId,
+        transcript: ChatTranscript,
+    },
     Renamed(koru_ai_core::Chat),
     /// A chat pinned or unpinned, in place like a rename.
     Pinned(koru_ai_core::Chat),
@@ -210,9 +311,12 @@ pub(crate) enum Update {
         status: AttemptStatus,
         transcript: ChatTranscript,
     },
+    /// A recovery ended without its answer: why, by the service's failure.
+    /// The surface says it — in the host's words when its owner names the
+    /// code — since the reader thread holds no host's data.
     RecoveryFailed {
         attempt: InferenceAttemptId,
-        message: String,
+        failure: koru_ai_wire::Failure,
     },
     Settings(ProviderSettingsResponse),
     Validation(ProviderValidationResponse),
@@ -245,7 +349,21 @@ pub(crate) enum Update {
     /// What was queued behind it for that chat is answered with the same
     /// failure, so the message comes back to the composer with the reason.
     CreateFailed(ChatId, koru_ai_wire::Failure),
+    /// **A rename the service refused**, with its failure: said as any
+    /// failure is, and handed to the host
+    /// ([`crate::ChatSurface::take_rename_refused`]) — a host that renames
+    /// from a list of its own says why under that list, in its words.
+    RenameFailed(ChatId, koru_ai_wire::Failure),
     Failure(String),
+    /// **An owned surface's conversation cannot be shown** (Bots P1.8 S3):
+    /// the chat it boots or reads is gone, or the service did not answer.
+    /// Only an owned reader sends this; an ordinary one answers as it
+    /// always did. `chat` is the chat asked about, `None` for a boot that
+    /// named none.
+    Unavailable {
+        chat: Option<ChatId>,
+        reason: crate::owned::Unavailable,
+    },
 }
 
 impl Update {
@@ -281,7 +399,7 @@ pub(crate) enum SendError {
 }
 
 impl Reader {
-    pub(crate) fn start(root: Option<PathBuf>) -> Option<Self> {
+    pub(crate) fn start(root: Option<PathBuf>, scopes: Scopes) -> Option<Self> {
         if cfg!(any(test, feature = "no-client")) {
             return None;
         }
@@ -289,7 +407,7 @@ impl Reader {
         let (update_tx, updates) = sync_channel(UPDATE_CAPACITY);
         std::thread::Builder::new()
             .name("koru-ai-ui-client".into())
-            .spawn(move || run(root, command_rx, update_tx))
+            .spawn(move || run(root, scopes, command_rx, update_tx))
             .ok()?;
         Some(Self { commands, updates })
     }
@@ -353,9 +471,15 @@ pub(crate) fn connect_client(root: Option<&Path>) -> Result<koru_api_client::Cli
     .map_err(|_| "Koru AI could not connect to the local Koru service.".to_string())
 }
 
-fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<Update>) {
+fn run(
+    root: Option<PathBuf>,
+    scopes: Scopes,
+    commands: Receiver<Command>,
+    updates: SyncSender<Update>,
+) {
     tracing::info!(target: "koru_ai::ui", "AI UI client thread started");
-    let mut client = connect_client(root.as_deref());
+    let owned = scopes == Scopes::Owned;
+    let mut client = scopes.connect(root.as_deref());
     if let Err(ref message) = client {
         tracing::warn!(
             target: "koru_ai::ui",
@@ -370,7 +494,16 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
     // create for it (its folder, the first message) are answered with that
     // failure instead of reaching a service that has no such chat.
     let mut refused: Option<(ChatId, koru_ai_wire::Failure)> = None;
+    // **While this lives, someone reads the updates.** It drops when the
+    // surface's `Reader` is gone (its commands end this loop); a response
+    // stream's recovery thread holds it weakly and stops then.
+    let alive = std::sync::Arc::new(());
+    let mut observation = observation::Observation::default();
     while let Ok(command) = commands.recv() {
+        observation.select(&command);
+        if matches!(command, Command::StopObserving(..)) {
+            continue;
+        }
         if let Some(update) = refused_answer(refused.as_ref(), &command) {
             if updates.send(update).is_err() {
                 return;
@@ -380,7 +513,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
         let client = match &client {
             Ok(client) => client,
             Err(_) => {
-                client = connect_client(root.as_deref());
+                client = scopes.connect(root.as_deref());
                 match &client {
                     Ok(client) => {
                         tracing::info!(
@@ -392,6 +525,32 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
                     Err(message) => {
                         let failure = unreachable_failure(message.clone());
                         let update = match &command {
+                            Command::RoutineReview {
+                                thread, request, ..
+                            } => Update::RoutineReview {
+                                thread: *thread,
+                                request: *request,
+                                result: Err(failure),
+                            },
+                            Command::Engine { thread, command } => Update::EngineFailed {
+                                thread: *thread,
+                                command: command.clone(),
+                                failure,
+                            },
+                            Command::EnginePoll(poll) => Update::EnginePollFailed {
+                                thread: poll.thread,
+                                failure,
+                            },
+                            // An owned surface's conversation: unreachable,
+                            // which it shows as such — never a new chat.
+                            Command::Boot(chat, _) if owned => Update::Unavailable {
+                                chat: *chat,
+                                reason: crate::owned::Unavailable::Unreachable,
+                            },
+                            Command::Read(chat) if owned => Update::Unavailable {
+                                chat: Some(*chat),
+                                reason: crate::owned::Unavailable::Unreachable,
+                            },
                             Command::Create(request) => {
                                 refused = Some((request.chat_id, failure.clone()));
                                 Update::CreateFailed(request.chat_id, failure)
@@ -407,7 +566,38 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
             }
         };
 
+        if owned && managed::handle(client, &updates, &alive, &command) {
+            continue;
+        }
         match command {
+            Command::StopObserving(..) => unreachable!("handled without a connection"),
+            Command::RoutineReview {
+                thread, request, ..
+            } => {
+                let _ = updates.send(Update::RoutineReview {
+                    thread,
+                    request,
+                    result: Err(unreachable_failure(
+                        "The conversation owner is unavailable.".into(),
+                    )),
+                });
+            }
+            Command::ObserveAttempt(chat, attempt, generation) => {
+                observation.start(client, &updates, chat, attempt, generation);
+            }
+            Command::Engine { thread, command } => {
+                let _ = updates.send(Update::EngineFailed {
+                    thread,
+                    command,
+                    failure: unreachable_failure("The conversation owner is unavailable.".into()),
+                });
+            }
+            Command::EnginePoll(poll) => {
+                let _ = updates.send(Update::EnginePollFailed {
+                    thread: poll.thread,
+                    failure: unreachable_failure("The conversation owner is unavailable.".into()),
+                });
+            }
             Command::Boot(requested_chat, profile) => {
                 let result = (|| {
                     let settings = client.ai().provider_settings()?;
@@ -476,7 +666,17 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
                         destination_error,
                     })
                 })();
-                send_result(&updates, result);
+                match result {
+                    // An owned surface boots only to show its conversation:
+                    // a boot that failed is that conversation unreachable.
+                    Err(_) if owned => {
+                        let _ = updates.send(Update::Unavailable {
+                            chat: requested_chat,
+                            reason: crate::owned::Unavailable::Unreachable,
+                        });
+                    }
+                    result => send_result(&updates, result),
+                }
             }
             Command::Create(request) => match client.ai().create_chat(&request) {
                 Ok(created) => {
@@ -491,18 +691,29 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
                     let _ = updates.send(Update::CreateFailed(request.chat_id, failure));
                 }
             },
-            Command::Read(chat) => {
-                send_result(
-                    &updates,
-                    client.ai().read_chat(chat).map(|transcript| {
-                        Update::Transcript(decorate_transcript(&client, transcript))
-                    }),
-                );
-            }
+            Command::Read(chat) => match client.ai().read_chat(chat) {
+                Ok(transcript) => {
+                    let _ =
+                        updates.send(Update::Transcript(decorate_transcript(&client, transcript)));
+                }
+                // An owned surface's read that failed says which way, typed;
+                // the service's English message is never shown.
+                Err(failure) if owned => {
+                    let _ = updates.send(Update::Unavailable {
+                        chat: Some(chat),
+                        reason: if authoritatively_missing(&failure) {
+                            crate::owned::Unavailable::Missing
+                        } else {
+                            crate::owned::Unavailable::Unreachable
+                        },
+                    });
+                }
+                Err(failure) => send_result::<koru_ai_wire::Failure>(&updates, Err(failure)),
+            },
             Command::Rename(chat, request) => {
                 let update = match client.ai().rename_chat(chat, &request) {
                     Ok(response) => Update::Renamed(response.chat),
-                    Err(error) => Update::Failure(error.message),
+                    Err(error) => Update::RenameFailed(chat, error),
                 };
                 if updates.send(update).is_err() {
                     return;
@@ -702,13 +913,17 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
                 });
             }
             Command::Send(request) => match client.ai().send_turn(&request) {
-                Ok(stream) => stream_attempt(
-                    client.clone(),
-                    request.chat_id,
-                    stream,
-                    &updates,
-                    request.mini_app_host,
-                ),
+                Ok(stream) => {
+                    observation.stop();
+                    stream_attempt(
+                        client.clone(),
+                        request.chat_id,
+                        stream,
+                        &updates,
+                        std::sync::Arc::downgrade(&alive),
+                        request.mini_app_host,
+                    );
+                }
                 // The surface gives the message back (chat-attachments §10).
                 Err(failure) => {
                     let _ = updates.send(Update::SendFailed(failure));
@@ -722,7 +937,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
             Command::Steer(attempt, request) => {
                 let update = match client.ai().steer_attempt(attempt, &request) {
                     Ok(response) => Update::Steered(response),
-                    Err(failure) => Update::SteerFailed(failure),
+                    Err(failure) => Update::SteerFailed(steer_failure(failure)),
                 };
                 let _ = updates.send(update);
             }
@@ -730,18 +945,23 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
                 send_result(
                     &updates,
                     client.ai().branch_chat(chat, &request).map(|response| {
+                        observation.stop();
                         Update::Created(decorate_transcript(&client, response.transcript))
                     }),
                 );
             }
             Command::Retry(chat, request) => match client.ai().retry_turn(chat, &request) {
-                Ok(stream) => stream_attempt(
-                    client.clone(),
-                    chat,
-                    stream,
-                    &updates,
-                    request.mini_app_host,
-                ),
+                Ok(stream) => {
+                    observation.stop();
+                    stream_attempt(
+                        client.clone(),
+                        chat,
+                        stream,
+                        &updates,
+                        std::sync::Arc::downgrade(&alive),
+                        request.mini_app_host,
+                    );
+                }
                 Err(failure) => {
                     let _ = updates.send(Update::Failure(failure.message));
                 }
@@ -942,6 +1162,23 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, updates: SyncSender<U
     }
 }
 
+/// Only a definite safe refusal permits a new queued send. A missing HTTP
+/// acknowledgment may follow native acceptance and must preserve uncertainty.
+pub(super) fn steer_failure(mut failure: koru_ai_wire::Failure) -> koru_ai_wire::Failure {
+    if failure.code == "steer_unavailable" || (failure.code == "steer_failed" && !failure.retryable)
+    {
+        return failure;
+    }
+    failure.code = "steer_failed".into();
+    failure.retryable = false;
+    // Preserve the sanitized detail. The surface adds the uncertainty notice
+    // in its current language when it pauses the affected queue item.
+    failure
+}
+
+#[cfg(test)]
+mod steer_tests;
+
 fn workspace_catalog_failure() -> koru_ai_wire::Failure {
     koru_ai_wire::Failure {
         code: "workspace_catalog_unavailable".into(),
@@ -956,6 +1193,7 @@ fn stream_attempt(
     chat_id: ChatId,
     stream: koru_api_client::AiResponseStream,
     updates: &SyncSender<Update>,
+    alive: std::sync::Weak<()>,
     mini_app_host: Option<koru_ai_core::mini_apps::HostContext>,
 ) {
     let accepted = stream.accepted.clone();
@@ -1029,75 +1267,120 @@ fn stream_attempt(
             {
                 return;
             }
-            recover_attempt(&client, chat_id, attempt_id, &stream_updates);
+            recover_attempt(&client, chat_id, attempt_id, &stream_updates, &alive);
         })
         .ok();
 }
+
+/// How soon a recovery reads again while the attempt is not terminal yet or
+/// a read failed in a way the service says will pass, doubling to
+/// [`RECOVERY_MAX`] — the bounded clock the Bot surfaces read an operation
+/// on (250 ms doubling to 2 s), instead of a fixed 250 ms forever.
+const RECOVERY_FIRST: Duration = Duration::from_millis(250);
+const RECOVERY_MAX: Duration = Duration::from_secs(2);
 
 fn recover_attempt(
     client: &koru_api_client::Client,
     chat_id: ChatId,
     attempt_id: InferenceAttemptId,
     updates: &SyncSender<Update>,
+    alive: &std::sync::Weak<()>,
 ) {
-    const RECOVERY_POLL: Duration = Duration::from_millis(250);
-    const RECOVERY_LOG_EVERY: u64 = 120;
+    let outcome = recover(
+        || {
+            client
+                .ai()
+                .read_attempt(attempt_id)
+                .map(|response| response.attempt.status)
+        },
+        || {
+            client
+                .ai()
+                .read_chat(chat_id)
+                .map(|transcript| decorate_transcript(client, transcript))
+        },
+        || alive.upgrade().is_some(),
+        std::thread::sleep,
+        attempt_id,
+    );
+    if let Some(update) = outcome {
+        let _ = updates.send(update);
+    }
+}
 
+/// **Recover an attempt whose response stream ended early**, from the
+/// service's authoritative state: read the attempt until it is terminal,
+/// then its chat. The answer for the surface, or `None` when nobody reads
+/// the updates any more (the surface's reader is gone), which ends it.
+///
+/// - **A failure the service says will pass** (`retryable`, as a lost
+///   connection is) is read again on the bounded clock; an ordinary chat's
+///   recovery waits through it as before.
+/// - **Any other failure ends it**, handed to the surface as what it is: an
+///   attempt the service authoritatively does not have reads as the
+///   recovery failing; any other — a host's hold, such as a Bot
+///   conversation in Trash — as the surface's sentence for its code
+///   (`ChatSurface::failure_words`, the host's words first). Before, only
+///   the first ended it, and a hold was read every 250 ms forever.
+fn recover(
+    mut read_attempt: impl FnMut() -> Result<AttemptStatus, koru_ai_wire::Failure>,
+    mut read_chat: impl FnMut() -> Result<ChatTranscript, koru_ai_wire::Failure>,
+    alive: impl Fn() -> bool,
+    mut pause: impl FnMut(Duration),
+    attempt_id: InferenceAttemptId,
+) -> Option<Update> {
+    const RECOVERY_LOG_EVERY: u64 = 120;
     let started = std::time::Instant::now();
     let mut polls = 0_u64;
+    let mut wait = RECOVERY_FIRST;
     loop {
+        if !alive() {
+            tracing::debug!(
+                target: "koru_ai::ui_stream",
+                attempt = %attempt_id,
+                recovery_polls = polls,
+                "AI UI recovery stopped: nobody reads its answer any more"
+            );
+            return None;
+        }
         polls = polls.saturating_add(1);
-        match client.ai().read_attempt(attempt_id) {
-            Ok(response) if response.attempt.status.is_terminal() => {
-                match client.ai().read_chat(chat_id) {
-                    Ok(transcript) => {
-                        tracing::info!(
-                            target: "koru_ai::ui_stream",
-                            attempt = %attempt_id,
-                            chat = %chat_id,
-                            status = ?response.attempt.status,
-                            recovery_polls = polls,
-                            elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
-                            "AI UI recovered a terminal attempt after response stream loss"
-                        );
-                        let _ = updates.send(Update::Recovered {
-                            attempt: attempt_id,
-                            status: response.attempt.status,
-                            transcript: decorate_transcript(client, transcript),
-                        });
-                        return;
-                    }
-                    Err(failure) if polls % RECOVERY_LOG_EVERY == 1 => {
-                        tracing::debug!(
-                            target: "koru_ai::ui_stream",
-                            attempt = %attempt_id,
-                            recovery_polls = polls,
-                            error_class = %failure.code,
-                            "AI UI terminal transcript recovery is still waiting"
-                        );
-                    }
-                    Err(_) => {}
+        let failure = match read_attempt() {
+            Ok(status) if status.is_terminal() => match read_chat() {
+                Ok(transcript) => {
+                    tracing::info!(
+                        target: "koru_ai::ui_stream",
+                        attempt = %attempt_id,
+                        status = ?status,
+                        recovery_polls = polls,
+                        elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
+                        "AI UI recovered a terminal attempt after response stream loss"
+                    );
+                    return Some(Update::Recovered {
+                        attempt: attempt_id,
+                        status,
+                        transcript,
+                    });
                 }
-            }
-            Ok(_) => {}
-            Err(failure) if authoritatively_missing(&failure) => {
+                Err(failure) => Some(failure),
+            },
+            Ok(_) => None,
+            Err(failure) => Some(failure),
+        };
+        if let Some(failure) = &failure {
+            if !failure.retryable {
                 tracing::warn!(
                     target: "koru_ai::ui_stream",
                     attempt = %attempt_id,
-                    chat = %chat_id,
                     recovery_polls = polls,
+                    error_class = %failure.code,
                     "AI UI could not recover an accepted attempt from authoritative state"
                 );
-                let lang = koru_i18n::Lang::for_system(
-                    koru_window::system_locale::system_locale().as_deref(),
-                );
-                let _ = updates.send(Update::RecoveryFailed {
+                return Some(Update::RecoveryFailed {
                     attempt: attempt_id,
-                    message: koru_i18n::t(lang, koru_i18n::Key::AiResponseRecoveryFailed).into(),
+                    failure: failure.clone(),
                 });
-                return;
             }
-            Err(failure) if polls % RECOVERY_LOG_EVERY == 1 => {
+            if polls % RECOVERY_LOG_EVERY == 1 {
                 tracing::debug!(
                     target: "koru_ai::ui_stream",
                     attempt = %attempt_id,
@@ -1106,16 +1389,16 @@ fn recover_attempt(
                     "AI UI attempt recovery is still waiting"
                 );
             }
-            Err(_) => {}
         }
-        std::thread::sleep(RECOVERY_POLL);
+        pause(wait);
+        wait = (wait * 2).min(RECOVERY_MAX);
     }
 }
 
 /// The service says, and will keep saying, that the item asked about does not
 /// exist: an attempt that recovery waits on, or a chat a boot was asked to
 /// open. A retryable `not_found` is not this.
-fn authoritatively_missing(failure: &koru_ai_wire::Failure) -> bool {
+pub(crate) fn authoritatively_missing(failure: &koru_ai_wire::Failure) -> bool {
     failure.code == "not_found" && !failure.retryable
 }
 
@@ -1205,12 +1488,8 @@ fn decorate_tool_activity(
     activity
 }
 
-/// How many times one ask is made while the host says the list is still
-/// being built. Each answer comes within the host's budget, and the host
-/// keeps listing between them, so the later asks find the list it made.
-const LISTING_ASKS: usize = 3;
-
-/// An agent's list, asked again while the host is still building it.
+/// An agent's list, asked again while the host is still building it
+/// (`crate::agent_catalog::discover`, the retry a catalog host shares).
 /// `refresh` rebuilds it first (↻); the asks after the first only wait for
 /// that rebuild.
 fn list_agent_models(
@@ -1219,19 +1498,7 @@ fn list_agent_models(
     refresh: bool,
 ) -> Update {
     let started = Instant::now();
-    let mut asks = 0;
-    let answer = loop {
-        asks += 1;
-        let answer = if refresh && asks == 1 {
-            client.ai().refresh_agent_models(&provider)
-        } else {
-            client.ai().discover_agent_models(&provider)
-        };
-        match answer {
-            Err(failure) if failure.code == AGENT_MODELS_LISTING && asks < LISTING_ASKS => {}
-            answer => break answer,
-        }
-    };
+    let answer = crate::agent_catalog::discover(client, &provider, refresh);
     match answer {
         Ok(response) => {
             tracing::info!(
@@ -1245,7 +1512,7 @@ fn list_agent_models(
         }
         // Still being built after every ask: the picker keeps saying so,
         // and the next open asks again.
-        Err(failure) if failure.code == AGENT_MODELS_LISTING => {
+        Err(failure) if crate::agent_catalog::is_still_listing(&failure) => {
             tracing::info!(
                 target: "koru_ai::ui",
                 provider = %provider,
@@ -1266,9 +1533,6 @@ fn list_agent_models(
         }
     }
 }
-
-/// The AI service's answer for a list the host is still building.
-const AGENT_MODELS_LISTING: &str = "agent_models_listing";
 
 /// Run `work` on a short-lived thread of its own, the way a pull's stream
 /// is read, so the client thread goes straight on to the next command. A
@@ -1312,8 +1576,10 @@ fn refused_answer(
                 result: Err(failure.message.clone()),
             });
         }
+        Command::Rename(about, _) => {
+            return (*about == *chat).then(|| Update::RenameFailed(*about, failure.clone()));
+        }
         Command::Read(about)
-        | Command::Rename(about, _)
         | Command::Pin(about, _)
         | Command::UpdateModel(about, _)
         | Command::UpdatePrivacy(about, _)
@@ -1357,8 +1623,8 @@ pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(16);
 #[cfg(test)]
 mod tests {
     use super::{
-        CLIENT_SCOPES, Command, Update, authoritatively_missing, off_thread, refused_answer,
-        workspace_catalog_failure,
+        CLIENT_SCOPES, Command, RECOVERY_FIRST, RECOVERY_MAX, Update, authoritatively_missing,
+        off_thread, recover, refused_answer, workspace_catalog_failure,
     };
 
     /// **What waits behind a failed create is answered with its failure**: a
@@ -1376,6 +1642,7 @@ mod tests {
         let refused = (chat, failure.clone());
         let send = |chat_id| {
             Command::Send(koru_ai_wire::SendTurnRequest {
+                destination_workspace: None,
                 mini_app_refinement: None,
                 mini_app_host: None,
                 operation_id: uuid::Uuid::new_v4(),
@@ -1447,6 +1714,37 @@ mod tests {
         );
     }
 
+    /// **An ordinary surface asks for exactly what it always asked for**
+    /// (Bots P1.8 S3): the owned seam added a second list, and this one is
+    /// pinned word for word, `bots.manage` nowhere in it.
+    #[test]
+    fn the_ordinary_scopes_are_unchanged_by_the_owned_seam() {
+        assert_eq!(
+            CLIENT_SCOPES,
+            &[
+                "ai.chat",
+                "ai.manage_providers",
+                "ai.read_usage",
+                "store.read_documents",
+                "store.edit_documents",
+                "store.manage_workspaces",
+            ]
+        );
+        assert!(!CLIENT_SCOPES.contains(&"bots.manage"));
+        assert_eq!(super::Scopes::default(), super::Scopes::Ordinary);
+    }
+
+    /// An owned surface holds the ordinary scopes and `bots.manage`, and
+    /// nothing else: naming scopes filters rather than adds.
+    #[test]
+    fn the_owned_scopes_are_the_ordinary_ones_and_bots_manage() {
+        let (last, ordinary) = super::OWNED_CLIENT_SCOPES
+            .split_last()
+            .expect("owned scopes");
+        assert_eq!(ordinary, CLIENT_SCOPES);
+        assert_eq!(*last, "bots.manage");
+    }
+
     #[test]
     fn workspace_catalog_failure_is_visible_and_retryable() {
         let failure = workspace_catalog_failure();
@@ -1467,5 +1765,123 @@ mod tests {
         assert!(authoritatively_missing(&failure("not_found", false)));
         assert!(!authoritatively_missing(&failure("not_found", true)));
         assert!(!authoritatively_missing(&failure("transport", true)));
+    }
+
+    fn refusal(code: &str, retryable: bool) -> Failure {
+        Failure {
+            code: code.into(),
+            message: "The owner's English developer text.".into(),
+            retryable,
+            details: Default::default(),
+        }
+    }
+
+    /// The transcript read, for a test that never reaches it.
+    fn no_transcript() -> Result<koru_ai_wire::ChatTranscript, Failure> {
+        panic!("the attempt is not terminal")
+    }
+
+    /// **A hold ends a recovery, handed on as the hold it is.** A Bot
+    /// conversation in Trash, its Bot in Trash or archived answer the
+    /// recovery's reads with their non-retryable lifecycle codes (the AI
+    /// server's `hold_failure`): the recovery stops at once and hands the
+    /// surface the failure, which says it in its host's words — never
+    /// "recovering" every 250 ms forever.
+    #[test]
+    fn a_non_retryable_hold_ends_a_recovery_in_its_own_words() {
+        let attempt = koru_ai_core::InferenceAttemptId::new();
+        for code in [
+            koru_ai_wire::bot_lifecycle_codes::BOT_TRASHED,
+            koru_ai_wire::bot_lifecycle_codes::TRASHED,
+            "bot_archived",
+        ] {
+            // Terminal attempt, refused transcript: the chat is held.
+            let mut pauses = 0;
+            let said = recover(
+                || Ok(koru_ai_core::AttemptStatus::Cancelled),
+                || Err(refusal(code, false)),
+                || true,
+                |_| pauses += 1,
+                attempt,
+            );
+            let Some(Update::RecoveryFailed {
+                attempt: failed,
+                failure,
+            }) = said
+            else {
+                panic!("{code}: ended");
+            };
+            assert_eq!(failed, attempt);
+            assert_eq!(failure, refusal(code, false), "{code}: the hold itself");
+            assert_eq!(pauses, 0, "{code}: not read again");
+            // The attempt's own read refused the same way ends it too.
+            let said = recover(
+                || Err(refusal(code, false)),
+                no_transcript,
+                || true,
+                |_| panic!("{code}: not read again"),
+                attempt,
+            );
+            assert!(
+                matches!(said, Some(Update::RecoveryFailed { .. })),
+                "{code}"
+            );
+        }
+    }
+
+    /// **A failure the service says will pass is waited through, on a
+    /// bounded clock** — an ordinary chat's recovery keeps its behaviour
+    /// for a lost connection — 250 ms doubling to 2 s rather than a fixed
+    /// 250 ms; an attempt the service authoritatively does not have still
+    /// ends it with the recovery's own sentence.
+    #[test]
+    fn a_retryable_failure_is_read_again_on_a_bounded_clock() {
+        let mut reads = 0;
+        let mut pauses = Vec::new();
+        let said = recover(
+            || {
+                reads += 1;
+                match reads {
+                    1 | 2 => Err(refusal("gateway_unavailable", true)),
+                    3 | 4 => Ok(koru_ai_core::AttemptStatus::Streaming),
+                    5 => Err(refusal("gateway_unavailable", true)),
+                    _ => Err(refusal("not_found", false)),
+                }
+            },
+            no_transcript,
+            || true,
+            |wait| pauses.push(wait),
+            koru_ai_core::InferenceAttemptId::new(),
+        );
+        assert_eq!(reads, 6);
+        let ms = |n| std::time::Duration::from_millis(n);
+        assert_eq!(pauses, [ms(250), ms(500), ms(1000), ms(2000), ms(2000)]);
+        assert_eq!((RECOVERY_FIRST, RECOVERY_MAX), (ms(250), ms(2000)));
+        let Some(Update::RecoveryFailed { failure, .. }) = said else {
+            panic!("ended");
+        };
+        // The surface says it as the recovery failing.
+        assert!(authoritatively_missing(&failure));
+    }
+
+    /// **Nobody reading the answer ends a recovery**: once the surface's
+    /// reader is gone — a Bot tab let go of its chat, a window closed — the
+    /// recovery thread stops before its next read rather than polling for a
+    /// receiver that no longer exists.
+    #[test]
+    fn a_recovery_stops_when_nobody_reads_its_answer() {
+        let reads = std::cell::Cell::new(0);
+        let said = recover(
+            || {
+                reads.set(reads.get() + 1);
+                Ok(koru_ai_core::AttemptStatus::Streaming)
+            },
+            no_transcript,
+            || reads.get() < 3,
+            |_| {},
+            koru_ai_core::InferenceAttemptId::new(),
+        );
+        assert!(said.is_none(), "nothing to say to nobody");
+        assert_eq!(reads.get(), 3, "no read after the reader went");
     }
 }

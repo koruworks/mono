@@ -340,6 +340,7 @@ impl Lab {
                 Role::MenuItem => NativeRole::MenuItem,
                 Role::Image => NativeRole::Image,
                 Role::Group => NativeRole::Group,
+                Role::TextInput => NativeRole::TextInput,
             }
         };
         // A control inside a viewport is announced where the viewport shows

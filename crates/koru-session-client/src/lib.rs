@@ -642,6 +642,81 @@ impl SessionClient {
         }
     }
 
+    /// Join exactly this active turn. Unsupported hosts/providers never receive
+    /// an ordinary send fallback, and non-text options are explicitly refused.
+    pub fn steer_pending_input(
+        &self,
+        session_id: SessionId,
+        controller_lease: ControllerLeaseToken,
+        expected_turn: AgentTurnId,
+        input: PendingInput,
+    ) -> Result<SendPendingInputResult, ClientError> {
+        if !self.supports_conditional_steering() {
+            return Err(ClientError::Session(failure(
+                ErrorCode::CapabilityNotNegotiated,
+            )));
+        }
+        input
+            .validate_conditional_steering()
+            .map_err(|code| ClientError::Session(failure(code)))?;
+        match self.request(Request::SteerPendingInput(
+            koru_session_wire::SteerPendingInput {
+                session_id,
+                controller_lease,
+                expected_turn,
+                input,
+            },
+        ))? {
+            Response::PendingInputSent { result } => Ok(result),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn supports_conditional_steering(&self) -> bool {
+        self.host.agreement.version >= koru_session_protocol::CONDITIONAL_STEERING_PROTOCOL_VERSION
+            && self
+                .host
+                .agreement
+                .capabilities
+                .supports(koru_session_protocol::capability::CONDITIONAL_TURN_STEERING)
+    }
+
+    /// Begin a new managed turn, never steer an already active one.
+    pub fn begin_pending_input(
+        &self,
+        session_id: SessionId,
+        controller_lease: ControllerLeaseToken,
+        input: PendingInput,
+    ) -> Result<SendPendingInputResult, ClientError> {
+        if !self.supports_begin_pending_input()
+            || (input.needs_agent_commands() && !self.supports_agent_commands())
+            || (input.needs_path_references() && !self.supports_path_references())
+        {
+            return Err(ClientError::Session(failure(
+                ErrorCode::CapabilityNotNegotiated,
+            )));
+        }
+        match self.request(Request::BeginPendingInput(
+            koru_session_wire::BeginPendingInput {
+                session_id,
+                controller_lease,
+                input,
+            },
+        ))? {
+            Response::PendingInputSent { result } => Ok(result),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn supports_begin_pending_input(&self) -> bool {
+        self.host.agreement.version >= koru_session_protocol::BEGIN_PENDING_INPUT_PROTOCOL_VERSION
+            && self
+                .host
+                .agreement
+                .capabilities
+                .supports(koru_session_protocol::capability::BEGIN_PENDING_INPUT)
+    }
+
     pub fn send_pending_input(
         &self,
         session_id: SessionId,
@@ -1132,7 +1207,9 @@ impl SessionClient {
 
     /// Protocol v14. Create a delegated managed session: a managed profile
     /// launched with Koru's MCP endpoint and tool allowlist, and optionally
-    /// resuming a provider session.
+    /// resuming a provider session. An explicit model uses the existing v16
+    /// launch selection; the legacy delegation model slot is cleared so every
+    /// managed adapter receives the same selection vocabulary.
     ///
     /// **Refused locally on a connection without the capability**, before
     /// any frame is written. A v13 host would read the create, ignore the
@@ -1145,17 +1222,26 @@ impl SessionClient {
         profile: SessionProfileKey,
         provider: koru_session_protocol::ProviderKind,
         project_id: Option<ProjectId>,
-        delegation: koru_session_protocol::DelegationLaunch,
+        mut delegation: koru_session_protocol::DelegationLaunch,
         working_directory: PathBuf,
         size: GridSize,
     ) -> Result<SessionSummary, ClientError> {
         if !self.supports_delegation()
-            || (delegation.model.is_some() && !self.supports_provider_models())
+            || (delegation.model.is_some()
+                && (!self.supports_provider_models() || !self.supports_launch_selection()))
         {
             return Err(ClientError::Session(failure(
                 ErrorCode::CapabilityNotNegotiated,
             )));
         }
+        let selection =
+            delegation
+                .model
+                .take()
+                .map(|model| koru_session_protocol::LaunchSelection {
+                    model: Some(model),
+                    ..Default::default()
+                });
         match self.request(Request::CreateProfileSession {
             create: CreateProfileSession {
                 idempotency_key,
@@ -1165,7 +1251,7 @@ impl SessionClient {
                 project_id,
                 delegation: Some(delegation),
                 origin: Default::default(),
-                selection: None,
+                selection,
                 resume: false,
                 working_directory,
                 size,

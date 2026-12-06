@@ -310,6 +310,15 @@ fn coordinator(mode: koru_dictation::Mode) -> (Coordinator<FakeInsert>, Arc<Mute
     (coordinator, published)
 }
 
+fn open_microphone(coordinator: &mut Coordinator<FakeInsert>) {
+    let (session, generation) = coordinator.live();
+    coordinator.observe(koru_dictation::Event::State {
+        session,
+        generation,
+        state: koru_dictation::State::Listening,
+    });
+}
+
 fn final_event(coordinator: &Coordinator<FakeInsert>, text: &str) -> koru_dictation::Event {
     let (session, generation) = coordinator.live();
     koru_dictation::Event::Final {
@@ -380,6 +389,7 @@ fn hold_release_and_timeout_finish_while_explicit_cancel_discards() {
             coordinator.press(now),
             PressResult::Started(koru_dictation::Mode::PushToTalk)
         );
+        open_microphone(&mut coordinator);
         coordinator.hold_finished(outcome, now);
         assert_eq!(coordinator.snapshot().phase, Phase::Finalising);
         complete(&mut coordinator, now, "kept");
@@ -405,6 +415,7 @@ fn toggle_ignores_release_and_the_second_press_finishes_without_recapture() {
     );
     coordinator.release(now);
     assert_eq!(coordinator.snapshot().phase, Phase::Listening);
+    open_microphone(&mut coordinator);
     assert_eq!(coordinator.press(now), PressResult::Finished);
     assert_eq!(coordinator.snapshot().phase, Phase::Finalising);
     assert_eq!(coordinator.backend.captures, 1);
@@ -419,6 +430,7 @@ fn hud_finish_finalises_the_live_flight_in_every_mode() {
         let (mut coordinator, _) = coordinator(mode);
         let now = Instant::now();
         assert!(matches!(coordinator.press(now), PressResult::Started(_)));
+        open_microphone(&mut coordinator);
         coordinator.finish(now);
         assert_eq!(coordinator.snapshot().phase, Phase::Finalising);
         assert_eq!(coordinator.backend.captures, 1);
@@ -434,6 +446,7 @@ fn repeat_press_is_inert_and_one_target_belongs_to_one_session() {
     coordinator.press(now);
     assert_eq!(coordinator.press(now), PressResult::Ignored);
     assert_eq!(coordinator.backend.captures, 1);
+    open_microphone(&mut coordinator);
     coordinator.release(now);
     complete(&mut coordinator, now, "once");
     assert_eq!(coordinator.backend.inserted, ["once"]);
@@ -445,6 +458,7 @@ fn target_loss_worker_death_and_model_refusal_drop_the_target() {
     target_loss.backend.states = [TargetState::Editable, TargetState::Changed].into();
     let now = Instant::now();
     target_loss.press(now);
+    open_microphone(&mut target_loss);
     target_loss.release(now);
     complete(&mut target_loss, now, "never");
     assert!(target_loss.backend.inserted.is_empty());
@@ -461,6 +475,7 @@ fn target_loss_worker_death_and_model_refusal_drop_the_target() {
             let (mut coordinator, _) = coordinator(koru_dictation::Mode::PushToTalk);
             coordinator.press(now);
             if finalising {
+                open_microphone(&mut coordinator);
                 coordinator.release(now);
             }
             let ended = ended_event(
@@ -485,6 +500,7 @@ fn duplicate_final_and_end_can_insert_at_most_once() {
     let (mut coordinator, _) = coordinator(koru_dictation::Mode::PushToTalk);
     let now = Instant::now();
     coordinator.press(now);
+    open_microphone(&mut coordinator);
     coordinator.release(now);
     let final_event = final_event(&coordinator, "one insertion");
     let ended = ended_event(&coordinator, koru_dictation::EndReason::Completed);
@@ -603,6 +619,7 @@ fn disabling_or_revoking_consent_cancels_live_and_finalising_sessions() {
             let now = Instant::now();
             coordinator.press(now);
             if finalising {
+                open_microphone(&mut coordinator);
                 coordinator.release(now);
             }
             coordinator.configure(
@@ -726,6 +743,7 @@ fn direct_partial_and_refused_insertion_each_attempt_once_and_never_retry() {
         coordinator.backend.direct = direct;
         let now = Instant::now();
         coordinator.press(now);
+        open_microphone(&mut coordinator);
         coordinator.press(now);
         complete(&mut coordinator, now, "not retried");
         assert_eq!(coordinator.backend.insert_calls, 1);
@@ -767,6 +785,7 @@ fn old_generation_events_are_stale_and_worker_failure_can_reconnect() {
     });
     coordinator.service(now);
     assert!(coordinator.backend.inserted.is_empty());
+    open_microphone(&mut coordinator);
     coordinator.press(now);
     complete(&mut coordinator, now, "fresh");
     assert_eq!(coordinator.backend.inserted, ["fresh"]);
@@ -836,6 +855,7 @@ fn voice_failure_retires_flight_one_before_immediate_flight_two() {
         coordinator.press_with_release_ready(now, true),
         PressResult::Started(koru_dictation::Mode::PushToTalk)
     );
+    open_microphone(&mut coordinator);
     active = Some(new);
     new_observer.press(key, new);
 

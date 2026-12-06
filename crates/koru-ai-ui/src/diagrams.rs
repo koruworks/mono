@@ -104,6 +104,7 @@ impl ChatSurface {
         };
         let title = prepared.scene().acc_title.clone().unwrap_or_default();
         self.viewer_opening = None;
+        self.viewer_gallery = (Vec::new(), 0);
         self.response_selection = None;
         self.viewer = Some(crate::attachments::ChatViewer {
             viewer: koru_ui::media_viewer::MediaViewer::open(
@@ -143,7 +144,7 @@ impl ChatSurface {
                 {
                     return diagram.prepared.clone();
                 }
-                block_y += block.height() + crate::BLOCK_GAP;
+                block_y += block.height() + block.gap_after();
             }
         }
         None

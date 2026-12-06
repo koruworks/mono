@@ -286,8 +286,10 @@ fn submit_returns_while_live_and_keeps_caller_id_idempotent_even_after_finish() 
     assert_eq!(caps.delegation.resume, ResumeSupport::Unsupported);
     assert!(h.control.resume_token().is_none());
     let turn_id = AgentTurnId::mint();
+    assert!(h.control.submission_known_unsent(turn_id));
     let before = h.state.lock().unwrap().receives;
     h.control.submit(input(turn_id)).unwrap();
+    assert!(!h.control.submission_known_unsent(turn_id));
     assert_eq!(
         h.state.lock().unwrap().receives,
         before,
@@ -320,8 +322,17 @@ fn submit_returns_while_live_and_keeps_caller_id_idempotent_even_after_finish() 
     h.control.submit(input(turn_id)).unwrap();
     assert_eq!(h.state.lock().unwrap().prompts, 1);
     assert!(drain(&mut h.control).is_empty());
+    assert!(
+        !h.control.submission_known_unsent(turn_id),
+        "completed identities remain proof of possible dispatch"
+    );
     h.control.submit(input(AgentTurnId::mint())).unwrap();
     assert_eq!(h.state.lock().unwrap().prompts, 2);
+    h.control.shutdown().unwrap();
+    assert!(
+        !h.control.submission_known_unsent(AgentTurnId::mint()),
+        "a closed transport cannot prove a new send was safe"
+    );
 }
 
 #[test]
@@ -429,6 +440,7 @@ fn delegation() -> koru_session_protocol::DelegationLaunch {
         credential: Some(McpBearer::from_str("secret-bearer-test").unwrap()),
         tools: McpToolAllowlist::default(),
         resume: None,
+        children_allowed: false,
     }
 }
 
@@ -1638,3 +1650,90 @@ fn the_walk_reads_each_models_levels() {
 }
 
 mod questions;
+mod resume;
+
+/// **An agent whose sub-agents Koru cannot switch off runs for a Bot, not
+/// for a delegated run** (2026-12-01): the delegated launch is refused
+/// before anything is sent; the Bot's launch, which allows children, starts.
+#[test]
+fn uncontrolled_children_are_refused_for_a_run_and_allowed_for_a_bot() {
+    let mut run = harness(FakeAcpConfig::default(), None, None);
+    run.control.config.route.child_sessions = ChildSessionPolicy::Uncontrolled;
+    run.control.config.delegation = Some(delegation());
+    assert_eq!(
+        run.control
+            .start(AgentStart::fresh(SessionId::mint(), None))
+            .unwrap_err()
+            .code,
+        ErrorCode::CapabilityNotNegotiated
+    );
+    assert!(
+        run.state.lock().unwrap().sent().is_empty(),
+        "nothing started"
+    );
+    let mut bot = harness(FakeAcpConfig::default(), None, None);
+    bot.control.config.route.child_sessions = ChildSessionPolicy::Uncontrolled;
+    bot.control.config.delegation = Some(koru_session_protocol::DelegationLaunch {
+        children_allowed: true,
+        ..delegation()
+    });
+    start(&mut bot.control);
+    assert!(
+        bot.state
+            .lock()
+            .unwrap()
+            .sent()
+            .iter()
+            .any(|frame| frame["method"] == "session/new")
+    );
+}
+
+/// **A Bot's Claude may start sub-agents; every other Claude session may
+/// not** (2026-12-01): only Agent and Task come off the exclusions, and a
+/// caller's own restriction stays.
+#[test]
+fn a_bots_claude_may_start_sub_agents_and_keeps_other_restrictions() {
+    let mut meta = json!({"claudeCode":{"options":{"disallowedTools":["WebFetch"]}}});
+    super::claude::enforce_child_exclusions(&mut meta).unwrap();
+    let disallowed =
+        |meta: &serde_json::Value| meta["claudeCode"]["options"]["disallowedTools"].clone();
+    assert_eq!(disallowed(&meta), json!(["WebFetch", "Agent", "Task"]));
+    super::claude::allow_children(&mut meta);
+    assert_eq!(disallowed(&meta), json!(["WebFetch"]));
+}
+
+/// **A sub-agent's call names the call that started it** (2026-12-01):
+/// Claude stamps it with `_meta.claudeCode.parentToolUseId`, the Agent or
+/// Task call's id; the start carries that call's id as Koru knows it. The
+/// agent's own calls carry none.
+#[test]
+fn a_sub_agents_call_starts_under_the_call_that_started_it() {
+    let mut h = harness(FakeAcpConfig::default(), None, None);
+    start(&mut h.control);
+    let id = AgentTurnId::mint();
+    h.control.submit(input(id)).unwrap();
+    inject_updates(
+        &mut h,
+        [
+            json!({"sessionUpdate":"tool_call","toolCallId":"task-1","title":"Explore the codebase","kind":"think","status":"in_progress",
+                "rawInput":{"description":"Explore the codebase","prompt":"Find the folder code","subagent_type":"Explore"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"read-1","title":"Read folders.rs","kind":"read","status":"in_progress",
+                "rawInput":{"file_path":"folders.rs"},"_meta":{"claudeCode":{"toolName":"Read","parentToolUseId":"task-1"}}}),
+        ],
+    );
+    let events = drain(&mut h.control);
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolStarted {
+                tool_call_id,
+                parent,
+                ..
+            } => Some((*tool_call_id, *parent)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 2);
+    assert_eq!(started[0].1, None, "the agent's own call");
+    assert_eq!(started[1].1, Some(started[0].0), "under the Task call");
+}

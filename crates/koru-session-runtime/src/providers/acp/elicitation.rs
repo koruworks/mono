@@ -35,6 +35,15 @@ use koru_session_protocol::{
 pub(super) const CREATE: &str = "elicitation/create";
 pub(super) const CANCEL_REQUEST: &str = "$/cancel_request";
 
+/// **Grok's own question request** (2026-11-23): its `ask_user_question`
+/// tool asks through this extension method, not `elicitation/create`. The
+/// request is `{sessionId, toolCallId, questions: [{question, options:
+/// [{label, description}], multiSelect}], mode}`; the answer is
+/// `{"outcome":"accepted","answers":{<question>: <label> | [<labels>] |
+/// <typed text>}}`, or `{"outcome":"cancelled"}` — both seen against
+/// Grok's CLI on 2026-11-23, which read the accepted answer back.
+pub(super) const GROK_QUESTION: &str = "_x.ai/ask_user_question";
+
 /// The `_meta` key that marks a field as the custom answer of another.
 const CUSTOM_ANSWER_META: &str = "_askUserQuestionCustomAnswer";
 
@@ -58,6 +67,101 @@ pub(super) struct PendingElicitation {
     pub(super) turn_id: AgentTurnId,
     pub(super) questions: Vec<AgentQuestion>,
     fields: Vec<FormField>,
+    /// Asked through [`GROK_QUESTION`]: answered in Grok's shape.
+    grok: bool,
+}
+
+/// **Grok's questions as Koru's**: each question its own id (`q1`, `q2`…),
+/// its options in Grok's order, and — as Grok's own card does — room for
+/// the person's own words. `None` when there is nothing Koru can draw.
+fn read_grok(params: &Value) -> Option<(Vec<AgentQuestion>, Vec<FormField>)> {
+    let mut questions = Vec::new();
+    let mut fields = Vec::new();
+    for (index, asked) in params.get("questions")?.as_array()?.iter().enumerate() {
+        let text = asked.get("question")?.as_str()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let options: Vec<QuestionOption> = asked
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                let label = option
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .or_else(|| option.as_str())?;
+                Some(QuestionOption {
+                    label: label.to_owned(),
+                    description: option
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+            })
+            .collect();
+        let id = format!("q{}", index + 1);
+        questions.push(AgentQuestion {
+            id: id.clone(),
+            header: asked
+                .get("header")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            question: text.to_owned(),
+            options: options.clone(),
+            allow_other: true,
+            secret: false,
+        });
+        fields.push(FormField {
+            key: id,
+            array: asked.get("multiSelect").and_then(Value::as_bool) == Some(true),
+            values: options
+                .into_iter()
+                .map(|option| (option.label.clone(), option.label))
+                .collect(),
+            custom: None,
+        });
+    }
+    let questions = koru_session_protocol::bound_questions(questions)?;
+    fields.retain(|field| questions.iter().any(|question| question.id == field.key));
+    Some((questions, fields))
+}
+
+/// The answer Grok takes: each question's words keyed by the question
+/// itself; a skip is `cancelled`.
+fn grok_content(
+    questions: &[AgentQuestion],
+    fields: &[FormField],
+    answers: Option<&[QuestionAnswer]>,
+) -> Value {
+    let Some(answers) = answers else {
+        return json!({"outcome":"cancelled"});
+    };
+    let mut content = serde_json::Map::new();
+    for question in questions {
+        let field = fields.iter().find(|field| field.key == question.id);
+        let mut said: Vec<String> = Vec::new();
+        for answer in answers.iter().filter(|a| a.question_id == question.id) {
+            match &answer.value {
+                QuestionAnswerValue::Option { label } => said.push(label.clone()),
+                QuestionAnswerValue::Text { text } => said.push(text.clone()),
+                QuestionAnswerValue::Withheld => {}
+            }
+        }
+        if said.is_empty() {
+            continue;
+        }
+        let value = if field.is_some_and(|field| field.array) {
+            json!(said)
+        } else {
+            json!(said.join(", "))
+        };
+        content.insert(question.question.clone(), value);
+    }
+    json!({"outcome":"accepted","answers":content})
 }
 
 /// `a < b` with every run of digits compared as a number.
@@ -333,6 +437,67 @@ impl AcpControl {
                 turn_id,
                 questions: questions.clone(),
                 fields,
+                grok: false,
+            },
+        );
+        self.queue(AgentEvent::QuestionsRequired {
+            turn_id,
+            request_id: id,
+            questions,
+            blocking: true,
+            delivery: koru_session_protocol::QuestionsDelivery::InTurn,
+        })
+    }
+
+    /// **Grok's `ask_user_question`**: a question set on the running turn,
+    /// as an `elicitation/create` form is.
+    pub(super) fn grok_question(
+        &mut self,
+        request_id: Value,
+        params: &Value,
+    ) -> Result<(), ProviderFailure> {
+        let cancelled = json!({"outcome":"cancelled"});
+        let Some(turn_id) = self.active else {
+            self.mark_unknown();
+            return self.reply_elicitation(request_id, cancelled);
+        };
+        if params["sessionId"].as_str() != self.native_session.as_deref() {
+            self.log.foreign_session();
+            return self.reply_elicitation(request_id, cancelled);
+        }
+        if self.turns[&turn_id].cancelling.is_some() {
+            return self.reply_elicitation(request_id, cancelled);
+        }
+        if self
+            .elicitations
+            .values()
+            .any(|pending| pending.request_id == request_id)
+        {
+            return Ok(());
+        }
+        let Some((questions, fields)) = read_grok(params) else {
+            tracing::info!(target: "koru::acp", event = "acp.questions.unrepresentable");
+            return self.reply_elicitation(request_id, cancelled);
+        };
+        if self.events.len() + self.approvals.len() + self.elicitations.len() + 2
+            > self.config.event_capacity
+        {
+            return Err(failure(
+                ErrorCode::Backpressure,
+                ProviderStage::Approval,
+                ProviderDiagnostic::Backpressure,
+            ));
+        }
+        let id = QuestionRequestId::mint();
+        tracing::info!(target: "koru::acp", event = "acp.questions.asked", count = questions.len());
+        self.elicitations.insert(
+            id,
+            PendingElicitation {
+                request_id,
+                turn_id,
+                questions: questions.clone(),
+                fields,
+                grok: true,
             },
         );
         self.queue(AgentEvent::QuestionsRequired {
@@ -368,10 +533,12 @@ impl AcpControl {
                     ProviderDiagnostic::InvalidInput,
                 )
             })?;
-        self.reply_elicitation(
-            pending.request_id.clone(),
-            accept_content(&pending.fields, answers.as_deref()),
-        )?;
+        let reply = if pending.grok {
+            grok_content(&pending.questions, &pending.fields, answers.as_deref())
+        } else {
+            accept_content(&pending.fields, answers.as_deref())
+        };
+        self.reply_elicitation(pending.request_id.clone(), reply)?;
         self.elicitations.remove(&id);
         tracing::info!(target: "koru::acp", event = "acp.questions.answered", skipped = answers.is_none());
         self.queue(AgentEvent::QuestionsResolved {
@@ -430,7 +597,12 @@ impl AcpControl {
             .collect();
         for id in ids {
             let pending = self.elicitations.remove(&id).unwrap();
-            self.reply_elicitation(pending.request_id, json!({"action":"cancel"}))?;
+            let cancel = if pending.grok {
+                json!({"outcome":"cancelled"})
+            } else {
+                json!({"action":"cancel"})
+            };
+            self.reply_elicitation(pending.request_id, cancel)?;
             self.queue(AgentEvent::QuestionsResolved {
                 turn_id,
                 request_id: id,

@@ -76,10 +76,10 @@ fn schedule_menu_tracks_lifecycle_and_keeps_irreversible_delete_last() {
 fn remote_schedule_rows_name_the_device_that_can_manage_them() {
     use koru_ui::MenuItem as _;
 
-    set_schedule_manage_refusal(Some("Manage this schedule on Studio PC.".to_owned()));
+    set_schedule_manage_refusal(Some("Manage this routine on Studio PC.".to_owned()));
     assert_eq!(
         MenuAction::ScheduleEdit.disabled_reason().as_deref(),
-        Some("Manage this schedule on Studio PC.")
+        Some("Manage this routine on Studio PC.")
     );
     set_schedule_manage_refusal(None);
     assert_eq!(MenuAction::ScheduleEdit.disabled_reason(), None);
@@ -1690,4 +1690,18 @@ fn the_canvases_rows_speak_every_language() {
         MenuAction::NewCanvas.label(),
         koru_i18n::t(lang, koru_i18n::Key::CanvasNew)
     );
+}
+
+/// **A Bot to forward to keeps room for its face** (2026-12-01), the size
+/// of its row's text so the row keeps the menu's height; a chat does not.
+#[test]
+fn a_forward_menus_bot_row_keeps_room_for_its_face() {
+    use koru_ui::MenuItem;
+    let bot = MenuAction::ForwardToBot(koru_ai_core::bots::BotId::from_uuid(
+        uuid::Uuid::from_u128(7),
+    ));
+    let chat = MenuAction::ForwardToChat(koru_ai_ui::ChatId::from_uuid(uuid::Uuid::from_u128(8)));
+    assert_eq!(bot.reserved_lead(), forward_face_side());
+    assert!(forward_face_side() > 0.0 && forward_face_side() <= bot.height());
+    assert_eq!(chat.reserved_lead(), 0.0);
 }

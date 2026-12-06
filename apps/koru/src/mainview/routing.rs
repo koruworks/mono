@@ -77,6 +77,10 @@ pub(crate) enum Layer {
     /// The session-recording setup modal. Same argument as `Delegate`: the
     /// caption-menu row that opens it is gone before the modal answers.
     Recording,
+    /// The *New bot* dialog (Bots, QUESTIONS O155). Beside the other two
+    /// form-shaped modals: none of the three can stand with another, and
+    /// opening it takes any menu down.
+    NewBot,
     /// The place chooser an Alt+click on a reference opens. Above `Menu`:
     /// opening it takes any menu down, so the two never stand together, and
     /// it is the more recent of the two by construction.
@@ -94,6 +98,7 @@ pub(crate) enum Layer {
     /// modals, which still stand above everything a tab owns, and the keys
     /// it claims are routed to its owner by the arm that names it.
     MediaViewer,
+    BotWork,
 }
 
 impl Layer {
@@ -104,7 +109,7 @@ impl Layer {
     /// projection publishes the standing blocker and nothing beneath it, and
     /// the test that every kind of blocker publishes the control it focuses
     /// walks *this* table rather than a second list of kinds to keep in step.
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 25] = [
         Self::FontPicker,
         Self::MoveTo,
         Self::Search,
@@ -121,6 +126,7 @@ impl Layer {
         Self::NewList,
         Self::Delegate,
         Self::Recording,
+        Self::NewBot,
         Self::PlaceChooser,
         Self::Launcher,
         Self::Menu,
@@ -128,6 +134,7 @@ impl Layer {
         Self::ReminderManagement,
         Self::ReminderCreation,
         Self::MediaViewer,
+        Self::BotWork,
     ];
 
     /// What this layer *is*, to a caller that only wants to know whether it can
@@ -154,6 +161,10 @@ impl Layer {
             // A **modal**: the setup is a small form with its own focus ring,
             // and nothing underneath may receive keys while it stands.
             Self::Recording => Blockers::Modal(ModalKind::Recording),
+            // A **modal**, the recording setup's reason: a small form with
+            // a focus ring of its own, and its name field is not a
+            // dictation surface this release.
+            Self::NewBot => Blockers::Modal(ModalKind::NewBot),
             Self::PlaceChooser => Blockers::Modal(ModalKind::PlaceChooser),
             Self::Launcher => Blockers::Modal(ModalKind::Launcher),
             Self::Menu => Blockers::Modal(ModalKind::ContextMenu),
@@ -161,6 +172,7 @@ impl Layer {
             Self::ReminderManagement => Blockers::Modal(ModalKind::ReminderManagement),
             Self::ReminderCreation => Blockers::Prompt(PromptKind::ReminderCreation),
             Self::MediaViewer => Blockers::Modal(ModalKind::MediaViewer),
+            Self::BotWork => Blockers::Modal(ModalKind::BotWork),
         }
     }
 }
@@ -190,10 +202,12 @@ impl MainView {
                 TabView::Feedback(_) => "feedback",
                 TabView::Diff(_) => "diff",
                 TabView::AiChat(_) => "ai-chat",
+                TabView::Bot(_) => "bot",
                 TabView::Socials(_) => "socials",
                 TabView::Session(_) => "session",
                 TabView::Run(_) => "run",
                 TabView::Result(_) => "result",
+                TabView::RoutineNote(_) => "routine-note",
                 TabView::Ocr(_) => "ocr",
                 TabView::Canvas(_) => "canvas",
                 TabView::Reminders(_) => "reminders",
@@ -231,6 +245,7 @@ impl MainView {
             Layer::NewList => self.new_list.is_some(),
             Layer::Delegate => self.delegation_open(),
             Layer::Recording => self.recording_modal.is_some(),
+            Layer::NewBot => self.new_bot_open(),
             Layer::PlaceChooser => self.place_chooser.is_some(),
             Layer::Launcher => self.launcher.is_some(),
             Layer::Menu => self.menu.is_some() || self.mini_app_pins.menu.is_some(),
@@ -238,6 +253,7 @@ impl MainView {
             Layer::ReminderManagement => self.reminder_creation.is_management(),
             Layer::ReminderCreation => self.reminder_creation.is_creation(),
             Layer::MediaViewer => self.lifted_viewer().is_some(),
+            Layer::BotWork => self.bot_work_open(),
         }
     }
 
@@ -314,13 +330,14 @@ impl MainView {
             | TabView::Diff(_)
             | TabView::Feedback(_)
             | TabView::AiChat(_)
+            | TabView::Bot(_)
             | TabView::Socials(_)
             | TabView::Session(_)
             // The rating's note is the one field on a run view, and it is a
             // remark about how a run went rather than a dictation surface. A
             // result tab has no field at all: it reads a version.
             | TabView::Run(_)
-            | TabView::Result(_) | TabView::Ocr(_)
+            | TabView::Result(_) | TabView::RoutineNote(_) | TabView::Ocr(_)
             // The placeholder's one field is its name prompt, which is not a
             // dictation surface; the canvas surface decides for its cards.
             | TabView::Canvas(_) | TabView::Notepad(_) => EditableTarget::None,

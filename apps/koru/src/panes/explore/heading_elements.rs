@@ -13,8 +13,33 @@ pub(super) const ACTIONS: Key = Key::surface("explore", "actions");
 /// The Library's `+`: what can be added here — a document, a folder, an
 /// import, an external folder (Library P1, the user's 2026-12-02 note).
 pub(super) const NEW: Key = Key::surface("explore", "new");
+pub(super) const BOTS_MORE: Key = Key::surface("explore", "bots-more");
 
 impl ExploreView {
+    pub(crate) fn bots_menu_anchor(
+        &self,
+        area: Rect,
+        bot: Option<koru_ai_core::bots::BotId>,
+    ) -> (f32, f32) {
+        let rect = bot
+            .and_then(|bot| {
+                self.bots.with_input_frame(
+                    self.above_footer(area),
+                    self.rows_top(area),
+                    |_, frame| {
+                        frame
+                            .node(crate::bots::roster::more_key(bot))
+                            .map(|node| node.rect)
+                    },
+                )
+            })
+            .unwrap_or_else(|| self.heading_part_rect(area, BOTS_MORE));
+        // The menu hangs right from the button's left edge, out over the
+        // view rather than back over the list (2026-11-24: "start the menu
+        // on the right, not left").
+        (rect.x, rect.y + rect.h)
+    }
+
     fn heading_tree(&self, width: f32) -> El {
         let label = self.heading_label();
         let mut heading = row("Navigator heading")
@@ -53,10 +78,19 @@ impl ExploreView {
                     .child(spacer()),
             );
         }
-        if room && (!actions::available(self.mode).is_empty() || self.mode == NavigatorMode::Chats)
+        // The Bots heading's button is *New bot* (Bots P1.8 S8; QUESTIONS
+        // O155: it opens the New bot dialog), while there is a workspace to
+        // create one in.
+        let creates_bot = self.mode == NavigatorMode::Bots && self.current.is_some();
+        if room
+            && (!actions::available(self.mode).is_empty()
+                || self.mode == NavigatorMode::Chats
+                || creates_bot)
         {
             let (glyph, name) = if self.mode == NavigatorMode::Chats {
                 (icons::NOTE_PENCIL, koru_i18n::Key::ChatsNew)
+            } else if creates_bot {
+                (icons::PLUS, koru_i18n::Key::BotsNewBot)
             } else {
                 (icons::DOTS_THREE, koru_i18n::Key::A11yMoreActions)
             };
@@ -75,6 +109,25 @@ impl ExploreView {
                     .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
                     .child(spacer())
                     .child(icon(glyph, IconSize::Caption).decorative())
+                    .child(spacer()),
+            );
+        }
+        if self.mode == NavigatorMode::Bots {
+            heading = heading.child(
+                boxed("Bots roster actions")
+                    .id(BOTS_MORE)
+                    .w(metrics::RAIL_SQUARE)
+                    .h(metrics::RAIL_SQUARE)
+                    .items_center()
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name(koru_i18n::Key::A11yMoreActions)
+                    .action(Action::Click)
+                    .radius(Radius::M)
+                    .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
+                    .child(spacer())
+                    .child(icon(icons::DOTS_THREE, IconSize::Caption).decorative())
                     .child(spacer()),
             );
         }
@@ -118,6 +171,8 @@ impl ExploreView {
         let interaction = Interaction {
             hot: if self.new_hover {
                 Some(NEW)
+            } else if self.bots_more_hover {
+                Some(BOTS_MORE)
             } else {
                 self.actions_hover.then_some(ACTIONS)
             },

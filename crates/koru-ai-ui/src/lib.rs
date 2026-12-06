@@ -45,7 +45,7 @@ use koru_draw::geometry::Rect;
 use koru_draw::icons;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, Brush};
-use koru_draw::tween::Tween;
+use koru_draw::tween::{Glide, Tween, is_notch};
 use koru_draw::{scene, theme::role};
 use koru_ui::button::{ActionButton, ActionStyle, ButtonRole};
 use koru_ui::choice::{Choice, ChoiceOutcome};
@@ -67,16 +67,20 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+pub use managed_failure::MemoryTrashAction;
+
 /// One line of the composer's text: the app's text line at the current
-/// density ([`theme::DocMetrics::chat`]). The document text size does not
-/// reach the chat, so this does not follow it.
+/// density ([`theme::DocMetrics::chat`]), as the messages above it are.
 pub(crate) fn chat_line_height() -> f32 {
     theme::DocMetrics::chat().line
 }
 
 /// A run of the chat's own text — a message, or what stands in for one —
-/// wrapped at `max_w`: the app's size, in the chat font
-/// ([`theme::chat_stack`], the app font until a person chooses another).
+/// wrapped at `max_w`: the app's text size, in the chat font
+/// ([`theme::chat_stack`], the body font until a person chooses another).
+/// The face is a document's; the size is the app's (Steven, 2026-12-01:
+/// "the chat and bot are using 16px and it should be 14px like the app
+/// does").
 pub(crate) fn chat_text_layout(engine: &mut TextEngine, text: &str, max_w: f32) -> Layout<Brush> {
     engine.simple_layout_wrapped_in(text, role::ui(), theme::chat_stack(), max_w)
 }
@@ -105,9 +109,18 @@ fn paint_turning_caret(
     scene::draw_layout(canvas, turned, &layout, x, y, Some(color));
 }
 
+pub mod agent_catalog;
 mod agents;
 mod approval_modes;
 mod attachments;
+mod bot_presentation;
+mod bot_work;
+mod chat_find;
+mod reply_actions;
+pub use bot_work::{BotWorkControl, BotWorkSemantics};
+#[cfg(feature = "test-support")]
+pub use koru_ai_wire::ChatTranscript as TestChatTranscript;
+use reply_actions::ReplyAction;
 mod chat_status;
 mod mini_apps;
 pub use mini_apps::{MiniAppCreation, MiniAppRefinement};
@@ -125,15 +138,30 @@ mod file_citations;
 mod footer;
 mod layout_cache;
 mod link_card;
+mod link_preview;
 mod live_markdown;
+mod managed;
+mod managed_attention;
+mod managed_failure;
+mod managed_navigation;
+mod managed_questions;
+mod managed_review;
+mod managed_save;
+mod managed_surface;
+mod managed_tools;
 mod microphone;
 mod model_picker;
 mod new_divider;
+mod owned;
+#[cfg(test)]
+mod pins;
 mod privacy;
 mod questions;
 mod queue;
+mod quote_bar;
 mod quote_pills;
 mod reader;
+mod reconciliation;
 mod restored_scroll;
 mod skills;
 mod sources;
@@ -150,8 +178,15 @@ pub use composer::{ChatComposer, ComposedMessage};
 pub use composer_plus::ComputerPickerKind;
 pub use composer_plus::WorkspaceImportRequest;
 pub use dictation::{DictationPress, DictationShown};
+/// What a host feeds the composer's `@` picker beside the pages
+/// ([`ChatSurface::set_mention_choices`]): the editor's own generic section.
+pub use koru_editor::components::entity_picker::{ExtraChoice, ExtraSection};
 pub use microphone::{MicrophoneAsk, MicrophoneDevice, Microphones};
-pub use model_picker::FavoriteModel;
+pub use model_picker::{AccountRequest, AgentAccountsView, FavoriteModel};
+pub use owned::{
+    HostPaint as EmptyTranscriptPaint, OwnedConversation, OwnedOffers, Refusals as OwnedRefusals,
+    Unavailable as ConversationUnavailable,
+};
 
 use agents::{AgentStatus, agent_chip_label, agent_row_body, agent_row_title, is_agent_row};
 use koru_ai_core::AGENT_DEFAULT_MODEL;
@@ -164,7 +199,7 @@ const PAD: f32 = 14.0;
 const FIELD_H: f32 = 36.0;
 const BUTTON_H: f32 = ActionButton::H;
 const COMPOSER_ICON_SIZE: f32 = theme::IconSize::M.px(theme::Profile::Desktop);
-const CARD_GAP: f32 = 10.0;
+const CARD_GAP: f32 = koru_draw::theme::Space::S2.px(koru_draw::theme::Profile::Desktop);
 /// The space under an agent's notice line (D69), as under a work line.
 const NOTICE_GAP: f32 = 6.0;
 const COMPOSER_GAP: f32 = 8.0;
@@ -174,6 +209,54 @@ const MIN_COMPOSER_W: f32 = 80.0;
 const MODEL_VISIBLE_ROWS: usize = 8;
 const ACTION_H: f32 = 28.0;
 const BLOCK_GAP: f32 = 8.0;
+/// Spacing below headings in chat replies: 30% more than [`BLOCK_GAP`].
+const HEADING_BLOCK_GAP: f32 = BLOCK_GAP * 1.3;
+/// Band height reserved for a horizontal divider (`---`) in chat replies.
+const CHAT_RULE_HEIGHT: f32 = 12.0;
+/// Thickness of a horizontal divider in chat replies: half of `theme::BORDER_W`.
+const CHAT_RULE_THICKNESS: f32 = (theme::BORDER_W as f32) * 0.5;
+/// Inner padding for a fenced or indented code block panel in chat replies.
+const CODE_BLOCK_PAD_X: f32 = 12.0;
+const CODE_BLOCK_PAD_Y: f32 = 8.0;
+/// How long a Bot's *Waiting to start…* stays above the composer.
+const WAITING_LINE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+/// How deep the band inside the transcript's top and bottom edges is where
+/// a dragged selection starts to scroll it.
+const SELECTION_SCROLL_EDGE: f32 = 24.0;
+/// How fast it scrolls per pixel the pointer is into that band or past it,
+/// in pixels a second, and its slowest and fastest.
+const SELECTION_SCROLL_GAIN: f32 = 14.0;
+const SELECTION_SCROLL_MIN: f32 = 120.0;
+const SELECTION_SCROLL_MAX: f32 = 2400.0;
+/// A frame, between the drag's scroll steps.
+const SELECTION_SCROLL_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+/// The room a `Shift`+arrow keeps between the selection's end and the
+/// transcript's edge when it scrolls it into view.
+const SELECTION_REVEAL_MARGIN: f32 = 12.0;
+
+/// How fast a selection dragged to `y` scrolls `area`: up near or past its
+/// top, down near or past its bottom, faster the further out; `None` well
+/// inside it.
+fn selection_scroll_speed(area: Rect, y: f32) -> Option<f32> {
+    let into_top = area.y + SELECTION_SCROLL_EDGE - y;
+    let into_bottom = y - (area.y + area.h - SELECTION_SCROLL_EDGE);
+    let speed = |depth: f32| {
+        (depth * SELECTION_SCROLL_GAIN).clamp(SELECTION_SCROLL_MIN, SELECTION_SCROLL_MAX)
+    };
+    if into_top > 0.0 {
+        Some(-speed(into_top))
+    } else if into_bottom > 0.0 {
+        Some(speed(into_bottom))
+    } else {
+        None
+    }
+}
+/// How much of the person's card's ink a quote in it keeps: faded, so what
+/// they quoted reads apart from what they said about it (Steven,
+/// 2026-11-25: "a bit of a fainted color to the primary color").
+const QUOTE_INK_ALPHA: f32 = 0.62;
+/// How much of it the quote's bar keeps: quieter than the words beside it.
+const QUOTE_BAR_ALPHA: f32 = 0.38;
 const USAGE_GAP: f32 = 4.0;
 const HIGHLIGHT_FOR: Duration = Duration::from_secs(2);
 const CONVERSATION_SCROLL_SPEED: f32 = 1.8;
@@ -193,7 +276,19 @@ const JUMP_ICON: f32 = 16.0;
 const JUMP_THRESHOLD: f32 = 0.2;
 /// Between the end of *Stored “…” in Koru.* and its *Open* (D78).
 const STORED_OPEN_GAP: f32 = 6.0;
-const CONTENT_MAX_W: f32 = 800.0;
+
+/// A link after the footer's words.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum FooterLink {
+    /// *Open* the reply just stored (D78).
+    Open,
+    /// One of a failed start's three ways on.
+    Failure(managed_failure::FailureAction),
+}
+/// The chat column's widest (2026-11-24: "let's try 900px", from 800).
+/// Public so a host page beside a chat — a Bot's settings — keeps the same
+/// measure.
+pub const CONTENT_MAX_W: f32 = 900.0;
 const USER_MESSAGE_MAX_FRACTION: f32 = 0.70;
 /// The composer's toolbar row — the private mark, the spaces, the mode, the
 /// model chip and the send button: one control tall.
@@ -208,10 +303,10 @@ const COMPOSER_TOOLBAR_H: f32 = BUTTON_H;
 /// `COMPOSER_PAD_X` and sits `COMPOSER_PAD_BOTTOM` above the bottom, with
 /// `COMPOSER_TEXT_GAP` between the last line and the row. It used to be the
 /// chrome field padding, 7 px, which left the words flush with the border.
-const COMPOSER_PAD_X: f32 = 20.0;
-const COMPOSER_PAD_TOP: f32 = 20.0;
-const COMPOSER_TEXT_GAP: f32 = 16.0;
-const COMPOSER_PAD_BOTTOM: f32 = 14.0;
+const COMPOSER_PAD_X: f32 = 12.0;
+const COMPOSER_PAD_TOP: f32 = 6.0;
+const COMPOSER_TEXT_GAP: f32 = 6.0;
+const COMPOSER_PAD_BOTTOM: f32 = 8.0;
 /// Clear the shared raised shadow's 20 px spread and 3 px downward offset.
 const COMPOSER_BOTTOM_MARGIN: f32 = 24.0;
 /// **The quiet row under the composer box**, left-aligned with it: an agent
@@ -228,8 +323,10 @@ const STOP_ESCAPE_WINDOW: Duration = Duration::from_millis(1500);
 const GREETING_GAP: f32 = 20.0;
 /// Where the setup fields start: below four provider cards.
 const SETUP_FIELDS_Y: f32 = 330.0;
-/// The title a chat is made with, until its first message names it.
-const DEFAULT_CHAT_TITLE: &str = "New chat";
+/// The title a chat is made with, until its first message names it: the
+/// shared placeholder (`koru_ai_core::NEW_CHAT_TITLE`) the engine also gives
+/// a Bot's new conversation, so both title themselves the same way.
+const DEFAULT_CHAT_TITLE: &str = koru_ai_core::NEW_CHAT_TITLE;
 /// The greetings an empty chat opens on, one picked at random per chat.
 const GREETINGS: [koru_i18n::Key; 20] = [
     koru_i18n::Key::AiGreeting01,
@@ -300,6 +397,7 @@ impl Drop for OpenAiCredentialRequest {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Focus {
+    RoutineReview,
     None,
     Composer,
     DismissNotice,
@@ -309,9 +407,14 @@ enum Focus {
     ModeChevron,
     /// A reply's *Worked for …* header: Enter or Space opens it.
     Work(MessageId),
+    /// A visible control within the reply's opened work.
+    WorkControl(work_view::WorkHit),
     /// An agent's waiting questions (koru-ai D108): the card's own cursor
     /// says which option, box or action.
     Questions(ToolInvocationId),
+    ManagedQuestion(uuid::Uuid),
+    ManagedAttention,
+    ManagedNavigation,
     WorkspaceSearch,
     /// *Save chat*'s name field.
     SaveName,
@@ -348,10 +451,13 @@ enum DestructiveAction {
 
 enum ResponseAction {
     Copy(String),
+    Reply(String),
+    Forward(String),
     Branch(MessageId),
     Store(MessageId),
     Link(MessageBlockId),
     Retry(MessageId),
+    Details(MessageId),
 }
 
 /// A pending permission request: the one card in a turn, always open, with
@@ -382,6 +488,7 @@ struct ImageSpec {
     alt: String,
 }
 
+#[derive(Clone)]
 struct LoadedImage {
     brush: vello::peniko::ImageBrush,
     width: u32,
@@ -417,6 +524,41 @@ struct ResponsePosition {
     affinity: Affinity,
 }
 
+/// **A selection in a reply's table**, lit under each cell's text
+/// (2026-11-27).
+struct TableSelection<'a> {
+    table: &'a koru_markdown::table::TableGrid,
+    range: std::ops::Range<usize>,
+}
+
+impl koru_markdown::table::CellOverlay for TableSelection<'_> {
+    fn under_text(
+        &self,
+        canvas: &mut Scene,
+        root: Affine,
+        cell: vello::kurbo::Rect,
+        row: usize,
+        column: usize,
+        layout: &Layout<Brush>,
+    ) {
+        let Some(local) = self.table.cell_range(&self.range, row, column) else {
+            return;
+        };
+        let (left, top) = (
+            cell.x0 as f32 + koru_markdown::table::CELL_PAD_X,
+            cell.y0 as f32 + koru_markdown::table::CELL_PAD_Y,
+        );
+        koru_markdown::table::cell_selection(layout, &local, |x, y, w, h| {
+            scene::fill(
+                canvas,
+                root,
+                theme::selection_color(),
+                &scene::rect(left + x, top + y, w, h),
+            );
+        });
+    }
+}
+
 struct ResponseSelection {
     anchor: ResponsePosition,
     focus: ResponsePosition,
@@ -435,6 +577,7 @@ struct ResponseTextHit {
 struct SentMessage {
     mini_app_target: mini_apps::QueuedTarget,
     chat: ChatId,
+    routine_context: Option<managed_review::Attachment>,
     composer: composer::Draft,
     attachments: Vec<attachments::Draft>,
     /// What it said: a queued message refused by the service goes back to
@@ -477,6 +620,20 @@ struct GrantKey {
     current: Option<WorkspaceId>,
 }
 
+/// **The height the person chose for the Routine card** (2026-11-27), for
+/// the window to save with its layout. `None` until a card has been
+/// dragged.
+pub fn routine_card_height() -> Option<f32> {
+    managed_review::remembered_height()
+}
+
+/// Give back a saved Routine card height at start. A value no drag could
+/// have made is ignored; a tall one is kept, and each card is cut to the
+/// room above its composer where it is drawn.
+pub fn set_routine_card_height(height: Option<f32>) {
+    managed_review::remember_height(height);
+}
+
 /// One AI conversation surface, usable as a window body or in Koru's context
 /// column. Constructing it in tests starts no service client.
 pub struct ChatSurface {
@@ -486,11 +643,32 @@ pub struct ChatSurface {
     root: Option<PathBuf>,
     reader: Option<Reader>,
     waiting: bool,
+    /// A routine tool completed since the host last asked (2026-11-24).
+    routines_changed: bool,
+    /// A terminal the Bot opened, or a terminal link clicked, for the host
+    /// to open (2026-11-30).
+    open_terminal_request: Option<OpenTerminal>,
+    /// The message being replied to or forwarded, in the bar above the
+    /// input, and the chat it is for.
+    quoted: Option<Quoted>,
+    /// **Previews of the documents Bots made** (2026-12-01), by document,
+    /// with the card revision each was drawn for; `None` for a page the host
+    /// could not read.
+    document_previews: HashMap<DocumentId, (u64, Option<DocumentPreview>)>,
+    /// The revision each document's preview was last asked for, and the
+    /// asks not yet taken by the host.
+    previews_asked: HashMap<DocumentId, u64>,
+    preview_requests: Vec<DocumentPreviewRequest>,
+    /// A message the person asked to forward, for the host to ask where.
+    forward_request: Option<String>,
     settings: Option<ProviderSettingsResponse>,
     chats: Vec<Chat>,
     /// A chat was created, renamed, deleted, re-pointed or answered since the
     /// host last asked ([`ChatSurface::take_chat_list_changed`]).
     chat_list_changed: bool,
+    /// The last rename the service refused, and why, until the host takes
+    /// it ([`ChatSurface::take_rename_refused`]).
+    rename_refused: Option<(ChatId, koru_ai_wire::Failure)>,
     transcript: Option<ChatTranscript>,
     usage_report: Option<UsageReport>,
     live_usage: Option<AiUsage>,
@@ -506,10 +684,34 @@ pub struct ChatSurface {
     live_reasoning: String,
     reasoning_expanded: bool,
     attempt: Option<InferenceAttemptId>,
+    /// A reopened legacy reply follows authoritative snapshots, not deltas.
+    observed_attempt: Option<InferenceAttemptId>,
+    observation_generation: u64,
+    observe_retry_at: Option<Instant>,
+    pending_observation_stop: Option<(ChatId, InferenceAttemptId, u64)>,
     /// The attempt whose stream has sent its terminal event; it stays in
     /// `attempt` until the transcript read that follows replaces it.
     ended_attempt: Option<InferenceAttemptId>,
     pending_assistant_message_id: Option<MessageId>,
+    managed: Option<managed::State>,
+    /// When the Bot's *Waiting to start…* line first showed this time: it
+    /// says so for [`WAITING_LINE_FOR`] and then goes (Steven, 2026-11-25:
+    /// "the status needs to go after 3 seconds or so"). `None` while
+    /// nothing waits.
+    managed_waiting_since: Option<Instant>,
+    host_navigation: managed_navigation::State,
+    review: managed_review::State,
+    /// Uncertain submissions stay with their conversation when this surface
+    /// is rebound. Reopening reconciles the same receipt, never a new send.
+    managed_outbox: HashMap<ChatId, (koru_ai_wire::bot_threads::Command, Option<SentMessage>)>,
+    managed_cards: HashMap<uuid::Uuid, managed_questions::RequestCard>,
+    /// **Replies the agent failed because it refused their pictures**
+    /// (Bots P1.8, QUESTIONS O36): the live `failed` event's engine stop
+    /// code said so, and the reply says it in words of its own instead of
+    /// the generic failure. Kept while this surface lives; a reloaded
+    /// transcript says the same from its `MessageUsage.stop_code`
+    /// (`rebuild_messages`).
+    refused_pictures: HashSet<MessageId>,
     pending_user: Option<String>,
     /// The running reply carries an agent's answers sent as the next
     /// message (koru-ai D108): it follows with no card of the person's —
@@ -533,6 +735,12 @@ pub struct ChatSurface {
     /// the chat's pinned documents, and the reader thread's lookups. Read by
     /// the conversation to draw a chip as a titled link.
     document_titles: HashMap<DocumentId, String>,
+    /// The names the host knows mentioned Bots by now, by id
+    /// ([`Self::set_mention_names`]): what a sent message's mention reads
+    /// as. Empty unless a host feeds it.
+    mention_names: HashMap<uuid::Uuid, String>,
+    bot_faces: HashMap<uuid::Uuid, u8>,
+    working_bot: Option<work_view::WorkingBot>,
     /// Documents whose title has been asked of the reader once already.
     titles_requested: HashSet<DocumentId>,
     /// A chip or a titled link was clicked: the document the host should open.
@@ -574,6 +782,10 @@ pub struct ChatSurface {
     question_cards: HashMap<ToolInvocationId, questions::Card>,
     /// Each reply's work view, in the order the replies happened.
     work_layouts: Vec<work_view::WorkLayout>,
+    bot_work: Option<bot_work::Dialog>,
+    bot_work_press: bool,
+    bot_work_replies: HashSet<MessageId>,
+    bot_work_generation: u64,
     /// A local agent's notices, each a grey line in front of its reply
     /// (koru-ai D69), in the order they came.
     notice_layouts: Vec<NoticeLayout>,
@@ -600,12 +812,25 @@ pub struct ChatSurface {
     live_turn_started_ms: Option<i64>,
     /// When a live work header last ticked.
     work_ticked_at: Option<Instant>,
+    /// **A selection dragged past the transcript's edge** scrolls it, the
+    /// way every text view does (Steven, 2026-11-25: "help me scroll down,
+    /// either with mouse select or shift + down key"): how fast, in pixels
+    /// a second — negative up — and when it last moved.
+    selection_scroll: Option<(f32, Instant)>,
+    bot_progress: Option<(InferenceAttemptId, bot_presentation::Progress)>,
     message_width: f32,
     last_rebuild_stats: RebuildStats,
     messages_dirty: bool,
     conversation_scroll: f32,
     conversation_extent: f32,
     conversation_scroll_drag: Option<f32>,
+    /// **A notch of the wheel, still travelling** (Steven, 2026-11-29:
+    /// "scrolling feels very rigid"): the distance the transcript has yet
+    /// to move, upward positive as the wheel gives it. A distance and not a
+    /// place, because the transcript's position is written from many hands
+    /// — a streaming reply, a question walked to, a find — and each of
+    /// them stays right while this pays out on top.
+    conversation_glide: Glide,
     /// **Following the newest message** (D77): set by ↓ or `Ctrl+End`,
     /// so a reply that streams in keeps the transcript at its end; any
     /// scroll the person makes upward, a question walked to or a highlight
@@ -646,12 +871,13 @@ pub struct ChatSurface {
     model_options_open: bool,
     model_option_offset: usize,
     chat_model_open: bool,
-    context_window_open: bool,
     context_window_usage: HashMap<ChatId, (u64, u64)>,
     model_chevron: Tween,
     microphone_chevron: Tween,
-    send_chevron: Tween,
-    send_chevron_reveal: Tween,
+    /// The review pill's chevron: turned up while its card is open.
+    review_chevron: Tween,
+    /// The review page's run facts' chevron (2026-12-03).
+    run_chevron: Tween,
     /// The model picker's rail, query, highlight and scroll
     /// ([`model_picker`]), reset each time it opens.
     picker: model_picker::PickerState,
@@ -696,6 +922,11 @@ pub struct ChatSurface {
     agent_settings_offered: bool,
     /// The **+** was pressed: the host opens Settings on Agent providers.
     agent_settings_request: bool,
+    /// Each agent's accounts, as the host reads them (agent-accounts).
+    agent_accounts: Vec<AgentAccountsView>,
+    /// An account chosen or *Add account…* pressed in the picker, for the
+    /// host, taken once.
+    account_request: Option<AccountRequest>,
     /// The host can show a path in the file manager (D62). Off until a host
     /// says so; without it a changed file's folder is opened instead.
     reveal_paths_offered: bool,
@@ -726,7 +957,10 @@ pub struct ChatSurface {
     /// A folder pick the host owes this surface (the native dialog is the
     /// window's, never the surface's).
     working_folder_request: Option<WorkingFolderRequest>,
-    response_hover: Option<(usize, u8)>,
+    response_hover: Option<(usize, ReplyAction)>,
+    reply_tooltip: Tooltip,
+    /// **Find in the chat** (2026-11-26), `Ctrl+F`.
+    find: chat_find::ChatFind,
     response_message_hover: Option<usize>,
     tool_activity_hover: Option<(ToolInvocationId, u8)>,
     tool_workspace_offset: usize,
@@ -742,6 +976,12 @@ pub struct ChatSurface {
     /// Pictures by where they come from: a reply's web address, or the
     /// resolved path of a picture a call read (D38).
     images: HashMap<String, ImageLoad>,
+    /// **Whether web links show their page's title, icon and card**
+    /// (2026-11-27), as the host's setting says. On until it says otherwise.
+    link_previews: bool,
+    /// The previews' generation the replies were last laid out with: a newer
+    /// one means a title or icon has arrived since.
+    link_previews_seen: u64,
     diagrams: diagrams::Diagrams,
     pending_model_prefetch: Option<AiProviderId>,
     retry_link: Option<Rect>,
@@ -750,8 +990,17 @@ pub struct ChatSurface {
     /// says so, and the document. *Open* follows that line while it is the
     /// one shown.
     stored_document: Option<(String, DocumentId)>,
+    /// **The footer's words for a Bot chat's switch to another agent on
+    /// its way** (2026-12-01), kept with it.
+    handoff_line: Option<String>,
+    /// Another agent's model chosen in the picker, not yet switched to
+    /// ([`model_picker::HandoffChoice`]).
+    handoff_choice: Option<model_picker::HandoffChoice>,
     /// *Open* where it was last drawn, for the press.
     stored_open_link: Option<Rect>,
+    /// The failed-start line's actions, where they were last drawn.
+    failure_links: Vec<(managed_failure::FailureAction, Rect)>,
+    pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
@@ -773,6 +1022,19 @@ pub struct ChatSurface {
     /// profile, with the block it was to open at: not shown here, for the
     /// host to open in a window of that profile.
     wants_open_elsewhere: Option<ChatElsewhere>,
+    /// **The conversation a host owns** ([`owned`], Bots P1.8 S3): `None`
+    /// for every ordinary surface, which then behaves exactly as it did.
+    owned: Option<OwnedConversation>,
+    /// Why the owned conversation is not shown, while it is not.
+    unavailable: Option<owned::Unavailable>,
+    /// **A host draws the empty transcript** ([`owned`], *A host-drawn empty
+    /// transcript*): what it asked for, a press it is owed, and whether its
+    /// own content holds the keyboard. All off for every surface whose host
+    /// never asks, which then behaves exactly as it did.
+    hosted_empty: owned::HostedEmpty,
+    /// How this surface's threads connect: ordinary, or first-party with
+    /// `bots.manage` for an owned surface ([`Self::new_owned_at`]).
+    scopes: reader::Scopes,
     highlight: Option<(MessageBlockId, Instant)>,
     confirm: Option<Confirm>,
     destructive_action: Option<DestructiveAction>,
@@ -791,6 +1053,12 @@ pub struct ChatSurface {
     /// The message being typed when Up first left it, whole, for Down to
     /// give back past the newest.
     history_draft: Option<composer::Draft>,
+    /// **Each other chat's unsent message**, set aside whole when a host
+    /// moves this surface to another chat ([`ChatSurface::bind_owned`]) and
+    /// given back when it comes back: a message belongs to the chat it was
+    /// written in, as it does in a tab of its own. The attachments beside
+    /// it are kept per chat already (`attachments::Strips`).
+    composer_drafts: HashMap<ChatId, composer::Draft>,
     history_attachment_draft: Option<Vec<attachments::Draft>>,
     history_chat: Option<ChatId>,
     /// Active staged copies, by new id. Late completions after leaving the
@@ -816,6 +1084,12 @@ pub struct ChatSurface {
     sent_message: Option<SentMessage>,
     pending_grants: Option<(GrantKey, uuid::Uuid)>,
     grants_ready: Option<GrantKey>,
+    /// **The documents a title lookup with the reader asked for**, empty
+    /// when none is; one at a time, so background lookups never crowd a
+    /// person's own command out of its queue. Kept so a client stopped
+    /// before it answered ([`Self::deactivate`]) leaves them to be asked
+    /// again rather than marked as asked.
+    titles_in_flight: Vec<DocumentId>,
     /// **A queued message waiting on its workspace grant** (2026-11-10). An
     /// agent's send asks for the context workspace first and goes once it
     /// is granted; the composer path retries by re-reading the composer,
@@ -823,15 +1097,20 @@ pub struct ChatSurface {
     /// So the item waits here, and the grant's answer sends it — rather than
     /// the queue reading the wait as a refusal and pausing.
     queued_awaiting_grant: Option<(ChatId, queue::Queued)>,
-    /// A title lookup is with the reader; one at a time, so background
-    /// lookups never crowd a person's own command out of its queue.
-    titles_in_flight: bool,
     clipboard_reading: bool,
     /// A picture open in the shared viewer (chat-attachments R3).
     viewer: Option<attachments::ChatViewer>,
     /// A picture tile clicked whose bytes are being fetched and decoded:
     /// the chat, the attachment and its name.
     viewer_opening: Option<(ChatId, koru_ai_core::ChatAttachmentId, String)>,
+    /// The viewer's picture the person asked to save, its file name and its
+    /// bytes, for the host's save dialog.
+    picture_save: Option<(String, bytes::Bytes)>,
+    /// **The pictures the viewer steps through** (Steven, 2026-11-25: "go
+    /// back and forward to see the two images"): the pictures of the
+    /// message, or of the composer, the open one came from, and which one
+    /// is shown. Empty for a picture opened on its own.
+    viewer_gallery: (Vec<attachments::GalleryPicture>, usize),
     attachment_open_request: Option<attachments::AttachmentOpenRequest>,
     /// Where the viewer lives when a host lifts it over the window.
     viewer_lift: Option<attachments::ViewerLift>,
@@ -900,6 +1179,39 @@ impl ChatSurface {
 
     /// A document chip, or a document link in the conversation, was clicked.
     /// The host opens the document in a new tab.
+    /// **Whether the Bot changed its Routines** since this was last asked:
+    /// one of its routine tools completed in this conversation. Taken once.
+    pub fn take_routines_changed(&mut self) -> bool {
+        std::mem::take(&mut self.routines_changed)
+    }
+
+    /// **A message to forward** (2026-11-30): the person pressed Forward on
+    /// it; the host asks where to, then hands it to the chat chosen
+    /// ([`Self::forward_here`]). Taken once.
+    pub fn take_forward_request(&mut self) -> Option<String> {
+        self.forward_request.take()
+    }
+
+    /// **Forward `markdown` into this chat**: the bar above the input shows
+    /// it, and the person's next message sends it, quoted, with their note.
+    /// `chat` is the chat it is for; `None` takes the one on screen.
+    pub fn forward_here(&mut self, chat: Option<ChatId>, markdown: String) {
+        self.quoted = Some(Quoted {
+            kind: QuoteKind::Forward,
+            chat: chat.or_else(|| self.current_chat_id()),
+            text: markdown,
+        });
+        self.focus = Focus::Composer;
+    }
+
+    /// **A terminal to open in a folder**: the Bot's `open_terminal` call
+    /// finished in this conversation while it was on screen, or the person
+    /// clicked a terminal link a Bot wrote. Taken once. The host checks the
+    /// folder and the program before it opens anything.
+    pub fn take_open_terminal_request(&mut self) -> Option<OpenTerminal> {
+        self.open_terminal_request.take()
+    }
+
     pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
         self.composer
             .take_open_request()
@@ -911,6 +1223,42 @@ impl ChatSurface {
         self.composer
             .take_place_request()
             .or_else(|| self.place_document_request.take())
+    }
+
+    /// **Turn link previews on or off** (2026-11-27), from the host's
+    /// setting. Off, nothing is fetched for a link and every link reads as
+    /// the reply wrote it. `true` when it changed.
+    pub fn set_link_previews(&mut self, on: bool) -> bool {
+        if self.link_previews == on {
+            return false;
+        }
+        self.link_previews = on;
+        self.messages_dirty = true;
+        self.link_card.hide();
+        true
+    }
+
+    /// A page that answered lays the replies out again; the card that is up
+    /// loads its page's picture. `true` when something will look different.
+    fn maintain_link_previews(&mut self, now: Instant) -> bool {
+        if !self.link_previews {
+            return false;
+        }
+        let mut changed = false;
+        if link_preview::generation() != self.link_previews_seen && !self.messages_dirty {
+            self.messages_dirty = true;
+            changed = true;
+        }
+        if let Some(image) = self
+            .link_card
+            .shown_url(now)
+            .and_then(|url| link_preview::lookup(url)?.image)
+            && !self.images.contains_key(&image)
+        {
+            self.ensure_remote_image(&image);
+            changed = true;
+        }
+        changed
     }
 
     pub fn set_mods(&mut self, mods: ModifiersState) {
@@ -997,16 +1345,26 @@ impl ChatSurface {
         let ollama_model = TextInput::new(&mut engine, role::row());
         let system_prompt = TextArea::new(&mut engine, role::ui());
         let picker = model_picker::PickerState::new(&mut engine);
+        let find = chat_find::ChatFind::new(&mut engine);
         Self {
+            find,
             native_apps: Default::default(),
             viewport: Rect::new(0.0, 0.0, 460.0, 680.0),
             engine,
             root,
             reader: None,
             waiting: false,
+            routines_changed: false,
+            open_terminal_request: None,
+            quoted: None,
+            document_previews: HashMap::new(),
+            previews_asked: HashMap::new(),
+            preview_requests: Vec::new(),
+            forward_request: None,
             settings: None,
             chats: Vec::new(),
             chat_list_changed: false,
+            rename_refused: None,
             transcript: None,
             usage_report: None,
             live_usage: None,
@@ -1018,8 +1376,18 @@ impl ChatSurface {
             live_reasoning: String::new(),
             reasoning_expanded: false,
             attempt: None,
+            observed_attempt: None,
+            observation_generation: 0,
+            observe_retry_at: None,
+            pending_observation_stop: None,
             ended_attempt: None,
             pending_assistant_message_id: None,
+            managed: None,
+            host_navigation: managed_navigation::State::default(),
+            review: managed_review::State::default(),
+            managed_outbox: HashMap::new(),
+            managed_cards: HashMap::new(),
+            refused_pictures: HashSet::new(),
             pending_user: None,
             answering: false,
             pulse: None,
@@ -1035,6 +1403,9 @@ impl ChatSurface {
             composer,
             composer_hit_rect: Rect::new(14.0, 626.0, 338.0, 40.0),
             document_titles: HashMap::new(),
+            mention_names: HashMap::new(),
+            bot_faces: HashMap::new(),
+            working_bot: None,
             titles_requested: HashSet::new(),
             open_document_request: None,
             place_document_request: None,
@@ -1057,6 +1428,10 @@ impl ChatSurface {
             tool_activity_layouts: Vec::new(),
             question_cards: HashMap::new(),
             work_layouts: Vec::new(),
+            bot_work: None,
+            bot_work_press: false,
+            bot_work_replies: HashSet::new(),
+            bot_work_generation: 0,
             notice_layouts: Vec::new(),
             opened_work: HashSet::new(),
             opened_step_groups: HashSet::new(),
@@ -1068,12 +1443,16 @@ impl ChatSurface {
             live_answer: live_markdown::LiveAnswer::default(),
             live_turn_started_ms: None,
             work_ticked_at: None,
+            selection_scroll: None,
+            managed_waiting_since: None,
+            bot_progress: None,
             message_width: 0.0,
             last_rebuild_stats: RebuildStats::default(),
             messages_dirty: true,
             conversation_scroll: 0.0,
             conversation_extent: 0.0,
             conversation_scroll_drag: None,
+            conversation_glide: Glide::default(),
             follow_tail: false,
             scroll_to_pending_question: false,
             scroll_loaded_chat_to_bottom: false,
@@ -1105,12 +1484,11 @@ impl ChatSurface {
             model_options_open: false,
             model_option_offset: 0,
             chat_model_open: false,
-            context_window_open: false,
             context_window_usage: HashMap::new(),
             model_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             microphone_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
-            send_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
-            send_chevron_reveal: Tween::new(theme::GLYPH_MORPH_MS, false),
+            review_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
+            run_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             picker,
             picker_tooltip: Tooltip::default(),
             tool_access_open: false,
@@ -1127,6 +1505,8 @@ impl ChatSurface {
             agent_order: Vec::new(),
             agent_settings_offered: false,
             agent_settings_request: false,
+            agent_accounts: Vec::new(),
+            account_request: None,
             reveal_paths_offered: false,
             reveal_path_request: None,
             favorite_models: Vec::new(),
@@ -1140,6 +1520,7 @@ impl ChatSurface {
             setup_agent: None,
             working_folder_request: None,
             response_hover: None,
+            reply_tooltip: Tooltip::default(),
             response_message_hover: None,
             tool_activity_hover: None,
             tool_workspace_offset: 0,
@@ -1150,12 +1531,18 @@ impl ChatSurface {
             response_selection: None,
             response_menu: None,
             images: HashMap::new(),
+            link_previews: true,
+            link_previews_seen: 0,
             diagrams: Default::default(),
             pending_model_prefetch: None,
             retry_link: None,
             ollama_search_link: None,
             stored_document: None,
+            handoff_line: None,
+            handoff_choice: None,
             stored_open_link: None,
+            failure_links: Vec::new(),
+            pending_memory_trash_action: None,
             footer: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
@@ -1167,6 +1554,10 @@ impl ChatSurface {
             pending_link_chat: None,
             profile: None,
             wants_open_elsewhere: None,
+            owned: None,
+            unavailable: None,
+            hosted_empty: owned::HostedEmpty::default(),
+            scopes: reader::Scopes::Ordinary,
             highlight: None,
             confirm: None,
             destructive_action: None,
@@ -1175,6 +1566,7 @@ impl ChatSurface {
             history_cursor: None,
             history_entries: None,
             history_draft: None,
+            composer_drafts: HashMap::new(),
             history_attachment_draft: None,
             history_chat: None,
             recall_restages: HashMap::new(),
@@ -1187,11 +1579,13 @@ impl ChatSurface {
             sent_message: None,
             pending_grants: None,
             grants_ready: None,
+            titles_in_flight: Vec::new(),
             queued_awaiting_grant: None,
-            titles_in_flight: false,
             clipboard_reading: false,
             viewer: None,
             viewer_opening: None,
+            picture_save: None,
+            viewer_gallery: (Vec::new(), 0),
             attachment_open_request: None,
             viewer_lift: None,
             card_tile_hits: Vec::new(),
@@ -1227,7 +1621,7 @@ impl ChatSurface {
         if self.reader.is_some() || cfg!(any(test, feature = "no-client")) {
             return false;
         }
-        self.reader = Reader::start(self.root.clone());
+        self.reader = Reader::start(self.root.clone(), self.scopes);
         if let Some(reader) = &self.reader {
             self.waiting = reader
                 .send(Command::Boot(self.pending_link_chat, self.profile))
@@ -1239,11 +1633,151 @@ impl ChatSurface {
         }
     }
 
+    /// **Stop the background API client, keeping everything in hand** — the
+    /// person's unsent draft, its staged attachments, the transcript shown.
+    /// A host whose conversation is refused for now calls it so nothing is
+    /// read or sent; [`Self::activate`] starts a client again and boots the
+    /// conversation the surface was on, whose transcript then shows what the
+    /// service holds. **What only that client would have answered is
+    /// settled now**: a reply's stream, a message not yet accepted, a steer,
+    /// a copy of an attachment it was making — so nothing is left looking
+    /// as if it were still moving with nothing behind it. The draft and
+    /// every stored attachment stay. `true` when a client was running.
+    pub fn deactivate(&mut self) -> bool {
+        if self.pending_link_chat.is_none() {
+            self.pending_link_chat = self
+                .owned
+                .as_ref()
+                .map(|owned| owned.chat)
+                .or_else(|| self.shown_chat_id());
+        }
+        self.waiting = false;
+        let running = self.reader.take().is_some();
+        self.settle_unanswerable();
+        running
+    }
+
+    /// **Settle what the stopped client alone could have answered.** Its
+    /// answers will never come, so each is settled as if it had been lost,
+    /// keeping the person's words and every attachment that is stored:
+    ///
+    /// - **a reply streaming** is no longer shown as running — its stream
+    ///   was the client's; the transcript read on the next boot shows the
+    ///   reply as the service holds it;
+    /// - **a message sent and not yet accepted** is given back to the
+    ///   composer, as a send that did not go is (whether it went, the next
+    ///   boot's transcript says);
+    /// - **a message handed to the running reply** (a steer) goes back to
+    ///   the front of its queue, paused, as a steer whose delivery is
+    ///   uncertain does: it may have reached the reply, so it is not sent
+    ///   again by itself;
+    /// - **an attachment the client was copying** — a recalled message's
+    ///   attachment staged again through it, a workspace file whose grant
+    ///   or copy it was asking for — is shown as not stored, so it can be
+    ///   tried again or removed. Uploads, and a recalled file staged again
+    ///   from its path, go on their own thread, which outlives the client,
+    ///   and settle by themselves; so does a workspace file still with the
+    ///   host's Files import;
+    /// - **a question only it would answer** — a grant asked before a send,
+    ///   a lookup of document titles — is no longer waited for, so the
+    ///   next send or lookup asks again; the documents that lookup named are
+    ///   no longer marked as asked, so their titles are asked again too.
+    fn settle_unanswerable(&mut self) {
+        self.suspend_reviews();
+        self.suspend_managed_requests();
+        // A send staged until the Store is durable has not reached the
+        // client: it is given back with the message, never sent later.
+        self.staged_embedded_send = None;
+        self.durable_observations = 0;
+        if self.sent_message.is_some()
+            && self
+                .managed
+                .as_ref()
+                .is_none_or(|state| state.pending_send.is_none())
+        {
+            self.give_back_sent(None);
+        }
+        if let Some(state) = &mut self.managed {
+            if state.attention.pending.is_some() {
+                state.attention.retry = Some(Instant::now());
+            }
+            state.retry_send = state.pending_send.is_some();
+            state.retry_at = Instant::now();
+            state.polling = false;
+        }
+        if let Some((chat, item)) = self.steering.take() {
+            self.queues.push_front(chat, item);
+            self.queues.pause(chat);
+        }
+        self.steer_after_cancel = None;
+        self.steered.clear();
+        self.pending_grants = None;
+        self.grants_ready = None;
+        // The lookup's answer will never come: its documents are no longer
+        // marked as asked, so the next client asks for their titles again.
+        for document in std::mem::take(&mut self.titles_in_flight) {
+            self.titles_requested.remove(&document);
+        }
+        self.attempt = None;
+        self.observed_attempt = None;
+        self.observe_retry_at = None;
+        self.pending_observation_stop = None;
+        self.ended_attempt = None;
+        self.pending_assistant_message_id = None;
+        self.pending_user = None;
+        self.answering = false;
+        self.pulse = None;
+        self.live_usage = None;
+        self.live_sources.clear();
+        self.open_searches.clear();
+        self.live_reasoning.clear();
+        self.reasoning_expanded = false;
+        self.draft.clear();
+        self.live_turn_started_ms = None;
+        self.stop_armed_at = None;
+        self.messages_dirty = true;
+        // A recalled attachment staged again by the client (`Restage`); one
+        // whose source is a path goes on the upload thread instead.
+        let restaging = self
+            .recall_restages
+            .iter()
+            .map(|(id, chat)| (*chat, *id, false));
+        // A workspace file whose grant (`AddGrants`) or copy
+        // (`CopyWorkspaceFile`) the client was asking for: the copy is asked
+        // once the Files host has given its document.
+        let granting = self
+            .pending_workspace_import_grant
+            .take()
+            .map(|(_, request)| request.attachment);
+        let copying = self
+            .workspace_imports
+            .iter()
+            .filter(|(id, _)| {
+                granting == Some(**id) || self.workspace_import_documents.contains_key(*id)
+            })
+            .map(|(id, request)| (request.chat, *id, true));
+        let settled = restaging.chain(copying).collect::<Vec<_>>();
+        for (chat, id, retryable) in settled {
+            if let Some(draft) = self.strips.draft_mut(chat, id)
+                && draft.state == attachments::DraftState::Storing
+                && draft.source != koru_ai_core::AttachmentSource::Path
+            {
+                draft.state = attachments::DraftState::Failed { retryable };
+            }
+        }
+    }
+
     /// Start a brand-new chat, suppressing the active document context for this
     /// chat so it begins empty (workspace context still applies).
     pub fn start_new_chat(&mut self) -> bool {
+        // An owned surface shows its owner's conversation and no other.
+        if self.owned.is_some() {
+            return false;
+        }
+        self.retire_transcript_observation();
         self.native_apps.clear();
         self.suppress_next_document_context = true;
+        self.pending_link_chat = None;
         self.fresh_chat_wanted = true;
         // Before the boot has answered there is no provider to create under:
         // the intent is kept, and the boot's snapshot creates the chat
@@ -1257,6 +1791,12 @@ impl ChatSurface {
     /// Open a durable chat link. Calling this before activation makes the
     /// first read target the link directly; calling it later queues a read.
     pub fn open_link(&mut self, chat: ChatId, block: Option<MessageBlockId>) -> bool {
+        self.close_bot_work();
+        // An owned surface shows its own conversation; another is bound,
+        // never opened over it ([`Self::bind_owned`]).
+        if self.owned.as_ref().is_some_and(|owned| owned.chat != chat) {
+            return false;
+        }
         self.native_apps.clear();
         self.fresh_chat_wanted = false;
         self.pending_link_chat = Some(chat);
@@ -1313,7 +1853,9 @@ impl ChatSurface {
     /// The workspace is presented first and becomes the initial grant for each
     /// chat; users may still remove it afterwards.
     pub fn set_context_workspace(&mut self, workspace: Option<WorkspaceId>) -> bool {
-        if self.context_workspace == workspace {
+        // An owned surface's workspace is its owner's destination, whatever
+        // the window shows ([`Self::bind_owned`]).
+        if self.owned.is_some() || self.context_workspace == workspace {
             return false;
         }
         self.context_workspace = workspace;
@@ -1500,16 +2042,37 @@ impl ChatSurface {
             .values()
             .any(|image| image.pending.is_some())
             .then(|| Instant::now() + Duration::from_millis(100));
+        // A page read for a link's preview lands while nothing else moves.
+        let preview = (self.link_previews && link_preview::pending())
+            .then(|| Instant::now() + Duration::from_millis(150));
         // The stop hint goes away when its window closes.
         let stop_hint = self
             .stop_armed_at
             .and_then(|at| at.checked_add(STOP_ESCAPE_WINDOW));
         [
             poll,
+            preview,
+            self.managed
+                .as_ref()
+                .filter(|_| self.reader.is_some())
+                .map(|state| {
+                    if state.polling {
+                        Instant::now() + POLL_INTERVAL
+                    } else {
+                        state.poll_at
+                    }
+                }),
             highlight,
             image,
             stop_hint,
             self.copy_feedback.maintenance_deadline(),
+            self.observe_retry_at,
+            self.selection_scroll
+                .map(|(_, at)| at + SELECTION_SCROLL_TICK),
+            self.managed_waiting_since
+                .map(|since| since + WAITING_LINE_FOR)
+                .filter(|until| *until > Instant::now()),
+            self.reply_tooltip.maintenance_deadline(),
             self.link_card.deadline(),
             self.web_search_tooltip.maintenance_deadline(),
             self.picker_tooltip.maintenance_deadline(),
@@ -1517,6 +2080,7 @@ impl ChatSurface {
             self.skill_tooltip().maintenance_deadline(),
             self.composer.maintenance_deadline(),
             self.dictation_deadline(),
+            self.new_divider_deadline(),
             self.attachment_deadline(),
             self.work_tick_deadline(),
             self.modes_deadline(),
@@ -1534,6 +2098,8 @@ impl ChatSurface {
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
         changed |= self.drain_updates();
+        self.maintain_managed(_now);
+        changed |= self.maintain_observation(_now);
         self.follow_agent_checks(_now);
         self.follow_agent_modes(_now);
         if self
@@ -1548,6 +2114,8 @@ impl ChatSurface {
             changed = true;
         }
         changed |= self.maintain_images();
+        changed |= self.maintain_link_previews(_now);
+        changed |= self.maintain_new_divider(_now);
         // A running reply's *Working for 6s* moves on once a second, and
         // its light sweeps at the status frame (D83).
         if self
@@ -1557,13 +2125,17 @@ impl ChatSurface {
             self.work_ticked_at = Some(_now);
             changed = true;
         }
+        changed |= self.maintain_selection_scroll(_now);
+        changed |= self.maintain_conversation_glide(_now);
+        changed |= self.maintain_waiting_line(_now);
         changed |= self.copy_feedback.maintain(_now);
         changed |= self.model_chevron.advance(_now);
         changed |= self.microphone_chevron.advance(_now);
-        changed |= self.send_chevron.advance(_now);
-        changed |= self.send_chevron_reveal.advance(_now);
+        changed |= self.review_chevron.advance(_now);
+        changed |= self.run_chevron.advance(_now);
         changed |= self.link_card.maintain(_now);
         changed |= self.web_search_tooltip.maintain(_now);
+        changed |= self.reply_tooltip.maintain(_now);
         changed |= self.picker_tooltip.maintain(_now);
         changed |= self.queue_tooltip.maintain(_now);
         changed |= self.maintain_skill_tooltip(_now);
@@ -1610,17 +2182,27 @@ impl ChatSurface {
         self.copy_feedback.animating(Instant::now())
             || self.model_chevron.animating()
             || self.microphone_chevron.animating()
-            || self.send_chevron.animating()
-            || self.send_chevron_reveal.animating()
+            || self.review_chevron.animating()
+            || self.run_chevron.animating()
             || self.web_search_tooltip.animating(Instant::now())
+            || self.reply_tooltip.animating(Instant::now())
             || self.picker_tooltip.animating(Instant::now())
             || self.queue_tooltip.animating(Instant::now())
             || self.skill_tooltip().animating(Instant::now())
             || self.dictation_animating(Instant::now())
+            || self.conversation_glide.animating()
+            || self.composer.scroll_animating()
             || self.pulse.as_ref().is_some_and(PulsingDots::animating)
+            || self
+                .viewer
+                .as_ref()
+                .is_some_and(|open| open.viewer.animating(Instant::now()))
     }
 
     pub fn cursor_icon(&self) -> CursorIcon {
+        if self.bot_work_open() {
+            return CursorIcon::Default;
+        }
         if let Some(cursor) = self.viewer_cursor() {
             return cursor;
         }
@@ -1631,6 +2213,26 @@ impl ChatSurface {
             return CursorIcon::Default;
         }
         let p = self.pointer;
+        // The Routine card's menu lies over the card's words and the
+        // composer: the arrow on its rows (2026-11-24).
+        if self
+            .review_menu_at()
+            .is_some_and(|menu| menu.contains(p.0, p.1))
+        {
+            return CursorIcon::Default;
+        }
+        // The card's top edge, which grows it (2026-11-25).
+        if self.review_grip_at(p.0, p.1) {
+            return CursorIcon::NsResize;
+        }
+        // A link in the card's words: the arrow, as a reply's link has
+        // (ADR-215).
+        if self.review_link_at(p.0, p.1).is_some() {
+            return CursorIcon::Default;
+        }
+        if let Some(cursor) = self.review_cursor(p.0, p.1) {
+            return cursor;
+        }
         // The open model picker lies over the conversation, whose text
         // would otherwise give its I-beam to the rows (D44).
         if let Some(cursor) = self.picker_cursor(p.0, p.1) {
@@ -1682,7 +2284,7 @@ impl ChatSurface {
         {
             return CursorIcon::NsResize;
         }
-        if self.picker.scroll_drag.is_some() || self.tool_workspace_drag.is_some() {
+        if self.picker.dragging() || self.tool_workspace_drag.is_some() {
             return CursorIcon::NsResize;
         }
         if self.retry_link.is_some_and(|rect| rect.contains(p.0, p.1))
@@ -1692,6 +2294,7 @@ impl ChatSurface {
             || self
                 .stored_open_rect()
                 .is_some_and(|rect| rect.contains(p.0, p.1))
+            || self.failure_link_at(p.0, p.1).is_some()
         {
             return CursorIcon::Default;
         }
@@ -1730,9 +2333,31 @@ impl ChatSurface {
     }
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
+        // A key may send the transcript somewhere; a glide must not carry
+        // it on from there.
+        self.conversation_glide.stop();
+        if self.bot_work_open() {
+            return self.bot_work_key(key, mods);
+        }
+        // An unavailable owned conversation has nothing to type into.
+        if self.unavailable.is_some() {
+            return false;
+        }
+        // `Ctrl+F`, and the find bar's own keys while it holds them.
+        if let Some(handled) = self.find_key(key, text, mods) {
+            return handled;
+        }
         // Any key lets a `$` row's description go at once (D121).
-        let tooltip_gone = self.skill_tooltip_clear();
-        self.route_key(key, text, mods) || tooltip_gone
+        let tooltip_gone = self.skill_tooltip_clear() | self.reply_tooltip.clear();
+        let handled = self.route_key(key, text, mods);
+        if !self.bot_work_open()
+            && let Some(work_view::WorkHit::Header(reply)) = self.work_focus()
+            && let Some(at) = self.bot_work_anchor(reply)
+        {
+            let hint = self.reply_tooltip_at(at.x + at.w * 0.5, at.y + at.h * 0.5);
+            self.reply_tooltip.set_hover(hint, Instant::now());
+        }
+        handled || tooltip_gone
     }
 
     fn route_key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
@@ -1773,10 +2398,6 @@ impl ChatSurface {
         // and footer (§9.5).
         if let Some(handled) = self.picker_key(key, text, mods) {
             return handled;
-        }
-        if self.context_window_open && matches!(key, Key::Named(NamedKey::Escape)) {
-            self.context_window_open = false;
-            return true;
         }
         // *Save chat*'s name: Enter saves, Escape leaves, the rest is typing.
         if let Some(message) = self.destination_open {
@@ -1837,6 +2458,7 @@ impl ChatSurface {
             )
             && self.move_response_selection(key)
         {
+            self.reveal_response_focus();
             self.show_add_pill();
             return true;
         }
@@ -1867,15 +2489,45 @@ impl ChatSurface {
         {
             return self.step_chat(step);
         }
-        if let Focus::Work(message) = self.focus
-            && let Some(handled) = self.work_key(message, key, mods)
-        {
+        if let Some(handled) = self.work_key(key, mods) {
             return handled;
         }
         if let Focus::Questions(tool) = self.focus
             && let Some(handled) = self.questions_key(tool, key, text, mods)
         {
             return handled;
+        }
+        if self.observing_bot_thread() {
+            return self.observer_key(key, mods);
+        }
+        if let Some(handled) = self.review_key(key, text, mods) {
+            return handled;
+        }
+        if let Focus::ManagedQuestion(id) = self.focus
+            && let Some(handled) = self.managed_question_key(id, key, text, mods)
+        {
+            return handled;
+        }
+        if self.focus == Focus::ManagedNavigation
+            && let Some(handled) = self.managed_navigation_key(key, mods)
+        {
+            return handled;
+        }
+        if self.focus == Focus::ManagedAttention
+            && let Some(handled) = self.managed_attention_key(key, text, mods)
+        {
+            return handled;
+        }
+        if self.focus == Focus::Composer
+            && matches!(key, Key::Named(NamedKey::Tab))
+            && mods.shift_key()
+            && !koru_keys::is_chord(mods)
+            && (self.focus_managed_navigation(true)
+                || self.focus_managed_attention(true)
+                || self.step_managed_question(None, false)
+                || self.focus_last_work())
+        {
+            return true;
         }
         // The split button is an independent keyboard stop. Its menu remains
         // reachable with an empty draft, when the send action is disabled.
@@ -1980,6 +2632,29 @@ impl ChatSurface {
             return self.leave_input_walk();
         }
         if matches!(key, Key::Named(NamedKey::Escape))
+            && self
+                .managed
+                .as_ref()
+                .is_some_and(|s| s.primary_turn().is_some())
+        {
+            if self.tool_mode_open
+                || self.tool_access_open
+                || self.approval_mode_open
+                || self.destination_open.is_some()
+            {
+                self.tool_mode_open = false;
+                self.tool_access_open = false;
+                self.approval_mode_open = false;
+                self.destination_open = None;
+            } else if self.stop_armed(Instant::now()) {
+                self.stop_armed_at = None;
+                return self.stop_managed();
+            } else {
+                self.stop_armed_at = Some(Instant::now());
+            }
+            return true;
+        }
+        if matches!(key, Key::Named(NamedKey::Escape))
             && let Some(attempt) = self.attempt
         {
             return self.escape_during_turn(attempt, Instant::now());
@@ -2032,6 +2707,9 @@ impl ChatSurface {
     /// at once, whichever path the key took: its picture is read off this
     /// thread (D9), and nothing is left armed for a later key.
     fn composer_key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
+        if self.observing_bot_thread() {
+            return false;
+        }
         let handled = self.composer.key(key, text, mods);
         // A `$` typed, its query grown, or the caret moved out of it (D121).
         let handled = self.sync_skill_list() || handled;
@@ -2079,7 +2757,11 @@ impl ChatSurface {
 
     /// Whether a first Escape is still waiting for its second at `now`.
     fn stop_armed(&self, now: Instant) -> bool {
-        self.attempt.is_some()
+        (self.attempt.is_some()
+            || self
+                .managed
+                .as_ref()
+                .is_some_and(|s| s.primary_turn().is_some()))
             && self
                 .stop_armed_at
                 .is_some_and(|at| now.saturating_duration_since(at) < STOP_ESCAPE_WINDOW)
@@ -2094,14 +2776,18 @@ impl ChatSurface {
                 koru_i18n::Key::AiPressEscAgainToStop,
             ));
         }
-        self.status.as_deref().filter(|line| {
-            self.footer
-                .dismissed
-                .as_ref()
-                .is_none_or(|(chat, dismissed)| {
-                    *chat != self.current_chat_id() || dismissed != line
-                })
-        })
+        self.shown_chat_id()
+            .and_then(|chat| self.queues.pause_reason(chat))
+            // Native command progress shares the existing status footer.
+            // A Bot's line closes as the status does (2026-11-25: "I can't
+            // close the message by pressing X").
+            .or(self
+                .managed_line()
+                .filter(|line| !self.footer_notice_dismissed(line)))
+            .or(self
+                .status
+                .as_deref()
+                .filter(|line| !self.footer_notice_dismissed(line)))
     }
 
     /// The document *Open* opens (D78): the one just stored, while the
@@ -2117,38 +2803,113 @@ impl ChatSurface {
         self.stored_open_link
     }
 
-    /// **The footer line, laid out** at `width`: its words, wrapped, and —
-    /// after a stored reply (D78) — *Open*, with where it sits after the
-    /// last line's end. The words leave room for it at their side.
+    /// The links after the footer's words: *Open* after a stored reply
+    /// (D78), or a failed start's *Retry*, *Start new* and *Stop*.
+    fn footer_link_kinds(&self) -> Vec<FooterLink> {
+        if self.stored_open_document().is_some() {
+            return vec![FooterLink::Open];
+        }
+        if self.memory_in_trash_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineMemoryInTrash,
+                ))
+        {
+            return managed_failure::FailureAction::MEMORY_IN_TRASH
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
+        let failed = self.failed_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineCouldNotStart,
+                ));
+        if failed {
+            return managed_failure::FailureAction::ALL
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
+        if self.unsupported_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineAgentUnsupported,
+                ))
+        {
+            return vec![FooterLink::Failure(managed_failure::FailureAction::Stop)];
+        }
+        Vec::new()
+    }
+
+    /// **The footer line, laid out** at `width`: its words, wrapped, and
+    /// its links ([`Self::footer_link_kinds`]), each with where it sits
+    /// after the last line's end. The words leave room for them at their
+    /// side.
     fn footer_layouts(
         &mut self,
         width: f32,
-    ) -> Option<(Layout<Brush>, Option<(Layout<Brush>, f32, f32)>)> {
+    ) -> Option<(Layout<Brush>, Vec<(FooterLink, Layout<Brush>, f32, f32)>)> {
         let line = self.footer_line()?.to_owned();
-        let open = self.stored_open_document().map(|_| {
-            self.engine.simple_layout(
-                koru_i18n::t(self.lang, koru_i18n::Key::AiOpenStoredDocument),
-                role::meta(),
-            )
-        });
-        let room = open
-            .as_ref()
-            .map_or(0.0, |open| open.width() + STORED_OPEN_GAP)
+        let links: Vec<(FooterLink, Layout<Brush>)> = self
+            .footer_link_kinds()
+            .into_iter()
+            .map(|kind| {
+                let words = match kind {
+                    FooterLink::Open => koru_i18n::Key::AiOpenStoredDocument,
+                    FooterLink::Failure(action) => action.words(),
+                };
+                (
+                    kind,
+                    self.engine
+                        .simple_layout(koru_i18n::t(self.lang, words), role::meta()),
+                )
+            })
+            .collect();
+        let room = links
+            .iter()
+            .map(|(_, link)| link.width() + STORED_OPEN_GAP)
+            .sum::<f32>()
             + self.footer_dismiss_room();
         let words = self
             .engine
             .simple_layout_wrapped(&line, role::meta(), (width - room).max(1.0));
-        let open = open.map(|open| {
-            let (end, top) = words.lines().last().map_or((0.0, 0.0), |last| {
-                let metrics = last.metrics();
-                (
-                    metrics.advance - metrics.trailing_whitespace,
-                    metrics.block_min_coord,
-                )
-            });
-            (open, end + STORED_OPEN_GAP, top)
+        let (end, top) = words.lines().last().map_or((0.0, 0.0), |last| {
+            let metrics = last.metrics();
+            (
+                metrics.advance - metrics.trailing_whitespace,
+                metrics.block_min_coord,
+            )
         });
-        Some((words, open))
+        let mut x = end;
+        let links = links
+            .into_iter()
+            .map(|(kind, link)| {
+                let at = x + STORED_OPEN_GAP;
+                x = at + link.width();
+                (kind, link, at, top)
+            })
+            .collect();
+        Some((words, links))
+    }
+
+    /// The failed-start action under `(x, y)`, as last drawn.
+    fn failure_link_at(&self, x: f32, y: f32) -> Option<managed_failure::FailureAction> {
+        self.memory_in_trash_start()
+            .or_else(|| self.failed_start())
+            .or_else(|| self.unsupported_start())?;
+        self.failure_links
+            .iter()
+            .find(|(_, rect)| rect.contains(x, y))
+            .map(|(action, _)| *action)
+    }
+
+    /// Action requested from the trashed-Memory failure bar, taken once.
+    pub fn take_memory_trash_action(&mut self) -> Option<managed_failure::MemoryTrashAction> {
+        self.pending_memory_trash_action.take()
     }
 
     /// *Open* pressed (D78): the stored document opens as a tab, the way a
@@ -2348,10 +3109,26 @@ impl ChatSurface {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        self.reply_tooltip.clear();
+        // What was pressed stays under the pointer.
+        self.conversation_glide.stop();
+        if self.bot_work_open() {
+            let (x, y) = self.bot_work_point(x, y);
+            return self.bot_work_pointer(x, y, true);
+        }
+        if self.unavailable.is_some() {
+            return false;
+        }
         self.pointer = (x, y);
         self.pressed_alt = self.pointer_mods == ModifiersState::ALT;
         if let Some(handled) = self.viewer_mouse_down(x, y) {
             return handled;
+        }
+        if let Some(handled) = self.find_mouse_down(x, y) {
+            return handled;
+        }
+        if self.observing_bot_thread() {
+            return self.observer_mouse_down(x, y);
         }
         if let Some(handled) = self.computer_choice_mouse_down(x, y) {
             return handled;
@@ -2423,11 +3200,29 @@ impl ChatSurface {
         if !self.composer.contains(x, y) {
             self.composer.close_picker();
         }
+        // The permission list floats over the conversation and the review
+        // page: its chip and rows are its own, and a press anywhere else
+        // shuts it and goes on (Steven, 2026-12-03: "close … if I click
+        // outside the popover" — the review page took that press first).
+        if let Some(handled) = self.approval_mode_mouse_down(x, y) {
+            return handled;
+        }
+        if !self.chat_model_open
+            && !self.tool_mode_open
+            && !self.tool_access_open
+            && self.destination_open.is_none()
+            && let Some(handled) = self.review_press(x, y)
+        {
+            return handled;
+        }
         if self
             .stored_open_rect()
             .is_some_and(|rect| rect.contains(x, y))
         {
             return self.open_stored_document();
+        }
+        if let Some(action) = self.failure_link_at(x, y) {
+            return self.run_failure_action(action);
         }
         if self
             .footer_dismiss_rect()
@@ -2463,7 +3258,7 @@ impl ChatSurface {
             return true;
         }
         if let Some(message) = self.destination_open {
-            let (panel, field, save) = save_layout(self.viewport);
+            let (panel, field, save) = self.save_popover();
             if save.contains(x, y) {
                 return self.start_export(message);
             }
@@ -2484,9 +3279,6 @@ impl ChatSurface {
             && let Some(chat) = self.current_chat_id()
         {
             return self.open_tile(chat, &tile);
-        }
-        if let Some(handled) = self.approval_mode_mouse_down(x, y) {
-            return handled;
         }
         if self
             .privacy_button()
@@ -2559,20 +3351,6 @@ impl ChatSurface {
             self.web_search_tooltip.clear();
             return true;
         }
-        if self
-            .context_indicator_button()
-            .is_some_and(|button| button.contains(x, y))
-        {
-            self.context_window_open = !self.context_window_open;
-            self.chat_model_open = false;
-            return true;
-        }
-        if let Some(panel) = self.context_window_panel() {
-            self.context_window_open = false;
-            if panel.rect.contains(x, y) {
-                return true;
-            }
-        }
         if self.chat_model_selector_button().contains(x, y) {
             if self.chat_model_open {
                 self.tool_access_open = false;
@@ -2607,11 +3385,17 @@ impl ChatSurface {
             return self.activate_send_button();
         }
         if let Some(hit) = self.work_hit_at(x, y) {
-            if let work_view::WorkHit::Header(message) = hit {
-                self.focus = Focus::Work(message);
-                self.composer.set_focused(false);
-            }
+            self.focus_work(hit);
             return self.toggle_work(hit);
+        }
+        if let Some(handled) = self.managed_navigation_press(x, y) {
+            return handled;
+        }
+        if let Some(handled) = self.managed_attention_press(x, y) {
+            return handled;
+        }
+        if let Some(handled) = self.managed_question_press(x, y) {
+            return handled;
         }
         if let Some(handled) = self.question_mouse_down(x, y) {
             return handled;
@@ -2649,6 +3433,11 @@ impl ChatSurface {
             });
             return true;
         }
+        // A press on a host-drawn empty transcript that nothing of the
+        // chat's claimed above is the host's: kept for it to take.
+        if self.hosted_press_at(x, y) {
+            return true;
+        }
         self.response_selection = None;
         if self.composer.contains(x, y) {
             self.focus = Focus::Composer;
@@ -2664,15 +3453,25 @@ impl ChatSurface {
     /// Follow a link the person clicked in the conversation: a Koru document
     /// goes to the host to open, a web address to the browser.
     fn follow_link(&mut self, url: &str) -> bool {
+        // A terminal link a Bot wrote where nothing opens by itself: the
+        // person's click is the ask.
+        if let Some(open) = OpenTerminal::from_link(url) {
+            self.open_terminal_request = Some(open);
+            return true;
+        }
         if let Some(path) = file_citations::path_from_link(url) {
             if let Some(chat) = self.shown_chat_id() {
-                self.attachment_open_request =
-                    Some(attachments::AttachmentOpenRequest::local_file(chat, path));
+                // A picture opens in the chat's viewer (Steven, 2026-11-25);
+                // any other file in the host's preview.
+                if let Err(path) = self.open_local_picture(chat, path) {
+                    self.attachment_open_request =
+                        Some(attachments::AttachmentOpenRequest::local_file(chat, path));
+                }
             }
             return true;
         }
         match koru_link::parse(url) {
-            Ok(link @ koru_link::KoruLink::Document { .. }) => {
+            Ok(link @ (koru_link::KoruLink::Document { .. } | koru_link::KoruLink::Bot { .. })) => {
                 self.request_document_open(link);
                 true
             }
@@ -2697,7 +3496,7 @@ impl ChatSurface {
             let card = message_card(
                 area,
                 area.y - self.conversation_scroll + message.top,
-                message_height(message),
+                self.shown_message_height(message),
                 message,
             );
             // Asked on every move: a message the pointer is not on is not
@@ -2707,9 +3506,9 @@ impl ChatSurface {
             }
             match message.role {
                 ChatRole::Assistant => {
-                    let mut block_y = card.y + PAD;
+                    let mut block_y = card.y + message.padding();
                     for block in &message.blocks {
-                        let origin = (card.x + PAD, block_y);
+                        let origin = (card.x + message.padding(), block_y);
                         if let Some(hit) = block.link_at(x - origin.0, y - origin.1) {
                             return Some(link_card::ConversationLink::from_hit(
                                 &hit,
@@ -2717,11 +3516,11 @@ impl ChatSurface {
                                 (x, y),
                             ));
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
                 ChatRole::User if !message.links.is_empty() => {
-                    let origin = (card.x + PAD, card.y + PAD);
+                    let origin = (card.x + message.padding(), message.text_top(card.y));
                     if let Some(hit) = koru_markdown::link_at(
                         &message.display,
                         &message.layout,
@@ -2791,10 +3590,10 @@ impl ChatSurface {
             if message.role != ChatRole::User || message.links.is_empty() {
                 continue;
             }
-            let h = message_height(message);
+            let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
-            let origin = (card.x + PAD, card.y + PAD);
+            let origin = (card.x + message.padding(), message.text_top(card.y));
             let Some(index) = layout_cache::byte_at(&message.layout, x - origin.0, y - origin.1)
             else {
                 continue;
@@ -2855,7 +3654,14 @@ impl ChatSurface {
     }
 
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.bot_work_open() {
+            let (x, y) = self.bot_work_point(x, y);
+            return self.bot_work_pointer(x, y, false);
+        }
         if let Some(changed) = self.viewer_mouse_move(x, y) {
+            return changed;
+        }
+        if let Some(changed) = self.find_mouse_move(x, y) {
             return changed;
         }
         if let Some((_, choice)) = &mut self.computer_file_choice {
@@ -2919,22 +3725,34 @@ impl ChatSurface {
         let old_message_hover = self.response_message_hover;
         let old_tool_hover = self.tool_activity_hover;
         let old_work_hover = self.work_hover;
-        self.response_message_hover = if self.showing_setup() {
+        // The Routine card floats over the transcript: what is under it is
+        // not hovered, so a reply's own Copy and Save never show through it.
+        let covered = self.showing_setup() || self.review_covers(x, y);
+        self.response_message_hover = if covered {
             None
         } else {
             self.response_message_hover_at(x, y, old_message_hover)
         };
-        self.response_hover = if self.showing_setup() {
+        self.response_hover = if covered {
             None
         } else {
             self.response_action_hover_at(x, y)
         };
-        self.tool_activity_hover = if self.showing_setup() {
+        let reply_hint = if self.showing_setup() {
+            None
+        } else if covered {
+            self.review_tooltip_at(x, y)
+        } else {
+            self.reply_tooltip_at(x, y)
+                .or_else(|| self.review_tooltip_at(x, y))
+        };
+        let reply_hint_changed = self.reply_tooltip.set_hover(reply_hint, Instant::now());
+        self.tool_activity_hover = if covered {
             None
         } else {
             self.tool_activity_at(x, y)
         };
-        self.work_hover = if self.showing_setup() {
+        self.work_hover = if covered {
             None
         } else {
             self.work_hit_at(x, y)
@@ -2949,20 +3767,27 @@ impl ChatSurface {
             self.composer.mouse_move(x, y)
         };
         let response_dragged = self.drag_response_selection(x, y);
-        let under = (!self.showing_setup())
+        // The review card's hover and its words' drag repaint at once.
+        let review_changed = self.review_pointer(old_pointer, x, y);
+        // A link under the Routine card is not under the pointer.
+        let under = (!self.showing_setup() && !self.review_covers(x, y))
             .then(|| self.conversation_link_at(x, y))
             .flatten();
         let link_changed = self.link_card.track(under, (x, y), Instant::now());
+        let mode_opened = !self.showing_setup() && self.approval_mode_hover_open(old_pointer, x, y);
         let queue_changed = !self.showing_setup() && self.queue_hover(x, y);
         let queue_hover_changed = !self.showing_setup()
             && self.queue_hit_at(old_pointer.0, old_pointer.1) != self.queue_hit_at(x, y);
         dragged
             || queue_changed
             || queue_hover_changed
+            || mode_opened
             || pill_changed
             || response_dragged
+            || review_changed
             || link_changed
             || old_response_hover != self.response_hover
+            || reply_hint_changed
             || old_message_hover != self.response_message_hover
             || old_tool_hover != self.tool_activity_hover
             || old_work_hover != self.work_hover
@@ -2972,11 +3797,15 @@ impl ChatSurface {
     }
 
     pub fn mouse_up(&mut self) -> bool {
+        if self.bot_work_open() {
+            return self.bot_work_release();
+        }
         if let Some(handled) = self.viewer_mouse_up() {
             return handled;
         }
         self.conversation_scroll_drag = None;
-        self.picker.scroll_drag = None;
+        self.review_release();
+        self.picker.release_drag();
         self.tool_workspace_drag = None;
         self.composer.mouse_up();
         self.workspace_search.release();
@@ -3013,6 +3842,12 @@ impl ChatSurface {
     }
 
     pub fn mouse_double_click(&mut self, x: f32, y: f32) -> bool {
+        if self.bot_work_open() {
+            return true;
+        }
+        if self.unavailable.is_some() {
+            return false;
+        }
         if let Some(handled) = self.viewer_double_click(x, y) {
             return handled;
         }
@@ -3025,24 +3860,47 @@ impl ChatSurface {
                 return handled;
             }
         }
-        if !self.showing_setup() && self.composer.contains(x, y) {
+        if !self.observing_bot_thread() && !self.showing_setup() && self.composer.contains(x, y) {
             return self.composer.mouse_double_click(x, y);
         }
+        if let Some(handled) = self.review_double_click(x, y) {
+            return handled;
+        }
         if let Some(mut hit) = self.response_text_hit(x, y) {
-            if let Some((layout, origin)) =
-                self.response_layout(hit.position.message, hit.position.block)
-            {
-                hit.selection = Selection::word_from_point(layout, x - origin.0, y - origin.1);
-            }
-            let anchor = ResponsePosition {
-                byte: hit.selection.anchor().index(),
-                affinity: hit.selection.anchor().affinity(),
-                ..hit.position
-            };
-            let focus = ResponsePosition {
-                byte: hit.selection.focus().index(),
-                affinity: hit.selection.focus().affinity(),
-                ..hit.position
+            let word = self
+                .response_table(hit.position.message, hit.position.block)
+                .and_then(|(table, origin)| table.word_at(x - origin.0, y - origin.1));
+            let (anchor, focus) = if let Some(word) = word {
+                (
+                    ResponsePosition {
+                        byte: word.start,
+                        affinity: Affinity::Downstream,
+                        ..hit.position
+                    },
+                    ResponsePosition {
+                        byte: word.end,
+                        affinity: Affinity::Upstream,
+                        ..hit.position
+                    },
+                )
+            } else {
+                if let Some((layout, origin)) =
+                    self.response_layout(hit.position.message, hit.position.block)
+                {
+                    hit.selection = Selection::word_from_point(layout, x - origin.0, y - origin.1);
+                }
+                (
+                    ResponsePosition {
+                        byte: hit.selection.anchor().index(),
+                        affinity: hit.selection.anchor().affinity(),
+                        ..hit.position
+                    },
+                    ResponsePosition {
+                        byte: hit.selection.focus().index(),
+                        affinity: hit.selection.focus().affinity(),
+                        ..hit.position
+                    },
+                )
             };
             self.response_selection = Some(ResponseSelection {
                 anchor,
@@ -3057,6 +3915,12 @@ impl ChatSurface {
     }
 
     pub fn scroll_by(&mut self, delta: MouseScrollDelta) -> bool {
+        if self.bot_work_open() {
+            return self.bot_work_scroll(delta);
+        }
+        if let Some(handled) = self.review_scroll(delta) {
+            return handled;
+        }
         if let Some(changed) = self.viewer_scroll(delta) {
             return changed;
         }
@@ -3066,12 +3930,13 @@ impl ChatSurface {
         // card goes too: what it hung from has moved.
         self.add_pill.hide();
         self.link_card.hide();
+        self.reply_tooltip.clear();
         // Over the composer's open picker, or over its own lines once they
         // overflow, the wheel is the composer's.
         let (px, py) = self.pointer;
         let chips = self.chip_band.band_rect(
             self.composer_hit_rect.x + COMPOSER_PAD_X,
-            self.composer_hit_rect.y + COMPOSER_PAD_TOP,
+            self.composer_hit_rect.y + self.quote_band() + COMPOSER_PAD_TOP,
             (self.composer_hit_rect.w - COMPOSER_PAD_X * 2.0).max(1.0),
         );
         if !self.showing_setup() && chips.contains(px, py) && self.chip_band.max_scroll() > 0.0 {
@@ -3143,15 +4008,63 @@ impl ChatSurface {
             MouseScrollDelta::LineDelta(_, y) => y * 38.0,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         } * CONVERSATION_SCROLL_SPEED;
-        let max = (self.conversation_extent - self.conversation_rect().h).max(0.0);
-        let next = (self.conversation_scroll - dy).clamp(0.0, max);
-        let changed = (next - self.conversation_scroll).abs() > f32::EPSILON;
-        // Scrolling up lets go of the newest message (D77).
-        if next < self.conversation_scroll {
-            self.follow_tail = false;
+        // **A notch of the wheel travels; it does not jump.** A fine
+        // movement — a touchpad, a free-spinning wheel — already follows
+        // the hand and is applied as it comes, unless it lands inside a
+        // glide, which it then joins.
+        let glides = match delta {
+            MouseScrollDelta::LineDelta(_, lines) => {
+                self.conversation_glide.animating() || is_notch(lines)
+            }
+            MouseScrollDelta::PixelDelta(_) => false,
+        };
+        if glides && !self.reduced_motion {
+            // Against an edge there is nowhere to travel, and a glide left
+            // running there would ask for frames that draw nothing new.
+            let heading = self.conversation_glide.owed() + dy;
+            if self.conversation_at_edge(heading) {
+                self.conversation_glide.stop();
+                return false;
+            }
+            self.conversation_glide.push(dy, Instant::now());
+            return true;
         }
-        self.conversation_scroll = next;
-        changed
+        self.conversation_glide.stop();
+        // Scrolling up lets go of the newest message (D77).
+        self.scroll_conversation_to(self.conversation_scroll - dy)
+    }
+
+    /// Whether the transcript is already as far as `upward` would take it:
+    /// at its top for a positive distance, at its end for a negative one.
+    fn conversation_at_edge(&mut self, upward: f32) -> bool {
+        let max = (self.conversation_extent - self.conversation_rect().h).max(0.0);
+        if upward > 0.0 {
+            self.conversation_scroll <= 0.0
+        } else {
+            self.conversation_scroll >= max
+        }
+    }
+
+    /// Move the transcript by what the wheel's glide owes for the time up
+    /// to `now`. `true` when it moved.
+    fn maintain_conversation_glide(&mut self, now: Instant) -> bool {
+        let step = self.conversation_glide.advance(now);
+        if step == 0.0 {
+            return false;
+        }
+        let moved = self.scroll_conversation_to(self.conversation_scroll - step);
+        // Stopped by the edge, and not by a step too small to register:
+        // the last steps of a glide are, and they must not end it early.
+        if self.conversation_at_edge(step) {
+            self.conversation_glide.stop();
+        }
+        moved
+    }
+
+    /// Run the glide of the wheel to its end, as the frames after a notch do.
+    #[cfg(test)]
+    pub(crate) fn settle_glide(&mut self) {
+        self.maintain_conversation_glide(Instant::now() + std::time::Duration::from_secs(1));
     }
 
     /// **↓, back to the newest message** (D77): a round button centred over
@@ -3251,6 +4164,18 @@ impl ChatSurface {
     /// Use the host window's document caret clock. The host owns wakeups and
     /// resets the phase on input; drawing a blink never changes editor focus.
     pub fn draw_with_caret_phase(&mut self, canvas: &mut Scene, root: Affine, caret_on: bool) {
+        self.draw_with(canvas, root, None, caret_on);
+    }
+
+    /// [`Self::draw`], with the painter of a host-drawn empty transcript
+    /// when the host handed one in ([`Self::draw_hosting`]).
+    pub(crate) fn draw_with(
+        &mut self,
+        canvas: &mut Scene,
+        root: Affine,
+        host: Option<owned::HostPaint<'_>>,
+        caret_on: bool,
+    ) {
         let p = theme::p();
         scene::fill(
             canvas,
@@ -3263,10 +4188,15 @@ impl ChatSurface {
                 self.viewport.h,
             ),
         );
+        if self.unavailable.is_some() {
+            // One sentence and nothing to act on ([`owned`]).
+            self.draw_unavailable(canvas, root);
+            return;
+        }
         if self.showing_setup() {
             self.draw_setup(canvas, root);
         } else {
-            self.draw_chat(canvas, root, caret_on);
+            self.draw_chat(canvas, root, host, caret_on);
         }
         if let Some(confirm) = &self.confirm {
             confirm.draw(
@@ -3297,6 +4227,12 @@ impl ChatSurface {
             menu.draw(canvas, root, &mut self.engine, menu_viewport, &enabled);
         }
         self.draw_unlifted_viewer(canvas, root);
+        if self.viewer_lift.is_none() && self.bot_work_open() {
+            self.draw_bot_work(
+                canvas,
+                root * Affine::translate((self.viewport.x as f64, self.viewport.y as f64)),
+            );
+        }
     }
 
     /// Whether the provider setup is drawn instead of the chat. Only when
@@ -3315,6 +4251,40 @@ impl ChatSurface {
     /// Hand a command to the reader, and say truthfully whether it was
     /// queued; a full or gone queue says so on the status line.
     fn queue_command(&mut self, command: Command) -> bool {
+        // Bot conversations cannot be branched by hidden/keyboard/native paths.
+        if self.bot_chat_flow()
+            && matches!(
+                &command,
+                Command::Branch(..)
+                    | Command::Engine {
+                        command: koru_ai_wire::bot_threads::Command::Branch { .. },
+                        ..
+                    }
+            )
+        {
+            return false;
+        }
+        if self.observing_bot_thread()
+            && matches!(
+                &command,
+                Command::Send(_)
+                    | Command::Branch(..)
+                    | Command::Retry(..)
+                    | Command::Steer(..)
+                    | Command::AnswerQuestions(..)
+                    | Command::Engine {
+                        command: koru_ai_wire::bot_threads::Command::Send { .. }
+                            | koru_ai_wire::bot_threads::Command::Join { .. },
+                        ..
+                    }
+            )
+        {
+            return false;
+        }
+        // The floor under an owned surface's absent controls ([`owned`]).
+        if !self.owned_admits(&command) {
+            return false;
+        }
         if matches!(command, Command::Send(_) | Command::Retry(..)) {
             self.footer.dismissed = None;
         }
@@ -3324,12 +4294,41 @@ impl ChatSurface {
         let Some(command) = self.apply_to_unmade_chat(command) else {
             return true;
         };
+        let Some(command) = self.managed_command(command) else {
+            return false;
+        };
+        let pending = match &command {
+            Command::Engine {
+                command: command @ koru_ai_wire::bot_threads::Command::Send { .. },
+                ..
+            } => Some(command.clone()),
+            _ => None,
+        };
+        let navigation = match &command {
+            Command::Engine {
+                command: command @ koru_ai_wire::bot_threads::Command::Branch { .. },
+                ..
+            } => Some(command.clone()),
+            _ => None,
+        };
         let Some(reader) = &self.reader else {
             self.status = Some("Koru AI service is not connected.".into());
             return false;
         };
         match reader.send(command) {
             Ok(()) => {
+                if let Some(command) = navigation
+                    && let Some(state) = &mut self.managed
+                {
+                    state.navigation.pending = Some(command);
+                    state.navigation.retry = None;
+                }
+                if let Some(command) = pending
+                    && let Some(state) = &mut self.managed
+                {
+                    state.pending_send = Some(command);
+                    state.retry_send = false;
+                }
                 self.waiting = true;
                 self.status = None;
                 return true;
@@ -3433,6 +4432,42 @@ impl ChatSurface {
             self.chat_list_changed = true;
         }
         match update {
+            Update::Observation {
+                generation,
+                attempt,
+                update,
+            } => {
+                if generation != self.observation_generation
+                    || self.observed_attempt != Some(attempt)
+                    || self.attempt != Some(attempt)
+                    || self.ended_attempt == Some(attempt)
+                {
+                    return false;
+                }
+                return self.apply_update(*update);
+            }
+            Update::EngineOpened(opened) => return self.managed_opened(*opened),
+            Update::EngineRefreshed(update) => return self.managed_refreshed(*update),
+            Update::RoutineReview {
+                thread,
+                request,
+                result,
+            } => return self.review_response(thread, request, result),
+            Update::EngineReply { thread, reply } => return self.managed_reply(thread, reply),
+            Update::EngineFailed {
+                thread,
+                command,
+                failure,
+            } => return self.managed_failed(thread, command, failure),
+            Update::EnginePollFailed { thread, failure } => {
+                if let Some(state) = &mut self.managed
+                    && state.thread() == thread
+                {
+                    state.settled(Instant::now());
+                    self.status = Some(self.failure_words(&failure));
+                }
+                return true;
+            }
             Update::Boot {
                 settings,
                 chats,
@@ -3445,7 +4480,11 @@ impl ChatSurface {
                 // the tab was saved (ADR-483-chattabrestore). The tab forgets
                 // it and becomes a new chat, made once the provider
                 // validates, rather than naming a chat nobody can open.
-                if link_missing {
+                // An owned conversation that is gone is shown as gone: it
+                // never becomes a new chat ([`owned`]).
+                if link_missing && self.owned.is_some() {
+                    self.owned_unavailable(owned::Unavailable::Missing);
+                } else if link_missing {
                     self.pending_link_chat = None;
                     self.fresh_chat_wanted = true;
                 }
@@ -3479,7 +4518,12 @@ impl ChatSurface {
                 // is made once the chosen provider validates, and with
                 // none chosen the chip asks for a model.
                 self.validated_ready = false;
-                let selected = settings.selected_provider.clone();
+                // An owned surface checks its owner's agent, the only one it
+                // offers; an ordinary one the person's chosen provider.
+                let selected = match &self.owned {
+                    Some(owned) => Some(owned.provider.clone()),
+                    None => settings.selected_provider.clone(),
+                };
                 self.settings = Some(settings);
                 self.chats = chats;
                 self.keep_profile_chats();
@@ -3490,7 +4534,11 @@ impl ChatSurface {
                     .selected_destination
                     .min(self.destinations.len().saturating_sub(1));
                 self.scroll_loaded_chat_to_bottom = transcript.is_some();
+                if let Some(transcript) = &transcript {
+                    self.settle_chat_link(transcript.chat.id);
+                }
                 self.transcript = transcript;
+                self.restore_transcript_attempt();
                 self.prime_skill_list();
                 self.messages_dirty = true;
                 // A saved OpenAI credential is enough to discover the
@@ -3523,6 +4571,7 @@ impl ChatSurface {
                     self.forget_input_walk();
                     self.waiting = false;
                     self.attempt = None;
+                    self.observed_attempt = None;
                     self.pending_assistant_message_id = None;
                     self.pending_user = None;
                     self.answering = false;
@@ -3535,6 +4584,12 @@ impl ChatSurface {
                     self.scroll_to_pending_question = false;
                 }
                 let chat = transcript.chat.id;
+                // An owned surface makes no chat; what arrives here is a
+                // Branch of its conversation, which stays its owner's — the
+                // surface now shows, and is bound to, that branch.
+                if let Some(owned) = &mut self.owned {
+                    owned.chat = chat;
+                }
                 self.remember_chat(&transcript.chat, true);
                 self.transcript = Some(transcript);
                 self.prime_skill_list();
@@ -3570,7 +4625,7 @@ impl ChatSurface {
                     self.paste_after_create = None;
                 }
                 self.waiting = false;
-                self.status = Some(failure_text(&failure, self.lang));
+                self.status = Some(self.failure_words(&failure));
             }
             Update::Listed(chats) => {
                 self.chats = chats;
@@ -3580,9 +4635,22 @@ impl ChatSurface {
                 self.waiting = false;
                 self.refuse_chat_elsewhere(&transcript.chat);
             }
+            Update::Transcript(transcript) if self.keep_streamed_transcript(&transcript) => {
+                return false;
+            }
+            Update::Transcript(transcript) if self.observes_transcript(&transcript) => {
+                return self.apply_observed_transcript(self.observed_attempt.unwrap(), transcript);
+            }
+            Update::Observed {
+                attempt,
+                transcript,
+            } => {
+                return self.apply_observed_transcript(attempt, transcript);
+            }
             Update::Transcript(transcript) => {
                 // The transcript is authoritative after a read; discard an
                 // in-memory pair from a prior turn of this chat.
+                self.settle_chat_link(transcript.chat.id);
                 self.context_window_usage.remove(&transcript.chat.id);
                 self.sent_inputs.retain(|sent| {
                     sent.chat != transcript.chat.id
@@ -3592,6 +4660,7 @@ impl ChatSurface {
                 });
                 self.waiting = false;
                 self.attempt = None;
+                self.observed_attempt = None;
                 self.pending_assistant_message_id = None;
                 self.pending_user = None;
                 self.answering = false;
@@ -3620,6 +4689,7 @@ impl ChatSurface {
                     self.web_search_armed = true;
                 }
                 self.transcript = Some(transcript);
+                self.restore_transcript_attempt();
                 self.prime_skill_list();
                 self.usage_report = None;
                 self.question_navigation = None;
@@ -3659,7 +4729,7 @@ impl ChatSurface {
                     self.context_window_usage.remove(&chat.id);
                 }
                 let chat_id = chat.id;
-                self.waiting = false;
+                self.waiting = self.reply_streaming() || self.message_on_its_way();
                 // The picker stays open over a model chosen in it (D66): its
                 // footer becomes the landed model's, and the list is kept
                 // in range around the chosen row. Not promoted: only a
@@ -3680,8 +4750,6 @@ impl ChatSurface {
                     self.sync_skill_list();
                 }
                 self.settle_after_choice();
-                self.status =
-                    Some(koru_i18n::t(self.lang, koru_i18n::Key::AiModelNextTurn).to_owned());
                 self.drop_strip_if_not_agent(chat_id);
             }
             Update::PrivacyUpdated(chat) => {
@@ -3933,6 +5001,7 @@ impl ChatSurface {
                 };
                 self.waiting = false;
                 self.attempt = None;
+                self.observed_attempt = None;
                 self.pending_assistant_message_id = None;
                 self.pending_user = None;
                 self.answering = false;
@@ -3948,6 +5017,7 @@ impl ChatSurface {
                 }
                 self.chats = chats;
                 self.transcript = transcript;
+                self.restore_transcript_attempt();
                 self.prime_skill_list();
                 self.usage_report = None;
                 self.question_navigation = None;
@@ -3963,6 +5033,10 @@ impl ChatSurface {
                 self.accept_mini_app_attempt(&accepted, host)
             }
             Update::Accepted(accepted) => {
+                self.bot_progress =
+                    Some((accepted.attempt_id, bot_presentation::Progress::Waiting));
+                self.observed_attempt = None;
+                self.observe_retry_at = None;
                 if let Some(chat) = self.current_chat_id() {
                     self.context_window_usage.remove(&chat);
                 }
@@ -3984,6 +5058,7 @@ impl ChatSurface {
             }
             Update::Event(event) => {
                 let terminal = event.event.is_terminal();
+                self.observe_bot_progress(&event.event);
                 match &event.event {
                     PublicAiEvent::MiniAppCreated { .. } | PublicAiEvent::MiniAppUpdated { .. } => {
                         self.receive_mini_app(&event.event)
@@ -4068,6 +5143,12 @@ impl ChatSurface {
                             self.live_sources.push(source.clone());
                         }
                     }
+                    PublicAiEvent::NeededYou { reason, .. } => {
+                        // O128: the quiet closing line, as a stopped turn's
+                        // footer says it. Never a failure.
+                        self.status =
+                            Some(koru_i18n::t(self.lang, needed_you_key(*reason)).to_owned());
+                    }
                     PublicAiEvent::Failed { error, .. } => {
                         // A refused level is said in the person's language.
                         self.status = Some(
@@ -4077,6 +5158,15 @@ impl ChatSurface {
                             } else if error.public_message == koru_ai_core::AGENT_QUESTIONS_CLOSED {
                                 // Questions whose agent's session ended (D108).
                                 koru_i18n::t(self.lang, koru_i18n::Key::AiQuestionsPassedOver)
+                                    .to_owned()
+                            } else if refused_pictures(error.stop_code.as_deref()) {
+                                // The owner's stable code, never the
+                                // provider's English (O36): the reply says
+                                // it too, until a reload.
+                                if let Some(reply) = self.pending_assistant_message_id {
+                                    self.refused_pictures.insert(reply);
+                                }
+                                koru_i18n::t(self.lang, koru_i18n::Key::BotsPicturesRefused)
                                     .to_owned()
                             } else {
                                 error.public_message.clone()
@@ -4096,7 +5186,9 @@ impl ChatSurface {
                         }
                         let end = match &event.event {
                             PublicAiEvent::Completed { .. } => queue::ReplyEnd::Completed,
-                            PublicAiEvent::Cancelled { .. } => queue::ReplyEnd::Stopped,
+                            PublicAiEvent::Cancelled { .. } | PublicAiEvent::NeededYou { .. } => {
+                                queue::ReplyEnd::Stopped
+                            }
                             _ => queue::ReplyEnd::Failed,
                         };
                         self.reply_end = Some((chat, end));
@@ -4131,17 +5223,28 @@ impl ChatSurface {
             Update::Recovered {
                 attempt,
                 status,
-                transcript,
+                mut transcript,
             } => {
-                if self.attempt != Some(attempt) {
+                if self.attempt != Some(attempt)
+                    || !self.recovery_targets_current_chat(transcript.chat.id)
+                {
                     tracing::debug!(
                         target: "koru_ai::ui_stream",
                         attempt = %attempt,
+                        chat = %transcript.chat.id,
                         status = ?status,
-                        "AI UI ignored recovery for an attempt that is no longer active"
+                        "AI UI ignored recovery outside the active attempt and chat"
                     );
                     return true;
                 }
+                tracing::debug!(
+                    target: "koru_ai::ui_stream",
+                    attempt = %attempt,
+                    chat = %transcript.chat.id,
+                    status = ?status,
+                    "AI UI applying recovered terminal transcript"
+                );
+                self.ended_attempt = Some(attempt);
                 self.replies_finished = self.replies_finished.wrapping_add(1);
                 if let Some(chat) = self.shown_chat_id() {
                     self.reply_end = Some((
@@ -4152,6 +5255,12 @@ impl ChatSurface {
                             _ => queue::ReplyEnd::Failed,
                         },
                     ));
+                }
+                if self.observed_attempt == Some(attempt)
+                    && let Some(current) = &self.transcript
+                {
+                    transcript.chat.current_model = current.chat.current_model.clone();
+                    transcript.reasoning_control = current.reasoning_control.clone();
                 }
                 let changed = self.apply_update(Update::Transcript(transcript));
                 self.status = match status {
@@ -4171,7 +5280,14 @@ impl ChatSurface {
                 self.refresh_mini_app_status();
                 return changed;
             }
-            Update::RecoveryFailed { attempt, message } => {
+            Update::RecoveryFailed { attempt, failure } => {
+                // Said here, on the window thread, where the host's words
+                // are: the reader only says why the recovery ended.
+                let message = if crate::reader::authoritatively_missing(&failure) {
+                    koru_i18n::t(self.lang, koru_i18n::Key::AiResponseRecoveryFailed).to_owned()
+                } else {
+                    self.failure_words(&failure)
+                };
                 if self.attempt != Some(attempt) {
                     tracing::debug!(
                         target: "koru_ai::ui_stream",
@@ -4182,6 +5298,7 @@ impl ChatSurface {
                 }
                 self.waiting = false;
                 self.attempt = None;
+                self.observed_attempt = None;
                 self.pending_assistant_message_id = None;
                 self.pending_user = None;
                 self.answering = false;
@@ -4392,7 +5509,7 @@ impl ChatSurface {
                     ModelPullEvent::Failed { failure } => {
                         self.pull_active = false;
                         self.waiting = false;
-                        failure_text(&failure, self.lang)
+                        self.failure_words(&failure)
                     }
                     ModelPullEvent::Cancelled { model } => {
                         self.pull_active = false;
@@ -4402,7 +5519,7 @@ impl ChatSurface {
                 });
             }
             Update::DocumentTitles(titles) => {
-                self.titles_in_flight = false;
+                self.titles_in_flight.clear();
                 // Another command may still be streaming; keep polling for it.
                 self.waiting = self.attempt.is_some();
                 let mut changed = false;
@@ -4454,6 +5571,15 @@ impl ChatSurface {
                     self.give_back_sent(Some(&failure));
                 }
             }
+            Update::Unavailable { chat, reason } => self.owned_read_failed(chat, reason),
+            // **A refused rename is said as any failure is** — in the
+            // host's words when it names the code — and kept for a host
+            // that renames from a list of its own to say under it.
+            Update::RenameFailed(chat, failure) => {
+                let words = self.failure_words(&failure);
+                self.rename_refused = Some((chat, failure));
+                return self.apply_update(Update::Failure(words));
+            }
             // A command queued behind a create that failed: the create
             // has said why.
             Update::Failure(_) if self.chat_unmade() => {}
@@ -4478,6 +5604,7 @@ impl ChatSurface {
                 } else {
                     self.waiting = false;
                     self.attempt = None;
+                    self.observed_attempt = None;
                     self.pending_assistant_message_id = None;
                     self.live_sources.clear();
                     self.open_searches.clear();
@@ -4544,10 +5671,34 @@ impl ChatSurface {
         if transcript.chat.id != activity.chat_id {
             return;
         }
+        if self.attempt == Some(activity.attempt_id) {
+            self.bot_progress = Some((activity.attempt_id, bot_presentation::Progress::Thinking));
+        }
         let arrived_new = !transcript
             .tool_activities
             .iter()
             .any(|existing| existing.id == activity.id);
+        // **A routine tool that just finished** (2026-11-24: "they should
+        // update realtime as they are changed by the bot"): the host reads
+        // its Routines again. Once per call, when it completes.
+        let was_complete = transcript.tool_activities.iter().any(|existing| {
+            existing.id == activity.id && existing.status == ToolActivityStatus::Complete
+        });
+        if activity.status == ToolActivityStatus::Complete
+            && !was_complete
+            && bot_presentation::changes_routines(&activity)
+        {
+            self.routines_changed = true;
+        }
+        // **A terminal the Bot opened** (2026-11-30): once per call, when it
+        // completes live — a reopened conversation's old calls never reach
+        // here, so nothing opens again.
+        if activity.status == ToolActivityStatus::Complete
+            && !was_complete
+            && let Some(open) = bot_presentation::opened_terminal(&activity)
+        {
+            self.open_terminal_request = Some(open);
+        }
         let (reply, unplaced) = (
             activity.assistant_message_id,
             activity.text_offset.is_none() && arrived_new,
@@ -4661,6 +5812,10 @@ impl ChatSurface {
     }
 
     fn create_chat(&mut self) -> bool {
+        // An owned surface never makes a chat: its owner does ([`owned`]).
+        if self.owned.is_some() {
+            return false;
+        }
         let Some(selection) = self.current_selection() else {
             // **Nothing chosen yet: the chat view waits for a model.** No
             // setup opens; the chip asks for one, and the composer's picker
@@ -4686,6 +5841,11 @@ impl ChatSurface {
     /// ([`Self::apply_to_unmade_chat`]); its first message makes the chat
     /// ([`Self::make_unmade_chat`]). Leaving it unsent leaves nothing behind.
     fn begin_unmade_chat(&mut self, model: ModelSelection) {
+        if self.owned.is_some() {
+            return;
+        }
+        self.retire_transcript_observation();
+        self.pending_link_chat = None;
         let mut chat = unmade_transcript(model);
         // A new chat with an agent starts from the person's default
         // permission, mapped onto the agent's own modes (D39).
@@ -4865,8 +6025,20 @@ impl ChatSurface {
         self.transcript.is_none() && self.pending_link_chat.is_none()
     }
 
+    /// **Open the composer's model picker for the chat shown**, as a press
+    /// on its chip does: a host's way to it (a Bot's *Switch model…*,
+    /// 2026-12-01). `false` until the chat is read.
+    pub fn open_model_choice(&mut self) -> bool {
+        if self.transcript.is_none() || self.unavailable.is_some() {
+            return false;
+        }
+        self.open_model_picker()
+    }
+
     /// Open the composer's model picker, as a press on its chip does.
     fn open_model_picker(&mut self) -> bool {
+        // Each opening starts on the chat's own model.
+        self.handoff_choice = None;
         self.tool_access_open = false;
         self.tool_mode_open = false;
         self.approval_mode_open = false;
@@ -4885,6 +6057,20 @@ impl ChatSurface {
     /// one. The pick is remembered as what new chats start on — the choice
     /// the setup used to save — so the next chat opens on it.
     pub(crate) fn start_chat_on(&mut self, model: ModelSelection) -> bool {
+        // An owned conversation keeps its owner's agent, unless the owner
+        // takes handoffs (a Bot's chat, 2026-12-01).
+        let handoff = self
+            .owned
+            .as_ref()
+            .is_some_and(|owned| owned.offers.handoff);
+        if !handoff
+            && self
+                .owned
+                .as_ref()
+                .is_some_and(|owned| owned.provider != model.provider)
+        {
+            return false;
+        }
         self.web_search_armed = true;
         let sent = match &self.transcript {
             // A chat with no message yet takes it: the service's, or the
@@ -4914,6 +6100,21 @@ impl ChatSurface {
                     },
                 ))
             }
+            // **Another agent, where the owner takes handoffs**: the owner
+            // hands the conversation over ([`Self::managed_command`]).
+            Some(transcript)
+                if handoff
+                    && transcript.chat.current_model.provider != model.provider
+                    && agents::is_agent_provider(&model.provider) =>
+            {
+                let chat = transcript.chat.id;
+                self.send_command(Command::UpdateModel(
+                    chat,
+                    UpdateChatModelRequest {
+                        model: model.clone(),
+                    },
+                ))
+            }
             Some(_) => return true,
             None => {
                 self.begin_unmade_chat(model.clone());
@@ -4928,6 +6129,11 @@ impl ChatSurface {
     /// a new chat starts on. After the chat's own command, so the chat is
     /// made before the settings answer asks for validation again.
     fn remember_choice(&mut self, model: &ModelSelection) {
+        // A model picked in an owned conversation is that conversation's,
+        // not where the person's next ordinary chat starts ([`owned`]).
+        if self.owned.is_some() {
+            return;
+        }
         let Some(settings) = &self.settings else {
             return;
         };
@@ -4975,7 +6181,7 @@ impl ChatSurface {
                 koru_i18n::t(self.lang, koru_i18n::Key::AiKoruUnreachable).into()
             }
             status => match &validation.failure {
-                Some(failure) => failure_text(failure, self.lang),
+                Some(failure) => self.failure_words(failure),
                 None => validation_status_text(status).into(),
             },
         }
@@ -5060,6 +6266,12 @@ impl ChatSurface {
     }
 
     fn send_composer(&mut self) -> bool {
+        if self.observing_bot_thread() {
+            return false;
+        }
+        if !self.review_send_ready() {
+            return true;
+        }
         // **A reply is running: the message is queued** ([`queue`]), and
         // sent when the reply completes.
         if self.reply_busy() {
@@ -5075,6 +6287,8 @@ impl ChatSurface {
         if self.composer.composing() {
             return true;
         }
+        // A reply's or a forward's bar goes into the message as its quote.
+        self.fold_quoted_into_composer();
         let message = self.composer.message();
         let typed = message.markdown;
         if typed.trim().is_empty() && !self.has_strip() {
@@ -5099,9 +6313,13 @@ impl ChatSurface {
         if !self.make_unmade_chat() {
             return true;
         }
-        if self.transcript.as_ref().is_some_and(|transcript| {
-            agents::is_agent_provider(&transcript.chat.current_model.provider)
-        }) {
+        // The grants a send asks for are the chat's own workspace access:
+        // absent where an owner keeps the access ([`owned`]).
+        if self.offers().tool_access
+            && self.transcript.as_ref().is_some_and(|transcript| {
+                agents::is_agent_provider(&transcript.chat.current_model.provider)
+            })
+        {
             let key = GrantKey {
                 chat: chat_id,
                 markdown: markdown.clone(),
@@ -5190,9 +6408,13 @@ impl ChatSurface {
         let auto_title = self
             .transcript
             .as_ref()
+            .filter(|_| self.offers().rename)
             .filter(|transcript| transcript.chat.title == DEFAULT_CHAT_TITLE)
             .and_then(|_| {
                 let untitled = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
+                // A mentioned Bot is read as its name too, never its link.
+                let unnamed = koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind);
+                let typed = doc_links::mentions_named(&typed, &self.mention_names, unnamed);
                 let (read, _) = doc_links::titled(&typed, &self.document_titles, untitled);
                 title_from_message(&read)
             });
@@ -5211,10 +6433,12 @@ impl ChatSurface {
         self.pending_assistant_message_id = None;
         self.question_navigation = None;
         self.question_navigation_anchor = None;
-        // The next layout pass knows the exact top of this optimistic user
-        // card. Move there once; streaming below it must not keep moving the
-        // reader after that initial, intentional navigation.
-        self.scroll_to_pending_question = true;
+        // Bot chats flow from the bottom like a conversation. Ordinary AI
+        // chats retain their deliberate navigation to the submitted question.
+        self.scroll_to_pending_question = !self.bot_chat_flow();
+        if self.bot_chat_flow() {
+            self.follow_tail = true;
+        }
         self.pending_question_anchor = None;
         self.draft.clear();
         // Set aside whole rather than cleared: a send that does not go puts
@@ -5228,6 +6452,7 @@ impl ChatSurface {
             .and_then(|_| self.history_attachment_draft.take());
         self.sent_message = Some(SentMessage {
             chat: chat_id,
+            routine_context: self.attached_review(),
             composer: self.composer.stash(),
             attachments: sent_attachments,
             markdown: markdown.clone(),
@@ -5254,6 +6479,9 @@ impl ChatSurface {
         self.messages_dirty = true;
         let mini_app_host = self.begin_mini_app_request(chat_id);
         let request = SendTurnRequest {
+            // `None` for an ordinary chat, as always; an owned one's
+            // destination ([`owned`]).
+            destination_workspace: self.owned_destination(),
             mini_app_refinement: self.mini_app_request_refinement(mini_app_host),
             mini_app_host,
             operation_id: uuid::Uuid::new_v4(),
@@ -5318,6 +6546,7 @@ impl ChatSurface {
         }
         self.waiting = false;
         self.attempt = None;
+        self.observed_attempt = None;
         self.pending_assistant_message_id = None;
         self.pending_user = None;
         self.answering = false;
@@ -5346,10 +6575,15 @@ impl ChatSurface {
                 self.recall_restages.insert(draft.id, sent.chat);
             }
         }
-        if sent.from_queue {
+        if sent.from_queue
+            || self.shown_chat_id() != Some(sent.chat)
+            || (sent.recalled_from.is_none() && !self.composer.is_blank())
+            || self.review_context_changed(sent.routine_context.as_ref())
+        {
             self.requeue_refused(
                 sent.chat,
                 queue::Queued {
+                    routine_context: sent.routine_context,
                     mini_app_target: sent.mini_app_target,
                     composer: sent.composer,
                     attachments: sent.attachments,
@@ -5363,6 +6597,9 @@ impl ChatSurface {
         if self.shown_chat_id() == Some(sent.chat) {
             if self.composer.is_blank() {
                 self.composer.unstash(sent.composer);
+            }
+            if sent.routine_context.is_some() {
+                self.restore_review_context(sent.routine_context);
             }
         }
         self.restore_drafts(sent.chat, sent.attachments, failure);
@@ -5431,6 +6668,11 @@ impl ChatSurface {
             .iter()
             .filter(|message| message.role == ChatRole::User)
             .flat_map(|message| doc_links::documents(&message.markdown))
+            .chain(
+                self.managed
+                    .iter()
+                    .flat_map(|state| state.attention.documents()),
+            )
             .filter(|document| {
                 !self.document_titles.contains_key(document)
                     && !self.titles_requested.contains(document)
@@ -5447,13 +6689,13 @@ impl ChatSurface {
         let Some(reader) = &self.reader else {
             return;
         };
-        if self.titles_in_flight {
+        if !self.titles_in_flight.is_empty() {
             return;
         }
         if reader.send(Command::DocumentTitles(wanted.clone())).is_ok() {
             self.waiting = true;
-            self.titles_in_flight = true;
-            self.titles_requested.extend(wanted);
+            self.titles_requested.extend(wanted.iter().copied());
+            self.titles_in_flight = wanted;
         }
     }
 
@@ -5835,7 +7077,12 @@ impl ChatSurface {
     }
 
     fn content_rect(&self) -> Rect {
-        let width = (self.viewport.w - PAD * 2.0).max(1.0).min(CONTENT_MAX_W);
+        let max = if self.bot_chat_flow() {
+            CONTENT_MAX_W * bot_presentation::COLUMN_FRACTION
+        } else {
+            CONTENT_MAX_W
+        };
+        let width = (self.viewport.w - PAD * 2.0).max(1.0).min(max);
         Rect::new(
             self.viewport.x + (self.viewport.w - width) * 0.5,
             self.viewport.y,
@@ -5873,7 +7120,8 @@ impl ChatSurface {
     /// was waiting for one keeps the line it was already showing; another
     /// chat gets a new one.
     fn greeting(&mut self) -> Option<koru_i18n::Key> {
-        if !self.chat_is_empty() {
+        // A host that draws the empty transcript draws its own opening.
+        if !self.chat_is_empty() || self.hosts_empty() {
             return None;
         }
         let chat = self.transcript.as_ref().map(|t| t.chat.id);
@@ -5892,6 +7140,10 @@ impl ChatSurface {
     /// the conversation above, the quiet row below — derives from this.
     fn composer_rect(&mut self) -> Rect {
         let content = self.content_rect();
+        if self.observing_bot_thread() {
+            self.composer_hit_rect = Rect::new(content.x, content.y + content.h, content.w, 0.0);
+            return self.composer_hit_rect;
+        }
         let width = content.w.max(MIN_COMPOSER_W);
         let available = (width - COMPOSER_PAD_X * 2.0).max(1.0);
         let max_chip_w = available.min(composer_band::MAX_CHIP_W);
@@ -5933,12 +7185,40 @@ impl ChatSurface {
             self.chip_scroll,
         );
         self.chip_scroll = self.chip_band.scroll;
+        let mode_name = (self.send_mode() != queue::SendMode::Stop)
+            .then(|| self.approval_presentation())
+            .flatten()
+            .map(|(row, _)| row.title);
+        let review_label = self.review_label();
+        let review_name = review_label.as_ref().map(|label| {
+            format!(
+                "{}: {label}",
+                koru_i18n::t(self.lang, koru_i18n::Key::ChatsStatusNeedsYou)
+            )
+        });
+        let review_width = review_label
+            .as_ref()
+            .map_or(0.0, |label| self.review_control_width(label));
+        let compact_width = available
+            - review_width
+            - composer_shell::controls_width(
+                mode_name.is_some(),
+                self.dictation.offered,
+                self.dictation.microphone.offered,
+            )
+            - COMPOSER_PAD_X * 2.0;
+        let inline = self.transcript.as_ref().is_some_and(|transcript| {
+            agents::is_agent_provider(&transcript.chat.current_model.provider)
+        }) && self.strip_band() == 0.0
+            && !self.dictating()
+            && compact_width >= 80.0
+            && self.composer.fits_single_line(compact_width);
         // One to eight visual lines of the composer's own text, then it
         // scrolls — measured by the editor at this width.
         let text_h = self
             .composer
             .text_height(
-                (width - COMPOSER_PAD_X * 2.0).max(1.0),
+                if inline { compact_width } else { available }.max(1.0),
                 COMPOSER_MIN_LINES,
                 COMPOSER_MAX_LINES,
             )
@@ -5947,13 +7227,15 @@ impl ChatSurface {
             + COMPOSER_PAD_TOP
             + text_h
             + COMPOSER_TEXT_GAP
-            + COMPOSER_TOOLBAR_H
+            + if inline { 0.0 } else { COMPOSER_TOOLBAR_H }
             + COMPOSER_PAD_BOTTOM;
         // The quiet row under the box, when there is one, is part of the
         // block: the box stands on it rather than on the window's edge.
         let below = self.composer_footer_h();
         let bottom = self.viewport.y + self.viewport.h - COMPOSER_BOTTOM_MARGIN - below - height;
-        let y = if self.chat_is_empty() {
+        // A host-drawn empty transcript has the room above the composer:
+        // the composer stays where it sits once the chat has begun.
+        let y = if self.chat_is_empty() && !self.hosts_empty() {
             // The greeting, the composer and its row as one block, centred;
             // never lower than where the composer sits once the chat has begun.
             let above = role::title().metrics.line_height + GREETING_GAP + COMPOSER_GAP;
@@ -5963,14 +7245,11 @@ impl ChatSurface {
         };
         let rect = Rect::new(content.x, y, width, height);
         self.composer_hit_rect = rect;
-        let mode_name = (self.send_mode() != queue::SendMode::Stop)
-            .then(|| self.approval_presentation())
-            .flatten()
-            .map(|(row, _)| row.title);
-        self.composer_shell = Some(composer_shell::layout(
+        self.composer_shell = Some(composer_shell::layout_with_review(
             rect,
             self.strip_band(),
             text_h,
+            inline,
             koru_i18n::t(self.lang, koru_i18n::Key::AiComposerAddContext),
             self.send_button_name(),
             mode_name.as_deref(),
@@ -5981,6 +7260,9 @@ impl ChatSurface {
                 .microphone
                 .offered
                 .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiMicrophoneChoose)),
+            review_name
+                .as_ref()
+                .map(|label| (label.as_str(), review_width)),
         ));
         if below > 0.0 {
             // The folder control is as wide as what it shows.
@@ -6194,6 +7476,18 @@ impl ChatSurface {
     }
 
     fn chat_model_button(&self) -> Rect {
+        if self.transcript.is_some() {
+            if let Some(shell) = &self.composer_shell {
+                return shell.model();
+            }
+            let toolbar = self.composer_toolbar_rect();
+            return Rect::new(
+                toolbar.x + toolbar.w - BUTTON_H,
+                toolbar.y,
+                BUTTON_H,
+                BUTTON_H,
+            );
+        }
         let toolbar = self.composer_toolbar_rect();
         // As wide as its label wants, up to half the toolbar; the mode
         // control gives way to its left.
@@ -6209,26 +7503,15 @@ impl ChatSurface {
         Rect::new(toolbar.x + toolbar.w - width, toolbar.y, width, toolbar.h)
     }
 
-    fn context_indicator_button(&self) -> Option<Rect> {
-        self.context_indicator_rect(self.chat_model_button())
-    }
-
     fn chat_model_selector_button(&self) -> Rect {
         self.model_selector_rect(self.chat_model_button())
     }
 
     fn model_selector_rect(&self, model: Rect) -> Rect {
-        let lead_width = self
-            .context_indicator_rect(model)
-            .map_or(0.0, |rect| rect.w + 2.0);
-        Rect::new(model.x + lead_width, model.y, model.w - lead_width, model.h)
+        model
     }
 
-    fn context_indicator_rect(&self, model: Rect) -> Option<Rect> {
-        self.transcript.as_ref()?;
-        Some(Rect::new(model.x, model.y, BUTTON_H, model.h))
-    }
-
+    #[cfg(test)]
     fn context_progress(&self) -> Option<f32> {
         let (used, size) = self.reported_context_usage()?;
         Some(used as f32 / size as f32)
@@ -6416,7 +7699,7 @@ impl ChatSurface {
     /// control laid out after it starts at the toolbar's left instead, and
     /// nothing draws, hits or names it.
     fn privacy_button(&self) -> Option<Rect> {
-        if !koru_features::private_chat_button() {
+        if !koru_features::private_chat_button() || !self.offers().privacy {
             return None;
         }
         self.transcript.as_ref()?;
@@ -6871,12 +8154,6 @@ impl ChatSurface {
             {
                 return Some((5, 8));
             }
-            if self
-                .context_indicator_button()
-                .is_some_and(|button| button.contains(x, y))
-            {
-                return Some((5, 12));
-            }
             if self.chat_model_selector_button().contains(x, y) {
                 return Some((5, 5));
             }
@@ -6937,7 +8214,7 @@ impl ChatSurface {
             if self.send_button().contains(x, y) {
                 return Some((5, 4));
             }
-            if self.destination_open.is_some() && save_layout(self.viewport).2.contains(x, y) {
+            if self.destination_open.is_some() && self.save_popover().2.contains(x, y) {
                 return Some((8, 0));
             }
             None
@@ -6945,6 +8222,9 @@ impl ChatSurface {
     }
 
     fn activate_send_button(&mut self) -> bool {
+        if self.managed.is_some() && self.send_mode() == queue::SendMode::Stop {
+            return self.stop_managed();
+        }
         if self.reply_busy() {
             // Queue while the composer holds something, Stop while it is
             // empty. Pointer and keyboard use this same route.
@@ -6984,11 +8264,21 @@ impl ChatSurface {
     }
 
     fn paint_composer_text(&mut self, canvas: &mut Scene, root: Affine, caret_on: bool) {
-        let focused = self.focus == Focus::Composer;
-        let placeholder = koru_i18n::t(self.lang, self.composer_placeholder_key());
+        // One caret at a time: none here while the host's own content in
+        // the empty transcript holds the keyboard.
+        let focused = self.focus == Focus::Composer && !self.host_holds_keyboard();
+        // An attached result card asks about that result, by the Bot's name.
+        let placeholder = self
+            .review_placeholder()
+            .unwrap_or_else(|| koru_i18n::t(self.lang, self.composer_placeholder_key()).to_owned());
         self.composer.set_focused(focused);
-        self.composer
-            .draw(canvas, root, focused && caret_on, self.pointer, placeholder);
+        self.composer.draw(
+            canvas,
+            root,
+            focused && caret_on,
+            self.pointer,
+            &placeholder,
+        );
     }
 
     fn composer_placeholder_key(&self) -> koru_i18n::Key {
@@ -7056,6 +8346,55 @@ impl ChatSurface {
                 .draw(canvas, root, &mut self.engine);
         }
         self.draw_reasoning_drawer(canvas, root, composer);
+        if let Some(transcript) = &self.transcript {
+            let _model = koru_draw::inspect::scope(
+                "ComposerModel",
+                "element",
+                root,
+                scene::rect(
+                    model_button.x,
+                    model_button.y,
+                    model_button.w,
+                    model_button.h,
+                ),
+                |record| record.property("action", "open models and context usage", "button"),
+            );
+            let hot = model_button.contains(self.pointer.0, self.pointer.1);
+            if hot || self.chat_model_open {
+                scene::fill(
+                    canvas,
+                    root,
+                    theme::p().hover_tint,
+                    &scene::rrect(
+                        model_button.x,
+                        model_button.y,
+                        model_button.w,
+                        model_button.h,
+                        model_button.h * 0.5,
+                    ),
+                );
+            }
+            let mark = Rect::new(
+                model_button.x + (model_button.w - COMPOSER_ICON_SIZE) * 0.5,
+                model_button.y + (model_button.h - COMPOSER_ICON_SIZE) * 0.5,
+                COMPOSER_ICON_SIZE,
+                COMPOSER_ICON_SIZE,
+            );
+            model_picker::draw_provider_mark(
+                canvas,
+                root,
+                &mut self.engine,
+                &transcript.chat.current_model.provider,
+                agents::is_agent_provider(&transcript.chat.current_model.provider),
+                mark,
+                if hot {
+                    theme::p().text
+                } else {
+                    theme::p().text_dim
+                },
+            );
+            return false;
+        }
         let koru_chat = self.koru_chat();
         let model_label = self.chip_label();
         let model_caret =
@@ -7069,7 +8408,6 @@ impl ChatSurface {
         });
         // The shell is taken while its frame paints. Recomputing the model
         // button here would use fallback send geometry and shift the ring.
-        let indicator = self.context_indicator_rect(model_button);
         let selector = self.model_selector_rect(model_button);
         let lead_width = selector.x - model_button.x;
         let shown_label = self.engine.elided(
@@ -7139,54 +8477,27 @@ impl ChatSurface {
                 hovered,
             );
         }
-        if let Some(rect) = indicator {
-            let ring_inset = theme::Space::S0_5.px(theme::Profile::Desktop);
-            let _indicator = koru_draw::inspect::scope(
-                "ComposerContextIndicator",
-                "element",
-                root,
-                scene::rect(rect.x, rect.y, rect.w, rect.h),
-                |record| record.property("action", "open context window", "button"),
-            );
-            koru_ui::progress_ring::ProgressRing::new(self.context_progress()).draw(
-                canvas,
-                root,
-                Rect::new(
-                    rect.x + ring_inset,
-                    rect.y + ring_inset,
-                    rect.w - ring_inset * 2.0,
-                    rect.h - ring_inset * 2.0,
-                ),
-            );
-            if let Some(transcript) = &self.transcript {
-                let mark = Rect::new(
-                    rect.x + (rect.w - COMPOSER_ICON_SIZE) * 0.5,
-                    rect.y + (rect.h - COMPOSER_ICON_SIZE) * 0.5,
-                    COMPOSER_ICON_SIZE,
-                    COMPOSER_ICON_SIZE,
-                );
-                model_picker::draw_provider_mark(
-                    canvas,
-                    root,
-                    &mut self.engine,
-                    &transcript.chat.current_model.provider,
-                    agents::is_agent_provider(&transcript.chat.current_model.provider),
-                    mark,
-                    theme::p().text,
-                );
-            }
-        }
         false
     }
 
     fn paint_composer_plus(&mut self, canvas: &mut Scene, root: Affine, plus: Rect) {
-        IconButton::new(icons::PLUS, plus)
-            .with_state(IconButtonState {
+        koru_ui::icon_button::draw_with(
+            canvas,
+            root,
+            &mut self.engine,
+            plus,
+            icons::PLUS,
+            IconButtonState {
                 hovered: plus.contains(self.pointer.0, self.pointer.1),
                 active: self.plus_menu.is_some(),
                 disabled: false,
-            })
-            .draw(canvas, root, &mut self.engine);
+            },
+            koru_ui::icon_button::Metrics {
+                icon_size: COMPOSER_ICON_SIZE,
+                radius: plus.h * 0.5,
+                ..koru_ui::icon_button::Metrics::INLINE
+            },
+        );
     }
 
     fn paint_composer_send(&mut self, canvas: &mut Scene, root: Affine, send: Rect) {
@@ -7226,21 +8537,13 @@ impl ChatSurface {
             menu_hot: false,
             menu_focused: self.focus == Focus::ModeChevron,
             menu_open: self.approval_mode_open,
-            reveal: self.send_chevron_reveal.progress(),
-            chevron_turn: self.send_chevron.progress(),
+            reveal: 0.0,
+            chevron_turn: 0.0,
         };
         button.action_hot = button
             .action_rect()
             .contains(self.pointer.0, self.pointer.1);
         button.menu_hot = button.menu_rect().contains(self.pointer.0, self.pointer.1);
-        let now = Instant::now();
-        self.send_chevron.set(self.approval_mode_open, now);
-        self.send_chevron_reveal.set(
-            button.menu_hot || button.menu_focused || button.menu_open,
-            now,
-        );
-        button.reveal = self.send_chevron_reveal.progress();
-        button.chevron_turn = self.send_chevron.progress();
         button.draw(
             canvas,
             root,
@@ -7254,15 +8557,33 @@ impl ChatSurface {
         );
     }
 
-    fn draw_chat(&mut self, canvas: &mut Scene, root: Affine, caret_on: bool) {
+    fn draw_chat(
+        &mut self,
+        canvas: &mut Scene,
+        root: Affine,
+        host: Option<owned::HostPaint<'_>>,
+        caret_on: bool,
+    ) {
         // **No title row.** A chat's name is its tab's in a workspace and
         // its row's in the Chats list; the surface itself starts with the
         // conversation.
         self.draw_messages(canvas, root);
+        if self.observing_bot_thread() {
+            return;
+        }
         // Over the transcript, under everything that floats over it.
-        self.draw_add_pill(canvas, root);
+        self.draw_add_pill(canvas, root, false);
         let composer = self.composer_rect();
-        self.draw_greeting(canvas, root);
+        // The empty transcript: the host's content where it asked to draw
+        // it, in the greeting's place and under everything that floats;
+        // else the chat's own greeting, exactly as before.
+        match host {
+            Some(paint) if self.hosts_empty() => {
+                let area = self.conversation_rect();
+                paint(canvas, root, area);
+            }
+            _ => self.draw_greeting(canvas, root),
+        }
         self.draw_queue(canvas, root);
         self.draw_footer(canvas, root, composer);
         // The shell frame resolves the box, band, editor and toolbar from
@@ -7298,6 +8619,7 @@ impl ChatSurface {
                     "ComposerAddContext" if !recording => {
                         self.paint_composer_plus(canvas, root, node.rect);
                     }
+                    "ComposerReview" => self.draw_review_control(canvas, root, node.rect),
                     "ComposerSplitButton" if !recording => {
                         self.paint_composer_split(canvas, root, node.rect);
                     }
@@ -7308,23 +8630,48 @@ impl ChatSurface {
                 }
             });
         self.composer_shell = Some(shell);
+        self.draw_review(canvas, root);
+        self.draw_find(canvas, root);
+        self.draw_add_pill(canvas, root, true);
         // A link's card (D95): over the transcript and the composer, under
         // the pickers and panes that float over both.
+        let now = Instant::now();
+        let page = self
+            .link_previews
+            .then(|| self.link_card.shown_url(now))
+            .flatten()
+            .and_then(link_preview::lookup);
+        let preview = page.as_ref().map(|preview| link_card::PagePreview {
+            preview,
+            has_image: preview.image.is_some(),
+            image: preview
+                .image
+                .as_ref()
+                .and_then(|image| self.images.get(image))
+                .and_then(|image| image.ready.as_ref()),
+        });
         self.link_card.draw(
             canvas,
             root,
             &mut self.engine,
             self.viewport,
             self.pointer,
-            Instant::now(),
+            now,
+            preview,
         );
         self.draw_model_picker(canvas, root);
-        self.draw_context_window(canvas, root);
         self.draw_tool_mode_picker(canvas, root);
         self.draw_approval_mode_picker(canvas, root);
         self.draw_tool_access_picker(canvas, root);
         self.draw_microphone_panel(canvas, root);
         self.web_search_tooltip.draw(
+            canvas,
+            root,
+            &mut self.engine,
+            self.viewport,
+            Instant::now(),
+        );
+        self.reply_tooltip.draw(
             canvas,
             root,
             &mut self.engine,
@@ -7420,7 +8767,29 @@ impl ChatSurface {
     }
 
     fn rebuild_messages(&mut self, width: f32) {
+        self.bot_work_generation = self.bot_work_generation.wrapping_add(1);
+        self.bot_work_replies = self
+            .transcript
+            .as_ref()
+            .into_iter()
+            .flat_map(|transcript| {
+                transcript
+                    .tool_activities
+                    .iter()
+                    .map(|row| row.assistant_message_id)
+            })
+            .collect();
         let started = Instant::now();
+        self.settle_bot_activity();
+        let bot = self.bot_chat_flow();
+        let optimistic_reply = self.reply_pending() && self.managed.is_none();
+        let managed_live: HashSet<_> = self
+            .managed
+            .iter()
+            .flat_map(|state| &state.snapshot.turns)
+            .filter(|turn| turn.state == "running")
+            .filter_map(|turn| turn.reply_message.map(MessageId::from_uuid))
+            .collect();
         self.settle_question_cards(false);
         self.tool_activity_layouts.clear();
         self.work_layouts.clear();
@@ -7428,9 +8797,17 @@ impl ChatSurface {
         let switches = self.model_switches();
         self.request_document_titles();
         let untitled = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
+        let unnamed = koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind);
         let lang = self.lang;
         let now_ms = koru_ai_core::Timestamp::now().millis();
-        let work_width = (width - PAD * 2.0).max(1.0);
+        let work_pad = if bot {
+            bot_presentation::PROSE_PAD
+        } else {
+            PAD
+        };
+        let progress = self.bot_reply_progress();
+        let work_width = (width - work_pad * 2.0).max(1.0);
+        self.rebuild_managed_notices(work_width);
         let detail = |activity: &ToolActivity| {
             if is_agent_row(activity) {
                 agent_row_body(activity, lang, now_ms)
@@ -7441,7 +8818,13 @@ impl ChatSurface {
         // An opened call's detail is laid out once and kept until what it
         // shows changes: a rebuild runs on every streamed delta.
         let opened_calls = &self.opened_calls;
-        self.call_details.retain(|id, _| opened_calls.contains(id));
+        self.call_details.retain(|id, _| {
+            opened_calls.contains(id)
+                || self
+                    .bot_work
+                    .as_ref()
+                    .is_some_and(|open| open.calls.contains(id))
+        });
         let expanded = &self.expanded_outputs;
         let cache = &mut self.call_details;
         // A picture a call read is drawn from its file (D38): its path read
@@ -7451,11 +8834,20 @@ impl ChatSurface {
             .as_ref()
             .and_then(|transcript| transcript.chat.agent_working_folder.clone());
         let images = &self.images;
+        let observed_tools = self.managed.is_some();
         let mut wanted_pictures = Vec::new();
         let mut call_detail = |engine: &mut TextEngine, activity: &ToolActivity, width: f32| {
             let pieces = if is_agent_row(activity) {
                 tool_output::picture::settle(
-                    tool_output::pieces(activity, lang, now_ms, expanded.contains(&activity.id)),
+                    if observed_tools {
+                        tool_output::observed_pieces(
+                            activity,
+                            lang,
+                            expanded.contains(&activity.id),
+                        )
+                    } else {
+                        tool_output::pieces(activity, lang, now_ms, expanded.contains(&activity.id))
+                    },
                     |path| {
                         tool_output::open_path::resolve(
                             path,
@@ -7525,20 +8917,53 @@ impl ChatSurface {
                 });
             }
             let mut worked: HashSet<MessageId> = HashSet::new();
-            // As a person reads them: a message steered into a reply
-            // under its question, before the reply (D99).
-            for message in koru_ai_core::reading_order(&transcript.messages) {
-                if !message.markdown.is_empty() || message.state != MessageState::Pending {
-                    let wrap_width = message_wrap_width(message.role, width);
+            // Native history is already sequenced by its owner. Ordinary
+            // chat's steering heuristic assumes a reply row is reserved with
+            // every input; applying it here moves a new question above the
+            // previous answer until its own reply is published.
+            let reading_order = if self.managed.is_some() {
+                transcript.messages.iter().collect()
+            } else {
+                koru_ai_core::reading_order(&transcript.messages)
+            };
+            for message in reading_order {
+                // A reloaded pending reply is still visible before its first
+                // word/tool. Only the exact optimistic live copy is omitted.
+                if !(optimistic_reply && running == Some(message.id)) {
+                    let wrap_width = bot_presentation::wrap_width(message.role, width, bot);
                     let usage_text = (message.role == ChatRole::Assistant
                         && message.state == MessageState::Complete)
                         .then(|| usage_by_message.get(&message.id))
                         .flatten()
                         .and_then(|usage| usage_line(usage, self.lang));
+                    // Refused pictures: from the live event while this surface
+                    // lives, and from the reloaded transcript's stop code (O36).
                     let display = if message.markdown.is_empty()
                         && message.state == MessageState::Failed
-                    {
+                        && (self.refused_pictures.contains(&message.id)
+                            || transcript.usage.iter().any(|entry| {
+                                entry.message_id == message.id
+                                    && refused_pictures(entry.stop_code.as_deref())
+                            })) {
+                        koru_i18n::t(self.lang, koru_i18n::Key::BotsPicturesRefused).to_owned()
+                    } else if message.markdown.is_empty() && message.state == MessageState::Failed {
                         failure_label(message.error_class, self.lang)
+                    } else if let Some(key) = (message.markdown.is_empty()
+                        && message.state == MessageState::Interrupted)
+                        .then(|| {
+                            needed_you_stop_key(
+                                transcript
+                                    .usage
+                                    .iter()
+                                    .find(|entry| entry.message_id == message.id)
+                                    .and_then(|entry| entry.stop_code.as_deref()),
+                            )
+                        })
+                        .flatten()
+                    {
+                        // O128: a reopened Bot turn that ended as "Needed
+                        // you" says so where a stopped reply says it stopped.
+                        koru_i18n::t(self.lang, key).to_owned()
                     } else if message.markdown.is_empty()
                         && message.state == MessageState::Interrupted
                     {
@@ -7547,13 +8972,20 @@ impl ChatSurface {
                         message.markdown.clone()
                     };
                     // The person's own message carries its chips as
-                    // `[[koru://doc/…]]`; they read as titled links.
+                    // `[[koru://doc/…]]`; they read as titled links. A
+                    // mentioned Bot reads as `@` and its name.
                     let (mut display, links) = if message.role == ChatRole::User {
-                        doc_links::titled_for_message(
-                            &quote_pills::quote_bars(&display),
+                        let (display, links) = doc_links::titled_for_message(
+                            &doc_links::mentions_linked(
+                                &quote_pills::quote_bars(&display),
+                                &self.mention_names,
+                                unnamed,
+                            ),
                             &self.document_titles,
                             untitled,
-                        )
+                        );
+                        let links = doc_links::with_web_links(&display, links);
+                        (display, links)
                     } else {
                         (display, Vec::new())
                     };
@@ -7571,7 +9003,7 @@ impl ChatSurface {
                         && let Some(cut) =
                             tool_groups::cut_reply(&message.markdown, &rows, offset, &blocks)
                     {
-                        if cut.answer_start > 0 {
+                        if !bot && cut.answer_start > 0 {
                             display = message.markdown[cut.answer_start..].trim_start().to_owned();
                             blocks = cut.blocks;
                         }
@@ -7583,6 +9015,8 @@ impl ChatSurface {
                             work_view::WorkInput {
                                 message: message.id,
                                 live: message.state == MessageState::Pending,
+                                bot,
+                                progress: progress.get(&message.id).copied().unwrap_or_default(),
                                 started_ms: message.created_at.millis(),
                                 worked_ms: tool_groups::worked_ms(
                                     Some(message.created_at.millis()),
@@ -7591,6 +9025,14 @@ impl ChatSurface {
                                 ),
                                 items: cut.items,
                                 groups: cut.groups,
+                                names: bot_presentation::ActivityNames {
+                                    documents: Some(&self.document_titles),
+                                    bots: Some(&self.mention_names),
+                                },
+                                activity: rows
+                                    .iter()
+                                    .copied()
+                                    .find(|call| bot_presentation::current_activity(call)),
                             },
                             &opened,
                             &mut call_detail,
@@ -7604,6 +9046,9 @@ impl ChatSurface {
                         display,
                         links,
                         wrap_width,
+                        external_sender_text: self.managed.as_ref().and_then(|session| {
+                            session.external_sender(message.id).map(str::to_owned)
+                        }),
                         usage_text,
                         sources: transcript
                             .sources
@@ -7632,7 +9077,9 @@ impl ChatSurface {
                     tool_groups::cut_reply::<MessageBlockId>(&self.draft, &rows, offset, &[])
                 {
                     let answer = &self.draft[cut.answer_start..];
-                    pending_answer = Some(self.draft.len() - answer.trim_start().len());
+                    if !bot {
+                        pending_answer = Some(self.draft.len() - answer.trim_start().len());
+                    }
                     worked.insert(message);
                     self.work_layouts.push(work_view::build(
                         &mut self.engine,
@@ -7641,10 +9088,20 @@ impl ChatSurface {
                         work_view::WorkInput {
                             message,
                             live: true,
+                            bot,
+                            progress: progress.get(&message).copied().unwrap_or_default(),
                             started_ms: self.live_turn_started_ms.unwrap_or(now_ms),
                             worked_ms: 0,
                             items: cut.items,
                             groups: cut.groups,
+                            names: bot_presentation::ActivityNames {
+                                documents: Some(&self.document_titles),
+                                bots: Some(&self.mention_names),
+                            },
+                            activity: rows
+                                .iter()
+                                .copied()
+                                .find(|call| bot_presentation::current_activity(call)),
                         },
                         &opened,
                         &mut call_detail,
@@ -7667,8 +9124,11 @@ impl ChatSurface {
                 {
                     // Done only once the reply is: a running reply whose
                     // calls have all ended is still working.
-                    let live = Some(message) == running
-                        || rows.iter().any(|row| !row.status.is_terminal());
+                    let live = if self.managed.is_some() {
+                        managed_live.contains(&message)
+                    } else {
+                        Some(message) == running || rows.iter().any(|row| !row.status.is_terminal())
+                    };
                     let started_ms = rows
                         .iter()
                         .map(|row| row.proposed_at.millis())
@@ -7681,16 +9141,33 @@ impl ChatSurface {
                         work_view::WorkInput {
                             message,
                             live,
+                            bot,
+                            progress: progress.get(&message).copied().unwrap_or_default(),
                             started_ms,
                             worked_ms: tool_groups::worked_ms(None, None, &rows),
                             items: cut.items,
                             groups: cut.groups,
+                            names: bot_presentation::ActivityNames {
+                                documents: Some(&self.document_titles),
+                                bots: Some(&self.mention_names),
+                            },
+                            activity: rows
+                                .iter()
+                                .copied()
+                                .find(|call| bot_presentation::current_activity(call)),
                         },
                         &opened,
                         &mut call_detail,
                     ));
                 }
             }
+            Self::rebuild_bot_work(
+                &mut self.bot_work,
+                transcript,
+                &mut self.engine,
+                lang,
+                &mut call_detail,
+            );
             // A pending permission request is a card of its own, open, in
             // front of its reply; so is an agent's set of questions (D108),
             // waiting or closed.
@@ -7748,6 +9225,20 @@ impl ChatSurface {
             }
         }
         let mut old = std::mem::take(&mut self.message_layouts);
+        let mut old_managed = Vec::new();
+        if let Some(state) = &self.managed {
+            let mut index = 0;
+            while index < old.len() {
+                if old[index].id.is_some_and(|id| {
+                    state.live.values().any(|live| live.reply == id)
+                        && !inputs.iter().any(|input| input.id == id)
+                }) {
+                    old_managed.push(old.swap_remove(index));
+                } else {
+                    index += 1;
+                }
+            }
+        }
         // The running reply's last layout, whose closed blocks it keeps.
         let old_live = running
             .filter(|id| !inputs.iter().any(|input| input.id == *id))
@@ -7757,12 +9248,37 @@ impl ChatSurface {
                 })
             })
             .map(|index| old.swap_remove(index));
-        let (mut messages, stats) =
-            layout_cache::reconcile(&mut self.engine, old, inputs, render_chat_block);
+        // **Web links read as their pages** (2026-11-27): a finished reply's
+        // blocks are rewritten before the cache compares them, so a block
+        // is laid out again only when one of its titles has arrived.
+        let previews_seen = link_preview::generation();
+        if self.link_previews {
+            for input in &mut inputs {
+                if input.role != ChatRole::Assistant || !input.state.is_terminal() {
+                    continue;
+                }
+                for (_, markdown) in &mut input.blocks {
+                    if let std::borrow::Cow::Owned(titled) =
+                        link_preview::project(markdown, &mut |url| link_preview::lookup(url))
+                    {
+                        *markdown = titled;
+                    }
+                }
+            }
+        }
+        self.link_previews_seen = previews_seen;
+        let (mut messages, stats) = layout_cache::reconcile_with_faces(
+            &mut self.engine,
+            old,
+            inputs,
+            render_chat_block,
+            &self.bot_faces,
+        );
         self.last_rebuild_stats = stats;
         if let Some(report) = &self.usage_report {
             let markdown = format_usage_report(report);
             messages.push(MessageLayout {
+                bot_prose: false,
                 id: None,
                 top: 0.0,
                 role: ChatRole::Assistant,
@@ -7771,6 +9287,8 @@ impl ChatSurface {
                 links: Vec::new(),
                 wrap_width: (width - PAD * 2.0).max(1.0),
                 layout: chat_text_layout(&mut self.engine, &markdown, (width - PAD * 2.0).max(1.0)),
+                external_sender_text: None,
+                external_sender: None,
                 usage_text: None,
                 usage: None,
                 sources: None,
@@ -7779,7 +9297,7 @@ impl ChatSurface {
                 attachments: Vec::new(),
             });
         }
-        if self.reply_pending() {
+        if self.managed.is_none() && self.reply_pending() {
             // Answers sent as the next message have no card of the
             // person's: they are read on the set's card (D108).
             if let Some(markdown) = self.pending_user.clone() {
@@ -7794,7 +9312,7 @@ impl ChatSurface {
                 let card = self.user_card(&steered, Vec::new(), width);
                 messages.push(card);
             }
-            let assistant_width = message_wrap_width(ChatRole::Assistant, width);
+            let assistant_width = bot_presentation::wrap_width(ChatRole::Assistant, width, bot);
             let usage_text = (!self.draft.is_empty())
                 .then_some(self.live_usage.as_ref())
                 .flatten()
@@ -7824,6 +9342,7 @@ impl ChatSurface {
                         display: display.clone(),
                         links: Vec::new(),
                         wrap_width: assistant_width,
+                        external_sender_text: None,
                         usage_text: usage_text.clone(),
                         sources: self.live_sources.clone(),
                         blocks,
@@ -7842,6 +9361,7 @@ impl ChatSurface {
             });
             // Under the running reply's id, so its work is placed above it.
             messages.push(live.unwrap_or_else(|| MessageLayout {
+                bot_prose: bot,
                 id: running,
                 top: 0.0,
                 role: ChatRole::Assistant,
@@ -7851,6 +9371,8 @@ impl ChatSurface {
                 wrap_width: assistant_width,
                 layout: chat_text_layout(&mut self.engine, &display, assistant_width),
                 display,
+                external_sender_text: None,
+                external_sender: None,
                 usage: usage_text.as_ref().map(|line| {
                     self.engine
                         .simple_layout_wrapped(line, role::hint(), assistant_width)
@@ -7865,14 +9387,30 @@ impl ChatSurface {
                 attachments: Vec::new(),
             }));
         }
+        self.append_managed_live(&mut messages, old_managed, width);
         for message in &mut messages {
+            message.bot_prose = bot;
             for tile in &mut message.attachments {
                 tile.measure_chip(&mut self.engine, message.wrap_width);
             }
         }
         self.diagrams.sync(&mut messages);
         self.message_layouts = messages;
+        self.ensure_bot_activity(width);
+        self.rebuild_managed_cards(width);
+        self.rebuild_managed_attention(width);
+        self.rebuild_managed_navigation(width);
         self.position_conversation_items();
+        if let Some(state) = &mut self.managed
+            && !state.history_pending
+            && let Some((id, offset)) = state.history_anchor.take()
+            && let Some(message) = self
+                .message_layouts
+                .iter()
+                .find(|message| message.id == Some(id))
+        {
+            self.conversation_scroll = (message.top - offset).max(0.0);
+        }
         self.message_width = width;
         self.messages_dirty = false;
         self.response_selection = None;
@@ -7892,6 +9430,23 @@ impl ChatSurface {
         }
         for path in wanted_pictures {
             self.ensure_disk_image(path);
+        }
+        if self.link_previews {
+            let icons = self
+                .message_layouts
+                .iter()
+                .flat_map(|message| message.blocks.iter())
+                .flat_map(|block| {
+                    block
+                        .links
+                        .iter()
+                        .filter(|link| has_preview_lead(&block.text, link))
+                })
+                .filter_map(|link| link_preview::lookup(&link.url)?.icon)
+                .collect::<Vec<_>>();
+            for icon in icons {
+                self.ensure_remote_image(&icon);
+            }
         }
         tracing::debug!(
             target: "koru_ai::ui",
@@ -7921,22 +9476,37 @@ impl ChatSurface {
         width: f32,
     ) -> MessageLayout {
         let untitled = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
-        let user_width = message_wrap_width(ChatRole::User, width);
+        let user_width = bot_presentation::wrap_width(ChatRole::User, width, self.bot_chat_flow());
+        let unnamed = koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind);
         let (display, links) = doc_links::titled_for_message(
-            &quote_pills::quote_bars(markdown),
+            &doc_links::mentions_linked(
+                &quote_pills::quote_bars(markdown),
+                &self.mention_names,
+                unnamed,
+            ),
             &self.document_titles,
             untitled,
         );
+        let links = doc_links::with_web_links(&display, links);
         MessageLayout {
+            bot_prose: self.bot_chat_flow(),
             id: None,
             top: 0.0,
             role: ChatRole::User,
             state: MessageState::Complete,
             markdown: markdown.to_owned(),
-            layout: layout_cache::display_layout(&mut self.engine, &display, &links, user_width),
+            layout: layout_cache::display_layout_with_faces(
+                &mut self.engine,
+                &display,
+                &links,
+                user_width,
+                &self.bot_faces,
+            ),
             display,
             links,
             wrap_width: user_width,
+            external_sender_text: None,
+            external_sender: None,
             usage_text: None,
             usage: None,
             sources: None,
@@ -7950,6 +9520,10 @@ impl ChatSurface {
     /// it proposes tools, so the activity belongs immediately before that
     /// response, not in a second list at the end of the transcript.
     fn position_conversation_items(&mut self) -> f32 {
+        self.reset_managed_navigation_positions();
+        for card in self.managed_cards.values_mut() {
+            card.top = f32::NAN;
+        }
         let mut top = 0.0;
         let mut placed_work = vec![false; self.work_layouts.len()];
         let mut placed_cards = vec![false; self.tool_activity_layouts.len()];
@@ -7971,10 +9545,22 @@ impl ChatSurface {
                 top += new_divider::NEW_DIVIDER_H + CARD_GAP;
             }
             if let Some(message_id) = self.message_layouts[message_index].id {
-                top = self.place_turn(message_id, top, &mut placed_work, &mut placed_cards);
+                top = self.place_managed_navigation(Some(message_id), top);
+                if !self.bot_chat_flow() {
+                    top = self.place_turn(message_id, top, &mut placed_work, &mut placed_cards);
+                }
             }
             self.message_layouts[message_index].top = top;
-            top += message_height(&self.message_layouts[message_index]) + CARD_GAP;
+            let height = self.shown_message_height(&self.message_layouts[message_index]);
+            if height > 0.0 {
+                top += height + CARD_GAP;
+            }
+            if let Some(message_id) = self.message_layouts[message_index].id {
+                if self.bot_chat_flow() {
+                    top = self.place_turn(message_id, top, &mut placed_work, &mut placed_cards);
+                }
+                top = self.place_managed_navigation_after(message_id, top);
+            }
         }
         // Work whose reply is not (yet) a message in the list — an attempt's
         // first call before its assistant card lands — follows the messages.
@@ -7996,7 +9582,9 @@ impl ChatSurface {
                 top += notice.layout.height() + NOTICE_GAP;
             }
         }
-        top
+        let top = self.place_managed_cards(None, top);
+        let top = self.place_managed_attention(top);
+        self.place_managed_navigation(None, top)
     }
 
     /// A reply's work view, then its cards, from `top`; where they end.
@@ -8019,7 +9607,9 @@ impl ChatSurface {
             if !placed_work[index] && work.message == message {
                 placed_work[index] = true;
                 work.top = top;
-                top += work.height + 6.0;
+                if work.height > 0.0 {
+                    top += work.height + 6.0;
+                }
             }
         }
         for (index, card) in self.tool_activity_layouts.iter_mut().enumerate() {
@@ -8029,14 +9619,14 @@ impl ChatSurface {
                 top += card.expanded_height + 6.0;
             }
         }
-        top
+        self.place_managed_cards(Some(message), top)
     }
 
     fn conversation_content_extent(&self) -> f32 {
         let messages = self
             .message_layouts
             .iter()
-            .map(|message| message.top + message_height(message) + CARD_GAP);
+            .map(|message| message.top + self.shown_message_height(message) + CARD_GAP);
         let cards = self
             .tool_activity_layouts
             .iter()
@@ -8044,6 +9634,7 @@ impl ChatSurface {
         let work = self
             .work_layouts
             .iter()
+            .filter(|work| work.height > 0.0)
             .map(|work| work.top + work.height + 6.0);
         let notices = self
             .notice_layouts
@@ -8053,6 +9644,18 @@ impl ChatSurface {
             .chain(cards)
             .chain(work)
             .chain(notices)
+            .chain(std::iter::once(self.managed_navigation_extent()))
+            .chain(
+                self.managed
+                    .iter()
+                    .filter(|state| state.attention.height > 0.0)
+                    .map(|state| state.attention.top + state.attention.height + CARD_GAP),
+            )
+            .chain(
+                self.managed_cards
+                    .values()
+                    .map(|card| card.top + card.height + CARD_GAP),
+            )
             .fold(0.0, f32::max)
     }
 
@@ -8098,6 +9701,9 @@ impl ChatSurface {
             if self.scroll_loaded_chat_to_bottom {
                 self.conversation_scroll = (self.conversation_extent - area.h).max(0.0);
                 self.scroll_loaded_chat_to_bottom = false;
+                if self.bot_chat_flow() {
+                    self.follow_tail = true;
+                }
             } else if self.follow_tail {
                 // Jumped to the newest message (D77): a streaming reply
                 // keeps it there.
@@ -8144,30 +9750,86 @@ impl ChatSurface {
         let p = theme::p();
         let now = Instant::now();
         let mut card_tiles: Vec<(Rect, attachments::Tile)> = Vec::new();
-        for (message_index, message) in self.message_layouts.iter().enumerate() {
-            let h = message_height(message);
+        for message_index in 0..self.message_layouts.len() {
+            let message_id = self.message_layouts[message_index].id;
+            let bounds = self.conversation_turn_rect(message_index, area);
+            let _turn = koru_draw::inspect::scope(
+                "Conversation turn",
+                "part",
+                root,
+                scene::rect(bounds.x, bounds.y, bounds.w, bounds.h),
+                |_| {},
+            );
+            if let Some(id) = message_id {
+                if !self.bot_chat_flow() {
+                    self.draw_turn_work(canvas, root, area, Some(id));
+                }
+                self.draw_managed_navigation_for(canvas, root, Some(id));
+            }
+            let message = &self.message_layouts[message_index];
+            let h = self.shown_message_height(message);
             let y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, y, h, message);
-            if card.y + card.h >= area.y && card.y <= area.y + area.h {
-                if message.role == ChatRole::User {
-                    scene::fill(
-                        canvas,
+            if h > 0.0 && card.y + card.h >= area.y && card.y <= area.y + area.h {
+                if message.bot_prose {
+                    canvas.push_clip_layer(
+                        vello::peniko::Fill::NonZero,
                         root,
-                        p.row_selected,
-                        &scene::rrect(card.x, card.y, card.w, card.h, 8.0),
+                        &scene::rect(card.x, card.y, card.w, card.h),
                     );
+                }
+                let _prose =
+                    (self.bot_chat_flow() && message.role == ChatRole::Assistant).then(|| {
+                        koru_draw::inspect::scope(
+                            "Bot message",
+                            "part",
+                            root,
+                            scene::rect(card.x, card.y, card.w, card.h),
+                            |_| {},
+                        )
+                    });
+                if self.bot_chat_flow() && message.role == ChatRole::Assistant {
+                    bot_presentation::draw_bubble(canvas, root, card, message);
+                }
+                if message.role == ChatRole::User {
+                    let bubble = scene::rrect(card.x, card.y, card.w, card.h, 8.0);
+                    if message.is_external_sender() {
+                        // Outside MCP clients render as a left-aligned neutral
+                        // bordered card with a quiet sender label, distinct
+                        // from both the user's dark bubble and Bot replies.
+                        scene::fill(canvas, root, p.panel_bg, &bubble);
+                        scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &bubble);
+                        if let Some(header) = &message.external_sender {
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                header,
+                                card.x + message.padding(),
+                                card.y + message.padding(),
+                                Some(p.text_dim),
+                            );
+                        }
+                    } else {
+                        scene::fill(canvas, root, theme::chat_user_colors().0, &bubble);
+                    }
                     // Its attachment pills under its words, drawn once the cards are.
                     if !message.attachments.is_empty() {
+                        let text_y = message.text_top(card.y);
                         let top = if message.display.trim().is_empty() {
-                            card.y + PAD
+                            text_y
                         } else {
-                            card.y + PAD + message.layout.height() + attachments::TILE_GAP
+                            text_y + message.layout.height() + attachments::TILE_GAP
                         };
                         let (rects, _) =
                             attachments::card_tiles(&message.attachments, message.wrap_width);
                         for (rect, tile) in rects.iter().zip(&message.attachments) {
                             card_tiles.push((
-                                Rect::new(card.x + PAD + rect.x, top + rect.y, rect.w, rect.h),
+                                Rect::new(
+                                    card.x + message.padding() + rect.x,
+                                    top + rect.y,
+                                    rect.w,
+                                    rect.h,
+                                ),
                                 tile.clone(),
                             ));
                         }
@@ -8175,13 +9837,45 @@ impl ChatSurface {
                 }
                 if message.blocks.is_empty() {
                     if message.state == MessageState::Pending && message.display.is_empty() {
-                        if let Some(pulse) = &self.pulse {
+                        if let Some(bot) = &self.working_bot {
+                            // A tool reply already has a live work header. Do not
+                            // show a second working face in its empty answer.
+                            if !self
+                                .work_layouts
+                                .iter()
+                                .any(|work| work.live && Some(work.message) == message.id)
+                            {
+                                bot.draw(
+                                    canvas,
+                                    root,
+                                    &mut self.engine,
+                                    Rect::new(
+                                        card.x + message.padding(),
+                                        card.y + message.padding(),
+                                        20.0,
+                                        20.0,
+                                    ),
+                                );
+                                let label = self.engine.simple_layout(
+                                    koru_i18n::t(self.lang, koru_i18n::Key::AiThinking),
+                                    role::ui(),
+                                );
+                                scene::draw_layout(
+                                    canvas,
+                                    root,
+                                    &label,
+                                    card.x + message.padding() + 26.0,
+                                    card.y + message.padding(),
+                                    Some(p.text_dim),
+                                );
+                            }
+                        } else if let Some(pulse) = &self.pulse {
                             pulse.draw(
                                 canvas,
                                 root,
                                 Rect::new(
-                                    card.x + PAD,
-                                    card.y + PAD,
+                                    card.x + message.padding(),
+                                    card.y + message.padding(),
                                     20.0,
                                     role::ui().metrics.line_height,
                                 ),
@@ -8190,36 +9884,148 @@ impl ChatSurface {
                             );
                         }
                     } else {
+                        let text_y = message.text_top(card.y);
                         self.draw_response_selection(
                             canvas,
                             root,
                             message_index,
                             None,
-                            card.x + PAD,
-                            card.y + PAD,
+                            card.x + message.padding(),
+                            text_y,
                         );
-                        scene::draw_layout(
+                        self.draw_find_matches(
                             canvas,
                             root,
-                            &message.layout,
-                            card.x + PAD,
-                            card.y + PAD,
-                            Some(p.text),
+                            message_index,
+                            None,
+                            card.x + message.padding(),
+                            text_y,
                         );
+                        if message.role == ChatRole::User {
+                            draw_user_bot_chip_outlines(
+                                canvas,
+                                root,
+                                message,
+                                card.x + message.padding(),
+                                text_y,
+                                &self.bot_faces,
+                                self.pointer,
+                            );
+                        }
+                        if message.role == ChatRole::User && !message.is_external_sender() {
+                            // The card's own ink, white on black: a quote in
+                            // it faded, its hidden `│` markers not at all, and
+                            // one bar down each quoted passage instead.
+                            let words = theme::chat_user_colors().1;
+                            let quote = words.with_alpha(QUOTE_INK_ALPHA);
+                            let dim = p.text_dim;
+                            quote_pills::draw_quote_bars(
+                                canvas,
+                                root,
+                                &message.display,
+                                &message.layout,
+                                card.x,
+                                text_y,
+                                words.with_alpha(QUOTE_BAR_ALPHA),
+                            );
+                            scene::draw_layout_inked(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding(),
+                                text_y,
+                                |ink| {
+                                    if ink.components[3] == 0.0 {
+                                        ink
+                                    } else if ink == dim {
+                                        quote
+                                    } else {
+                                        words
+                                    }
+                                },
+                            );
+                            draw_user_web_link_underlines(
+                                canvas,
+                                root,
+                                message,
+                                card.x + message.padding(),
+                                text_y,
+                                words.with_alpha(QUOTE_INK_ALPHA),
+                                self.pointer,
+                            );
+                        } else if message.role == ChatRole::User {
+                            quote_pills::draw_quote_bars(
+                                canvas,
+                                root,
+                                &message.display,
+                                &message.layout,
+                                card.x,
+                                text_y,
+                                p.text_dim.with_alpha(QUOTE_BAR_ALPHA),
+                            );
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding(),
+                                text_y,
+                                None,
+                            );
+                            draw_user_web_link_underlines(
+                                canvas,
+                                root,
+                                message,
+                                card.x + message.padding(),
+                                text_y,
+                                p.accent.with_alpha(QUOTE_INK_ALPHA),
+                                self.pointer,
+                            );
+                        } else {
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding(),
+                                text_y,
+                                None,
+                            );
+                        }
                         if message.role == ChatRole::User {
                             draw_user_document_icons(
                                 canvas,
                                 root,
                                 &mut self.engine,
                                 message,
-                                card.x + PAD,
-                                card.y + PAD,
+                                card.x + message.padding(),
+                                text_y,
+                                &self.bot_faces,
                             );
                         }
                     }
                 } else {
-                    let mut block_y = card.y + PAD;
-                    for block in &message.blocks {
+                    let mut block_y = card.y + message.padding();
+                    for (index, block) in message.blocks.iter().enumerate() {
+                        // **One bar down a quote**, through the gaps between
+                        // its paragraphs: drawn from the first quote block of
+                        // a run to the last, the way a document draws it.
+                        if block.quote && (index == 0 || !message.blocks[index - 1].quote) {
+                            let mut h = block.height();
+                            let mut prev = block;
+                            for next in message.blocks[index + 1..]
+                                .iter()
+                                .take_while(|next| next.quote)
+                            {
+                                h += prev.gap_after() + next.height();
+                                prev = next;
+                            }
+                            koru_markdown::draw_quote_bar(
+                                canvas,
+                                root,
+                                card.x + message.padding(),
+                                block_y,
+                                h,
+                            );
+                        }
                         let highlighted =
                             self.highlight.is_some_and(|(target, _)| target == block.id);
                         if highlighted {
@@ -8255,22 +10061,43 @@ impl ChatSurface {
                                 canvas,
                             );
                         } else if let Some(table) = &block.table {
-                            koru_markdown::table::draw_grid(
+                            let selected = self
+                                .response_text(message_index, Some(block_index))
+                                .and_then(|text| {
+                                    self.response_selection_range(
+                                        message_index,
+                                        Some(block_index),
+                                        text.len(),
+                                    )
+                                })
+                                .map(|range| TableSelection { table, range });
+                            koru_markdown::table::draw_grid_styled(
                                 canvas,
                                 root,
                                 table,
-                                card.x + PAD,
+                                card.x + message.padding(),
                                 block_y,
                                 0.0,
-                                None,
+                                selected.as_ref().map(|overlay| {
+                                    overlay as &dyn koru_markdown::table::CellOverlay
+                                }),
+                                koru_markdown::table::TableStyle::HorizontalRules,
                             );
-                            // Over the grid, which fills its header row.
-                            self.draw_response_link_hover(
+                            self.draw_response_link_hover_underline(
                                 canvas,
                                 root,
                                 block,
-                                card.x + PAD,
+                                card.x + message.padding(),
                                 block_y,
+                            );
+                        } else if block.rule {
+                            draw_chat_rule(
+                                canvas,
+                                root,
+                                card.x + message.padding(),
+                                block_y,
+                                block.wrap_width,
+                                block.height(),
                             );
                         } else if let Some(image) = &block.image {
                             self.draw_remote_image(
@@ -8278,46 +10105,100 @@ impl ChatSurface {
                                 root,
                                 image,
                                 Rect::new(
-                                    card.x + PAD,
+                                    card.x + message.padding(),
                                     block_y,
-                                    card.w - PAD * 2.0,
+                                    card.w - message.padding() * 2.0,
                                     block.height(),
                                 ),
                                 &block.layout,
                                 Rect::new(
-                                    card.x + PAD,
+                                    card.x + message.padding(),
                                     block_y,
-                                    card.w - PAD * 2.0,
+                                    card.w - message.padding() * 2.0,
                                     block.height(),
                                 )
                                 .contains(self.pointer.0, self.pointer.1),
                             );
-                        } else {
-                            self.draw_response_link_hover(
+                        } else if block.code {
+                            let ox = card.x + message.padding();
+                            draw_code_panel(
                                 canvas,
                                 root,
-                                block,
-                                card.x + PAD,
+                                ox,
                                 block_y,
+                                block.wrap_width,
+                                block.height(),
                             );
+                            let (dx, dy) = block.text_offset();
                             self.draw_response_selection(
                                 canvas,
                                 root,
                                 message_index,
                                 Some(block_index),
-                                card.x + PAD,
+                                ox + dx,
+                                block_y + dy,
+                            );
+                            self.draw_find_matches(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                ox + dx,
+                                block_y + dy,
+                            );
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &block.layout,
+                                ox + dx,
+                                block_y + dy,
+                                None,
+                            );
+                        } else {
+                            self.draw_response_selection(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                card.x + message.padding(),
+                                block_y,
+                            );
+                            self.draw_find_matches(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                card.x + message.padding(),
                                 block_y,
                             );
                             scene::draw_layout(
                                 canvas,
                                 root,
                                 &block.layout,
-                                card.x + PAD,
+                                card.x + message.padding(),
                                 block_y,
-                                Some(p.text),
+                                Some(if block.quote { p.text_dim } else { p.text }),
                             );
+                            self.draw_response_link_hover_underline(
+                                canvas,
+                                root,
+                                block,
+                                card.x + message.padding(),
+                                block_y,
+                            );
+                            if self.link_previews {
+                                draw_link_icons(
+                                    canvas,
+                                    root,
+                                    &mut self.engine,
+                                    &self.images,
+                                    block,
+                                    card.x + message.padding(),
+                                    block_y,
+                                );
+                            }
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
                 if let Some(usage) = &message.usage {
@@ -8325,8 +10206,8 @@ impl ChatSurface {
                         canvas,
                         root,
                         usage,
-                        card.x + PAD,
-                        card.y + PAD + message_content_height(message) + USAGE_GAP,
+                        card.x + message.padding(),
+                        card.y + message.padding() + message_content_height(message) + USAGE_GAP,
                         Some(p.text_dim),
                     );
                 }
@@ -8339,90 +10220,31 @@ impl ChatSurface {
                         canvas,
                         root,
                         &sources.layout,
-                        card.x + PAD,
-                        card.y + PAD + message_content_height(message) + usage_h + USAGE_GAP,
+                        card.x + message.padding(),
+                        card.y
+                            + message.padding()
+                            + message_content_height(message)
+                            + usage_h
+                            + USAGE_GAP,
                         Some(p.accent),
                     );
                 }
-                if message.role == ChatRole::Assistant
-                    && message.id.is_some()
-                    && self.response_message_hover == Some(message_index)
-                {
-                    if message.state == MessageState::Complete {
-                        for index in 0..RESPONSE_ACTIONS {
-                            let rect = action_rect(card, index);
-                            IconButton::new(response_action_glyph(index), rect)
-                                .with_state(IconButtonState {
-                                    hovered: rect.contains(self.pointer.0, self.pointer.1),
-                                    active: false,
-                                    disabled: index == 3 && message.blocks.is_empty(),
-                                })
-                                .draw(canvas, root, &mut self.engine);
-                        }
-                    } else if matches!(
-                        message.state,
-                        MessageState::Failed | MessageState::Interrupted
-                    ) {
-                        let rect = action_rect(card, 0);
-                        IconButton::new(icons::REDO, rect)
-                            .with_state(IconButtonState {
-                                hovered: rect.contains(self.pointer.0, self.pointer.1),
-                                active: false,
-                                disabled: false,
-                            })
-                            .draw(canvas, root, &mut self.engine);
-                    }
+                if message.bot_prose {
+                    canvas.pop_layer();
                 }
+                drop(_prose);
+                self.draw_reply_actions(canvas, root, message_index, card);
+            }
+            if self.bot_chat_flow()
+                && let Some(id) = message_id
+            {
+                self.draw_turn_work(canvas, root, area, Some(id));
             }
         }
-        let now_ms = koru_ai_core::Timestamp::now().millis();
-        // How far the light has crossed a running reply's header (D83):
-        // still under reduced motion.
-        let sweep = (!self.reduced_motion).then(|| chat_status::sweep_phase(now_ms));
-        let images = &self.images;
-        let mut picture = |canvas: &mut Scene, root: Affine, key: &str, rect: Rect| {
-            if let Some(loaded) = images.get(key).and_then(|image| image.ready.as_ref()) {
-                draw_image_fitted(canvas, root, loaded, rect);
-            }
-        };
-        for notice in &self.notice_layouts {
-            let y = area.y - self.conversation_scroll + notice.top;
-            if y + notice.layout.height() < area.y || y > area.y + area.h {
-                continue;
-            }
-            scene::draw_layout(
-                canvas,
-                root,
-                &notice.layout,
-                area.x + PAD,
-                y,
-                Some(p.text_dim),
-            );
-        }
-        for work in &self.work_layouts {
-            let origin = Rect::new(
-                area.x + PAD,
-                area.y - self.conversation_scroll + work.top,
-                (area.w - PAD * 2.0).max(1.0),
-                work.height,
-            );
-            if origin.y + origin.h < area.y || origin.y > area.y + area.h {
-                continue;
-            }
-            work_view::draw(
-                canvas,
-                root,
-                &mut self.engine,
-                self.lang,
-                work,
-                origin,
-                self.work_hover,
-                self.focus == Focus::Work(work.message),
-                now_ms,
-                sweep,
-                &mut picture,
-            );
-        }
+        self.draw_turn_work(canvas, root, area, None);
+        self.draw_managed_cards(canvas, root);
+        self.draw_managed_attention(canvas, root);
+        self.draw_managed_navigation_for(canvas, root, None);
         for tool in &self.tool_activity_layouts {
             let row = Rect::new(
                 area.x,
@@ -8543,43 +10365,6 @@ impl ChatSurface {
         );
     }
 
-    fn response_action_at(&mut self, x: f32, y: f32) -> Option<ResponseAction> {
-        let area = self.conversation_rect();
-        for (message_index, message) in self.message_layouts.iter().enumerate() {
-            let h = message_height(message);
-            let card_y = area.y - self.conversation_scroll + message.top;
-            let card = message_card(area, card_y, h, message);
-            if let Some(message_id) = message.id
-                && message.role == ChatRole::Assistant
-                && self.response_message_hover == Some(message_index)
-            {
-                if message.state == MessageState::Complete {
-                    for index in 0..RESPONSE_ACTIONS {
-                        if action_rect(card, index).contains(x, y) {
-                            return match index {
-                                0 => Some(ResponseAction::Copy(message.markdown.clone())),
-                                1 => Some(ResponseAction::Branch(message_id)),
-                                2 => Some(ResponseAction::Store(message_id)),
-                                3 => message
-                                    .blocks
-                                    .first()
-                                    .map(|block| ResponseAction::Link(block.id)),
-                                _ => None,
-                            };
-                        }
-                    }
-                } else if matches!(
-                    message.state,
-                    MessageState::Failed | MessageState::Interrupted
-                ) && action_rect(card, 0).contains(x, y)
-                {
-                    return Some(ResponseAction::Retry(message_id));
-                }
-            }
-        }
-        None
-    }
-
     fn source_link_at(&self, x: f32, y: f32) -> Option<String> {
         let area = self.conversation_hit_rect;
         if !area.contains(x, y) {
@@ -8587,7 +10372,7 @@ impl ChatSurface {
         }
         for message in &self.message_layouts {
             let card_y = area.y - self.conversation_scroll + message.top;
-            let card = message_card(area, card_y, message_height(message), message);
+            let card = message_card(area, card_y, self.shown_message_height(message), message);
             let Some(sources) = &message.sources else {
                 continue;
             };
@@ -8596,13 +10381,13 @@ impl ChatSurface {
                 .as_ref()
                 .map_or(0.0, |usage| usage.height() + USAGE_GAP);
             let origin = (
-                card.x + PAD,
-                card.y + PAD + message_content_height(message) + usage_h + USAGE_GAP,
+                card.x + message.padding(),
+                card.y + message.padding() + message_content_height(message) + usage_h + USAGE_GAP,
             );
             let rect = Rect::new(
                 origin.0,
                 origin.1,
-                card.w - PAD * 2.0,
+                card.w - message.padding() * 2.0,
                 sources.layout.height(),
             );
             if rect.contains(x, y) {
@@ -8614,16 +10399,26 @@ impl ChatSurface {
 
     /// What in a reply's work view is under the pointer.
     fn work_hit_at(&self, x: f32, y: f32) -> Option<work_view::WorkHit> {
+        if self.bot_chat_flow() {
+            return self
+                .bot_work_anchor_at(x, y)
+                .map(work_view::WorkHit::Header);
+        }
         let area = self.conversation_hit_rect;
         if !area.contains(x, y) {
             return None;
         }
         self.work_layouts.iter().find_map(|work| {
+            let pad = if work.bot {
+                bot_presentation::PROSE_PAD
+            } else {
+                PAD
+            };
             work_view::hit(
                 work,
-                area.x + PAD,
+                area.x + pad,
                 area.y - self.conversation_scroll + work.top,
-                (area.w - PAD * 2.0).max(1.0),
+                (area.w - pad * 2.0).max(1.0),
                 x,
                 y,
             )
@@ -8632,6 +10427,11 @@ impl ChatSurface {
 
     /// Open or fold what was hit: a reply's work, a step group, a call.
     fn toggle_work(&mut self, hit: work_view::WorkHit) -> bool {
+        if self.bot_chat_flow()
+            && let work_view::WorkHit::Header(reply) = hit
+        {
+            return self.open_bot_work(reply);
+        }
         fn flip<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, value: T) {
             if !set.remove(&value) {
                 set.insert(value);
@@ -8643,6 +10443,7 @@ impl ChatSurface {
                 flip(&mut self.opened_step_groups, (message, index));
             }
             work_view::WorkHit::Call(call) => flip(&mut self.opened_calls, call),
+            work_view::WorkHit::CopyOutput(call) => return self.copy_tool_output(call),
             work_view::WorkHit::Toggle(call) => flip(&mut self.expanded_outputs, call),
             work_view::WorkHit::Link(..) => {
                 if let Some(url) = self
@@ -8674,28 +10475,6 @@ impl ChatSurface {
         true
     }
 
-    /// Enter or Space opens the focused reply's work; Escape gives the
-    /// keyboard back to the composer. Anything else is the composer's.
-    fn work_key(&mut self, message: MessageId, key: &Key, mods: ModifiersState) -> Option<bool> {
-        if !mods.is_empty() {
-            return None;
-        }
-        match key {
-            Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                Some(self.toggle_work(work_view::WorkHit::Header(message)))
-            }
-            Key::Character(value) if value.as_str() == " " => {
-                Some(self.toggle_work(work_view::WorkHit::Header(message)))
-            }
-            Key::Named(NamedKey::Escape) => {
-                self.focus = Focus::Composer;
-                self.composer.set_focused(true);
-                Some(true)
-            }
-            _ => None,
-        }
-    }
-
     /// When a running reply's *Working for …* moves on next: once a second
     /// for its count, or at the status frame while its light sweeps
     /// (koru-ai D83) — never while no reply runs.
@@ -8705,10 +10484,13 @@ impl ChatSurface {
         } else {
             koru_chats_ui::status::FRAME
         };
-        self.work_layouts.iter().any(|work| work.live).then(|| {
-            self.work_ticked_at
-                .map_or_else(Instant::now, |at| at + step)
-        })
+        self.work_layouts
+            .iter()
+            .any(|work| work.live && (!work.bot || !self.reduced_motion))
+            .then(|| {
+                self.work_ticked_at
+                    .map_or_else(Instant::now, |at| at + step)
+            })
     }
 
     /// Part 0 is the card, 1 is Approve, 2 is Deny, and an agent's choices
@@ -8751,36 +10533,6 @@ impl ChatSurface {
         None
     }
 
-    fn response_action_hover_at(&mut self, x: f32, y: f32) -> Option<(usize, u8)> {
-        let area = self.conversation_rect();
-        for (message_index, message) in self.message_layouts.iter().enumerate() {
-            let h = message_height(message);
-            let card_y = area.y - self.conversation_scroll + message.top;
-            let card = message_card(area, card_y, h, message);
-            if message.role == ChatRole::Assistant
-                && message.id.is_some()
-                && self.response_message_hover == Some(message_index)
-            {
-                let action_count = if message.state == MessageState::Complete {
-                    RESPONSE_ACTIONS
-                } else if matches!(
-                    message.state,
-                    MessageState::Failed | MessageState::Interrupted
-                ) {
-                    1
-                } else {
-                    0
-                };
-                for index in 0..action_count {
-                    if action_rect(card, index).contains(x, y) {
-                        return Some((message_index, 64 + index as u8));
-                    }
-                }
-            }
-        }
-        None
-    }
-
     fn response_message_hover_at(
         &mut self,
         x: f32,
@@ -8789,9 +10541,19 @@ impl ChatSurface {
     ) -> Option<usize> {
         let area = self.conversation_rect();
         for (index, message) in self.message_layouts.iter().enumerate() {
-            let h = message_height(message);
+            let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
+            // The person's own card, and its actions to its left.
+            if message.role == ChatRole::User && message.id.is_some() {
+                let on_actions = self
+                    .reply_actions(message)
+                    .enumerate()
+                    .any(|(slot, _)| self.reply_action_rect(message, card, slot).contains(x, y));
+                if on_actions || card.contains(x, y) {
+                    return Some(index);
+                }
+            }
             if message.role == ChatRole::Assistant && message.id.is_some() {
                 let actions = message
                     .state
@@ -8799,6 +10561,14 @@ impl ChatSurface {
                     .then_some(ACTION_H + 8.0)
                     .unwrap_or(0.0);
                 let text = Rect::new(card.x, card.y, card.w, (card.h - actions).max(0.0));
+                if self.bot_chat_flow()
+                    && self
+                        .reply_actions(message)
+                        .enumerate()
+                        .any(|(slot, _)| self.reply_action_rect(message, card, slot).contains(x, y))
+                {
+                    return Some(index);
+                }
                 if text.contains(x, y) || (previous == Some(index) && card.contains(x, y)) {
                     return Some(index);
                 }
@@ -8813,16 +10583,16 @@ impl ChatSurface {
             return None;
         }
         for (message_index, message) in self.message_layouts.iter().enumerate() {
-            let h = message_height(message);
+            let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
             if message.role == ChatRole::Assistant {
                 if message.blocks.is_empty() {
-                    let origin = (card.x + PAD, card.y + PAD);
+                    let origin = (card.x + message.padding(), card.y + message.padding());
                     let rect = Rect::new(
                         origin.0,
                         origin.1,
-                        card.w - PAD * 2.0,
+                        card.w - message.padding() * 2.0,
                         message.layout.height(),
                     );
                     if rect.contains(x, y) {
@@ -8840,11 +10610,15 @@ impl ChatSurface {
                         });
                     }
                 } else {
-                    let mut block_y = card.y + PAD;
+                    let mut block_y = card.y + message.padding();
                     for (block_index, block) in message.blocks.iter().enumerate() {
-                        let origin = (card.x + PAD, block_y);
-                        let rect =
-                            Rect::new(origin.0, origin.1, card.w - PAD * 2.0, block.height());
+                        let origin = (card.x + message.padding(), block_y);
+                        let rect = Rect::new(
+                            origin.0,
+                            origin.1,
+                            card.w - message.padding() * 2.0,
+                            block.height(),
+                        );
                         if block.image.is_some() && rect.contains(x, y) {
                             let selection =
                                 Selection::from_point(&block.layout, x - origin.0, y - origin.1);
@@ -8859,26 +10633,50 @@ impl ChatSurface {
                                 link: block.image.as_ref().map(|image| image.url.clone()),
                             });
                         }
-                        // A table is not selected through, but a link in
-                        // one of its cells is pressed and followed as one
-                        // in a sentence is (D95).
-                        if block.table.is_some() && rect.contains(x, y) {
-                            if let Some(link) = block.link_at(x - origin.0, y - origin.1) {
+                        // A link in one of a table's cells is pressed and
+                        // followed as one in a sentence is (D95); anywhere
+                        // else in it, a selection starts in its reading
+                        // text (Steven, 2026-11-27: "I'm not able to select
+                        // text inside a table").
+                        if let Some(table) = &block.table
+                            && rect.contains(x, y)
+                        {
+                            let (bx, by) = (x - origin.0, y - origin.1);
+                            let link = block.link_at(bx, by);
+                            let found = match &link {
+                                Some(link) => {
+                                    let (row, column) = link.cell.unwrap_or((0, 0));
+                                    Some((
+                                        table.cell_start(row, column) + link.range.start,
+                                        Affinity::Downstream,
+                                    ))
+                                }
+                                None => table.byte_at(bx, by),
+                            };
+                            if let Some((byte, affinity)) = found {
                                 return Some(ResponseTextHit {
                                     position: ResponsePosition {
                                         message: message_index,
                                         block: Some(block_index),
-                                        byte: link.range.start,
-                                        affinity: Affinity::Downstream,
+                                        byte,
+                                        affinity,
                                     },
                                     selection: Selection::from_point(&block.layout, 0.0, 0.0),
-                                    link: Some(link.url.to_owned()),
+                                    link: link.map(|link| link.url.to_owned()),
                                 });
                             }
                         }
-                        if block.table.is_none() && !block.diagram_drawn() && rect.contains(x, y) {
-                            let selection =
-                                Selection::from_point(&block.layout, x - origin.0, y - origin.1);
+                        if block.table.is_none()
+                            && !block.diagram_drawn()
+                            && !block.rule
+                            && rect.contains(x, y)
+                        {
+                            let (dx, dy) = block.text_offset();
+                            let selection = Selection::from_point(
+                                &block.layout,
+                                x - origin.0 - dx,
+                                y - origin.1 - dy,
+                            );
                             let link = block
                                 .link_at(x - origin.0, y - origin.1)
                                 .map(|link| link.url.to_owned());
@@ -8893,7 +10691,7 @@ impl ChatSurface {
                                 link,
                             });
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
             }
@@ -8911,23 +10709,48 @@ impl ChatSurface {
         let card = message_card(
             area,
             area.y - self.conversation_scroll + message.top,
-            message_height(message),
+            self.shown_message_height(message),
             message,
         );
         match block_index {
-            None => Some((&message.layout, (card.x + PAD, card.y + PAD))),
+            None => Some((
+                &message.layout,
+                (card.x + message.padding(), message.text_top(card.y)),
+            )),
             Some(index) => {
+                let block = message.blocks.get(index)?;
                 let block_y = card.y
-                    + PAD
+                    + message.padding()
                     + message
                         .blocks
                         .get(..index)?
                         .iter()
-                        .map(|block| block.height() + BLOCK_GAP)
+                        .map(|block| block.height() + block.gap_after())
                         .sum::<f32>();
-                Some((&message.blocks.get(index)?.layout, (card.x + PAD, block_y)))
+                let (dx, dy) = block.text_offset();
+                Some((
+                    &block.layout,
+                    (card.x + message.padding() + dx, block_y + dy),
+                ))
             }
         }
+    }
+
+    /// The table a reply's block is, with where it is drawn.
+    fn response_table(
+        &self,
+        message: usize,
+        block: Option<usize>,
+    ) -> Option<(&koru_markdown::table::TableGrid, (f32, f32))> {
+        let table = self
+            .message_layouts
+            .get(message)?
+            .blocks
+            .get(block?)?
+            .table
+            .as_ref()?;
+        let (_, origin) = self.response_layout(message, block)?;
+        Some((table, origin))
     }
 
     fn drag_response_selection(&mut self, x: f32, y: f32) -> bool {
@@ -8937,8 +10760,23 @@ impl ChatSurface {
             .filter(|selection| selection.dragging)
             .map(|selection| selection.focus)
         else {
+            self.selection_scroll = None;
             return false;
         };
+        // Past an edge, or close to it, the transcript scrolls under the
+        // drag (`maintain_selection_scroll`), and the selection reaches the
+        // text at that edge — the pointer below the transcript still
+        // selects down to its last visible line.
+        let area = self.conversation_hit_rect;
+        self.selection_scroll = selection_scroll_speed(area, y).map(|speed| {
+            (
+                speed,
+                self.selection_scroll
+                    .map_or_else(Instant::now, |(_, at)| at),
+            )
+        });
+        let x = x.clamp(area.x + 1.0, (area.x + area.w - 1.0).max(area.x + 1.0));
+        let y = y.clamp(area.y + 1.0, (area.y + area.h - 1.0).max(area.y + 1.0));
         let Some(hit) = self.response_text_hit(x, y) else {
             return false;
         };
@@ -8951,6 +10789,85 @@ impl ChatSurface {
             }
         }
         changed
+    }
+
+    /// Scroll the transcript under a selection dragged past its edge, by
+    /// the time since the last tick, and carry the selection with it.
+    /// `true` when it moved.
+    fn maintain_selection_scroll(&mut self, now: Instant) -> bool {
+        let Some((speed, at)) = self.selection_scroll else {
+            return false;
+        };
+        if !self
+            .response_selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging)
+        {
+            self.selection_scroll = None;
+            return false;
+        }
+        if now < at + SELECTION_SCROLL_TICK {
+            return false;
+        }
+        // A long stall (a window in the background) is not a long scroll.
+        let elapsed = now.saturating_duration_since(at).as_secs_f32().min(0.1);
+        self.selection_scroll = Some((speed, now));
+        if !self.scroll_conversation_to(self.conversation_scroll + speed * elapsed) {
+            return false;
+        }
+        let (x, y) = self.pointer;
+        self.drag_response_selection(x, y);
+        true
+    }
+
+    /// Put the transcript at `next`, within its extent, as the wheel does:
+    /// scrolling up lets go of the newest message. `true` when it moved.
+    fn scroll_conversation_to(&mut self, next: f32) -> bool {
+        let max = (self.conversation_extent - self.conversation_rect().h).max(0.0);
+        let next = next.clamp(0.0, max);
+        if (next - self.conversation_scroll).abs() <= f32::EPSILON {
+            return false;
+        }
+        if next < self.conversation_scroll {
+            self.follow_tail = false;
+        } else if self.bot_chat_flow() && (max - next).abs() < 0.5 {
+            self.follow_tail = true;
+        }
+        self.conversation_scroll = next;
+        // What hung from the text has moved with it.
+        self.add_pill.hide();
+        self.link_card.hide();
+        true
+    }
+
+    /// Scroll just far enough that the selection's moving end is in view
+    /// — a `Shift`+arrow that walks it past the transcript's edge brings
+    /// the transcript along.
+    fn reveal_response_focus(&mut self) -> bool {
+        let Some(focus) = self
+            .response_selection
+            .as_ref()
+            .map(|selection| selection.focus)
+        else {
+            return false;
+        };
+        let Some((layout, origin)) = self.response_layout(focus.message, focus.block) else {
+            return false;
+        };
+        let caret = Selection::from_byte_index(layout, focus.byte, focus.affinity)
+            .focus()
+            .geometry(layout, 1.0);
+        let top = origin.1 + caret.y0 as f32;
+        let bottom = origin.1 + caret.y1 as f32;
+        let area = self.conversation_hit_rect;
+        let delta = if top < area.y + SELECTION_REVEAL_MARGIN {
+            top - (area.y + SELECTION_REVEAL_MARGIN)
+        } else if bottom > area.y + area.h - SELECTION_REVEAL_MARGIN {
+            bottom - (area.y + area.h - SELECTION_REVEAL_MARGIN)
+        } else {
+            return false;
+        };
+        self.scroll_conversation_to(self.conversation_scroll + delta)
     }
 
     fn selected_response_text(&self) -> Option<String> {
@@ -9023,9 +10940,9 @@ impl ChatSurface {
         let message = self.message_layouts.get(message)?;
         match block {
             None if message.blocks.is_empty() => Some(&message.markdown),
+            // A table is selected through its reading text (2026-11-27).
             Some(index) => message.blocks.get(index).and_then(|block| {
-                (block.table.is_none() && block.image.is_none() && !block.diagram_drawn())
-                    .then_some(block.text.as_str())
+                (block.image.is_none() && !block.diagram_drawn()).then_some(block.text.as_str())
             }),
             None => None,
         }
@@ -9045,9 +10962,7 @@ impl ChatSurface {
                         .blocks
                         .iter()
                         .enumerate()
-                        .filter(|(_, block)| {
-                            block.table.is_none() && block.image.is_none() && !block.diagram_drawn()
-                        })
+                        .filter(|(_, block)| block.image.is_none() && !block.diagram_drawn())
                         .map(|(index, _)| (message_index, Some(index))),
                 );
             }
@@ -9105,6 +11020,13 @@ impl ChatSurface {
                 let Some(range) = self.response_selection_range(message, block, text.len()) else {
                     return false;
                 };
+                if let Some((table, origin)) = self.response_table(message, block) {
+                    let mut contains = false;
+                    table.selection_boxes(&range, |bx, by, w, h| {
+                        contains |= Rect::new(origin.0 + bx, origin.1 + by, w, h).contains(x, y);
+                    });
+                    return contains;
+                }
                 let selection = Selection::new(
                     Cursor::from_byte_index(layout, range.start, Affinity::Downstream),
                     Cursor::from_byte_index(layout, range.end, Affinity::Upstream),
@@ -9134,21 +11056,53 @@ impl ChatSurface {
         let Some((layout, _)) = self.response_layout(focus.message, focus.block) else {
             return false;
         };
-        let current = Selection::from_byte_index(layout, focus.byte, focus.affinity);
-        let desired_x = current.focus().geometry(layout, 0.0).x0 as f32;
         let vertical = matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown));
         let backwards = matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
-        let moved = match key {
-            Key::Named(NamedKey::ArrowLeft) => current.previous_visual(layout, false),
-            Key::Named(NamedKey::ArrowRight) => current.next_visual(layout, false),
-            Key::Named(NamedKey::ArrowUp) => current.previous_line(layout, false),
-            Key::Named(NamedKey::ArrowDown) => current.next_line(layout, false),
-            _ => return false,
-        };
-        let mut next = ResponsePosition {
-            byte: moved.focus().index(),
-            affinity: moved.focus().affinity(),
-            ..focus
+        // A table is its reading text: left and right step a character
+        // through it, up and down go on to the block beside it.
+        let table_text = self
+            .response_table(focus.message, focus.block)
+            .and_then(|_| self.response_text(focus.message, focus.block));
+        let (mut next, desired_x) = if let Some(text) = table_text {
+            let at = focus.byte.min(text.len());
+            let byte = match key {
+                Key::Named(NamedKey::ArrowLeft) => text
+                    .get(..at)
+                    .and_then(|before| before.char_indices().next_back())
+                    .map_or(at, |(index, _)| index),
+                Key::Named(NamedKey::ArrowRight) => text
+                    .get(at..)
+                    .and_then(|after| after.chars().next())
+                    .map_or(at, |ch| at + ch.len_utf8()),
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => focus.byte,
+                _ => return false,
+            };
+            (
+                ResponsePosition {
+                    byte,
+                    affinity: Affinity::Downstream,
+                    ..focus
+                },
+                0.0,
+            )
+        } else {
+            let current = Selection::from_byte_index(layout, focus.byte, focus.affinity);
+            let desired_x = current.focus().geometry(layout, 0.0).x0 as f32;
+            let moved = match key {
+                Key::Named(NamedKey::ArrowLeft) => current.previous_visual(layout, false),
+                Key::Named(NamedKey::ArrowRight) => current.next_visual(layout, false),
+                Key::Named(NamedKey::ArrowUp) => current.previous_line(layout, false),
+                Key::Named(NamedKey::ArrowDown) => current.next_line(layout, false),
+                _ => return false,
+            };
+            (
+                ResponsePosition {
+                    byte: moved.focus().index(),
+                    affinity: moved.focus().affinity(),
+                    ..focus
+                },
+                desired_x,
+            )
         };
         if next.byte == focus.byte {
             let fragments = self.response_fragments();
@@ -9181,7 +11135,7 @@ impl ChatSurface {
                     Affinity::Downstream
                 },
             };
-            if vertical {
+            if vertical && self.response_table(message, block).is_none() {
                 // Preserve the visual column when the line step crosses a
                 // Markdown block, just as Parley does within one layout.
                 if let Some((neighbour_layout, _)) = self.response_layout(message, block) {
@@ -9210,7 +11164,9 @@ impl ChatSurface {
         )
     }
 
-    fn draw_response_link_hover(
+    /// Raise a hovered link's underline from its quiet default back to full
+    /// accent contrast at Parley's exact decoration metrics.
+    fn draw_response_link_hover_underline(
         &self,
         canvas: &mut Scene,
         root: Affine,
@@ -9218,30 +11174,19 @@ impl ChatSurface {
         ox: f32,
         oy: f32,
     ) {
-        // Every block is asked, so the pointer must be on this one.
         let Some(link) = block.link_at(self.pointer.0 - ox, self.pointer.1 - oy) else {
             return;
         };
-        // A link in a table's cell is drawn in that cell's layout.
         let (ox, oy) = (ox + link.origin.0, oy + link.origin.1);
-        let selection = Selection::new(
-            Cursor::from_byte_index(link.layout, link.range.start, Affinity::Downstream),
-            Cursor::from_byte_index(link.layout, link.range.end, Affinity::Upstream),
+        draw_link_underline(
+            canvas,
+            root,
+            link.layout,
+            link.range,
+            ox,
+            oy,
+            theme::p().accent,
         );
-        selection.geometry_with(link.layout, |bb, _| {
-            scene::fill(
-                canvas,
-                root,
-                theme::p().hover_tint,
-                &scene::rrect(
-                    ox + bb.x0 as f32 - 1.0,
-                    oy + bb.y0 as f32,
-                    (bb.x1 - bb.x0) as f32 + 2.0,
-                    (bb.y1 - bb.y0) as f32,
-                    2.0,
-                ),
-            );
-        });
     }
 
     fn ensure_remote_image(&mut self, url: &str) {
@@ -9393,16 +11338,37 @@ impl ChatSurface {
                 self.show_copy_feedback("Copied");
                 true
             }
-            ResponseAction::Branch(message) => self.send_command(Command::Branch(
-                chat.id,
-                BranchChatRequest {
-                    branch_chat_id: ChatId::new(),
-                    through_message_id: message,
-                    title: format!("{} — branch", chat.title),
-                },
-            )),
+            ResponseAction::Reply(markdown) => {
+                self.quoted = Some(Quoted {
+                    kind: QuoteKind::Reply,
+                    chat: Some(chat.id),
+                    text: markdown,
+                });
+                self.focus = Focus::Composer;
+                true
+            }
+            ResponseAction::Forward(markdown) => {
+                self.forward_request = Some(markdown);
+                true
+            }
+            ResponseAction::Branch(message) => {
+                !self.bot_chat_flow()
+                    && self.queue_command(Command::Branch(
+                        chat.id,
+                        BranchChatRequest {
+                            branch_chat_id: ChatId::new(),
+                            through_message_id: message,
+                            title: koru_i18n::fill(
+                                koru_i18n::t(self.lang, koru_i18n::Key::BotsEngineBranchTitle),
+                                &[&chat.title],
+                            ),
+                        },
+                    ))
+            }
             ResponseAction::Store(message) => {
-                if self.destinations.is_empty() {
+                // A Bot reply goes to its Bot's own workspace: the engine
+                // chooses, so no destination list is needed.
+                if self.destinations.is_empty() && self.managed.is_none() {
                     self.status = Some("No writable Koru workspace is available.".into());
                 } else {
                     // Named first, saved to the workspace on screen.
@@ -9430,6 +11396,7 @@ impl ChatSurface {
                 self.send_command(Command::Retry(
                     chat.id,
                     RetryTurnRequest {
+                        destination_workspace: self.owned_destination(),
                         mini_app_refinement: self.mini_app_request_refinement(mini_app_host),
                         mini_app_host,
                         operation_id: uuid::Uuid::new_v4(),
@@ -9442,6 +11409,7 @@ impl ChatSurface {
                     },
                 ))
             }
+            ResponseAction::Details(message) => self.open_bot_work(message),
         }
     }
 
@@ -9455,6 +11423,9 @@ impl ChatSurface {
     }
 
     fn start_export(&mut self, through_message_id: MessageId) -> bool {
+        if self.managed.is_some() {
+            return self.save_bot_reply(through_message_id);
+        }
         let Some(chat) = self
             .transcript
             .as_ref()
@@ -9492,6 +11463,19 @@ impl ChatSurface {
         ))
     }
 
+    /// The save-name prompt's panel, field and Save button, hung from the
+    /// icon that opened it, kept above the composer.
+    pub(crate) fn save_popover(&self) -> (Rect, Rect, Rect) {
+        let area = self.conversation_hit_rect;
+        let room = Rect::new(
+            self.viewport.x,
+            self.viewport.y,
+            self.viewport.w,
+            (area.y + area.h - self.viewport.y).max(0.0),
+        );
+        save_layout(self.viewport, self.save_anchor(), room)
+    }
+
     /// **Save chat asks for a name** (2026-11-10): the heading, the name —
     /// the chat's title to start with, selected for typing over — and where
     /// it goes, the workspace on screen, beside *Save*.
@@ -9499,7 +11483,7 @@ impl ChatSurface {
         if self.destination_open.is_none() {
             return;
         }
-        let (panel, field, save) = save_layout(self.viewport);
+        let (panel, field, save) = self.save_popover();
         scene::floating_panel(
             canvas,
             root,
@@ -10005,7 +11989,7 @@ fn draw_composer_action(
     let fill = if stop {
         if hovered { p.hover_tint } else { p.panel_bg }
     } else if enabled {
-        p.accent
+        theme::chat_user_colors().0
     } else {
         p.row_selected
     };
@@ -10042,11 +12026,19 @@ fn draw_composer_action(
         Some(if stop {
             p.text
         } else if enabled {
-            p.on_accent
+            theme::chat_user_colors().1
         } else {
             p.text_dim
         }),
     );
+}
+
+fn message_padding(role: ChatRole) -> f32 {
+    if role == ChatRole::User {
+        theme::Space::S2.px(theme::Profile::Desktop)
+    } else {
+        PAD
+    }
 }
 
 fn message_wrap_width(role: ChatRole, width: f32) -> f32 {
@@ -10055,11 +12047,15 @@ fn message_wrap_width(role: ChatRole, width: f32) -> f32 {
     } else {
         width
     };
-    (width - PAD * 2.0).max(1.0)
+    (width - message_padding(role) * 2.0).max(1.0)
 }
 
 fn message_content_width(message: &MessageLayout) -> f32 {
-    if !message.attachments.is_empty() {
+    let header = message
+        .external_sender
+        .as_ref()
+        .map_or(0.0, |layout| layout.width());
+    let body = if !message.attachments.is_empty() {
         let (rects, _) = attachments::card_tiles(&message.attachments, message.wrap_width);
         let tiles = rects.iter().map(|rect| rect.x + rect.w).fold(0.0, f32::max);
         let text = if message.display.trim().is_empty() {
@@ -10067,9 +12063,8 @@ fn message_content_width(message: &MessageLayout) -> f32 {
         } else {
             message.layout.width()
         };
-        return tiles.max(text);
-    }
-    if message.blocks.is_empty() {
+        tiles.max(text)
+    } else if message.blocks.is_empty() {
         message.layout.width()
     } else {
         message
@@ -10077,17 +12072,216 @@ fn message_content_width(message: &MessageLayout) -> f32 {
             .iter()
             .map(BlockLayout::width)
             .fold(0.0, f32::max)
-    }
+    };
+    body.max(header)
 }
 
 fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
+    if message.bot_prose {
+        let max_width = (area.w * bot_presentation::BUBBLE_FRACTION).max(1.0);
+        let content = message_content_width(message)
+            .max(
+                message
+                    .sources
+                    .as_ref()
+                    .map_or(0.0, |sources| sources.layout.width()),
+            )
+            .max(message.usage.as_ref().map_or(0.0, |usage| usage.width()));
+        let width = (content + message.padding() * 2.0).clamp(1.0, max_width);
+        let x = if message.role == ChatRole::User && !message.is_external_sender() {
+            area.x + area.w - width
+        } else {
+            area.x
+        };
+        return Rect::new(x, y, width, h);
+    }
     if message.role != ChatRole::User {
         return Rect::new(area.x, y, area.w, h);
     }
     let max_width = (area.w * USER_MESSAGE_MAX_FRACTION).max(1.0);
-    let width =
-        (message_content_width(message) + PAD * 2.0).clamp(72.0_f32.min(max_width), max_width);
-    Rect::new(area.x + area.w - width, y, width, h)
+    let width = (message_content_width(message) + message.padding() * 2.0)
+        .clamp(72.0_f32.min(max_width), max_width);
+    let x = if message.is_external_sender() {
+        area.x
+    } else {
+        area.x + area.w - width
+    };
+    Rect::new(x, y, width, h)
+}
+
+/// Draw a full-width, half-thickness horizontal divider in a chat reply.
+pub(crate) fn draw_chat_rule(
+    canvas: &mut Scene,
+    root: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let line_y = y + (height - CHAT_RULE_THICKNESS) * 0.5;
+    scene::fill(
+        canvas,
+        root,
+        theme::p().panel_border,
+        &scene::rect(x, line_y, width.max(1.0), CHAT_RULE_THICKNESS),
+    );
+}
+
+/// Draw the rounded `code_bg` container behind a fenced/indented code block.
+pub(crate) fn draw_code_panel(
+    canvas: &mut Scene,
+    root: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let p = theme::p();
+    let panel = scene::rrect(x, y, width.max(1.0), height.max(1.0), 6.0);
+    scene::fill(canvas, root, p.code_bg, &panel);
+    scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &panel);
+}
+
+fn draw_link_underline(
+    canvas: &mut Scene,
+    root: Affine,
+    layout: &Layout<Brush>,
+    range: std::ops::Range<usize>,
+    ox: f32,
+    oy: f32,
+    color: vello::peniko::Color,
+) {
+    for line in layout.lines() {
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(gr) = item else {
+                continue;
+            };
+            let run_range = gr.run().text_range();
+            if run_range.end <= range.start || run_range.start >= range.end {
+                continue;
+            }
+            let Some(decoration) = &gr.style().underline else {
+                continue;
+            };
+            let metrics = gr.run().metrics();
+            let offset = decoration.offset.unwrap_or(metrics.underline_offset);
+            let size = decoration.size.unwrap_or(metrics.underline_size).max(1.0);
+            let top = oy + gr.baseline() - offset;
+            scene::fill(
+                canvas,
+                root,
+                color,
+                &scene::rect(ox + gr.offset(), top, gr.advance(), size),
+            );
+        }
+    }
+}
+
+/// **A web address in the person's card is underlined** (2026-11-25): the
+/// card's words are all one ink, so the line is what says it is a link.
+fn draw_user_web_link_underlines(
+    canvas: &mut Scene,
+    root: Affine,
+    message: &MessageLayout,
+    ox: f32,
+    oy: f32,
+    hover_ink: vello::peniko::Color,
+    pointer: (f32, f32),
+) {
+    let hovered = koru_markdown::link_at(
+        &message.display,
+        &message.layout,
+        &message.links,
+        pointer.0 - ox,
+        pointer.1 - oy,
+    )
+    .map(|hit| hit.range);
+    let rest_ink =
+        hover_ink.with_alpha(hover_ink.components[3] * koru_markdown::CHAT_LINK_UNDERLINE_ALPHA);
+    for link in message.links.iter().filter(|link| doc_links::is_web(link)) {
+        let ink = if hovered.as_ref() == Some(&link.range) {
+            hover_ink
+        } else {
+            rest_ink
+        };
+        let selection = Selection::new(
+            Cursor::from_byte_index(&message.layout, link.range.start, Affinity::Downstream),
+            Cursor::from_byte_index(&message.layout, link.range.end, Affinity::Upstream),
+        );
+        selection.geometry_with(&message.layout, |box_, _| {
+            let y = oy + box_.y1 as f32 - 3.0;
+            scene::fill(
+                canvas,
+                root,
+                ink,
+                &scene::rrect(ox + box_.x0 as f32, y, (box_.x1 - box_.x0) as f32, 1.0, 0.0),
+            );
+        });
+    }
+}
+
+/// Whether `link` in `text` begins with the room a preview's icon is
+/// drawn in.
+fn has_preview_lead(text: &str, link: &koru_markdown::LinkSpan) -> bool {
+    text.get(link.range.start..link.range.start + link_preview::LEAD.len())
+        == Some(link_preview::LEAD)
+        && doc_links::is_web(link)
+}
+
+/// **A web link's site icon**, over the room its text keeps for it
+/// (2026-11-27): the page's icon once it has loaded, a globe until then
+/// or when the site has none that can be drawn. It sits at the room's
+/// start; the rest of the room is the gap before the title.
+fn draw_link_icons(
+    canvas: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    images: &HashMap<String, ImageLoad>,
+    block: &BlockLayout,
+    ox: f32,
+    oy: f32,
+) {
+    for link in &block.links {
+        if !has_preview_lead(&block.text, link) {
+            continue;
+        }
+        let end = link.range.start + link_preview::LEAD.len();
+        let selection = Selection::new(
+            Cursor::from_byte_index(&block.layout, link.range.start, Affinity::Downstream),
+            Cursor::from_byte_index(&block.layout, end, Affinity::Upstream),
+        );
+        let mut first = None;
+        selection.geometry_with(&block.layout, |bb, _| {
+            first.get_or_insert(bb);
+        });
+        let Some(bb) = first else {
+            continue;
+        };
+        let side = 14.0_f32.min((bb.y1 - bb.y0) as f32 - 2.0).max(1.0);
+        let rect = Rect::new(
+            ox + bb.x0 as f32 + 1.0,
+            oy + (bb.y0 + bb.y1) as f32 * 0.5 - side * 0.5,
+            side,
+            side,
+        );
+        let loaded = link_preview::lookup(&link.url)
+            .and_then(|preview| preview.icon)
+            .and_then(|icon| images.get(&icon)?.ready.as_ref());
+        match loaded {
+            Some(loaded) => draw_image_fitted(canvas, root, loaded, rect),
+            None => {
+                let globe = engine.icon_layout(icons::GLOBE, side);
+                scene::draw_layout(
+                    canvas,
+                    root,
+                    &globe,
+                    rect.x + (side - globe.width()) * 0.5,
+                    rect.y + (side - globe.height()) * 0.5,
+                    Some(theme::p().accent),
+                );
+            }
+        }
+    }
 }
 
 fn draw_user_document_icons(
@@ -10097,11 +12291,23 @@ fn draw_user_document_icons(
     message: &MessageLayout,
     ox: f32,
     oy: f32,
+    faces: &HashMap<uuid::Uuid, u8>,
 ) {
     let icon = engine.icon_layout(icons::DOCUMENT, 13.0);
     for link in &message.links {
-        let end = link.range.start + doc_links::CHIP_LEAD.len();
-        if message.display.get(link.range.start..end) != Some(doc_links::CHIP_LEAD) {
+        let bot = koru_link::parse(&link.url)
+            .ok()
+            .and_then(|link| match link {
+                koru_link::KoruLink::Bot { bot, name } => Some((bot, name)),
+                _ => None,
+            });
+        let lead = if bot.is_some() {
+            doc_links::BOT_CHIP_LEAD
+        } else {
+            doc_links::CHIP_LEAD
+        };
+        let end = link.range.start + lead.len();
+        if message.display.get(link.range.start..end) != Some(lead) {
             continue;
         }
         let selection = Selection::new(
@@ -10114,6 +12320,21 @@ fn draw_user_document_icons(
                 return;
             }
             drawn = true;
+            if let Some((bot, name)) = &bot {
+                let side = ((box_.x1 - box_.x0) as f32 - 8.0)
+                    .min((box_.y1 - box_.y0) as f32 - 4.0)
+                    .max(1.0);
+                let avatar = Rect::new(
+                    ox + box_.x0 as f32 + 4.0,
+                    oy + (box_.y0 + box_.y1) as f32 * 0.5 - side * 0.5,
+                    side,
+                    side,
+                );
+                let face = faces.get(bot).copied().unwrap_or(0);
+                koru_draw::face::Face::new(face, name).draw(canvas, root, engine, avatar);
+                koru_draw::pill::draw_bot_avatar_border(canvas, root, face, avatar);
+                return;
+            }
             scene::draw_layout(
                 canvas,
                 root,
@@ -10121,6 +12342,42 @@ fn draw_user_document_icons(
                 ox + box_.x0 as f32 + ((box_.x1 - box_.x0) as f32 - icon.width()) * 0.5,
                 oy + box_.y0 as f32 + ((box_.y1 - box_.y0) as f32 - icon.height()) * 0.5,
                 Some(theme::p().accent),
+            );
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_user_bot_chip_outlines(
+    canvas: &mut Scene,
+    root: Affine,
+    message: &MessageLayout,
+    ox: f32,
+    oy: f32,
+    faces: &HashMap<uuid::Uuid, u8>,
+    pointer: (f32, f32),
+) {
+    for link in &message.links {
+        let Ok(koru_link::KoruLink::Bot { bot, .. }) = koru_link::parse(&link.url) else {
+            continue;
+        };
+        let selection = Selection::new(
+            Cursor::from_byte_index(&message.layout, link.range.start, Affinity::Downstream),
+            Cursor::from_byte_index(&message.layout, link.range.end, Affinity::Upstream),
+        );
+        selection.geometry_with(&message.layout, |box_, _| {
+            let at = Rect::new(
+                ox + box_.x0 as f32,
+                oy + box_.y0 as f32,
+                (box_.x1 - box_.x0) as f32,
+                (box_.y1 - box_.y0) as f32,
+            );
+            koru_draw::pill::draw_bot_chip_outline(
+                canvas,
+                root,
+                faces.get(&bot).copied().unwrap_or(0),
+                at,
+                at.contains(pointer.0, pointer.1),
             );
         });
     }
@@ -10231,20 +12488,6 @@ fn format_result_bytes(bytes: u64) -> String {
     format!("{:.1} MB", kib / 1_024.0)
 }
 
-/// The buttons under a finished reply: copy, branch, store, link. Rating a
-/// reply (thumbs up and down) is off for now (the user's call, 2026-11-02);
-/// the service keeps its feedback store and API, so it can come back.
-const RESPONSE_ACTIONS: usize = 4;
-
-fn response_action_glyph(index: usize) -> char {
-    match index {
-        0 => icons::COPY,
-        1 => icons::GIT_BRANCH,
-        2 => icons::FLOPPY_DISK,
-        _ => icons::LINK,
-    }
-}
-
 fn render_chat_block(
     engine: &mut TextEngine,
     id: MessageBlockId,
@@ -10264,29 +12507,61 @@ fn render_chat_block(
             table: None,
             image: Some(image),
             diagram: None,
+            quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         };
     }
     // A bare `https://…` in a reply is a link (D95): the chat follows
     // what it draws as one.
     let styles = koru_markdown::Styles::chat().with_bare_links();
-    let parsed = koru_import_markdown::parse(shown_markdown)
+    let mut parsed = koru_import_markdown::parse(shown_markdown)
         .into_iter()
         .next();
+    // **A nested item keeps its depth** (2026-12-01): a reply's list comes
+    // here a line at a time, which alone reads as a top-level item; its
+    // indentation says how deep it sits — two spaces a step, as a list
+    // under `- ` or `1. ` is written.
+    if let Some(koru_import_markdown::Block::Text(block)) = &mut parsed
+        && let Some(list) = &mut block.list
+    {
+        let spaces = shown_markdown
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum::<u16>();
+        list.depth = list.depth.max((spaces / 2).min(8));
+    }
     let diagram = match &parsed {
         Some(koru_import_markdown::Block::Text(block)) if matches!(&block.kind, koru_import_markdown::TextKind::Code { language: Some(language) } if language == koru_editor::diagram::LANGUAGE) => {
             Some(diagrams::Diagram::new(&block.text))
         }
         _ => None,
     };
+    let is_code_panel = diagram.is_none()
+        && matches!(
+            &parsed,
+            Some(koru_import_markdown::Block::Text(block))
+                if matches!(block.kind, koru_import_markdown::TextKind::Code { .. })
+        );
+    let layout_w = if is_code_panel {
+        (max_w - CODE_BLOCK_PAD_X * 2.0).max(1.0)
+    } else {
+        max_w
+    };
     let rendered = match parsed {
-        Some(block) => koru_markdown::render_parsed(engine, block, max_w, &styles),
-        None => koru_markdown::render_block(engine, "", max_w, &styles),
+        Some(block) => koru_markdown::render_parsed(engine, block, layout_w, &styles),
+        None => koru_markdown::render_block(engine, "", layout_w, &styles),
     };
     match rendered {
         koru_markdown::Rendered::Text {
             text,
             layout,
             links,
+            quote,
+            heading,
+            code,
         } => BlockLayout {
             id,
             markdown: markdown.to_owned(),
@@ -10297,31 +12572,42 @@ fn render_chat_block(
             table: None,
             image: None,
             diagram,
+            quote,
+            heading,
+            code,
+            rule: false,
         },
         koru_markdown::Rendered::Table(table) => BlockLayout {
             id,
             markdown: markdown.to_owned(),
             wrap_width: max_w,
-            text: String::new(),
+            // What a selection in it indexes and copies (2026-11-27).
+            text: table.reading_text(),
             layout: chat_text_layout(engine, "", max_w),
             links: Vec::new(),
             table: Some(table),
             image: None,
             diagram: None,
+            quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         },
-        koru_markdown::Rendered::Image { url, alt } => BlockLayout {
-            id,
-            markdown: markdown.to_owned(),
-            wrap_width: max_w,
-            text: alt.clone(),
-            layout: chat_text_layout(engine, &alt, max_w),
-            links: Vec::new(),
-            table: None,
-            image: Some(ImageSpec { url, alt }),
-            diagram: None,
-        },
-        koru_markdown::Rendered::Rule => {
-            let text = "\u{2500}".repeat(12);
+        // **A picture Koru can never read is a line, not an empty box**
+        // (Steven, 2026-11-25: "I'm not able to see the image"): a Bot's
+        // reply named `images/messages-api.png`, relative to a folder only
+        // its agent knew, and the reply showed a tall blank box with the
+        // words in its corner. It says it is not shown, and what it was.
+        koru_markdown::Rendered::Image { url, alt } if !readable_picture(&url) => {
+            let named = if alt.trim().is_empty() {
+                url.clone()
+            } else {
+                format!("{alt} ({url})")
+            };
+            let text = koru_i18n::fill(
+                koru_i18n::t(koru_i18n::current(), koru_i18n::Key::AiPictureNotShown),
+                &[&named],
+            );
             BlockLayout {
                 id,
                 markdown: markdown.to_owned(),
@@ -10332,8 +12618,42 @@ fn render_chat_block(
                 table: None,
                 image: None,
                 diagram: None,
+                quote: false,
+                heading: false,
+                code: false,
+                rule: false,
             }
         }
+        koru_markdown::Rendered::Image { url, alt } => BlockLayout {
+            id,
+            markdown: markdown.to_owned(),
+            wrap_width: max_w,
+            text: alt.clone(),
+            layout: chat_text_layout(engine, &alt, max_w),
+            links: Vec::new(),
+            table: None,
+            image: Some(ImageSpec { url, alt }),
+            diagram: None,
+            quote: false,
+            heading: false,
+            code: false,
+            rule: false,
+        },
+        koru_markdown::Rendered::Rule => BlockLayout {
+            id,
+            markdown: markdown.to_owned(),
+            wrap_width: max_w,
+            layout: chat_text_layout(engine, "", max_w),
+            text: String::new(),
+            links: Vec::new(),
+            table: None,
+            image: None,
+            diagram: None,
+            quote: false,
+            heading: false,
+            code: false,
+            rule: true,
+        },
     }
 }
 
@@ -10366,6 +12686,13 @@ fn image_key(url: &str) -> String {
         Some(path) if !is_web_url(url) => path.to_string_lossy().into_owned(),
         _ => url.to_owned(),
     }
+}
+
+/// Whether a reply's picture link is one Koru could ever read: on the web,
+/// or a file by its absolute path. A relative path has no folder to read it
+/// against.
+fn readable_picture(url: &str) -> bool {
+    is_web_url(url) || tool_output::picture::reply_picture_path(url).is_some()
 }
 
 fn is_web_url(url: &str) -> bool {
@@ -10447,6 +12774,18 @@ fn decode_image(bytes: &[u8]) -> ImageResult {
 
 /// `loaded` drawn as large as fits in `rect`, keeping its shape, centered:
 /// a reply's picture in its box, and a call's in a rect already its size.
+/// A picture filling `rect`, cut to it where its shape differs — a page's
+/// card picture (2026-11-27). The caller clips.
+fn draw_image_covered(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rect: Rect) {
+    let scale = (rect.w / loaded.width.max(1) as f32).max(rect.h / loaded.height.max(1) as f32);
+    let width = loaded.width as f32 * scale;
+    let height = loaded.height as f32 * scale;
+    let x = rect.x + (rect.w - width) * 0.5;
+    let y = rect.y + (rect.h - height) * 0.5;
+    let transform = root * Affine::translate((x as f64, y as f64)) * Affine::scale(scale as f64);
+    canvas.draw_image(&loaded.brush, transform);
+}
+
 fn draw_image_fitted(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rect: Rect) {
     let scale = (rect.w / loaded.width.max(1) as f32).min(rect.h / loaded.height.max(1) as f32);
     let width = loaded.width as f32 * scale;
@@ -10460,6 +12799,124 @@ fn draw_image_fitted(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, rec
             height as f64 / loaded.height.max(1) as f64,
         );
     canvas.draw_image(&loaded.brush, transform);
+}
+
+/// **A document's page, drawn once by the host** for the tile a Bot's
+/// document wears in the chat (2026-12-01). The host draws the page with
+/// the editor's own renderer at `page_width` and from its top-left corner;
+/// the tile replays the drawing scaled to its own width and clips it.
+#[derive(Clone)]
+pub struct DocumentPreview {
+    pub scene: std::sync::Arc<vello::Scene>,
+    pub page_width: f32,
+}
+
+/// **A document whose preview a chat wants**: which page, where it lives,
+/// and the card revision it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentPreviewRequest {
+    pub workspace: koru_ai_core::WorkspaceId,
+    pub document: DocumentId,
+    pub revision: u64,
+}
+
+/// **What the bar above the input quotes**: a message replied to or
+/// forwarded (2026-11-30), and the chat it is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Quoted {
+    pub(crate) kind: QuoteKind,
+    pub(crate) chat: Option<ChatId>,
+    pub(crate) text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuoteKind {
+    Reply,
+    Forward,
+}
+
+/// The most of a message a reply quotes: enough to say which message is
+/// meant, not the whole of a long answer again (approved 2026-11-30: "sent
+/// as a short quote").
+const REPLY_EXCERPT_CHARS: usize = 280;
+
+impl Quoted {
+    /// What is sent: a reply's opening words, cut at a word; a forward's
+    /// whole message.
+    pub(crate) fn passage(&self) -> String {
+        let text = self.text.trim();
+        match self.kind {
+            QuoteKind::Forward => text.to_owned(),
+            QuoteKind::Reply => {
+                if text.chars().count() <= REPLY_EXCERPT_CHARS {
+                    return text.to_owned();
+                }
+                let cut: String = text.chars().take(REPLY_EXCERPT_CHARS).collect();
+                let at = cut.rfind(char::is_whitespace).unwrap_or(cut.len());
+                format!("{}\u{2026}", cut[..at].trim_end())
+            }
+        }
+    }
+
+    /// The bar's one line: the message's words, its line breaks and
+    /// Markdown marks flattened.
+    pub(crate) fn line(&self) -> String {
+        self.text
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c| matches!(c, '#' | '*' | '_' | '`' | '>')))
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// **A terminal to open in a folder**, as a Bot asked for it: the folder
+/// and the window's profile key (empty: the person's usual shell). Nothing
+/// here is checked; the host does that before it opens anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenTerminal {
+    pub directory: std::path::PathBuf,
+    pub program: String,
+}
+
+impl OpenTerminal {
+    /// The scheme of the link a Bot writes for the person to click
+    /// (`koru-terminal:{program}/{percent-encoded folder}`). Only a chat
+    /// follows it; the desktop has no handler for it.
+    pub const SCHEME: &'static str = "koru-terminal:";
+
+    /// Read a terminal link, `None` for anything else.
+    pub fn from_link(url: &str) -> Option<Self> {
+        let rest = url.strip_prefix(Self::SCHEME)?;
+        let (program, encoded) = rest.split_once('/')?;
+        if program.len() > 32
+            || !program
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(encoded.len());
+        let mut source = encoded.bytes();
+        while let Some(byte) = source.next() {
+            match byte {
+                b'%' => {
+                    let hi = source.next().and_then(|b| (b as char).to_digit(16))?;
+                    let lo = source.next().and_then(|b| (b as char).to_digit(16))?;
+                    bytes.push(((hi << 4) | lo) as u8);
+                }
+                b if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') => {
+                    bytes.push(b);
+                }
+                _ => return None,
+            }
+        }
+        let directory = String::from_utf8(bytes).ok()?;
+        (!directory.is_empty()).then(|| Self {
+            directory: std::path::PathBuf::from(directory),
+            program: program.to_owned(),
+        })
+    }
 }
 
 /// Hand a web link the person clicked to the desktop. `false` when the
@@ -10505,27 +12962,78 @@ fn open_web_link(url: &str) -> bool {
 }
 
 fn action_rect(card: Rect, index: usize) -> Rect {
-    let gap = 2.0;
+    use koru_draw::theme::{Profile, Space};
+    let gap = Space::S0_5.px(Profile::Desktop);
     Rect::new(
-        card.x + PAD + index as f32 * (ACTION_H + gap),
-        card.y + card.h - ACTION_H - 6.0,
+        card.x + Space::S3_5.px(Profile::Desktop) + index as f32 * (ACTION_H + gap),
+        card.y + card.h - ACTION_H - Space::S1_5.px(Profile::Desktop),
         ACTION_H,
         ACTION_H,
     )
 }
 
 /// *Save chat*'s panel, its name field and its *Save* button.
-fn save_layout(viewport: Rect) -> (Rect, Rect, Rect) {
-    let width = (viewport.w - PAD * 4.0).clamp(240.0, 420.0);
-    let panel = Rect::new(
-        viewport.x + (viewport.w - width) * 0.5,
-        viewport.y + 70.0,
-        width,
-        118.0,
-    );
+/// The save-name prompt's panel, name field and Save button. **Anchored to
+/// the Save icon that opened it** (2026-11-23) — on the reply, or on the
+/// Routine card — opening below it, or above where there is no room before
+/// the composer. With no icon on screen (a keyboard open, a reply scrolled
+/// away) it stands centred near the top, where it always stood before.
+fn save_layout(viewport: Rect, anchor: Option<Rect>, room: Rect) -> (Rect, Rect, Rect) {
+    const H: f32 = 118.0;
+    let panel = match anchor {
+        Some(anchor) => {
+            let width = (room.w - PAD * 2.0).clamp(240.0, 360.0);
+            PopoverShell::anchored(anchor, room, width, H, PopoverAlign::Start).rect
+        }
+        None => {
+            let width = (viewport.w - PAD * 4.0).clamp(240.0, 420.0);
+            Rect::new(
+                viewport.x + (viewport.w - width) * 0.5,
+                viewport.y + 70.0,
+                width,
+                H,
+            )
+        }
+    };
     let field = Rect::new(panel.x + 10.0, panel.y + 38.0, panel.w - 20.0, 32.0);
     let save = Rect::new(panel.x + panel.w - 10.0 - 76.0, panel.y + 80.0, 76.0, 28.0);
     (panel, field, save)
+}
+
+/// **Whether an engine stop code says the agent refused a task's pictures**
+/// (Bots P1.8, QUESTIONS O36): the owner's `bot_input_pictures_refused`, or
+/// `bot_input_too_large` for pictures over the agent's limit. The sentence
+/// is information only: what the surface receives cannot tell whether the
+/// pictures were then sent as files. Read from the live `failed` event's
+/// `AiError.stop_code`, and after a reload from the transcript's
+/// `MessageUsage.stop_code` for that reply, so the sentence survives it.
+pub(crate) fn refused_pictures(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("bot_input_pictures_refused" | "bot_input_too_large")
+    )
+}
+
+/// **A Bot turn's "Needed you" closing line** (QUESTIONS O128), by the
+/// reason the live `needed_you` event positively carries. Without one the
+/// second sentence is said: it is true of every such ending.
+pub(crate) fn needed_you_key(reason: Option<koru_ai_core::NeededYouReason>) -> koru_i18n::Key {
+    match reason {
+        Some(koru_ai_core::NeededYouReason::Declined) => koru_i18n::Key::BotsNeededYouDeclined,
+        Some(koru_ai_core::NeededYouReason::NotAnswered) | None => {
+            koru_i18n::Key::BotsNeededYouUnanswered
+        }
+    }
+}
+
+/// The same line after a reload, from the reply's `MessageUsage.stop_code`.
+/// Any other code (or none) is not a "Needed you" ending.
+pub(crate) fn needed_you_stop_key(code: Option<&str>) -> Option<koru_i18n::Key> {
+    match code? {
+        koru_ai_core::STOP_DECISION_DECLINED => Some(koru_i18n::Key::BotsNeededYouDeclined),
+        koru_ai_core::STOP_DECISION_NEEDED_YOU => Some(koru_i18n::Key::BotsNeededYouUnanswered),
+        _ => None,
+    }
 }
 
 /// The sentence for a failed response, by its class, in the person's
@@ -10552,6 +13060,7 @@ fn unmade_transcript(model: ModelSelection) -> ChatTranscript {
     let id = ChatId::new();
     let now = koru_ai_core::Timestamp::now();
     ChatTranscript {
+        active_attempt: None,
         chat: Chat {
             id,
             title: DEFAULT_CHAT_TITLE.into(),
@@ -10563,6 +13072,7 @@ fn unmade_transcript(model: ModelSelection) -> ChatTranscript {
             agent_fast: None,
             pinned_at: None,
             profile_id: None,
+            bot: None,
             created_at: now,
             updated_at: now,
         },
@@ -10590,7 +13100,20 @@ fn unmade_transcript(model: ModelSelection) -> ChatTranscript {
 /// more specific (*the agent refused that model*) — its own words after
 /// it. A code the surface does not know reads as the service's words alone,
 /// so nothing a service can say goes unshown.
-pub(crate) fn failure_text(failure: &koru_ai_wire::Failure, lang: koru_i18n::Lang) -> String {
+pub(crate) fn failure_text(
+    failure: &koru_ai_wire::Failure,
+    lang: koru_i18n::Lang,
+    host: owned::Refusals,
+) -> String {
+    // **A refusal the host of an owned conversation names** (Bots P1.8):
+    // codes this chat does not itself know — for a Bot's conversation, its
+    // lifecycle holds and its settling changes — read as the host's
+    // sentence and nothing more: the owner's message is English developer
+    // text. Data handed in at bind time ([`OwnedConversation::refusals`]);
+    // an ordinary chat has none, and this crate knows no product's codes.
+    if let Some((_, key)) = host.iter().find(|(code, _)| *code == failure.code) {
+        return koru_i18n::t(lang, *key).to_owned();
+    }
     let key = match failure.code.as_str() {
         "ai_configuration" => Some(koru_i18n::Key::AiFailureConfiguration),
         "ai_authentication" => Some(koru_i18n::Key::AiFailureAuthentication),
@@ -10773,6 +13296,7 @@ mod tests {
         let now = koru_ai_core::Timestamp::from_millis(1);
         let chat_id = ChatId::new();
         ChatTranscript {
+            active_attempt: None,
             sources: Vec::new(),
             chat: Chat {
                 id: chat_id,
@@ -10789,6 +13313,7 @@ mod tests {
                 agent_fast: None,
                 pinned_at: None,
                 profile_id: None,
+                bot: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -11625,6 +14150,42 @@ mod tests {
         assert!(commands.try_recv().is_err());
         assert_eq!(surface.composer.text(), "Keep the revised draft");
         assert_eq!(surface.strip().len(), 1);
+    }
+
+    #[test]
+    fn an_image_alone_leaves_the_composer_empty() {
+        let mut surface = ChatSurface::new();
+        let (reader, commands, _updates) = Reader::test_pair();
+        let mut transcript = transcript();
+        transcript.chat.current_model.provider = AiProviderId::parse("agent-codex").unwrap();
+        let chat = transcript.chat.id;
+        surface.reader = Some(reader);
+        surface.transcript = Some(transcript.clone());
+        let mut draft = attachments::Draft::pasted(
+            koru_clipboard::PngBitmap {
+                bytes: vec![1, 2, 3],
+                width: 1,
+                height: 1,
+            },
+            std::time::SystemTime::now(),
+        );
+        draft.state = attachments::DraftState::Stored;
+        surface.strips.push(chat, draft);
+        assert!(surface.send_composer());
+        let Ok(Command::Send(request)) = commands.try_recv() else {
+            panic!("send expected")
+        };
+        assert!(request.markdown.is_empty());
+        assert_eq!(request.attachment_ids.len(), 1);
+        assert!(surface.strip().is_empty());
+        surface.apply_update(Update::Accepted(koru_ai_wire::SendTurnAccepted {
+            attempt_id: InferenceAttemptId::new(),
+            user_message_id: MessageId::new(),
+            assistant_message_id: MessageId::new(),
+            replayed: false,
+        }));
+        surface.apply_update(Update::Transcript(transcript.clone()));
+        assert!(surface.strip().is_empty());
     }
 
     #[test]
@@ -12485,9 +15046,10 @@ mod tests {
 
     /// **A reply's picture from a file is asked of the disk loader** (the
     /// user's call, 2026-11-03): a `file:` URL is read through D38's loader
-    /// under its path, in the reply's picture box; a relative path is never
-    /// read, and keeps the alt text as before — as does a file that is not
-    /// there (under test nothing is read, so it reads as not there).
+    /// under its path, in the reply's picture box; a file that is not there
+    /// keeps the alt text in it (under test nothing is read, so it reads as
+    /// not there). A relative path is never read, and is a line that says
+    /// so (2026-11-25).
     #[test]
     fn a_replys_file_picture_is_read_from_the_disk() {
         let mut surface = ChatSurface::new();
@@ -12536,8 +15098,18 @@ mod tests {
             .flat_map(|message| message.blocks.iter())
             .filter_map(|block| block.image.as_ref())
             .collect();
-        assert_eq!(images.len(), 2, "both keep their picture box");
+        // A relative path can never be read: a line says so, with no box
+        // (2026-11-25: "I'm not able to see the image").
+        assert_eq!(images.len(), 1, "only the file keeps its picture box");
         assert_eq!(images[0].alt, "Apple logo");
+        let line = surface
+            .message_layouts
+            .iter()
+            .flat_map(|message| message.blocks.iter())
+            .find(|block| block.text.contains("pictures/pear.png"))
+            .expect("the relative picture's line");
+        assert!(line.text.contains("Pear"));
+        assert!(line.height() < layout_cache::IMAGE_BOX_H / 2.0);
         let key = image_key(url);
         assert_ne!(key, url, "kept under its path");
         assert_eq!(
@@ -12641,7 +15213,7 @@ mod tests {
     }
 
     /// The width [`WORDS`] takes on one line in `face`, at the chat's size
-    /// and the weight `weight`.
+    /// — the app's text size — and the weight `weight`.
     fn words_width(face: theme::FontChoice, weight: theme::FontWeight) -> f32 {
         TextEngine::new()
             .simple_layout_wrapped_in(
@@ -12779,6 +15351,36 @@ mod tests {
         assert_eq!(surface.last_rebuild_stats.blocks_laid_out, 1);
     }
 
+    /// **A reply's list reads as a document's** (2026-12-01): a reply comes
+    /// a line at a time, and a nested item keeps its depth from its
+    /// indentation, set further in; a numbered one keeps its number.
+    #[test]
+    fn a_replys_nested_item_sits_further_in_and_numbers_stay() {
+        let mut engine = TextEngine::new();
+        let start = |source: &str, engine: &mut TextEngine| {
+            let block = render_chat_block(engine, MessageBlockId::new(), source, 400.0);
+            let first = block
+                .layout
+                .lines()
+                .next()
+                .and_then(|line| {
+                    line.items().find_map(|item| match item {
+                        parley::PositionedLayoutItem::GlyphRun(run) => Some(run.offset()),
+                        _ => None,
+                    })
+                })
+                .unwrap();
+            (block.text.clone(), first)
+        };
+        let (outer_text, outer) = start("- Why a roundup", &mut engine);
+        let (inner_text, inner) = start("   - Draft merge", &mut engine);
+        assert!(outer_text.starts_with('\u{2022}'));
+        assert!(inner_text.starts_with('\u{2022}'));
+        assert!(inner > outer + 8.0, "nested: {inner} after {outer}");
+        let (numbered, _) = start("4. ai personal assistant", &mut engine);
+        assert!(numbered.starts_with("4. "), "{numbered}");
+    }
+
     #[test]
     fn an_invalid_table_renders_as_its_source_text() {
         let source = "| A | B |\n| --- |";
@@ -12786,6 +15388,45 @@ mod tests {
         let block = render_chat_block(&mut engine, MessageBlockId::new(), source, 300.0);
         assert!(block.table.is_none());
         assert_eq!(block.text, source);
+    }
+
+    #[test]
+    fn chat_headings_dividers_and_fenced_code_blocks_lay_out_with_improved_metrics() {
+        let mut engine = TextEngine::new();
+
+        // Headings get 30% more spacing below than ordinary blocks.
+        let heading = render_chat_block(&mut engine, MessageBlockId::new(), "## Heading 2", 420.0);
+        let paragraph = render_chat_block(&mut engine, MessageBlockId::new(), "Body text", 420.0);
+        assert!(heading.heading);
+        assert!(!paragraph.heading);
+        assert!((heading.gap_after() - BLOCK_GAP * 1.3).abs() < 0.01);
+        assert!((paragraph.gap_after() - BLOCK_GAP).abs() < 0.01);
+
+        // Dividers span full content width as drawn rules, not 12 box characters.
+        let rule = render_chat_block(&mut engine, MessageBlockId::new(), "---", 420.0);
+        assert!(rule.rule);
+        assert!(rule.text.is_empty());
+        assert_eq!(rule.width(), 420.0);
+        assert_eq!(rule.height(), CHAT_RULE_HEIGHT);
+        assert!((CHAT_RULE_THICKNESS - (theme::BORDER_W as f32) * 0.5).abs() < 0.001);
+
+        // TypeScript and PowerShell fenced code blocks render as padded code panels.
+        let ts = "```ts\nexport function greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n```";
+        let ts_block = render_chat_block(&mut engine, MessageBlockId::new(), ts, 420.0);
+        assert!(ts_block.code);
+        assert!(!ts_block.rule);
+        assert_eq!(ts_block.width(), 420.0);
+        assert!(
+            (ts_block.height() - (ts_block.layout.height() + CODE_BLOCK_PAD_Y * 2.0)).abs() < 0.01
+        );
+        assert_eq!(ts_block.text_offset(), (CODE_BLOCK_PAD_X, CODE_BLOCK_PAD_Y));
+        assert!(ts_block.text.contains("export function greet"));
+
+        let ps = "```powershell\ngit fetch; git status\n```";
+        let ps_block = render_chat_block(&mut engine, MessageBlockId::new(), ps, 420.0);
+        assert!(ps_block.code);
+        assert_eq!(ps_block.width(), 420.0);
+        assert_eq!(ps_block.text, "git fetch; git status");
     }
 
     #[test]
@@ -12836,7 +15477,12 @@ mod tests {
 
         assert!(surface.apply_update(Update::RecoveryFailed {
             attempt,
-            message: "This response could not be recovered. You can retry it.".into(),
+            failure: koru_ai_wire::Failure {
+                code: "not_found".into(),
+                message: "The requested AI item was not found.".into(),
+                retryable: false,
+                details: Default::default(),
+            },
         }));
 
         assert_eq!(surface.attempt, None);
@@ -12849,7 +15495,48 @@ mod tests {
         assert!(surface.messages_dirty);
         assert_eq!(
             surface.status.as_deref(),
-            Some("This response could not be recovered. You can retry it.")
+            Some(koru_i18n::t(
+                surface.lang,
+                koru_i18n::Key::AiResponseRecoveryFailed
+            ))
+        );
+    }
+
+    /// **A refusal the host of an owned conversation names reads as the
+    /// host's sentence** — a recovery ended by it, here — and an ordinary
+    /// surface, handed no words, reads the same code as the service's own.
+    /// The chat knows no product's codes: the words are the host's data.
+    #[test]
+    fn a_hosts_refusal_words_are_what_an_owned_surface_says() {
+        const WORDS: owned::Refusals = &[("host_hold", koru_i18n::Key::BotsErrTrashed)];
+        let held = koru_ai_wire::Failure {
+            code: "host_hold".into(),
+            message: "The owner's English developer text.".into(),
+            retryable: false,
+            details: Default::default(),
+        };
+        let mut surface = ChatSurface::new_owned_at(None);
+        surface.bind_owned(OwnedConversation {
+            chat: ChatId::new(),
+            destination: koru_ai_core::WorkspaceId::new(),
+            provider: AiProviderId::parse("agent-codex").expect("an agent"),
+            offers: OwnedOffers::default(),
+            refusals: WORDS,
+        });
+        let attempt = InferenceAttemptId::new();
+        surface.attempt = Some(attempt);
+        assert!(surface.apply_update(Update::RecoveryFailed {
+            attempt,
+            failure: held.clone(),
+        }));
+        assert_eq!(
+            surface.status.as_deref(),
+            Some(koru_i18n::t(surface.lang, koru_i18n::Key::BotsErrTrashed))
+        );
+        let ordinary = ChatSurface::new();
+        assert_eq!(
+            ordinary.failure_words(&held),
+            "The owner's English developer text"
         );
     }
 
@@ -12863,7 +15550,12 @@ mod tests {
 
         assert!(surface.apply_update(Update::RecoveryFailed {
             attempt: stale,
-            message: "stale".into(),
+            failure: koru_ai_wire::Failure {
+                code: "stale".into(),
+                message: "stale".into(),
+                retryable: false,
+                details: Default::default(),
+            },
         }));
 
         assert_eq!(surface.attempt, Some(current));
@@ -13068,6 +15760,125 @@ mod tests {
         assert!(!surface.scroll_loaded_chat_to_bottom);
     }
 
+    /// A transcript long enough to scroll, laid out and resting at its end.
+    fn chat_scrolled_to_its_end() -> ChatSurface {
+        let mut surface = ChatSurface::new();
+        let mut transcript = transcript();
+        transcript.tool_policy.chat_id = transcript.chat.id;
+        let chat = transcript.chat.id;
+        for ordinal in 0..24u32 {
+            transcript.messages.push(koru_ai_core::Message {
+                id: MessageId::new(),
+                chat_id: chat,
+                ordinal,
+                role: if ordinal % 2 == 0 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                },
+                state: MessageState::Complete,
+                markdown: format!("message {ordinal}"),
+                origin_message_id: None,
+                provider: None,
+                requested_model: None,
+                resolved_model: None,
+                error_class: None,
+                created_at: koru_ai_core::Timestamp::from_millis(i64::from(ordinal) + 1),
+                completed_at: Some(koru_ai_core::Timestamp::from_millis(i64::from(ordinal) + 1)),
+            });
+        }
+        surface.transcript = Some(transcript);
+        surface.viewport = Rect::new(0.0, 0.0, 480.0, 360.0);
+        surface.messages_dirty = true;
+        surface.scroll_loaded_chat_to_bottom = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        assert!(surface.conversation_scroll > 200.0, "long enough to scroll");
+        surface
+    }
+
+    /// **A notch of the wheel travels; it does not jump** (Steven,
+    /// 2026-11-29): nothing has moved when the wheel returns, the transcript
+    /// is partway a moment later, and it arrives a notch up and stops asking
+    /// for frames. A second notch joins the first.
+    #[test]
+    fn a_wheel_notch_glides_the_transcript() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+        let notch = 38.0 * CONVERSATION_SCROLL_SPEED;
+        let now = Instant::now();
+
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0)));
+        assert_eq!(surface.conversation_scroll, end, "no frame yet");
+        assert!(surface.animating(), "it asks for the frames it needs");
+
+        assert!(surface.maintain_conversation_glide(now + std::time::Duration::from_millis(60)));
+        let partway = surface.conversation_scroll;
+        assert!(partway < end && partway > end - notch, "{partway}");
+
+        // A second notch while the first is still travelling.
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0)));
+        surface.settle_glide();
+        assert!(
+            (surface.conversation_scroll - (end - notch * 2.0)).abs() < 0.01,
+            "{} from {end}",
+            surface.conversation_scroll
+        );
+        assert!(!surface.conversation_glide.animating(), "and it rests");
+    }
+
+    /// Against an edge there is nowhere to travel: no glide, no frames.
+    #[test]
+    fn a_wheel_notch_against_the_end_starts_nothing() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+
+        assert!(!surface.scroll_by(MouseScrollDelta::LineDelta(0.0, -1.0)));
+        assert!(!surface.conversation_glide.animating());
+        assert_eq!(surface.conversation_scroll, end);
+
+        // And one that reaches the top stops there, owing nothing.
+        surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1000.0));
+        surface.settle_glide();
+        assert_eq!(surface.conversation_scroll, 0.0);
+        assert!(!surface.conversation_glide.animating());
+    }
+
+    /// A fine movement — a touchpad, a free-spinning wheel — follows the
+    /// hand, and a press holds what is under the pointer where it is.
+    #[test]
+    fn a_fine_wheel_movement_is_direct_and_a_press_stops_a_glide() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+        let notch = 38.0 * CONVERSATION_SCROLL_SPEED;
+
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 0.25)));
+        assert!(!surface.conversation_glide.animating());
+        assert!((surface.conversation_scroll - (end - notch * 0.25)).abs() < 0.01);
+
+        let reading = surface.conversation_scroll;
+        surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0));
+        assert!(surface.conversation_glide.animating());
+        let area = surface.conversation_hit_rect;
+        surface.mouse_down(area.x + 4.0, area.y + area.h * 0.5);
+        assert!(!surface.conversation_glide.animating());
+        surface.settle_glide();
+        assert_eq!(surface.conversation_scroll, reading);
+    }
+
+    /// Reduced motion keeps the jump.
+    #[test]
+    fn reduced_motion_scrolls_the_transcript_a_notch_at_once() {
+        let mut surface = chat_scrolled_to_its_end();
+        let end = surface.conversation_scroll;
+        surface.set_reduced_motion(true);
+
+        assert!(surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 1.0)));
+        assert!(!surface.conversation_glide.animating());
+        assert!(
+            (surface.conversation_scroll - (end - 38.0 * CONVERSATION_SCROLL_SPEED)).abs() < 0.01
+        );
+    }
+
     /// **↓ and Ctrl+End jump to the newest message** (D77): the button shows
     /// only while the transcript is scrolled up from its end, centred above
     /// the composer; a press or Ctrl+End scrolls to the end and follows a
@@ -13116,6 +15927,7 @@ mod tests {
         // Scrolled up: the button, centred over the transcript, above the
         // composer.
         surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 3.0));
+        surface.settle_glide();
         assert!(surface.conversation_scroll < max(&surface));
         let button = surface.jump_button().expect("scrolled up: the button");
         let area = surface.conversation_hit_rect;
@@ -13147,6 +15959,7 @@ mod tests {
 
         // Scrolling up lets go: the next growth stays where the reader is.
         surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 2.0));
+        surface.settle_glide();
         let reading = surface.conversation_scroll;
         grow(&mut surface, 27);
         assert_eq!(surface.conversation_scroll, reading, "not pulled down");
@@ -13587,6 +16400,32 @@ mod tests {
         }
     }
 
+    /// **A surface knows nothing runs only once it has read its chat and
+    /// nothing in it runs or waits** — not before its read (it is not
+    /// working then either), not while the read shows a reply in progress
+    /// that it did not start, not while it follows one.
+    #[test]
+    fn a_surface_knows_nothing_runs_only_once_it_has_read_its_chat_and_nothing_runs() {
+        let mut surface = ChatSurface::new();
+        assert!(!surface.knows_nothing_runs(), "nothing read yet");
+        let read = transcript();
+        surface.apply_update(Update::Transcript(read.clone()));
+        assert!(surface.knows_nothing_runs(), "read, and idle");
+        let mut running = read.clone();
+        let mut reply = user_message(&running, "");
+        reply.role = ChatRole::Assistant;
+        reply.state = MessageState::Pending;
+        running.messages.push(reply);
+        surface.apply_update(Update::Transcript(running));
+        assert!(
+            !surface.knows_nothing_runs(),
+            "a reply in progress, started somewhere else"
+        );
+        surface.apply_update(Update::Transcript(read));
+        surface.attempt = Some(InferenceAttemptId::new());
+        assert!(!surface.knows_nothing_runs(), "a reply it follows");
+    }
+
     #[test]
     fn picker_keys_come_before_send_and_the_chip_is_pinned_at_send() {
         let mut surface = ChatSurface::new();
@@ -13916,6 +16755,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         };
         surface.reader = Some(reader);
         surface.transcript = Some(transcript);
@@ -13964,6 +16804,135 @@ mod tests {
         assert!(detail.contains("Failed: The requested node no longer exists."));
     }
 
+    /// **A routine tool that completes tells the host once** (2026-11-24:
+    /// "they should update realtime as they are changed by the bot"): not
+    /// while it runs, not for another tool, not again when the same call is
+    /// told again.
+    #[test]
+    fn a_completed_routine_tool_tells_the_host_once() {
+        let mut surface = ChatSurface::new();
+        let transcript = transcript();
+        let call = |tool: &str, status| ToolActivity {
+            id: ToolInvocationId::new(),
+            attempt_id: InferenceAttemptId::new(),
+            chat_id: transcript.chat.id,
+            assistant_message_id: MessageId::new(),
+            tool_name: tool.into(),
+            read_only: false,
+            status,
+            approval: ToolApproval::NotRequired,
+            proposed_at: koru_ai_core::Timestamp::from_millis(1),
+            started_at: None,
+            completed_at: None,
+            result_bytes: None,
+            error_code: None,
+            target_workspace_id: None,
+            target_document_id: None,
+            error_message: None,
+            agent_label: None,
+            agent_summary: None,
+            agent_input: None,
+            agent_output: None,
+            text_offset: None,
+            display_target: None,
+            live: None,
+            parent: None,
+        };
+        surface.transcript = Some(transcript.clone());
+        let mut delete = call("mcp__koru_run__delete_routine", ToolActivityStatus::Running);
+        surface.upsert_tool_activity(delete.clone());
+        assert!(!surface.take_routines_changed(), "not while it runs");
+        delete.status = ToolActivityStatus::Complete;
+        surface.upsert_tool_activity(delete.clone());
+        assert!(surface.take_routines_changed());
+        assert!(!surface.take_routines_changed(), "taken once");
+        surface.upsert_tool_activity(delete);
+        assert!(
+            !surface.take_routines_changed(),
+            "told again, the same call"
+        );
+        surface.upsert_tool_activity(call("create_routine", ToolActivityStatus::Complete));
+        assert!(surface.take_routines_changed());
+        surface.upsert_tool_activity(call("list_routines", ToolActivityStatus::Complete));
+        surface.upsert_tool_activity(call("edit_document", ToolActivityStatus::Complete));
+        assert!(!surface.take_routines_changed(), "reading or another tool");
+    }
+
+    /// **A terminal the Bot opened** (2026-11-30): its call, once it
+    /// completes and the engine said it opens, asks the host once; a call
+    /// the engine turned into a link asks nothing; a terminal link a Bot
+    /// wrote asks when it is followed, and nothing else that looks like one.
+    #[test]
+    fn a_bot_opens_a_terminal_once_and_a_link_opens_one_when_clicked() {
+        let mut surface = ChatSurface::new();
+        let transcript = transcript();
+        let call = |output: &str| ToolActivity {
+            id: ToolInvocationId::new(),
+            attempt_id: InferenceAttemptId::new(),
+            chat_id: transcript.chat.id,
+            assistant_message_id: MessageId::new(),
+            tool_name: "mcp__koru_run__open_terminal".into(),
+            read_only: false,
+            status: ToolActivityStatus::Running,
+            approval: ToolApproval::NotRequired,
+            proposed_at: koru_ai_core::Timestamp::from_millis(1),
+            started_at: None,
+            completed_at: None,
+            result_bytes: None,
+            error_code: None,
+            target_workspace_id: None,
+            target_document_id: None,
+            error_message: None,
+            agent_label: None,
+            agent_summary: None,
+            agent_input: Some(r#"{"directory":"D:\\build\\169","program":"powershell"}"#.into()),
+            agent_output: Some(output.into()),
+            text_offset: None,
+            display_target: None,
+            live: None,
+            parent: None,
+        };
+        surface.transcript = Some(transcript.clone());
+        let mut opened = call(r#"{"opened": true, "directory": "D:\\build\\169"}"#);
+        surface.upsert_tool_activity(opened.clone());
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            None,
+            "not while it runs"
+        );
+        opened.status = ToolActivityStatus::Complete;
+        surface.upsert_tool_activity(opened.clone());
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            Some(OpenTerminal {
+                directory: std::path::PathBuf::from(r"D:\build\169"),
+                program: "powershell".into(),
+            })
+        );
+        surface.upsert_tool_activity(opened);
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            None,
+            "the same call again"
+        );
+        let mut refused = call(r#"{"opened":false,"link":"koru-terminal:powershell/D%3A"}"#);
+        refused.status = ToolActivityStatus::Complete;
+        surface.upsert_tool_activity(refused);
+        assert_eq!(surface.take_open_terminal_request(), None, "a link instead");
+
+        assert!(surface.follow_link("koru-terminal:bash/D%3A%5Cbuild%5C169"));
+        assert_eq!(
+            surface.take_open_terminal_request(),
+            Some(OpenTerminal {
+                directory: std::path::PathBuf::from(r"D:\build\169"),
+                program: "bash".into(),
+            })
+        );
+        assert_eq!(OpenTerminal::from_link("koru-terminal:rm -rf/D%3A"), None);
+        assert_eq!(OpenTerminal::from_link("koru-terminal:bash/D:x"), None);
+        assert_eq!(OpenTerminal::from_link("koru://terminal"), None);
+    }
+
     #[test]
     fn running_activity_keeps_a_previously_resolved_document_title() {
         let mut surface = ChatSurface::new();
@@ -13992,6 +16961,7 @@ mod tests {
             text_offset: None,
             display_target: Some("Launch plan".into()),
             live: None,
+            parent: None,
         };
         surface.transcript = Some(transcript);
         surface.upsert_tool_activity(activity.clone());
@@ -14084,6 +17054,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         });
         surface.transcript = Some(transcript);
         let conversation_width = surface.conversation_rect().w;
@@ -14134,6 +17105,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         });
         surface.transcript = Some(transcript);
         surface.pending_user = Some("What can I access?".into());
@@ -14184,6 +17156,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         };
         surface.upsert_tool_activity(activity);
         assert!(commands.recv_timeout(Duration::from_millis(10)).is_err());
@@ -14283,7 +17256,7 @@ mod tests {
             .unwrap()
             .chat
             .agent_working_folder = Some("D:/work/koru".into());
-        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, true);
+        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, None, true);
         assert_eq!(
             surface
                 .transcript
@@ -14967,90 +17940,254 @@ mod tests {
         );
     }
 
+    /// **O36: refused pictures are said in the person's words**, from the
+    /// owner's stable code on the live `failed` event — never the provider's
+    /// message — and the failed reply says so too while the surface lives.
+    /// Any other failure keeps the words it had.
     #[test]
-    fn the_context_ring_stays_at_the_model_chips_leading_edge_while_painting() {
+    fn refused_pictures_read_as_their_own_sentence() {
+        for code in ["bot_input_pictures_refused", "bot_input_too_large"] {
+            let mut surface = ChatSurface::new();
+            surface.lang = koru_i18n::Lang::En;
+            let reply = MessageId::new();
+            surface.pending_assistant_message_id = Some(reply);
+            surface.apply_update(Update::Event(koru_ai_wire::StreamEvent {
+                version: 1,
+                sequence: 1,
+                event: PublicAiEvent::Failed {
+                    attempt_id: InferenceAttemptId::new(),
+                    error: koru_ai_core::AiError::new(
+                        AiErrorClass::Provider,
+                        "The provider refused the images.",
+                        false,
+                    )
+                    .with_stop_code(code),
+                    at: koru_ai_core::Timestamp::from_millis(1),
+                },
+            }));
+            assert_eq!(
+                surface.status.as_deref(),
+                Some("The agent refused the pictures."),
+                "{code}"
+            );
+            assert!(surface.refused_pictures.contains(&reply), "{code}");
+        }
+        let mut surface = ChatSurface::new();
+        surface.apply_update(Update::Event(koru_ai_wire::StreamEvent {
+            version: 1,
+            sequence: 1,
+            event: PublicAiEvent::Failed {
+                attempt_id: InferenceAttemptId::new(),
+                error: koru_ai_core::AiError::new(AiErrorClass::Provider, "Boom.", false),
+                at: koru_ai_core::Timestamp::from_millis(1),
+            },
+        }));
+        assert_eq!(surface.status.as_deref(), Some("Boom."), "unchanged");
+        assert!(surface.refused_pictures.is_empty());
+        assert!(!refused_pictures(None));
+        assert!(!refused_pictures(Some("bot_input_unknown")));
+    }
+
+    /// **O36, the reload half: a reopened transcript still says the pictures
+    /// were refused**, from the reply's `MessageUsage.stop_code`, with no
+    /// live event heard by this surface. A failed reply with no code, or
+    /// another one, keeps its generic failure.
+    #[test]
+    fn refused_pictures_survive_a_reload_from_the_stop_code() {
+        for (code, refused) in [
+            (Some("bot_input_pictures_refused"), true),
+            (Some("bot_input_too_large"), true),
+            (Some("bot_input_unknown"), false),
+            (None, false),
+        ] {
+            let mut surface = ChatSurface::new();
+            surface.lang = koru_i18n::Lang::En;
+            let mut transcript = transcript();
+            let reply = MessageId::new();
+            transcript.messages.push(koru_ai_core::Message {
+                id: reply,
+                chat_id: transcript.chat.id,
+                ordinal: 0,
+                role: ChatRole::Assistant,
+                state: MessageState::Failed,
+                markdown: String::new(),
+                origin_message_id: None,
+                provider: None,
+                requested_model: None,
+                resolved_model: None,
+                error_class: Some(AiErrorClass::Provider),
+                created_at: koru_ai_core::Timestamp::from_millis(1),
+                completed_at: Some(koru_ai_core::Timestamp::from_millis(2)),
+            });
+            transcript.usage.push(koru_ai_wire::MessageUsage {
+                message_id: reply,
+                usage: Default::default(),
+                context: None,
+                stop_code: code.map(str::to_owned),
+                run_id: None,
+            });
+            surface.transcript = Some(transcript);
+            surface.rebuild_messages(600.0);
+            let shown = surface
+                .message_layouts
+                .iter()
+                .find(|layout| layout.id == Some(reply))
+                .map(|layout| layout.display.clone())
+                .expect("the failed reply is laid out");
+            let expected = if refused {
+                koru_i18n::t(koru_i18n::Lang::En, koru_i18n::Key::BotsPicturesRefused)
+            } else {
+                koru_i18n::t(koru_i18n::Lang::En, koru_i18n::Key::AiFailureGeneric)
+            };
+            assert_eq!(shown, expected, "{code:?}");
+            assert!(
+                surface.refused_pictures.is_empty(),
+                "no live event: {code:?}"
+            );
+        }
+    }
+
+    /// **O128: "Needed you" reads as a quiet closing line, never a
+    /// failure**: the live event's footer says the sentence its reason
+    /// positively carries (the second one when it carries none).
+    #[test]
+    fn needed_you_reads_as_a_quiet_closing_line_not_a_failure() {
+        for (reason, key) in [
+            (
+                Some(koru_ai_core::NeededYouReason::Declined),
+                koru_i18n::Key::BotsNeededYouDeclined,
+            ),
+            (
+                Some(koru_ai_core::NeededYouReason::NotAnswered),
+                koru_i18n::Key::BotsNeededYouUnanswered,
+            ),
+            (None, koru_i18n::Key::BotsNeededYouUnanswered),
+        ] {
+            let mut surface = ChatSurface::new();
+            surface.lang = koru_i18n::Lang::En;
+            let finished = surface.replies_finished;
+            surface.apply_update(Update::Event(koru_ai_wire::StreamEvent {
+                version: 1,
+                sequence: 1,
+                event: PublicAiEvent::NeededYou {
+                    attempt_id: InferenceAttemptId::new(),
+                    reason,
+                    at: koru_ai_core::Timestamp::from_millis(1),
+                },
+            }));
+            let expected = koru_i18n::t(koru_i18n::Lang::En, key);
+            assert_eq!(surface.status.as_deref(), Some(expected), "{reason:?}");
+            assert_ne!(
+                surface.status.as_deref(),
+                Some(failure_label(None, koru_i18n::Lang::En).as_str()),
+                "{reason:?}"
+            );
+            assert_eq!(surface.replies_finished, finished.wrapping_add(1));
+        }
+    }
+
+    /// **O128, the reload half: a reopened Bot turn that ended as "Needed
+    /// you" still says so** from the reply's stop code, where a stopped
+    /// reply says it was interrupted. Any other code keeps that sentence.
+    #[test]
+    fn needed_you_survives_a_reload_from_the_stop_code() {
+        for (code, key) in [
+            (
+                Some(koru_ai_core::STOP_DECISION_DECLINED),
+                koru_i18n::Key::BotsNeededYouDeclined,
+            ),
+            (
+                Some(koru_ai_core::STOP_DECISION_NEEDED_YOU),
+                koru_i18n::Key::BotsNeededYouUnanswered,
+            ),
+            (
+                Some("bot_input_unknown"),
+                koru_i18n::Key::AiResponseInterrupted,
+            ),
+            (None, koru_i18n::Key::AiResponseInterrupted),
+        ] {
+            let mut surface = ChatSurface::new();
+            surface.lang = koru_i18n::Lang::En;
+            let mut transcript = transcript();
+            let reply = MessageId::new();
+            transcript.messages.push(koru_ai_core::Message {
+                id: reply,
+                chat_id: transcript.chat.id,
+                ordinal: 0,
+                role: ChatRole::Assistant,
+                state: MessageState::Interrupted,
+                markdown: String::new(),
+                origin_message_id: None,
+                provider: None,
+                requested_model: None,
+                resolved_model: None,
+                error_class: None,
+                created_at: koru_ai_core::Timestamp::from_millis(1),
+                completed_at: Some(koru_ai_core::Timestamp::from_millis(2)),
+            });
+            transcript.usage.push(koru_ai_wire::MessageUsage {
+                message_id: reply,
+                usage: Default::default(),
+                context: None,
+                stop_code: code.map(str::to_owned),
+                run_id: None,
+            });
+            surface.transcript = Some(transcript);
+            surface.rebuild_messages(600.0);
+            let shown = surface
+                .message_layouts
+                .iter()
+                .find(|layout| layout.id == Some(reply))
+                .map(|layout| layout.display.clone())
+                .expect("the interrupted reply is laid out");
+            assert_eq!(shown, koru_i18n::t(koru_i18n::Lang::En, key), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn the_agent_icon_opens_models_and_context_together() {
         let mut surface = ChatSurface::new();
         let (reader, _commands, _updates) = Reader::test_pair();
         surface.reader = Some(reader);
         surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 600.0));
+        surface.transcript = Some(transcript());
+        surface.validated_ready = true;
+        surface.composer_rect();
+        let icon = surface.chat_model_selector_button();
+        assert_eq!(icon.w, BUTTON_H);
+        assert!(surface.mouse_down(icon.x + 2.0, icon.y + 2.0));
+        assert!(surface.chat_model_open);
+        assert!(surface.context_window_snapshot().is_some());
+        let panel = surface.picker_geometry().unwrap().panel;
+        assert!(panel.y >= surface.viewport.y);
+        assert!(panel.y + panel.h <= surface.viewport.y + surface.viewport.h);
+        surface.mouse_down(icon.x + 2.0, icon.y + 2.0);
+        assert!(!surface.chat_model_open);
+    }
+
+    #[test]
+    fn an_agent_draft_grows_out_of_the_inline_row_and_shrinks_back() {
+        let mut surface = ChatSurface::new();
+        surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 600.0));
         let mut chat = transcript();
         chat.chat.current_model.provider = AiProviderId::parse("agent-codex").unwrap();
         surface.transcript = Some(chat);
-        surface.validated_ready = true;
-        surface.offer_dictation(true);
-        surface.offer_microphone_choice(true);
-
-        let root = Affine::IDENTITY;
-        let capture =
-            koru_draw::inspect::Frame::begin(1, root, scene::rect(0.0, 0.0, 900.0, 600.0));
-        surface.draw(&mut Scene::new(), root);
-        let painted = capture
-            .finish()
-            .records
-            .into_iter()
-            .find(|record| record.name == "ComposerContextIndicator")
-            .expect("painted context ring")
-            .rect();
-        let model = surface.chat_model_button();
-        assert_eq!(painted.x0 as f32, model.x);
-        assert_eq!(painted.y0 as f32, model.y);
-        assert_eq!(painted.x1 as f32, model.x + BUTTON_H);
-    }
-
-    #[test]
-    fn the_context_ring_opens_details_without_opening_the_model_picker() {
-        let mut surface = ChatSurface::new();
-        surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 600.0));
-        surface.transcript = Some(transcript());
-        surface.composer_rect();
-
-        let indicator = surface.context_indicator_button().expect("chat ring");
-        assert_eq!(surface.context_progress(), None);
-        assert!(surface.mouse_down(indicator.x + 2.0, indicator.y + 2.0));
-        assert!(surface.context_window_panel().is_some());
-        assert!(!surface.chat_model_open);
-
-        assert!(surface.mouse_down(indicator.x + 2.0, indicator.y + 2.0));
-        assert!(surface.context_window_panel().is_none());
-    }
-
-    #[test]
-    fn context_logo_and_model_selector_have_separate_hover_targets() {
-        let mut surface = ChatSurface::new();
-        surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 600.0));
-        surface.transcript = Some(transcript());
-        surface.composer_rect();
-
-        let logo = surface.context_indicator_button().unwrap();
-        let model = surface.chat_model_selector_button();
-        assert!(logo.x + logo.w < model.x);
-        assert_eq!(
-            surface.control_hover_at(logo.x + 2.0, logo.y + 2.0),
-            Some((5, 12))
-        );
-        assert_eq!(
-            surface.control_hover_at(model.x + 2.0, model.y + 2.0),
-            Some((5, 5))
-        );
-        assert!(!model.contains(logo.x + 2.0, logo.y + 2.0));
-    }
-
-    #[test]
-    fn the_context_popover_starts_at_the_icon_and_stays_in_view() {
-        let mut surface = ChatSurface::new();
-        surface.set_viewport(Rect::new(0.0, 0.0, 2000.0, 700.0));
-        surface.transcript = Some(transcript());
-        surface.composer_rect();
-        surface.context_window_open = true;
-
-        let indicator = surface.context_indicator_button().unwrap();
-        let panel = surface.context_window_panel().unwrap().rect;
-        let gap = theme::overlay::popover().anchor_gap;
-        assert!((panel.x - indicator.x).abs() < 0.5);
+        let compact = surface.composer_rect();
+        let text = surface.composer_text_rect();
+        assert!(surface.plus_button().y >= text.y);
+        assert!(surface.plus_button().y < text.y + text.h);
+        surface
+            .composer
+            .set_text(&"A longer draft with several words. ".repeat(24));
+        let expanded = surface.composer_rect();
+        assert!(expanded.h > compact.h);
         assert!(
-            (panel.y - indicator.y - indicator.h - gap).abs() < 0.5
-                || (indicator.y - panel.y - panel.h - gap).abs() < 0.5
+            surface.plus_button().y
+                >= surface.composer_text_rect().y + surface.composer_text_rect().h
         );
+        assert_eq!(surface.composer_rect().h, expanded.h);
+        surface.composer.set_text("");
+        assert_eq!(surface.composer_rect().h, compact.h);
     }
 
     #[test]
@@ -15078,7 +18215,7 @@ mod tests {
         assert_eq!(surface.chip_label(), "gpt-5.5 · Medium");
 
         let chip = surface.chat_model_button();
-        assert!(surface.mouse_down(chip.x + BUTTON_H + 4.0, chip.y + 2.0));
+        assert!(surface.mouse_down(chip.x + chip.w * 0.5, chip.y + chip.h * 0.5));
         let control = surface.effort_control().cloned().unwrap();
         let high = surface
             .picker_segment_rect(ReasoningChoice::Level(ReasoningLevel::High))
@@ -15134,7 +18271,7 @@ mod tests {
         assert!(surface.web_search_button().is_none());
 
         let chip = surface.chat_model_button();
-        assert!(surface.mouse_down(chip.x + BUTTON_H + 4.0, chip.y + 2.0));
+        assert!(surface.mouse_down(chip.x + chip.w * 0.5, chip.y + chip.h * 0.5));
         assert!(
             surface.chat_model_open,
             "the chip opens even with no model list"
@@ -15320,7 +18457,7 @@ mod tests {
         chat.messages.push(user_message(&chat, "hello"));
         surface.transcript = Some(chat);
         surface.validated_ready = true;
-        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, true);
+        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, None, true);
         let top = surface.viewport.y + 7.0 + BUTTON_H * 0.5;
         // Where the title's words were, and where the header's *Chats* was.
         for x in [
@@ -15352,7 +18489,7 @@ mod tests {
         surface.transcript = Some(transcript);
         surface.validated_ready = true;
 
-        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, true);
+        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, None, true);
         assert_eq!(surface.privacy_button(), None);
         let toolbar = surface.composer_toolbar_rect();
         let plus = surface.plus_button();
@@ -15673,7 +18810,7 @@ mod tests {
     /// The composer as a person sees it: laid out at the window's width,
     /// so a long message wraps.
     fn drawn(surface: &mut ChatSurface) {
-        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, true);
+        surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, None, true);
     }
 
     /// A surface on a chat that has been sent `asked`, in a narrow window.
@@ -16054,7 +19191,7 @@ mod tests {
         surface.validated_ready = true;
         let line = surface.greeting().expect("a chat being made greets");
         for _ in 0..4 {
-            surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, true);
+            surface.draw_chat(&mut Scene::new(), Affine::IDENTITY, None, true);
             assert_eq!(surface.greeting(), Some(line), "the line holds still");
         }
         surface.transcript = Some(transcript());
@@ -16104,7 +19241,14 @@ mod tests {
             .find(|record| record.name == "KoruLogo")
             .unwrap();
         let rect = logo.rect();
-        assert_eq!(rect.width() as f32, role::title().metrics.size);
+        // Inspector bounds subtract translated f32 coordinates; the centered
+        // greeting can introduce subpixel rounding without changing its size.
+        let actual = rect.width() as f32;
+        let expected = role::title().metrics.size;
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "logo width {actual}, title size {expected}"
+        );
         assert!(rect.y1 <= surface.composer_hit_rect.y as f64);
     }
 
@@ -16236,10 +19380,14 @@ mod tests {
                 .iter()
                 .position(|r| r.name == part)
                 .unwrap_or_else(|| panic!("{part} is drawn"));
+            let mut parent = records[i].parent;
+            while parent.is_some_and(|index| index != the_box) {
+                parent = records[parent.unwrap()].parent;
+            }
             assert_eq!(
-                records[i].parent,
+                parent,
                 Some(the_box),
-                "{part} is inside the composer's box"
+                "{part} is nested inside the composer's box"
             );
         }
         let primitives: Vec<usize> = records
@@ -16352,6 +19500,7 @@ mod tests {
             text_offset: None,
             display_target: None,
             live: None,
+            parent: None,
         });
         assert!(surface.needs_you());
         assert_eq!(
@@ -16478,6 +19627,85 @@ mod tests {
         assert!(surface.new_divider_index().is_none());
     }
 
+    /// **The NEW divider goes by itself** (2026-11-27: "Remove the new tag
+    /// after two seconds"): its two seconds start when it is drawn on
+    /// screen, it fades, and its band closes with the first new message
+    /// left where it was read.
+    #[test]
+    fn the_new_divider_goes_two_seconds_after_it_shows() {
+        let mut surface = ChatSurface::new();
+        let mut transcript = transcript();
+        for ordinal in 0..24 {
+            transcript.messages.push(koru_ai_core::Message {
+                id: MessageId::new(),
+                chat_id: transcript.chat.id,
+                ordinal,
+                role: if ordinal % 2 == 0 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                },
+                state: MessageState::Complete,
+                markdown: format!("message {ordinal}"),
+                origin_message_id: None,
+                provider: None,
+                requested_model: None,
+                resolved_model: None,
+                error_class: None,
+                created_at: koru_ai_core::Timestamp::from_millis(ordinal as i64 + 1),
+                completed_at: Some(koru_ai_core::Timestamp::from_millis(ordinal as i64 + 1)),
+            });
+        }
+        let chat = transcript.chat.id;
+        let seen = transcript.messages[11].id;
+        let first_new = transcript.messages[12].id;
+        surface.transcript = Some(transcript);
+        surface.viewport = Rect::new(0.0, 0.0, 480.0, 360.0);
+        surface.scroll_loaded_chat_to_bottom = true;
+        surface.show_new_from(chat, Some(seen));
+        assert!(surface.new_divider_deadline().is_none(), "not shown yet");
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        let shown = surface
+            .new_divider
+            .as_ref()
+            .and_then(|divider| divider.seen_at)
+            .expect("drawn on screen, its time starts");
+        assert_eq!(
+            surface.new_divider_deadline(),
+            Some(shown + new_divider::NEW_DIVIDER_FOR),
+            "a wake for when it fades"
+        );
+        let on_screen = |surface: &ChatSurface| {
+            let layout = surface
+                .message_layouts
+                .iter()
+                .find(|message| message.id == Some(first_new))
+                .expect("laid out");
+            layout.top - surface.conversation_scroll
+        };
+        let before = on_screen(&surface);
+
+        assert!(!surface.maintain_new_divider(shown + Duration::from_millis(1900)));
+        assert!(
+            surface.new_divider.is_some(),
+            "still within its two seconds"
+        );
+        assert!(
+            surface.maintain_new_divider(shown + Duration::from_millis(2100)),
+            "fading: a frame"
+        );
+        assert!(surface.new_divider.is_some());
+        assert!(surface.maintain_new_divider(shown + Duration::from_secs(3)));
+        assert!(surface.new_divider.is_none(), "gone");
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        assert!(
+            (on_screen(&surface) - before).abs() < 0.5,
+            "the first new message has not moved: {before} then {}",
+            on_screen(&surface)
+        );
+        assert!(surface.new_divider_deadline().is_none(), "no more wakes");
+    }
+
     /// A divider over the last message has nothing to go above.
     #[test]
     fn a_divider_after_the_newest_message_shows_nothing() {
@@ -16551,10 +19779,14 @@ mod tests {
             work_view::WorkInput {
                 message: MessageId::new(),
                 live: true,
+                bot: false,
+                progress: Default::default(),
                 started_ms: 0,
                 worked_ms: 0,
                 items: Vec::new(),
                 groups: Vec::new(),
+                names: bot_presentation::ActivityNames::default(),
+                activity: None,
             },
             &work_view::Opened {
                 replies: &HashSet::new(),
@@ -16573,6 +19805,93 @@ mod tests {
         assert_eq!(
             surface.work_tick_deadline(),
             Some(now + Duration::from_secs(1))
+        );
+    }
+
+    /// Messages an outside MCP client sends to a Bot keep their external sender
+    /// header, render left-aligned (not as the person's right-aligned bubble),
+    /// and place their hover actions to the right of the card.
+    #[test]
+    fn external_agent_message_renders_left_aligned_with_sender_label() {
+        let mut surface = ChatSurface::new();
+        let area = Rect::new(20.0, 0.0, 560.0, 400.0);
+        let inputs = vec![
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: Some("External · Claude Code · CTO".into()),
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: None,
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+        ];
+        let (mut layouts, _) =
+            layout_cache::reconcile(&mut surface.engine, Vec::new(), inputs, render_chat_block);
+        for layout in &mut layouts {
+            layout.bot_prose = true;
+        }
+        let external = &layouts[0];
+        let own = &layouts[1];
+
+        assert!(external.is_external_sender());
+        assert_eq!(
+            external.external_sender_text.as_deref(),
+            Some("External · Claude Code · CTO")
+        );
+        assert!(external.external_sender.is_some());
+        assert!(!own.is_external_sender());
+
+        let ext_h = usage::message_height(external);
+        let own_h = usage::message_height(own);
+        assert!(
+            ext_h > own_h,
+            "external header should reserve space above body ({ext_h} vs {own_h})"
+        );
+
+        let ext_card = message_card(area, 0.0, ext_h, external);
+        let own_card = message_card(area, ext_h + 12.0, own_h, own);
+        assert!(
+            (ext_card.x - area.x).abs() < 0.5,
+            "external message must be left-aligned: ext_x={} area_x={}",
+            ext_card.x,
+            area.x
+        );
+        assert!(
+            own_card.x > area.x + 10.0,
+            "user's own message must remain right-aligned: own_x={} area_x={}",
+            own_card.x,
+            area.x
+        );
+
+        let ext_action = surface.reply_action_rect(external, ext_card, 0);
+        assert!(
+            ext_action.x >= ext_card.x + ext_card.w,
+            "left-aligned external card puts hover actions to its right"
+        );
+        let own_action = surface.reply_action_rect(own, own_card, 0);
+        assert!(
+            own_action.x + own_action.w <= own_card.x,
+            "right-aligned user card keeps hover actions to its left"
         );
     }
 }

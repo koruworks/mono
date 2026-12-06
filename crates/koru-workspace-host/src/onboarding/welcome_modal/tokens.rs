@@ -112,3 +112,30 @@ pub(crate) const WELCOME_DIVIDER_H: Metric = Metric::new("WELCOME_DIVIDER_H", 1.
 pub(crate) const WELCOME_DIVIDER_STROKE: Metric = Metric::new("WELCOME_DIVIDER_STROKE", 0.5);
 pub(crate) const WELCOME_DIVIDER_MARGIN: Tagged<Space> =
     Tagged::new("WELCOME_DIVIDER_MARGIN", Space::S2);
+
+/// Wide plan-picker modal width (`O1 · First open: choose Free or Sprout`).
+pub(crate) const WELCOME_PLANS_MAX_W: Metric = Metric::new("WELCOME_PLANS_MAX_W", 884.0);
+/// Compact browser-wait modal width (`O2 · Plan chosen: finish in the browser`).
+pub(crate) const BROWSER_FINISH_MAX_W: Metric = Metric::new("BROWSER_FINISH_MAX_W", 440.0);
+/// Padding inside the O1 and O2 modal sheets.
+pub(crate) const WELCOME_SHEET_PAD: Tagged<Space> = Tagged::new("WELCOME_SHEET_PAD", Space::S6);
+/// Gap between the Free and Paid plan cards in O1.
+pub(crate) const WELCOME_PLANS_GAP: Tagged<Space> = Tagged::new("WELCOME_PLANS_GAP", Space::S4);
+/// Corner radius for each plan card in O1.
+pub(crate) const PLAN_CARD_RADIUS: Metric = Metric::new("PLAN_CARD_RADIUS", 14.0);
+/// Inner padding for each plan card in O1.
+pub(crate) const PLAN_CARD_PAD: Tagged<Space> = Tagged::new("PLAN_CARD_PAD", Space::S5);
+/// Height of the Monthly / Yearly pill buttons in O1.
+pub(crate) const BILLING_PILL_H: Metric = Metric::new("BILLING_PILL_H", 34.0);
+/// Height of the storage option segmented track (`1 GB`, `5 GB | 100 GB | 1 TB`).
+pub(crate) const STORAGE_TRACK_H: Metric = Metric::new("STORAGE_TRACK_H", 40.0);
+/// Height of the Forest `-` / `+` storage stepper buttons.
+pub(crate) const STEPPER_BTN_SIZE: Metric = Metric::new("STEPPER_BTN_SIZE", 30.0);
+/// Height of the primary / secondary CTA buttons inside the plan cards.
+pub(crate) const PLAN_CTA_H: Metric = Metric::new("PLAN_CTA_H", 42.0);
+/// Height of a feature row (`✓ Unlimited notes`).
+pub(crate) const PLAN_FEATURE_H: Metric = Metric::new("PLAN_FEATURE_H", 22.0);
+/// Large price display size in the plan cards (`$0`, `$4.99`).
+pub(crate) const PLAN_PRICE_FONT: Metric = Metric::new("PLAN_PRICE_FONT", 32.0);
+/// Corner radius for the Chosen Plan card in O2.
+pub(crate) const CHOSEN_PLAN_RADIUS: Metric = Metric::new("CHOSEN_PLAN_RADIUS", 10.0);

@@ -227,6 +227,8 @@ pub struct Gateway {
     state: Arc<GatewayState>,
     listener: tokio::net::TcpListener,
     discovery: tokio::task::JoinHandle<()>,
+    bots_workspace: Option<crate::bots_workspace::Server>,
+    mcp_bots: Option<crate::mcp_bots::Server>,
     bridge_forwarders: Option<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)>,
     readiness: Readiness,
 }
@@ -290,6 +292,8 @@ impl Gateway {
             state,
             listener,
             discovery,
+            bots_workspace,
+            mcp_bots,
             bridge_forwarders,
             readiness: _,
         } = self;
@@ -306,6 +310,12 @@ impl Gateway {
             .await
             .map_err(|error| error.to_string());
         discovery.abort();
+        if let Some(server) = mcp_bots {
+            server.stop().await;
+        }
+        if let Some(server) = bots_workspace {
+            server.stop().await;
+        }
         if let Some((sessions, connections)) = bridge_forwarders {
             sessions.abort();
             connections.abort();
@@ -376,6 +386,9 @@ pub async fn start(config: GatewayConfig) -> Result<Gateway, String> {
     let composition::Composition {
         state,
         bridge_forwarders,
+        // The session forwarder holds the Bot ingress adapter for as long as
+        // it routes, and the composition already installed the AI worker's
+        // owner server in it (M8), so this handle has no use here.
     } = composition::open(&config, &store_root, bridge, sessions)?;
 
     // **The Store is open from here, so a refusal below joins it rather than
@@ -388,9 +401,19 @@ pub async fn start(config: GatewayConfig) -> Result<Gateway, String> {
             .await
             .map_err(|error| error.to_string())?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
-        Ok::<_, String>((listener, address))
+        let bots_workspace = crate::bots_workspace::start(&config, &state)?;
+        let mcp_bots = match crate::mcp_bots::start(&config, &state) {
+            Ok(server) => server,
+            Err(error) => {
+                if let Some(server) = bots_workspace {
+                    server.stop().await;
+                }
+                return Err(error);
+            }
+        };
+        Ok::<_, String>((listener, address, bots_workspace, mcp_bots))
     };
-    let (listener, address) = match listen.await {
+    let (listener, address, bots_workspace, mcp_bots) = match listen.await {
         Ok(listening) => listening,
         Err(error) => {
             state.stop_workers();
@@ -448,6 +471,8 @@ pub async fn start(config: GatewayConfig) -> Result<Gateway, String> {
         state,
         listener,
         discovery,
+        bots_workspace,
+        mcp_bots,
         bridge_forwarders,
         readiness,
     })

@@ -116,7 +116,7 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
     };
     assert_eq!(
         count(Section::Global, StorageClass::Roaming),
-        43,
+        45,
         "Global roaming: theme, icon pack, four caret values, four fonts and \
          the chat font (koru-ai D79, the user's call 2026-11-04), the \
          document text size (DOCFONTSIZE, 2026-10-30), the base color per \
@@ -125,19 +125,21 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
          per theme (2026-11-10), workspace tabs (2026-11-10), \
          zoom, view mode, canvas background, pinned title, popout close, \
          skin tone, four dictation values, two spelling values \
-         (spell-check plan P5, D7), the model picker's favorites (D46), and \
-         five text-rendering controls per theme and heading weight (user approval, 2026-11-21)"
+         (spell-check plan P5, D7), the model picker's favorites (D46), \
+         five text-rendering controls per theme and heading weight (user approval, 2026-11-21), \
+         link previews in chat replies (2026-11-27), and the app text size \
+         (Steven, 2026-12-01)"
     );
     assert_eq!(
         count(Section::Global, StorageClass::DeviceLocal),
-        14,
+        15,
         "Global device-local: close behavior, global shortcut, start on \
          login, its reminder explanation record, automatic update checks, \
          global dictation enable + chord, where a delegated run's own folder \
          is made (ADR-365), the session recorder's prefill (SESSIONRECORD), \
          the coding agents turned off (Agent providers, 2026-11-02), the \
          two default permissions for new chats (D39), the default agent \
-         (D40) and the agents' order (D41)"
+         (D40), the agents' order (D41), and Bot session capacity (bots-engine P1.2)"
     );
     assert_eq!(
         count(Section::Terminal, StorageClass::Roaming),
@@ -160,7 +162,7 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
         "every AI row is delegated: the authority faces `ai.db` and the vault, \
          it does not own them"
     );
-    assert_eq!(REGISTRY.len(), 72);
+    assert_eq!(REGISTRY.len(), 75);
 }
 
 #[test]

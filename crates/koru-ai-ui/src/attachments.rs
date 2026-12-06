@@ -253,6 +253,10 @@ enum StripOpen {
     Folder(PathBuf),
 }
 
+/// One picture the viewer can step to: its tile, and the bytes or the file
+/// it is read from when it has them — a draft's, before it is sent.
+pub(crate) type GalleryPicture = (Tile, Option<bytes::Bytes>, Option<PathBuf>);
+
 fn picture_name(name: &str) -> bool {
     allowed_type(name).is_some_and(|allowed| allowed.family == AttachmentFamily::Picture)
 }
@@ -688,6 +692,9 @@ enum ThumbJob {
 /// keep a person's own command out of it.
 pub(crate) struct Work {
     root: Option<PathBuf>,
+    /// How its threads connect: an owned surface's attachments belong to a
+    /// conversation only `bots.manage` can reach (Bots P1.8 S3).
+    scopes: super::reader::Scopes,
     events_tx: Sender<Event>,
     events: Receiver<Event>,
     uploads: Option<Sender<Upload>>,
@@ -706,6 +713,9 @@ pub(crate) struct Work {
     pub(crate) viewer_paths: Vec<Option<PathBuf>>,
     #[cfg(test)]
     pub(crate) opened: Vec<(ChatAttachmentId, String, koru_window::OpenAs)>,
+    /// The viewer's pictures a test asked to copy, by their natural size.
+    #[cfg(test)]
+    pub(crate) copied: Vec<(u32, u32)>,
 }
 
 impl Work {
@@ -713,6 +723,7 @@ impl Work {
         let (events_tx, events) = channel();
         Self {
             root,
+            scopes: super::reader::Scopes::Ordinary,
             events_tx,
             events,
             uploads: None,
@@ -726,7 +737,16 @@ impl Work {
             viewer_paths: Vec::new(),
             #[cfg(test)]
             opened: Vec::new(),
+            #[cfg(test)]
+            copied: Vec::new(),
         }
+    }
+
+    /// The same work, connecting as `scopes` says. Before any thread has
+    /// started: a thread keeps the connection it was born with.
+    pub(crate) fn with_scopes(mut self, scopes: super::reader::Scopes) -> Self {
+        self.scopes = scopes;
+        self
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -795,10 +815,10 @@ impl Work {
             Upload::Put { chat, id, .. } | Upload::Reference { chat, id, .. } => Some((*chat, *id)),
             Upload::Remove { .. } => None,
         };
-        let (root, events) = (self.root.clone(), self.events_tx.clone());
+        let (root, scopes, events) = (self.root.clone(), self.scopes, self.events_tx.clone());
         let sender = self
             .uploads
-            .get_or_insert_with(|| spawn_uploader(root, events));
+            .get_or_insert_with(|| spawn_uploader(root, scopes, events));
         // Unbounded: a strip holds at most ten drafts, and a removal must
         // never be dropped for want of room.
         let sent = sender.send(job).is_ok();
@@ -858,6 +878,16 @@ impl Work {
         }
     }
 
+    /// Put the viewer's picture on the system clipboard, from a helper
+    /// thread. A test records it instead: the suite must not touch the
+    /// desktop clipboard.
+    pub(crate) fn copy_picture(&mut self, image: Arc<ViewerImage>) {
+        #[cfg(test)]
+        self.copied.push(image.natural_size());
+        #[cfg(not(test))]
+        ViewerImage::copy_to_clipboard(image);
+    }
+
     /// Open a picture's bytes in the system's app, from a temporary copy
     /// written on a helper thread (`koru_window::open_bytes_as_file`).
     pub(crate) fn open_externally(
@@ -913,12 +943,13 @@ impl Work {
             if cfg!(feature = "no-client") {
                 return;
             }
-            let (root, events) = (self.root.clone(), self.events_tx.clone());
+            let (root, scopes, events) = (self.root.clone(), self.scopes, self.events_tx.clone());
             let name = file_name.to_owned();
             let spawned = std::thread::Builder::new()
                 .name("koru-ai-open".into())
                 .spawn(move || {
-                    let bytes = super::reader::connect_client(root.as_deref())
+                    let bytes = scopes
+                        .connect(root.as_deref())
                         .ok()
                         .and_then(|client| client.ai().attachment_bytes(chat, id).ok());
                     let failed = match bytes {
@@ -939,10 +970,10 @@ impl Work {
     }
 
     fn thumb(&mut self, job: ThumbJob) {
-        let (root, events) = (self.root.clone(), self.events_tx.clone());
+        let (root, scopes, events) = (self.root.clone(), self.scopes, self.events_tx.clone());
         let sender = self
             .thumbs
-            .get_or_insert_with(|| spawn_thumbnailer(root, events));
+            .get_or_insert_with(|| spawn_thumbnailer(root, scopes, events));
         if sender.send(job).is_ok() {
             self.in_flight += 1;
         }
@@ -985,7 +1016,11 @@ fn unavailable() -> Failure {
 
 /// `koru-ai-upload`: one job at a time on a client of its own; a store
 /// answers that the service is not available when no client connects.
-fn spawn_uploader(root: Option<PathBuf>, events: Sender<Event>) -> Sender<Upload> {
+fn spawn_uploader(
+    root: Option<PathBuf>,
+    scopes: super::reader::Scopes,
+    events: Sender<Event>,
+) -> Sender<Upload> {
     let (sender, jobs) = channel::<Upload>();
     let spawned = std::thread::Builder::new()
         .name("koru-ai-upload".into())
@@ -993,7 +1028,7 @@ fn spawn_uploader(root: Option<PathBuf>, events: Sender<Event>) -> Sender<Upload
             let mut client = None;
             while let Ok(job) = jobs.recv() {
                 if client.is_none() {
-                    client = super::reader::connect_client(root.as_deref()).ok();
+                    client = scopes.connect(root.as_deref()).ok();
                 }
                 match job {
                     Upload::Put {
@@ -1101,7 +1136,11 @@ fn read_payload(payload: Payload) -> Result<bytes::Bytes, Failure> {
 /// own, or take a draft's bytes, and decode either to a brush no larger
 /// than [`THUMB_EDGE`] — never on the window thread, never through the
 /// reader's queue.
-fn spawn_thumbnailer(root: Option<PathBuf>, events: Sender<Event>) -> Sender<ThumbJob> {
+fn spawn_thumbnailer(
+    root: Option<PathBuf>,
+    scopes: super::reader::Scopes,
+    events: Sender<Event>,
+) -> Sender<ThumbJob> {
     let (sender, jobs) = channel::<ThumbJob>();
     let spawned = std::thread::Builder::new()
         .name("koru-ai-thumbs".into())
@@ -1116,7 +1155,7 @@ fn spawn_thumbnailer(root: Option<PathBuf>, events: Sender<Event>) -> Sender<Thu
                             (None, Some(path)) => read_payload(Payload::Path(path)).ok(),
                             (None, None) => {
                                 if client.is_none() {
-                                    client = super::reader::connect_client(root.as_deref()).ok();
+                                    client = scopes.connect(root.as_deref()).ok();
                                 }
                                 client
                                     .as_ref()
@@ -1146,7 +1185,7 @@ fn spawn_thumbnailer(root: Option<PathBuf>, events: Sender<Event>) -> Sender<Thu
                     ThumbJob::Decode(id, bytes) => (id, Some(bytes)),
                     ThumbJob::Fetch(chat, id) => {
                         if client.is_none() {
-                            client = super::reader::connect_client(root.as_deref()).ok();
+                            client = scopes.connect(root.as_deref()).ok();
                         }
                         let bytes = client
                             .as_ref()
@@ -1301,8 +1340,12 @@ impl ChatSurface {
     /// How much taller the composer's box is for its strip: the strip's row
     /// above the text, at the box's own top padding.
     pub(super) fn strip_band(&self) -> f32 {
+        // A reply's or a forward's bar first, then the chips under it.
+        let quote = self.quote_band();
         if self.chip_band.shown_height > 0.0 {
-            COMPOSER_PAD_TOP + self.chip_band.shown_height + crate::composer_band::GAP
+            quote + COMPOSER_PAD_TOP + self.chip_band.shown_height + crate::composer_band::GAP
+        } else if quote > 0.0 {
+            quote + crate::composer_band::GAP
         } else {
             0.0
         }
@@ -1500,7 +1543,7 @@ impl ChatSurface {
     fn strip_chip_at(&self, x: f32, y: f32) -> Option<(usize, Rect)> {
         let composer = self.composer_hit_rect;
         let origin_x = composer.x + COMPOSER_PAD_X;
-        let origin_y = composer.y + COMPOSER_PAD_TOP;
+        let origin_y = composer.y + self.quote_band() + COMPOSER_PAD_TOP;
         let available = (composer.w - COMPOSER_PAD_X * 2.0).max(1.0);
         let index = self.chip_band.hit(x, y, origin_x, origin_y, available)?;
         let rect = self.chip_band.chip_rect(index, origin_x, origin_y)?;
@@ -1512,6 +1555,9 @@ impl ChatSurface {
     /// been stored; a red draft the service could not take for a passing
     /// reason is tried again with the same id.
     pub(super) fn strip_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
+        if let Some(handled) = self.quote_bar_mouse_down(x, y) {
+            return Some(handled);
+        }
         let (index, rect) = self.strip_chip_at(x, y)?;
         if index == 0 && self.context_document.is_some() {
             let (_, title) = self.context_document.as_ref()?;
@@ -1603,6 +1649,17 @@ impl ChatSurface {
         }
         match draft.double_click_target() {
             Some(StripOpen::Picture(tile, bytes, path)) => {
+                // Every picture in the composer, to step through.
+                let pictures: Vec<GalleryPicture> = self
+                    .strips
+                    .get(chat)
+                    .iter()
+                    .filter_map(|draft| match draft.double_click_target() {
+                        Some(StripOpen::Picture(tile, bytes, path)) => Some((tile, bytes, path)),
+                        _ => None,
+                    })
+                    .collect();
+                self.set_viewer_gallery(pictures, tile.id);
                 self.open_picture_with_path(chat, &tile, bytes, path);
             }
             Some(StripOpen::Folder(path)) => {
@@ -1626,6 +1683,84 @@ impl ChatSurface {
         bytes: Option<bytes::Bytes>,
     ) -> bool {
         self.open_picture_with_path(chat, tile, bytes, None)
+    }
+
+    /// **A picture's path in a reply, clicked** (2026-11-25): the file opens
+    /// in the same viewer a sent picture does, read and decoded off this
+    /// thread. Anything that is not a picture comes back for the host.
+    pub(crate) fn open_local_picture(
+        &mut self,
+        chat: ChatId,
+        path: PathBuf,
+    ) -> Result<(), PathBuf> {
+        let Some(name) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| picture_name(name))
+        else {
+            return Err(path);
+        };
+        let id = ChatAttachmentId::new();
+        self.viewer_gallery = (Vec::new(), 0);
+        self.viewer_opening = Some((chat, id, name));
+        self.attachment_work.open_viewer(chat, id, None, Some(path));
+        Ok(())
+    }
+
+    /// The pictures the viewer will step through, `shown` among them. One
+    /// picture, or none, is no gallery.
+    pub(crate) fn set_viewer_gallery(
+        &mut self,
+        pictures: Vec<GalleryPicture>,
+        shown: ChatAttachmentId,
+    ) {
+        let at = pictures
+            .iter()
+            .position(|(tile, _, _)| tile.id == shown)
+            .unwrap_or(0);
+        self.viewer_gallery = if pictures.len() > 1 {
+            (pictures, at)
+        } else {
+            (Vec::new(), 0)
+        };
+    }
+
+    /// The sent message's pictures that `tile` is one of, in its order.
+    fn message_pictures(&self, tile: ChatAttachmentId) -> Vec<GalleryPicture> {
+        self.message_layouts
+            .iter()
+            .find(|message| message.attachments.iter().any(|other| other.id == tile))
+            .map(|message| {
+                message
+                    .attachments
+                    .iter()
+                    .filter(|tile| {
+                        tile.kind == AttachmentKind::Image
+                            || (tile.kind == AttachmentKind::File && picture_name(&tile.name))
+                    })
+                    .map(|tile| (tile.clone(), None, None))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Step the viewer to the picture `step` away in its gallery: fetched
+    /// and decoded as the first was, the one shown staying up until it is
+    /// ready. `false` past either end, or with no gallery.
+    fn step_viewer_gallery(&mut self, step: isize) -> bool {
+        let (pictures, at) = &self.viewer_gallery;
+        let Some(next) = at
+            .checked_add_signed(step)
+            .filter(|next| *next < pictures.len())
+        else {
+            return false;
+        };
+        let (tile, bytes, path) = pictures[next].clone();
+        let Some(chat) = self.current_chat_id() else {
+            return false;
+        };
+        self.viewer_gallery.1 = next;
+        self.open_picture_with_path(chat, &tile, bytes, path)
     }
 
     fn open_picture_with_path(
@@ -1666,16 +1801,21 @@ impl ChatSurface {
             return;
         };
         let viewport = self.viewer_viewport();
+        let mut viewer = MediaViewer::open(
+            Stage::Bitmap { image },
+            ViewerOptions {
+                actions: ActionSet::PICTURE,
+                title: file_name.clone(),
+            },
+            viewport,
+        );
+        let (pictures, at) = &self.viewer_gallery;
+        if pictures.get(*at).is_some_and(|(tile, _, _)| tile.id == id) {
+            viewer.set_gallery(*at, pictures.len());
+        }
         self.viewer = Some(ChatViewer {
-            attachment: Some((id, file_name.clone(), bytes)),
-            viewer: MediaViewer::open(
-                Stage::Bitmap { image },
-                ViewerOptions {
-                    actions: ActionSet::PICTURE,
-                    title: file_name,
-                },
-                viewport,
-            ),
+            attachment: Some((id, file_name, bytes)),
+            viewer,
         });
     }
 
@@ -1787,18 +1927,27 @@ impl ChatSurface {
         match outcome {
             ViewerOutcome::Handled => {}
             ViewerOutcome::Copy => {
-                self.diagrams.copy = self
-                    .viewer
-                    .as_ref()
-                    .and_then(|open| open.viewer.diagram())
-                    .cloned();
+                let Some(open) = self.viewer.as_ref() else {
+                    return true;
+                };
+                if let Some(image) = open.viewer.picture() {
+                    self.attachment_work.copy_picture(image.clone());
+                } else {
+                    self.diagrams.copy = open.viewer.diagram().cloned();
+                }
             }
             ViewerOutcome::SaveAs => {
-                self.diagrams.save = self
-                    .viewer
-                    .as_ref()
-                    .and_then(|open| open.viewer.diagram())
-                    .cloned();
+                let Some(open) = self.viewer.as_ref() else {
+                    return true;
+                };
+                // A picture saves the file as it was sent, not the
+                // viewer's pixels: the same bytes *Open in external app*
+                // writes.
+                if let Some((_, name, bytes)) = &open.attachment {
+                    self.picture_save = Some((name.clone(), bytes.clone()));
+                } else {
+                    self.diagrams.save = open.viewer.diagram().cloned();
+                }
             }
             ViewerOutcome::OpenExternally => {
                 if let Some((id, name, bytes)) = self
@@ -1810,8 +1959,16 @@ impl ChatSurface {
                         .open_externally(*id, name, bytes.clone());
                 }
             }
+            ViewerOutcome::Previous => {
+                self.step_viewer_gallery(-1);
+            }
+            ViewerOutcome::Next => {
+                self.step_viewer_gallery(1);
+            }
             ViewerOutcome::Close => {
                 self.viewer = None;
+                self.viewer_opening = None;
+                self.viewer_gallery = (Vec::new(), 0);
             }
         }
         true
@@ -1840,6 +1997,25 @@ impl ChatSurface {
         let open = self.viewer.as_mut()?;
         self.pointer = (x, y);
         Some(open.viewer.mouse_move(vx, vy))
+    }
+
+    /// **A right-click while the viewer is up** is the viewer's: on the
+    /// picture it opens the copy-and-save menu; anywhere else it closes one.
+    /// `false` when no viewer is up, and the press is the surface's.
+    pub fn viewer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        let (x, y) = self.viewer_point(x, y);
+        let Some(open) = self.viewer.as_mut() else {
+            return false;
+        };
+        let out = open.viewer.context_menu(&mut self.engine, x, y);
+        self.settle_viewer(out)
+    }
+
+    /// The viewer's picture the person asked to save: its file name and
+    /// the bytes as they were sent. The host raises its *Save as…* dialog
+    /// and writes them.
+    pub fn take_picture_save(&mut self) -> Option<(String, bytes::Bytes)> {
+        self.picture_save.take()
     }
 
     pub(super) fn viewer_mouse_up(&mut self) -> Option<bool> {
@@ -1897,6 +2073,12 @@ impl ChatSurface {
 
     /// A click on a sent attachment asks the host to open its in-window preview.
     pub(super) fn open_tile(&mut self, chat: ChatId, tile: &Tile) -> bool {
+        let picture = tile.kind == AttachmentKind::Image
+            || (tile.kind == AttachmentKind::File && picture_name(&tile.name));
+        if picture {
+            let pictures = self.message_pictures(tile.id);
+            self.set_viewer_gallery(pictures, tile.id);
+        }
         match tile.kind {
             AttachmentKind::Image => self.open_picture(chat, tile, None),
             AttachmentKind::File if picture_name(&tile.name) => self.open_picture(chat, tile, None),
@@ -2065,6 +2247,7 @@ impl ChatSurface {
 
     /// The strip, inside the composer's box above the text.
     pub(super) fn draw_strip(&mut self, canvas: &mut Scene, root: Affine, band_parent: Rect) {
+        self.draw_quote_bar(canvas, root, band_parent);
         if self.chip_band.rects.is_empty() {
             return;
         }
@@ -2072,7 +2255,7 @@ impl ChatSurface {
             .current_chat_id()
             .map_or_else(Vec::new, |chat| self.strips.get(chat).to_vec());
         let origin_x = band_parent.x + COMPOSER_PAD_X;
-        let origin_y = band_parent.y + COMPOSER_PAD_TOP;
+        let origin_y = band_parent.y + self.quote_band() + COMPOSER_PAD_TOP;
         let available = (band_parent.w - COMPOSER_PAD_X * 2.0).max(1.0);
         let band = self.chip_band.band_rect(origin_x, origin_y, available);
         let _strip = koru_draw::inspect::scope(

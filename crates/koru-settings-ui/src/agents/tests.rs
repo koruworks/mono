@@ -764,3 +764,140 @@ fn the_update_offer_is_translated_in_every_language() {
         }
     }
 }
+
+/// **An agent's accounts, inside its row** (agent-accounts; the user's
+/// design *5 · Settings, Agent runtimes*): the row says which account is in
+/// use and offers *N accounts*; pressing it shows them in a panel under the
+/// row — the one in use tagged with its limits, *Use* and *Rename* on the
+/// others asking the host, a name edited in place and kept with Enter.
+#[test]
+fn an_agents_accounts_open_inside_its_row_and_ask_the_host() {
+    use crate::state::{AgentAccountLimit, AgentAccountRow, AgentAccounts};
+    use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = on_page(rows());
+    let row = |id: Option<&str>, label: &str, active: bool| AgentAccountRow {
+        id: id.map(str::to_owned),
+        label: label.into(),
+        letter: label[..1].to_uppercase(),
+        color: Some("blue".into()),
+        detail: "ada@example.com · Max".into(),
+        active,
+        usable: true,
+        needs_sign_in: false,
+        signing_in: false,
+        sign_in_page: false,
+        limits: vec![AgentAccountLimit {
+            label: "Week".into(),
+            left: 0.17,
+            words: "17% left".into(),
+            low: true,
+        }],
+    };
+    assert!(surface.set_agent_accounts(vec![AgentAccounts {
+        key: "claude".into(),
+        name: "Claude".into(),
+        rows: vec![
+            row(Some("work"), "Work", true),
+            row(None, "Your own login", false)
+        ],
+        status: Some("Work in use, 17% left".into()),
+        default_hidden: false,
+    }]));
+    surface.show_page(PageId::AgentProviders);
+    surface.relayout();
+    let lines = page_lines(&surface);
+    assert!(
+        !lines.iter().any(|line| line == "Your own login"),
+        "closed: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Work in use, 17% left")),
+        "{lines:?}"
+    );
+
+    assert!(press(&mut surface, "2 accounts"));
+    assert!(
+        surface.take_requests().is_empty(),
+        "showing them is the page's own"
+    );
+    let lines = page_lines(&surface);
+    for expected in ["Work", "Your own login"] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "{expected}: {lines:?}"
+        );
+    }
+    let in_use = surface
+        .laid
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Card(card) => Some(card),
+            _ => None,
+        })
+        .flat_map(|card| &card.rows)
+        .find(|row| row.label == "Work")
+        .expect("the account in use");
+    assert!(in_use.inset);
+    assert_eq!(in_use.tag.as_deref(), Some("In use"));
+    assert_eq!(in_use.bars.len(), 1);
+
+    assert!(press_on(&mut surface, PageId::AgentProviders, "Use"));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::UseAgentAccount {
+            key: "claude".into(),
+            account: None,
+        }]
+    );
+    assert!(press_on(&mut surface, PageId::AgentProviders, "Edit"));
+    assert!(surface.renaming());
+    // Editing shows the workspace colours; one pressed is the account's, and
+    // the editing goes on.
+    let teal = surface
+        .laid
+        .hits
+        .iter()
+        .find(|hit| {
+            matches!(&hit.target, crate::page::Target::Action(crate::action::Action::AgentAccountColor(id, "teal")) if id == "work")
+        })
+        .map(|hit| hit.rect)
+        .expect("the colours show while the account is edited");
+    let (x, y) = (
+        teal.x + teal.w * 0.5,
+        teal.y + teal.h * 0.5 - surface.scroll,
+    );
+    assert!(surface.mouse_down(x, y));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::SetAgentAccountColor {
+            id: "work".into(),
+            color: "teal".into(),
+        }]
+    );
+    assert!(surface.renaming(), "still editing");
+    for ch in "Day job".chars() {
+        let text = ch.to_string();
+        surface.key(
+            &WinitKey::Character(text.clone().into()),
+            Some(&text),
+            ModifiersState::empty(),
+        );
+    }
+    surface.key(
+        &WinitKey::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty(),
+    );
+    assert!(!surface.renaming());
+    assert_eq!(
+        surface.take_requests(),
+        [Request::RenameAgentAccount {
+            id: "work".into(),
+            name: "Day job".into(),
+        }]
+    );
+}

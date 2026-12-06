@@ -50,8 +50,15 @@ impl MainView {
         self.ai_panel.set_immediately(ai_open);
         // AI and Context share the right-hand slot. If an older settings file
         // says both were open, the explicitly restored AI pane wins.
+        self.context.set_full(
+            settings
+                .context_w
+                .clamp(koru_draw::theme::CONTEXT_W, koru_draw::theme::CONTEXT_MAX_W),
+        );
         self.context
             .set_immediately(settings.context_open && !ai_open);
+        // The Routine card's height, as last dragged (2026-11-27).
+        koru_ai_ui::set_routine_card_height(settings.routine_card_h);
         self.resolve_regions();
         self.explore_stale = true;
         // What somebody deliberately shut, **in this workspace**. Restored
@@ -131,7 +138,7 @@ impl MainView {
                     TabView::Diff(d) => View::restore(d, workspace, settings),
                     // A chat is a live conversation rather than a place in the
                     // library: there is nothing in `Settings` to apply to it.
-                    TabView::AiChat(_) => {}
+                    TabView::AiChat(_) | TabView::Bot(_) => {}
                     TabView::Socials(_) => {}
                     // A session shows a process, not a document: it has no
                     // `DocViewPrefs` to read, and its real restore — reattach or
@@ -141,7 +148,10 @@ impl MainView {
                     // document read through the gateway; a result tab shows an
                     // artifact version, which is immutable. There is nothing in
                     // `Settings` that is about either.
-                    TabView::Run(_) | TabView::Result(_) | TabView::Ocr(_) => {}
+                    TabView::Run(_)
+                    | TabView::Result(_)
+                    | TabView::RoutineNote(_)
+                    | TabView::Ocr(_) => {}
                     // The camera will be the surface's (`DocViewPrefs`, P1.5);
                     // the placeholder reads nothing.
                     TabView::Canvas(c) => View::restore(c, workspace, settings),
@@ -210,6 +220,8 @@ impl MainView {
         settings.context_open = self.context.is_open();
         settings.ai_open = self.ai_panel.is_open();
         settings.ai_w = self.ai_panel.full();
+        settings.context_w = self.context.full();
+        settings.routine_card_h = koru_ai_ui::routine_card_height();
 
         // Each view writes its own presentation prefs: documents their
         // per-document view-mode/canvas override, Settings the global
@@ -228,10 +240,13 @@ impl MainView {
                     TabView::Settings(s) => View::capture(s, settings),
                     TabView::Home(_) => {}
                     TabView::Notepad(_) => {}
-                    TabView::AiChat(_) => {}
+                    TabView::AiChat(_) | TabView::Bot(_) => {}
                     TabView::Socials(_) => {}
                     TabView::Session(_) => {}
-                    TabView::Run(_) | TabView::Result(_) | TabView::Ocr(_) => {}
+                    TabView::Run(_)
+                    | TabView::Result(_)
+                    | TabView::RoutineNote(_)
+                    | TabView::Ocr(_) => {}
                     TabView::Canvas(c) => View::capture(c, settings),
                     TabView::Feedback(f) => View::capture(f, settings),
                     TabView::Diff(_) => {}
@@ -242,6 +257,8 @@ impl MainView {
         // until the authority fans it back out. The container has already
         // handled the latest click, so its copy wins over those tab captures.
         settings.pinned_show_title = self.preferences.pinned_show_title;
+        // Link previews have no other holder: no Settings tab captures them.
+        settings.link_previews = self.preferences.link_previews;
         // The global defaults are process-globals Settings sets live, so sync
         // them here regardless of whether a Settings tab is still open — a
         // choice made there and then closed before save must still persist.
@@ -346,7 +363,11 @@ impl MainView {
                     }
                     self.restored_session_tab(*session, profile.clone(), recovery.clone())
                 }
-                TabRef::Chat(chat) => match restored_chat_tab(*chat) {
+                TabRef::Chat(chat) => match self.restored_chat_tab(*chat) {
+                    Some(tab) => tab,
+                    None => continue,
+                },
+                TabRef::Bot { bot, chat } => match restored_bot_tab(*bot, *chat) {
                     Some(tab) => tab,
                     None => continue,
                 },
@@ -639,7 +660,8 @@ impl MainView {
                 }
                 self.restored_session_tab(*session, profile.clone(), recovery.clone())
             }
-            TabRef::Chat(chat) => restored_chat_tab(*chat)?,
+            TabRef::Chat(chat) => self.restored_chat_tab(*chat)?,
+            TabRef::Bot { bot, chat } => restored_bot_tab(*bot, *chat)?,
             TabRef::Document {
                 id,
                 workspace: home,
@@ -727,6 +749,23 @@ impl MainView {
             // new chat not sent yet has no id the service knows — the
             // `?` — and skips itself: there is nothing to reopen.
             TabView::AiChat(a) => chat_tab_ref(a)?,
+            // **A Bot tab by its Bot and its conversation** (Bots P1.8 S4),
+            // known from the moment it was opened or restored. A tab still
+            // finding out whose its conversation is saves the chat alone,
+            // as the chat tab it may yet become, and is placed again on
+            // restore (`mainview/bots.rs`).
+            // **A create tab is not saved** (S8): a draft never sent has
+            // nothing the owner knows, and one that was sent comes back as
+            // an unfinished creation in the roster — never as a half-filled
+            // form with identities that may no longer be live.
+            TabView::Bot(b) if b.is_creating() => return None,
+            TabView::Bot(b) => match b.bot() {
+                Some(bot) => TabRef::Bot {
+                    bot: bot.as_uuid(),
+                    chat: b.chat_id().as_uuid(),
+                },
+                None => TabRef::Chat(b.chat_id().as_uuid()),
+            },
             // **The saved record is `{session_id, profile_key}`**
             // (TERMINATAB), in tab order with the rest of the strip.
             // A tab whose launch has not come back named yet has no
@@ -745,7 +784,9 @@ impl MainView {
             // anybody had asked to look at it. The run itself is
             // durable and is reopened from wherever it was reached,
             // and so is a result: it is reopened from its run.
-            TabView::Run(_) | TabView::Result(_) | TabView::Ocr(_) => return None,
+            TabView::Run(_) | TabView::Result(_) | TabView::RoutineNote(_) | TabView::Ocr(_) => {
+                return None;
+            }
             // **A canvas persists as a document**, like a page: the
             // settings format does not change, and the kind is read
             // again from the manifest when it comes back.
@@ -924,15 +965,37 @@ fn chat_tab_ref(view: &crate::ai_chat_view::AiChatView) -> Option<TabRef> {
     view.chat_id().map(|chat| TabRef::Chat(chat.as_uuid()))
 }
 
-/// A saved chat tab, opened back onto its chat (ADR-483-chattabrestore).
-///
-/// **Nothing here waits on the AI service**: the tab starts its surface's
-/// reader thread and asks for the chat, and the answer lands on a later pass.
-/// A chat deleted since is answered as missing, and the tab becomes a new
-/// chat (`koru_ai_ui`'s boot). `None` in a build that hides Koru AI, which
-/// drops the tab as a hidden surface's tab is dropped.
-fn restored_chat_tab(chat: uuid::Uuid) -> Option<Tab> {
-    koru_features::ai().then(|| Tab::ai_chat_existing(koru_ai_ui::ChatId::from_uuid(chat)))
+impl MainView {
+    /// A saved chat tab, opened back onto its chat (ADR-483-chattabrestore),
+    /// **through the one door every existing chat opens by**
+    /// ([`Self::chat_tab`]): a saved chat that turns out to be a Bot's
+    /// conversation comes back as its Bot's tab, never as an ordinary chat
+    /// that cannot read it (Bots P1.8, B1).
+    ///
+    /// **Nothing here waits on the AI service**: the tab starts its surface's
+    /// reader thread and asks for the chat — or, while the window cannot
+    /// tell whose the chat is, the window asks that off its thread — and the
+    /// answer lands on a later pass. A chat deleted since is answered as
+    /// missing, and the tab becomes a new chat (`koru_ai_ui`'s boot). `None`
+    /// in a build that hides Koru AI, which drops the tab as a hidden
+    /// surface's tab is dropped.
+    fn restored_chat_tab(&mut self, chat: uuid::Uuid) -> Option<Tab> {
+        koru_features::ai().then(|| self.chat_tab(koru_ai_ui::ChatId::from_uuid(chat), None))
+    }
+}
+
+/// **A saved Bot tab, put back as a Bot tab** (Bots P1.8 S4): its Bot and
+/// its conversation, and nothing read or started until it is shown — then
+/// it asks the Bot service, and binds its conversation to the Bot's answer.
+/// **Never an ordinary chat in its place**: a build that hides Bots drops
+/// the tab, as a hidden surface's tab is dropped.
+fn restored_bot_tab(bot: uuid::Uuid, chat: uuid::Uuid) -> Option<Tab> {
+    crate::bots::shown().then(|| {
+        Tab::bot(crate::bots::BotView::restored(
+            koru_ai_core::bots::BotId::from_uuid(bot),
+            koru_ai_ui::ChatId::from_uuid(chat),
+        ))
+    })
 }
 
 /// Which token a tab over a private workspace writes: the release notes or

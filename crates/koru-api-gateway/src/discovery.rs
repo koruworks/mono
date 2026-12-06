@@ -82,11 +82,15 @@ impl Policy {
     /// mismatch, a spent grant. A destructive permission is never granted
     /// because a check could not be made.
     fn admit(&self, hello: &ClientHello) -> Admission {
-        let (Some(agent), Some(grant), true) = (
-            self.agent.as_ref(),
-            hello.grant.clone(),
-            asks_vouched(hello),
-        ) else {
+        // **Every vouched scope, not just the first one.** This named only
+        // `workspace.destroy` and worked because the manager asks for all of
+        // them together — a window naming only `workspace.migrate` was admitted
+        // ordinary and lost the scope it asked for, silently. A third scope made
+        // that a bug waiting rather than a latent one, so the predicate now
+        // names the set `effective_scopes` gates on.
+        let asks = asks_vouched_scope(&hello.requested_scopes);
+        let (Some(agent), Some(grant), true) = (self.agent.as_ref(), hello.grant.clone(), asks)
+        else {
             return Admission::Ordinary;
         };
         if koru_api_client::grants::validate(agent, grant) {
@@ -101,9 +105,8 @@ impl Policy {
 /// one of them, from the same list `effective_scopes` gates on. This named
 /// the workspace scopes alone, so a window asking only for directory access
 /// was admitted ordinary and refused every file it read or wrote.
-fn asks_vouched(hello: &ClientHello) -> bool {
-    hello
-        .requested_scopes
+fn asks_vouched_scope(scopes: &[String]) -> bool {
+    scopes
         .iter()
         .any(|scope| VOUCHED_SCOPES.contains(&scope.as_str()))
 }
@@ -117,37 +120,4 @@ pub(crate) fn instance_id() -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn hello(scopes: &[&str]) -> ClientHello {
-        ClientHello {
-            product: "koru".into(),
-            client_version: "0".into(),
-            segment: "dev".into(),
-            api_version: 1,
-            requested_scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-            grant: None,
-        }
-    }
-
-    /// **A window asking for directory access is vouched for**, as one
-    /// asking for a workspace's removal is: every vouched scope sends the
-    /// grant to the Agent, and nothing else does — reading a folder alone
-    /// is an ordinary request.
-    #[test]
-    fn every_vouched_scope_asks_the_agent_and_no_other_does() {
-        for scope in VOUCHED_SCOPES {
-            assert!(asks_vouched(&hello(&[scope])), "{scope}");
-        }
-        assert!(asks_vouched(&hello(&[
-            koru_api_wire::directory_roots::READ_SCOPE,
-            koru_api_wire::directory_roots::WRITE_SCOPE,
-        ])));
-        assert!(!asks_vouched(&hello(&[
-            koru_api_wire::directory_roots::READ_SCOPE
-        ])));
-        assert!(!asks_vouched(&hello(&["store.read_documents"])));
-        assert!(!asks_vouched(&hello(&[])));
-    }
-}
+mod tests;

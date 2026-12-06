@@ -4,12 +4,19 @@ use koru_ai_core::{AiSurface, AiUsage, AttemptStatus, UsageReport, UsageTotals};
 use koru_draw::theme::role;
 use koru_i18n::{Key, Lang};
 
-use crate::{ACTION_H, BLOCK_GAP, MessageLayout, PAD, USAGE_GAP};
+use crate::{ACTION_H, MessageLayout, USAGE_GAP};
 
 pub(crate) fn message_height(message: &MessageLayout) -> f32 {
+    // A tool-only response has folded all its words into the work header.
+    // Its receipt follows that header directly; an empty text layout, padding
+    // and an invisible action strip must not leave a second blank card there.
+    if message.folded_empty_answer() && message.usage.is_none() && message.sources.is_none() {
+        return 0.0;
+    }
     let actions = if message.role == koru_ai_core::ChatRole::Assistant
         && message.id.is_some()
         && message.state.is_terminal()
+        && !message.folded_empty_answer()
     {
         ACTION_H + 8.0
     } else {
@@ -23,34 +30,41 @@ pub(crate) fn message_height(message: &MessageLayout) -> f32 {
         .sources
         .as_ref()
         .map_or(0.0, |sources| sources.layout.height() + USAGE_GAP);
-    message_content_height(message) + usage + sources + PAD * 2.0 + actions
+    message_content_height(message) + usage + sources + message.padding() * 2.0 + actions
 }
 
 pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
-    if !message.attachments.is_empty() {
+    if message.folded_empty_answer() {
+        return 0.0;
+    }
+    let header = message.external_header_height();
+    let body = if !message.attachments.is_empty() {
         // The person's own words, then their attachment pills; a message
         // of attachments only is its pill row alone.
         let (_, tiles) = crate::attachments::card_tiles(&message.attachments, message.wrap_width);
-        return if message.display.trim().is_empty() {
+        if message.display.trim().is_empty() {
             tiles
         } else {
             message.layout.height() + crate::attachments::TILE_GAP + tiles
-        };
-    }
-    if message.blocks.is_empty() {
+        }
+    } else if message.blocks.is_empty() {
         if message.state == koru_ai_core::MessageState::Pending && message.markdown.is_empty() {
             role::ui().metrics.line_height
         } else {
             message.layout.height()
         }
     } else {
+        let last = message.blocks.len().saturating_sub(1);
         message
             .blocks
             .iter()
-            .map(|block| block.height())
+            .enumerate()
+            .map(|(index, block)| {
+                block.height() + if index < last { block.gap_after() } else { 0.0 }
+            })
             .sum::<f32>()
-            + BLOCK_GAP * message.blocks.len().saturating_sub(1) as f32
-    }
+    };
+    header + body
 }
 
 /// Format the quiet, per-response usage line shown below an assistant reply.
@@ -229,6 +243,7 @@ mod tests {
         let now = Timestamp::from_millis(1);
         let chat_id = ChatId::new();
         ChatTranscript {
+            active_attempt: None,
             sources: Vec::new(),
             chat: Chat {
                 id: chat_id,
@@ -245,6 +260,7 @@ mod tests {
                 agent_fast: None,
                 pinned_at: None,
                 profile_id: None,
+                bot: None,
                 created_at: now,
                 updated_at: now,
             },
@@ -441,6 +457,8 @@ mod tests {
                 used: 173_700,
                 size: 258_400,
             }),
+            stop_code: None,
+            run_id: None,
         });
         let mut surface = ChatSurface::new();
         surface.transcript = Some(transcript);
@@ -500,6 +518,8 @@ mod tests {
                 message_id,
                 usage: usage(Some(2_000), Some(800), None, Some(2_800)),
                 context: None,
+                stop_code: None,
+                run_id: None,
             });
         surface.rebuild_messages(width);
         let message = &surface.message_layouts[0];

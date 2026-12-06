@@ -62,10 +62,17 @@ mod profile_menu_tests;
 /// inside this file (§7.10); this file gets four small `impl View` methods
 /// that call into it.
 pub(crate) mod accessibility;
+mod agent_account_ops;
 mod agent_cli_updates;
 mod agent_install;
 mod agent_mcp;
 mod agent_providers;
+mod bot_context;
+mod bot_lifecycle;
+mod bot_onboard;
+mod bot_roster;
+mod bot_work;
+mod bots;
 mod canvas;
 mod canvas_chain;
 mod canvas_runs;
@@ -75,7 +82,7 @@ mod chrome_focus;
 mod closed_tabs;
 pub(crate) mod cloud_sync;
 pub(crate) mod context_menu;
-mod delegate;
+pub(crate) mod delegate;
 pub(crate) mod dictation;
 mod directory_file_close;
 mod directory_files;
@@ -83,6 +90,7 @@ mod directory_mutations;
 mod directory_removal;
 mod directory_roots;
 mod document_appearance;
+mod document_previews;
 pub(crate) mod draw;
 mod error_dialog;
 mod file_images;
@@ -107,6 +115,7 @@ mod mini_app_pins;
 mod move_to;
 mod nav;
 mod nav_debug;
+mod new_bot;
 mod new_document;
 mod new_list;
 mod open;
@@ -123,6 +132,7 @@ mod reminder_management;
 mod reminder_shell;
 mod reminders;
 mod reminders_view;
+mod routine_startup;
 pub(crate) mod routing;
 mod run_trash;
 mod runs;
@@ -483,12 +493,6 @@ struct MoveUndo {
 /// another layout path.
 const CONTEXT_TOGGLE: bool = true;
 
-/// Whether the context column has anything to show this build: at least
-/// one of its sections is visible. The caption's toggle dims otherwise.
-fn context_has_sections() -> bool {
-    !crate::panes::context::Section::visible().is_empty()
-}
-
 const SEARCH_MODAL_MARGIN: f32 = 16.0;
 const MOVE_TO_MODAL_W: f32 = 420.0;
 const MOVE_TO_MODAL_H: f32 = 360.0;
@@ -582,6 +586,17 @@ fn trace_navigation_node(node: Option<NodeId>) -> String {
 pub(crate) enum ToastPayload {
     /// Undo trash / restore these document roots.
     Restore(Vec<NodeId>),
+    /// **Restore a Bot conversation a link led to** (Bots P1.8 S14): the
+    /// owner said it is in Trash, and the window's book knows that Trash.
+    RestoreBotChat {
+        bot: koru_ai_core::bots::BotId,
+        chat: koru_ai_ui::ChatId,
+    },
+    /// **A link's Bot conversation in Trash with no Restore to offer**: one
+    /// press would not bring it back, or the owner's listing is still being
+    /// read. No action; the payload names the conversation so the receipt
+    /// can be said again when the listing answers.
+    BotChatInTrash { chat: koru_ai_ui::ChatId },
     /// Undo trash on **runs**: take them back out of the workspace's bin.
     ///
     /// Its own arm rather than nodes in [`Self::Restore`], because a run's
@@ -707,6 +722,9 @@ impl AttrPickerKind {
 enum AiChatFolderSource {
     Pane,
     AiChatTab,
+    /// A Bot tab's *Change…* (Bots P1.8 S5): the folder goes to the Bot
+    /// owner, never to the chat. Found again by its conversation's id.
+    BotTab,
 }
 
 #[derive(Clone, Copy)]
@@ -774,16 +792,52 @@ pub struct MainView {
     /// The context column, on the right.
     context: Panel,
     context_view: ContextView,
+    bot_context: crate::bots::view::context_library::Surface,
+    context_document_section: crate::panes::context::Section,
+    context_return_tab: Option<(u64, u64, Option<koru_draw::el::Key>)>,
+    bot_context_release_owed: bool,
     /// Koru AI is its own full-height left pane. It is intentionally not a
     /// section of the context column: chat has independent width, focus and
     /// lifetime.
     ai_panel: Panel,
-    ai_chat: ChatSurface,
+    /// **Boxed.** Same reason as `AiChatView`: `ChatSurface` is ~41 KB, and
+    /// keeping it inline bloated every `MainView` constructor's stack frame.
+    ai_chat: Box<ChatSurface>,
+    /// *Link previews* moved under a chat outside a press — another window's
+    /// choice arriving through the authority — and the next maintenance pass
+    /// owes the window a frame for it.
+    link_previews_moved: bool,
     ai_diagrams: crate::chat_diagrams::ChatDiagrams,
     file_preview: Option<file_preview::FilePreview>,
     /// The chat whose folder pick is out with the shell, and which surface
     /// asked: the pane's, or an AI chat tab's.
     ai_chat_folder_ask: Option<(AiChatFolderSource, koru_ai_ui::ChatId)>,
+    /// The create form whose folder pick is out with the shell (Bots P1.8
+    /// S8), by the BotId its draft reserves: it has no conversation to be
+    /// found by. Never set beside [`Self::ai_chat_folder_ask`].
+    bot_create_folder_ask: Option<koru_ai_core::bots::BotId>,
+    /// **The first-bot surfaces** (QUESTIONS O155, `mainview/new_bot.rs`):
+    /// the *New bot* dialog while it stands, the empty Bots view's state,
+    /// and the window's one clock for Bot faces.
+    first_bot: new_bot::FirstBot,
+    /// **A Bot's quick setup, the window's half** (QUESTIONS O155): the Role
+    /// writes this window has with a worker (`bot_onboard`).
+    bot_setups: bot_onboard::BotSetups,
+    /// **Previews of the documents Bots made** (2026-12-01): pages read on
+    /// a worker and drawn once for the chats' tiles.
+    document_previews: document_previews::DocumentPreviews,
+    /// **Whose each conversation is, as far as the window knows** (Bots
+    /// P1.8, B1): what `chat_tab` asks before choosing a chat tab or a Bot
+    /// tab, and its one read off the window thread (`bots::labels`).
+    bot_labels: crate::bots::labels::ChatLabels,
+    bot_roster_action: Option<(koru_ai_core::bots::BotId, u64, MenuAction)>,
+    /// **The trashed Bots and Bot conversations, for the Trash tab** (S14):
+    /// read only while a Trash tab is in front, off the window thread.
+    bot_trash: crate::bots::trash::BotTrash,
+    /// **Chat opens held while Koru AI is off** until the label read says
+    /// whose each chat is: a Bot's opens as its tab, any other is dropped
+    /// (`bots.rs`, `MainView::chat_door_open`).
+    held_chat_opens: Vec<bots::HeldChatOpen>,
     ai_computer_ask: Option<(AiChatFolderSource, koru_ai_ui::ComputerPickerKind)>,
     ai_import_asks: std::collections::HashMap<uuid::Uuid, (AiChatFolderSource, koru_ai_ui::ChatId)>,
     ai_focused: bool,
@@ -1051,6 +1105,8 @@ pub struct MainView {
     sidebar_drag: Option<f32>,
     /// Pointer-to-right-edge offset while the AI pane is being resized.
     ai_drag: Option<f32>,
+    /// The context column's grip, held: where in the column it was taken.
+    context_drag: Option<f32>,
     /// A split-pane divider being dragged: which split, and where on the
     /// hairline it was grabbed.
     divider_drag: Option<panes::DividerDrag>,
@@ -1508,9 +1564,10 @@ pub struct MainView {
     ///
     /// A link and not a read, because the delegation modal has to *show* that
     /// path and opening the modal may touch no disk. The worker behind this
-    /// holds the whole Global section; this window reads one field of it and
-    /// writes one field of it, which is what a per-field patch is for.
+    /// holds the whole Global section. Folder selection and the Routine
+    /// startup offer each patch only their own preference.
     delegate_folder: koru_api_client::GlobalLink,
+    routine_startup: routine_startup::StartupOffer,
 
     // ------------------------------------------------------- session tabs
     /// This window's connection to the session backend, made on first session
@@ -1558,6 +1615,13 @@ pub struct MainView {
     /// when one ends the agents are checked again. See
     /// `mainview/agent_install.rs`.
     agent_installs: Vec<agent_install::AgentInstall>,
+    /// Sign-in tabs of agent accounts that have not ended yet.
+    /// The agent accounts' generation this window last showed, and the
+    /// registry file's stamp then: the first pass, a reading, a sign-in
+    /// checked or a change from another window moves one of them.
+    accounts_generation: Option<(u64, Option<std::time::SystemTime>)>,
+    /// A forwarded message waiting for its chat's view, by the chat.
+    pending_forward: Option<(koru_ai_ui::ChatId, String)>,
     provider_readiness: Option<Vec<koru_session_protocol::ProviderReadiness>>,
     /// **The one delegation surface** (ROADMAP P1.14). Four gestures reach it
     /// and `MainView::begin_delegation` is the only thing that opens it.
@@ -2030,13 +2094,27 @@ impl MainView {
             context_stale: true,
             context: Panel::new(theme::CONTEXT_W, false),
             context_view: ContextView::new(),
+            bot_context: Default::default(),
+            context_document_section: Default::default(),
+            context_return_tab: None,
+            bot_context_release_owed: false,
             ai_panel: Panel::new(480.0, false),
             ai_chat_folder_ask: None,
+            bot_create_folder_ask: None,
+            first_bot: Default::default(),
+            bot_setups: Default::default(),
+            document_previews: Default::default(),
+            bot_labels: crate::bots::labels::ChatLabels::default(),
+            bot_roster_action: None,
+            bot_trash: crate::bots::trash::BotTrash::default(),
+            held_chat_opens: Vec::new(),
             ai_computer_ask: None,
             ai_import_asks: std::collections::HashMap::new(),
             ai_diagrams: Default::default(),
             ai_chat: {
-                let mut chat = ChatSurface::new_at(koru_workspace_host::cli::root_from_args());
+                let mut chat = Box::new(ChatSurface::new_at(
+                    koru_workspace_host::cli::root_from_args(),
+                ));
                 chat.offer_mini_apps(true);
                 // Koru has a Settings tab: the picker's + opens *Agent
                 // providers*.
@@ -2052,6 +2130,7 @@ impl MainView {
                 chat.offer_microphone_choice(koru_dictation::available());
                 chat
             },
+            link_previews_moved: false,
             file_preview: None,
             ai_focused: false,
             document_history: {
@@ -2154,6 +2233,7 @@ impl MainView {
             workspace_rename: None,
             sidebar_drag: None,
             ai_drag: None,
+            context_drag: None,
             divider_drag: None,
             workspace_icon: None,
             link_device: None,
@@ -2302,6 +2382,7 @@ impl MainView {
                     koru_workspace_host::cli::root_from_args(),
                 ),
             },
+            routine_startup: Default::default(),
             session_backend: None,
             session_lanes: Vec::new(),
             closed_tabs: Vec::new(),
@@ -2316,6 +2397,8 @@ impl MainView {
             wants_session_popout: None,
             profile_probe: profile_probe::ProfileProbe::new(),
             agent_installs: Vec::new(),
+            accounts_generation: None,
+            pending_forward: None,
             provider_readiness: None,
             delegation: None,
             recording_modal: None,
@@ -2352,6 +2435,12 @@ impl MainView {
         &mut self,
         proxy: winit::event_loop::EventLoopProxy<koru_workspace_host::app::Wake>,
     ) {
+        self.delegate_folder.on_update({
+            let proxy = proxy.clone();
+            move || {
+                let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
+            }
+        });
         self.mini_app_artifacts.set_waker(std::sync::Arc::new({
             let proxy = proxy.clone();
             move || {
@@ -2827,10 +2916,18 @@ impl MainView {
         View::set_viewport(&mut search, bounds.w, bounds.h);
         search.configure_modal(Self::command_bar_chips());
         search.set_directory_warning(self.directory_ui.index_warning.clone());
-        if koru_features::tasks()
-            && let Some(workspace) = self.current_workspace()
-        {
-            search.offer_queues(workspace);
+        if let Some(workspace) = self.current_workspace() {
+            let bots = crate::bots::shown()
+                .then(|| {
+                    self.explore
+                        .bots()
+                        .bots()
+                        .iter()
+                        .map(|bot| (bot.id.as_uuid(), bot.name.clone(), bot.avatar))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            search.offer_places(workspace, koru_features::tasks(), bots);
         }
         self.search = Some(search);
         // The observation, not the work: one channel send, a no-op under
@@ -2880,6 +2977,7 @@ impl MainView {
         while let Some(request) = View::take_pane_request(search) {
             requests.push(request);
         }
+        let bot = search.take_chosen_bot();
         let window_request = View::take_window_request(search);
         // Forwarded rather than replacing: the search panel's ask joins
         // whatever this view has already queued. A same-window target records
@@ -2896,6 +2994,27 @@ impl MainView {
                 self.record_jump();
             }
             self.pane_requests.push_back(request);
+        }
+        // A Bot chosen in search opens as its tab, as its link does.
+        if let Some(bot) = bot {
+            let opened = self.open_ai_document_link(
+                koru_link::KoruLink::Bot {
+                    bot,
+                    name: String::new(),
+                },
+                false,
+            );
+            // **Choosing a result closes search** (Steven, 2026-11-29:
+            // "close the search when I press enter"), as it does for a
+            // document, a file and a task list: the surface is kept, not
+            // dropped, so reopening it is where it was. A Bot was the one
+            // result that opened behind a search still standing over it. A
+            // Bot that is gone opens nothing, and the search stays to say
+            // so by still being there. A search window has nothing under
+            // it to show and is left as it is.
+            if opened && !self.search_only {
+                self.retained_search = self.search.take();
+            }
         }
         if let Some(request) = window_request {
             if self.search_only {
@@ -2978,6 +3097,14 @@ impl MainView {
             && let Some(schedule) = self.explore.agent_schedule_at(node)
         {
             return self.start_schedule_rename(schedule);
+        }
+        // **A Bot tab's conversation list**: the row under the pointer, else
+        // the one the keyboard is on while the list holds it — as the Chats
+        // view chooses, below.
+        if (self.focused_view_rect().contains(px, py) || self.bot_list_holds_keyboard())
+            && let Some(started) = self.start_bot_chat_rename_here()
+        {
+            return started;
         }
         // The Chats view: the chat under the pointer, else the one the
         // keyboard is on while the view holds it.
@@ -3718,6 +3845,9 @@ impl MainView {
         koru_store_core::ids::WorkspaceId,
         koru_store_core::ids::DocumentId,
     )> {
+        if !self.snapshot_target_agrees() {
+            return None;
+        }
         self.current_workspace()
             .zip(self.active_document)
             .map(|(workspace, document)| {
@@ -3735,22 +3865,31 @@ impl MainView {
     /// no focus ring and no traversal, so without this the Cloud tab — and
     /// Tasks, and Reminders — could be reached only with a pointer.
     pub(super) fn next_context_section(&mut self) -> bool {
-        use crate::panes::context::Section;
+        self.sync_bot_context();
+        let visible = self.context_sections();
+        if visible.is_empty() {
+            return false;
+        }
         if !self.context.is_open() {
             // A section asked for by name is one you meant to see; opening on
             // the way there is what `ShowNavigator` already does for the
             // explore column.
             self.toggle_context();
+            if self.bot_context_stands() {
+                self.focus_bot_context();
+            }
             return true;
         }
         let current = self.context_view.section();
-        let visible = Section::visible();
         let at = visible
             .iter()
             .position(|section| *section == current)
             .unwrap_or(0);
         let next = visible[(at + 1) % visible.len()];
         self.context_view.select(next);
+        if self.bot_context_stands() {
+            self.focus_bot_context();
+        }
         true
     }
 
@@ -4318,6 +4457,7 @@ impl MainView {
                         label: tab.label.clone(),
                         glyph: tab.view.icon().unwrap_or(koru_draw::icons::DOCUMENT),
                         emoji: tab.icon.clone(),
+                        face: tab.view.face().map(|(face, name)| (face, name.to_owned())),
                         current: tab.id == current,
                         status: tab.view.status_mark(),
                     },
@@ -4363,6 +4503,11 @@ impl MainView {
     }
 
     fn select(&mut self, i: usize) -> bool {
+        if i != self.tabs().active()
+            && let Some(surface) = self.bot_work_surface_mut()
+        {
+            surface.close_bot_work();
+        }
         // Switching tabs is a jump like any other: Back after it should return
         // you to the tab you came from, which is what it does everywhere else
         // that has both tabs and a history.
@@ -4721,6 +4866,24 @@ impl MainView {
         }
     }
 
+    /// **Link previews on or off, in every chat this window owns** — the
+    /// side pane's, every chat tab's and every Bot tab's — in every Settings
+    /// tab's switch, and for chats opened later. Held in the window's
+    /// preferences, which `capture` hands to the authority. `true` when a
+    /// chat moved and is owed a frame.
+    fn apply_link_previews(&mut self, on: bool) -> bool {
+        self.preferences.link_previews = on;
+        crate::ai_chat_view::set_link_previews(on);
+        let pane = self.ai_chat.set_link_previews(on);
+        let tabs = self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::AiChat(view) => view.set_link_previews(on),
+            TabView::Bot(view) => view.set_link_previews(on),
+            TabView::Settings(view) => view.set_link_previews(on),
+            _ => false,
+        });
+        pane || tabs
+    }
+
     fn pop_out(&mut self, i: usize) -> bool {
         let Some(node) = self.tabs().get(i).and_then(|t| t.view.root()) else {
             return false;
@@ -4848,6 +5011,15 @@ impl MainView {
 
     fn item_is_enabled(&self, menu: &ContextMenu, action: MenuAction) -> bool {
         match &menu.subject {
+            // Delete as its page offers it; Run now and Instructions always,
+            // the Bot's tab answering for what it cannot do.
+            MenuSubject::Routine { schedule } => match action {
+                MenuAction::RoutineDelete => matches!(
+                    &self.tabs().active_tab().view,
+                    TabView::Bot(view) if view.routines.deletable(*schedule)
+                ),
+                _ => true,
+            },
             MenuSubject::RailOverflow => matches!(action, MenuAction::RailView { mode, .. }
                 if self.explore.view_projection(self.rail_area().h).folded.contains(&mode)),
             MenuSubject::NewTab => match action {
@@ -4880,6 +5052,7 @@ impl MainView {
                         | MenuAction::Socials
                         | MenuAction::Delegate
                         | MenuAction::NewDocument
+                        | MenuAction::NewBot
                         | MenuAction::MiniApp
                         | MenuAction::OpenRecentDocument(_)
                         | MenuAction::OpenRecentFile(_)
@@ -5015,6 +5188,63 @@ impl MainView {
                 MenuAction::RenameAiChat | MenuAction::PinAiChat | MenuAction::UnpinAiChat => {
                     chats.len() == 1
                 }
+                _ => false,
+            },
+            // A Bot's lifecycle rows (S14): the rows are only those its tab
+            // offers; one conversation's Trash dims while another operation
+            // of the Bot is on its way, saying so.
+            // Archive and Move to Trash dim, not hide, while a change of
+            // the Bot is still being delivered: the owner would refuse them
+            // (`bot_operation_pending`), and the tab says which change.
+            MenuSubject::BotRoster { bot } => match (bot, action) {
+                (None, MenuAction::BotTeamPause(_)) => self
+                    .explore
+                    .bots()
+                    .team()
+                    .control()
+                    .is_some_and(|control| control.enabled),
+                (None, MenuAction::BotArchived(_)) => true,
+                (
+                    Some(bot),
+                    MenuAction::ArchiveBot
+                    | MenuAction::PauseBot
+                    | MenuAction::ResumeBot
+                    | MenuAction::EditBotIdentity
+                    | MenuAction::EditBotRole
+                    | MenuAction::MoveBotFolder
+                    | MenuAction::SwitchBotModel
+                    | MenuAction::BotNewConversation,
+                ) => self
+                    .explore
+                    .bots()
+                    .row(*bot)
+                    .is_some_and(|row| !row.archived),
+                (Some(bot), MenuAction::BotSettings | MenuAction::TrashBot) => {
+                    self.explore.bots().menu_row(*bot).is_some()
+                }
+                (Some(bot), MenuAction::UnarchiveBot) => self.explore.bots().can_unarchive(*bot),
+                _ => false,
+            },
+            MenuSubject::Bot { bot, tab } => match action {
+                MenuAction::ArchiveBot | MenuAction::TrashBot => !self
+                    .asking_bot_tab(*tab, *bot)
+                    .is_some_and(|view| view.delivering()),
+                MenuAction::UnarchiveBot => true,
+                _ => false,
+            },
+            MenuSubject::Forward { .. } => matches!(
+                action,
+                MenuAction::ForwardToBot(_) | MenuAction::ForwardToChat(_)
+            ),
+            MenuSubject::BotConversation { bot, tab, chat } => match action {
+                MenuAction::TrashBotConversation => {
+                    self.asking_bot_tab(*tab, *bot).is_some_and(|view| {
+                        !view.lifecycle_busy() && view.can_trash_conversation(*chat)
+                    })
+                }
+                MenuAction::RenameAiChat => self
+                    .asking_bot_tab(*tab, *bot)
+                    .is_some_and(|view| view.rename_offered(*chat)),
                 _ => false,
             },
             MenuSubject::AgentSchedules { schedules } => {
@@ -5214,8 +5444,11 @@ impl MainView {
                     | MenuAction::CopyUrl
             ),
             // Emptying nothing is not an action, it is a no-op wearing a label.
+            // Bot rows count here too: emptying a Trash that holds only
+            // them says they cannot be deleted for good yet (S14).
             MenuSubject::Trash => {
-                matches!(action, MenuAction::EmptyTrash) && self.explore.trash_count() > 0
+                matches!(action, MenuAction::EmptyTrash)
+                    && (self.explore.trash_count() > 0 || self.trashed_bot_rows() > 0)
             }
             // *Invite people* waits for an invite flow (E60); the rest act.
             // The help popover's rows are always there. The card's Download
@@ -5310,6 +5543,7 @@ impl MainView {
             },
             MenuSubject::NewTab => match action {
                 MenuAction::NewDocument => self.new_tab(),
+                MenuAction::NewBot => self.open_new_bot_dialog(new_bot::Opener::Elsewhere),
                 MenuAction::MiniApp => self.open_mini_app_fixture(),
                 MenuAction::OpenWelcome => self.open_welcome_tab(),
                 // The quick switch, for somebody who has not met its chord.
@@ -5480,6 +5714,26 @@ impl MainView {
             },
             MenuSubject::AgentRuns { runs } => match action {
                 MenuAction::DeleteRun => self.queue_run_trash(runs),
+                _ => false,
+            },
+            MenuSubject::BotRoster { bot } => self.choose_bot_roster_action(bot, action),
+            MenuSubject::Routine { schedule } => {
+                use crate::bots::view::context_routines::Action as Routine;
+                let routine = match action {
+                    MenuAction::RoutineRunNow => Routine::Test(schedule),
+                    MenuAction::RoutineInstructions => Routine::Instructions(schedule),
+                    MenuAction::RoutineDelete => Routine::Delete(schedule),
+                    _ => return false,
+                };
+                self.apply_bot_context_action(crate::bots::view::context_library::Action::Routine(
+                    routine,
+                ))
+            }
+            MenuSubject::Bot { bot, tab } => self.choose_bot_lifecycle(bot, tab, action),
+            MenuSubject::Forward { markdown } => self.forward_to(markdown, action),
+            MenuSubject::BotConversation { bot, chat, tab } => match action {
+                MenuAction::TrashBotConversation => self.ask_trash_bot_conversation(bot, tab, chat),
+                MenuAction::RenameAiChat => self.start_bot_chat_rename(bot, tab, chat),
                 _ => false,
             },
             MenuSubject::AiChat { chats } => match action {
@@ -6226,6 +6480,7 @@ impl MainView {
             && !self.update_newer_modal_open()
             && !self.updates_modal
             && self.recording_modal.is_none()
+            && !self.new_bot_open()
     }
 
     /// Open on hover, close when the pointer leaves both the button and the
@@ -6867,6 +7122,83 @@ impl MainView {
         asked || answered || opened
     }
 
+    /// **The Bots roster's own pass** (Bots P1.8): which workspace it is
+    /// about and whatever its link answered.
+    ///
+    /// **Only while it is showing**, as the artifacts column's: a roster
+    /// nobody is looking at asks the Bot service for nothing and folds
+    /// nothing. Its link starts the first time it is shown.
+    fn maintain_bots(&mut self) -> bool {
+        let navigation_changed = self.maintain_bot_roster_actions();
+        if !self.explore.showing_bots() {
+            return navigation_changed;
+        }
+        self.explore.start_bots(crate::search::gateway_root());
+        let workspace = self
+            .current_workspace()
+            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()));
+        let roster = self.explore.bots_mut();
+        let moved = roster.set_workspace(workspace);
+        let mut changed = roster.maintain() || moved;
+        // **An Unarchive from the Archived filter** (S14): the Bot's tab
+        // and the Trash read what holds it now.
+        for done in self.explore.bots_mut().take_finished() {
+            self.bot_trash.owe_refresh();
+            // Every tab of the Bot, not only the one in front.
+            self.bot_moved_elsewhere(done.bot);
+            self.bot_routines_restored(done.bot, &done.routines);
+            changed = true;
+        }
+        // **A Retry or an Abandon from the Unfinished group**: a create tab
+        // holding that creation reads it again and follows what was done
+        // here, rather than go on offering Retry and Abandon (the second
+        // window run's finding 3d).
+        for request in self.explore.bots_mut().take_creations_moved() {
+            changed |= self.creation_moved_elsewhere(request);
+        }
+        // **The roster asks; this window opens** — the Bot's tab, or the one
+        // already on its conversation (Bots P1.8 S4).
+        let opened = match self.explore.bots_mut().take_wants_open() {
+            Some(bot) => self.open_bot_tab(bot),
+            None => false,
+        };
+        // A running or Needs-you sub-row (S10): that conversation, in its
+        // Bot's tab. Every conversation the activity read names is the
+        // Bot's, which the window now knows wherever else it is opened.
+        let roster = self.explore.bots();
+        for entry in roster.activity() {
+            if let Some(bot) = roster.bots().iter().find(|b| b.id == entry.bot_id) {
+                self.bot_labels
+                    .learn_bot(entry.chat_id, entry.bot_id, &bot.name);
+            }
+        }
+        // **Creating one** (S8): the empty state's *Create a bot*; an
+        // Unfinished row's Abandon, asked first; a page an abandoned
+        // creation left, opened as an ordinary page.
+        let created = self.explore.bots_mut().take_wants_create()
+            && self.open_new_bot_dialog(new_bot::Opener::Elsewhere);
+        let asked = match self.explore.bots_mut().take_abandon_ask() {
+            Some((request, name)) => {
+                self.ask_abandon_creation(name, trash::AbandonFrom::Roster(request))
+            }
+            None => false,
+        };
+        // *Pause all Bots* (M8) asks first.
+        let asked =
+            asked || (self.explore.bots_mut().take_team_pause_ask() && self.ask_pause_all_bots());
+        let page = match self.explore.bots_mut().take_open_page() {
+            Some(page) => self.open_document_target(
+                koru_editor::trigger::DocumentTarget {
+                    document: koru_core::DocumentId::from_uuid(page.document.as_uuid()),
+                    node: None,
+                },
+                koru_editor::OpenWhere::NewTab,
+            ),
+            None => false,
+        };
+        changed || opened || created || asked || page || navigation_changed
+    }
+
     /// **The Chats view's own pass** (AGENTUX I5).
     ///
     /// Every chat surface in this window — the right-hand pane and each AI
@@ -6893,8 +7225,16 @@ impl MainView {
                 // Read here, on the pass every chat's news already arrives
                 // on, and a comparison of a few strings until one moves.
                 group_relabeled |= tab.refresh_ai_chat_face();
-                if let TabView::AiChat(view) = &mut tab.view {
-                    list_changed |= view.take_chat_list_changed();
+                let moved = tab
+                    .view
+                    .chat_view_mut()
+                    .is_some_and(|view| view.take_chat_list_changed());
+                list_changed |= moved;
+                // **A Bot's conversation renamed itself** — by hand, or from
+                // its first message, as an ordinary chat does: its tab's
+                // list reads again to show the title.
+                if moved && let TabView::Bot(view) = &mut tab.view {
+                    view.conversation_list_moved();
                 }
             }
             // Its own strip, whichever column it is in: the window-level
@@ -6904,6 +7244,8 @@ impl MainView {
                 relabeled = true;
             }
         }
+        // A Bot tab wears its Bot's name, and says its home by name.
+        relabeled |= self.refresh_bot_tabs();
         let mut changed =
             relabeled || status_changed || step_changed || elsewhere || mini_apps_changed;
         if !self.explore.showing_chats() {
@@ -6911,10 +7253,7 @@ impl MainView {
         }
         self.explore.start_chats(crate::search::gateway_root());
         // The open chat wears the card: the AI chat tab in front, if one is.
-        let current = match &self.tabs().active_tab().view {
-            TabView::AiChat(view) => view.chat_id(),
-            _ => None,
-        };
+        let current = self.tabs().active_tab().view.chat_id();
         let surface = self.explore.chats_mut();
         surface.set_now(epoch_millis());
         changed |= surface.set_current(current);
@@ -6944,7 +7283,7 @@ impl MainView {
         self.ai_chat.set_profile(profile);
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
-                if let TabView::AiChat(view) = &mut tab.view {
+                if let Some(view) = tab.view.chat_view_mut() {
                     view.set_profile(profile);
                 }
             }
@@ -6965,7 +7304,7 @@ impl MainView {
         let mut emptied = Vec::new();
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
-                if let TabView::AiChat(view) = &mut tab.view
+                if let Some(view) = tab.view.chat_view_mut()
                     && let Some(chat) = view.take_wants_open_elsewhere()
                 {
                     asked.push(chat);
@@ -7007,6 +7346,9 @@ impl MainView {
     /// list when it has one; else the list the asking surface last read,
     /// in the same order. At either end nothing moves.
     fn step_chats(&mut self) -> bool {
+        if let Some(stepped) = self.step_bots() {
+            return stepped;
+        }
         let mut asked: Option<(
             koru_ai_ui::ChatId,
             koru_chats_ui::ChatStep,
@@ -7040,8 +7382,44 @@ impl MainView {
         target.is_some_and(|chat| self.open_ai_chat_tab_for(chat))
     }
 
+    /// **`Ctrl+Shift+↑`/`↓` in a Bot's chat** (Steven, 2026-11-25:
+    /// "ctrl + shift + up should allow me to move up and down between
+    /// bots"): the Bot above or below in the Bots list, opened as pressing
+    /// its row opens it. `None` when no Bot's chat asked; `Some(false)` at
+    /// either end of the list.
+    fn step_bots(&mut self) -> Option<bool> {
+        let mut asked = None;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::Bot(view) = &mut tab.view
+                    && let Some(bot) = view.bot()
+                    && let Some(step) = view
+                        .conversation_mut()
+                        .and_then(|chat| chat.take_wants_chat_step())
+                {
+                    asked = Some((bot, step));
+                }
+            }
+        }
+        let (bot, step) = asked?;
+        let roster = self.explore.bots_mut();
+        let rows = roster.bots();
+        let at = rows.iter().position(|row| row.id == bot)?;
+        let target = match step {
+            koru_chats_ui::ChatStep::Previous => at.checked_sub(1),
+            koru_chats_ui::ChatStep::Next => Some(at + 1),
+        }
+        .and_then(|index| rows.get(index))
+        .map(|row| row.id);
+        Some(target.is_some_and(|target| roster.ask_open(target)))
+    }
+
     /// Close every AI chat tab in this window seated on `chat`. Back to
     /// front, so closing one does not renumber the next.
+    ///
+    /// The `AiChat` arm only, not [`TabView::chat_view`]: this answers the
+    /// Chats view's ordinary delete, and a chat a container embeds is
+    /// removed through that container's own owner, never closed by it.
     fn close_ai_chat_tabs(&mut self, chat: koru_ai_ui::ChatId) -> bool {
         let doomed: Vec<usize> = (0..self.tabs().len())
             .rev()
@@ -7162,6 +7540,62 @@ impl MainView {
             return false;
         };
         self.workspace_rename = Some(WorkspaceRename::for_chat(&mut self.engine, chat, &title));
+        true
+    }
+
+    /// Whether the Bot tab in front has the keyboard in its conversation
+    /// list.
+    fn bot_list_holds_keyboard(&self) -> bool {
+        matches!(&self.tabs().active_tab().view,
+            TabView::Bot(view) if view.focus() == Some(crate::bots::view::list::CONVERSATION_LIST))
+    }
+
+    /// **`F2` over the Bot tab in front**: its row under the pointer, else
+    /// the one its list's keyboard is on. `None` when there is no such row,
+    /// so `F2` goes on to mean what it means elsewhere; `Some` when it was
+    /// answered — the field opened, or the row's refusal said.
+    fn start_bot_chat_rename_here(&mut self) -> Option<bool> {
+        let at = self.focused_view_rect();
+        let (px, py) = self.pointer;
+        let pointer = at.contains(px, py).then(|| (px - at.x, py - at.y));
+        let asking = self.tabs_mut().active_mut();
+        let tab = asking.id;
+        let TabView::Bot(view) = &mut asking.view else {
+            return None;
+        };
+        let bot = view.bot()?;
+        let chat = view.rename_target(pointer)?;
+        Some(self.start_bot_chat_rename(bot, tab, chat))
+    }
+
+    /// **Rename a Bot's conversation in its row** — the row menu's
+    /// *Rename…* and `F2`: the same inline field an ordinary chat is renamed
+    /// in, over the row the Bot tab's list draws. Refused in the owner's own
+    /// sentence, under the list, while the Bot is archived or in Trash, the
+    /// conversation is in Trash, or an operation holds the Bot.
+    fn start_bot_chat_rename(
+        &mut self,
+        bot: koru_ai_core::bots::BotId,
+        tab: u64,
+        chat: koru_ai_ui::ChatId,
+    ) -> bool {
+        let Some(view) = self.asking_bot_tab_mut(tab, bot) else {
+            return self.say_asking_tab_gone();
+        };
+        if let Some(refused) = view.rename_refusal(chat) {
+            view.say_list_notice(refused);
+            return true;
+        }
+        let Some(title) = view.rename_start(chat) else {
+            return false;
+        };
+        self.workspace_rename = Some(WorkspaceRename::for_bot_chat(
+            &mut self.engine,
+            tab,
+            bot,
+            chat,
+            &title,
+        ));
         true
     }
 
@@ -7304,6 +7738,23 @@ impl MainView {
             RenameTarget::External(node) => {
                 return self.explore.row_label_rect(self.explore_area(), node);
             }
+            // The Bot tab's row, out of the view's coordinates into the
+            // window's — while that tab is the one in front.
+            RenameTarget::BotChat { tab, bot, chat } => {
+                let front = self.tabs().active_tab();
+                if front.id != tab {
+                    return None;
+                }
+                let TabView::Bot(view) = &front.view else {
+                    return None;
+                };
+                if view.bot() != Some(bot) {
+                    return None;
+                }
+                let local = view.rename_rect(chat)?;
+                let at = self.focused_view_rect();
+                return Some(Rect::new(at.x + local.x, at.y + local.y, local.w, local.h));
+            }
             RenameTarget::Schedule(schedule) => {
                 if let Some(row) = self
                     .explore
@@ -7397,6 +7848,13 @@ impl MainView {
                         self.workspace_rename = None;
                         self.submit_directory_entry_name(name);
                         true
+                    }
+                    Some(RenameTarget::BotChat { tab, bot, chat }) => {
+                        self.workspace_rename = None;
+                        match self.asking_bot_tab_mut(tab, bot) {
+                            Some(view) => view.rename_conversation(chat, &name),
+                            None => self.say_asking_tab_gone(),
+                        }
                     }
                     Some(RenameTarget::Schedule(schedule)) => {
                         let expected = self
@@ -7597,13 +8055,19 @@ impl MainView {
         items: Vec<MenuAction>,
         at: (f32, f32),
     ) -> bool {
-        let mut m = ContextMenu::aligned(
-            &mut self.engine,
-            subject,
-            at,
-            items,
-            MenuAnchor::ButtonRight,
-        );
+        self.open_subject_menu_hung(subject, items, at, MenuAnchor::ButtonRight)
+    }
+
+    /// [`Self::open_subject_menu`] with the corner pinned at `at` chosen:
+    /// the Bots roster sits at the window's left, so its menus hang right.
+    pub(super) fn open_subject_menu_hung(
+        &mut self,
+        subject: MenuSubject,
+        items: Vec<MenuAction>,
+        at: (f32, f32),
+        anchor: MenuAnchor,
+    ) -> bool {
+        let mut m = ContextMenu::aligned(&mut self.engine, subject, at, items, anchor);
         let enabled = self.enabled_items(&m);
         m.step(&enabled, 1);
         self.menu = Some(m);
@@ -8268,10 +8732,13 @@ impl MainView {
         if self.ai_visible() && self.ai_chat.viewer_open() {
             return Some(LiftedViewer::AiPane);
         }
-        let open = matches!(
-            &self.panes.focused().active_tab().view,
-            TabView::AiChat(view) if view.viewer_open()
-        );
+        let open = self
+            .panes
+            .focused()
+            .active_tab()
+            .view
+            .chat_view()
+            .is_some_and(|view| view.viewer_open());
         open.then(|| self.focused_pane_rect())
             .flatten()
             .map(LiftedViewer::AiTab)
@@ -8292,8 +8759,9 @@ impl MainView {
             LiftedViewer::Document(_) | LiftedViewer::AiTab(_) => {
                 match &self.panes.focused().active_tab().view {
                     TabView::Leaf(leaf) => leaf.viewer_semantics(lang),
-                    TabView::AiChat(view) => view.viewer_semantics(lang),
-                    _ => None,
+                    view => view
+                        .chat_view()
+                        .and_then(|chat| chat.viewer_semantics(lang)),
                 }
             }
         }
@@ -8308,8 +8776,9 @@ impl MainView {
             Some(LiftedViewer::AiPane) => self.ai_chat.viewer_act(action),
             Some(_) => match self.tabs_mut().active_view() {
                 TabView::Leaf(leaf) => leaf.viewer_act(action),
-                TabView::AiChat(view) => view.viewer_act(action),
-                _ => false,
+                view => view
+                    .chat_view_mut()
+                    .is_some_and(|chat| chat.viewer_act(action)),
             },
         }
     }
@@ -8345,13 +8814,13 @@ impl MainView {
                     (TabView::Leaf(leaf), ViewerZoom::Wheel(delta, x, y)) => {
                         View::zoom_wheel(leaf, delta, x - pane.x, y - pane.y)
                     }
-                    (TabView::AiChat(view), ViewerZoom::Key(intent)) => {
-                        view.viewer_zoom_key(key(intent))
-                    }
-                    (TabView::AiChat(view), ViewerZoom::Wheel(delta, x, y)) => {
-                        view.viewer_zoom_wheel(delta, x - pane.x, y - pane.y)
-                    }
-                    _ => false,
+                    (view, zoom) => match (view.chat_view_mut(), zoom) {
+                        (Some(view), ViewerZoom::Key(intent)) => view.viewer_zoom_key(key(intent)),
+                        (Some(view), ViewerZoom::Wheel(delta, x, y)) => {
+                            view.viewer_zoom_wheel(delta, x - pane.x, y - pane.y)
+                        }
+                        (None, _) => false,
+                    },
                 }
             }
         })
@@ -8390,11 +8859,14 @@ impl MainView {
                 origin: (pane.x, pane.y),
                 size,
             })),
-            TabView::AiChat(view) => view.set_viewer_lift(Some(koru_ai_ui::ViewerLift {
-                origin: (pane.x, pane.y),
-                size,
-            })),
-            _ => {}
+            view => {
+                if let Some(view) = view.chat_view_mut() {
+                    view.set_viewer_lift(Some(koru_ai_ui::ViewerLift {
+                        origin: (pane.x, pane.y),
+                        size,
+                    }));
+                }
+            }
         }
     }
 
@@ -8888,6 +9360,8 @@ impl MainView {
                 self.show_navigator(crate::panes::explore::NavigatorMode::Socials)
             }
             Outcome::NewAiChat => self.open_ai_chat_tab(),
+            // The Bots heading's `+`: the New bot dialog (O155).
+            Outcome::CreateBot => self.open_new_bot_dialog(new_bot::Opener::Elsewhere),
             Outcome::DeleteAiChats(chats) => self.ask_delete_chats(chats),
             Outcome::AiChatMenu { chats, at } => self.open_chat_menu(chats, at),
             Outcome::PinAiChat(chat, pinned) => self.pin_ai_chat(chat, pinned),
@@ -9390,7 +9864,7 @@ impl MainView {
             }
             // A dimmed toggle (the column has nothing to show) swallows the
             // press rather than opening an empty column.
-            Hit::ToggleContext if !context_has_sections() => Outcome::Consumed,
+            Hit::ToggleContext if !self.context_has_sections() => Outcome::Consumed,
             Hit::ToggleContext => Outcome::ToggleContext,
             // The lane's New opens the same launcher as Ctrl+N.
             Hit::New => {
@@ -10817,6 +11291,10 @@ impl MainView {
         match request {
             Request::ApplyLayoutToAllDocuments => self.apply_layout_to_all_documents(),
             Request::SetPinnedShowTitle(show) => self.apply_pinned_title_preference(show),
+            // The press redraws the window, so what moved needs no flag.
+            Request::SetLinkPreviews(on) => {
+                self.apply_link_previews(on);
+            }
             Request::MoreFonts(role) => {
                 self.open_role_font_picker(role);
             }
@@ -10838,13 +11316,29 @@ impl MainView {
             // file says so. Every Settings tab reads it back, so a write that
             // did not land is seen not to have switched rather than seeming to.
             Request::SetRenderer(token) => {
-                crate::settings_view::set_renderer_backend(&token);
+                let changed = crate::settings_view::set_renderer_backend(&token);
                 for (_, group) in self.panes.iter_groups_mut() {
                     for tab in group.tabs_mut().iter_mut() {
                         if let TabView::Settings(s) = &mut tab.view {
                             s.refresh_renderer();
                         }
                     }
+                }
+                // **Ask whether to restart now** (Steven, 2026-12-03): the
+                // pick only applies on the next start. Not destructive, so
+                // the answer is accented; Enter is still *Later*.
+                if changed {
+                    let lang = crate::format::lang();
+                    let words = |key| koru_i18n::t(lang, key);
+                    self.confirm = Some((
+                        koru_ui::Confirm::asking(
+                            words(koru_i18n::Key::SettingsRendererRestartTitle),
+                            words(koru_i18n::Key::SettingsRendererRestartBody),
+                            words(koru_i18n::Key::SettingsRendererRestartNow),
+                            words(koru_i18n::Key::SettingsRendererRestartLater),
+                        ),
+                        trash::ConfirmSubject::RestartForRenderer,
+                    ));
                 }
             }
             Request::SetVoiceLanguage(language) => {
@@ -10968,6 +11462,36 @@ impl MainView {
             Request::UpdateAgent(key) => {
                 self.update_agent_cli(&key);
             }
+            Request::UseAgentAccount { key, account } => {
+                self.use_agent_account(&key, account.as_deref());
+            }
+            Request::AddAgentAccount(key) => {
+                self.add_agent_account(&key);
+            }
+            Request::SignInAgentAccount(id) => {
+                self.sign_in_agent_account(&id);
+            }
+            Request::RemoveAgentAccount(id) => {
+                self.remove_agent_account(&id);
+            }
+            Request::RenameAgentAccount { id, name } => {
+                self.rename_agent_account(&id, &name);
+            }
+            Request::RemoveDefaultLogin(key) => {
+                crate::agent_accounts::set_own_hidden(&key, true);
+            }
+            Request::ShowDefaultLogin(key) => {
+                crate::agent_accounts::set_own_hidden(&key, false);
+            }
+            Request::SetAgentAccountColor { id, color } => {
+                crate::agent_accounts::set_color(&id, &color);
+            }
+            Request::OpenAccountSignIn(id) => {
+                crate::agent_accounts::open_sign_in_page(&id);
+            }
+            Request::CancelAccountSignIn(id) => {
+                crate::agent_accounts::cancel_sign_in(&id);
+            }
             Request::SetAgentPermission { other, permission } => {
                 self.set_agent_permission(other, permission);
             }
@@ -10976,6 +11500,20 @@ impl MainView {
             }
             Request::SetAgentOrder(keys) => {
                 self.set_agent_order(keys);
+            }
+            Request::SetBotsCapacity(value) => {
+                if value == Some(0) {
+                    return;
+                }
+                self.delegate_folder.save(
+                    koru_settings::GlobalPatch {
+                        bots_session_capacity: value
+                            .map_or(koru_settings::Field::Clear, koru_settings::Field::Set),
+                        ..Default::default()
+                    },
+                    |patch, section| patch.clone().apply(section),
+                );
+                self.sync_agent_providers();
             }
             // The Settings page carries these out itself, on its own thread
             // to the Store (`settings_view::reader_link`); none reaches here
@@ -11263,6 +11801,9 @@ impl MainView {
     }
 
     fn mouse_down_inner(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        if self.bot_work_pointer(x, y, true) {
+            return true;
+        }
         self.sync_mini_app_refinement_target();
         self.tooltip.clear();
         self.pointer = (x, y);
@@ -11297,6 +11838,17 @@ impl MainView {
         }
         // A press anywhere moves the keyboard off the chrome stop it was on.
         self.chrome_focus = None;
+        // ...and a press outside the tab in front off the tab's own header
+        // stop (`F6`'s `Stop::Tab`); inside it, the tab decides.
+        if self.tab_holds_keyboard()
+            && !self
+                .panes
+                .view_rect_for(self.content(), self.panes.focused_path())
+                .unwrap_or_else(|| self.content())
+                .contains(x, y)
+        {
+            self.release_tab_keyboard();
+        }
         // Keyboard focus also decides which surface receives the matching
         // release. Opening the AI pane gives it focus, but a later press in
         // Explore used to leave that bit set: Explore seeded a latent row drag
@@ -11348,7 +11900,7 @@ impl MainView {
             Some(LiftedViewer::AiTab(pane)) => {
                 let mods = self.mods;
                 let (view, doc) = self.tabs_mut().active_mut().doc(ws);
-                if let TabView::AiChat(chat) = view {
+                if let Some(chat) = view.chat_view_mut() {
                     View::set_mods(chat, mods);
                     return View::mouse_down(chat, doc, x - pane.x, y - pane.y, ctrl);
                 }
@@ -11381,6 +11933,11 @@ impl MainView {
         // size somebody typed is not lost to a stray click.
         if self.recording_modal.is_some() {
             return self.recording_mouse_down(x, y);
+        }
+        // The New bot dialog, on the same terms: every press is its, and
+        // one outside its panel dismisses nothing (a name somebody typed).
+        if self.new_bot_open() {
+            return self.new_bot_mouse_down(x, y);
         }
         if let Some(dialog) = self.import_dialog.as_mut() {
             let outcome = dialog.mouse_down(&mut self.engine, self.viewport, x, y);
@@ -11580,6 +12137,9 @@ impl MainView {
         // The pane's resize grip, before the hit is resolved: it straddles the
         // pane's edge, so half of it is over the content and `regions::hit`
         // would answer for that half.
+        if !self.popover_hit(x, y) && self.bot_context_press(x, y, ctrl) {
+            return true;
+        }
         if self.workspace_rename.is_none()
             && self.menu.is_none()
             && !self.popover_hit(x, y)
@@ -11594,6 +12154,14 @@ impl MainView {
             && self.ai_grip().contains(x, y)
         {
             self.ai_drag = Some(x - self.ai_rect().x);
+            return true;
+        }
+        if self.workspace_rename.is_none()
+            && self.menu.is_none()
+            && !self.popover_hit(x, y)
+            && self.context_grip().contains(x, y)
+        {
+            self.context_drag = Some(x - self.context_rect().x);
             return true;
         }
         // A divider's grip, on the same footing as the two pane edges above: it
@@ -11780,6 +12348,9 @@ impl MainView {
             return applied || dismiss;
         }
         if hit == Hit::Context {
+            if !self.snapshot_target_agrees() {
+                return true;
+            }
             let out = self.context_view.mouse_down(self.regions.context, x, y);
             return self.apply(ws, out) || dismissed;
         }
@@ -11789,6 +12360,9 @@ impl MainView {
             return self.apply(ws, out) || dismissed;
         }
         if self.profile_wait_mouse_down(x, y) {
+            return true;
+        }
+        if self.bots_empty_mouse_down(x, y) {
             return true;
         }
         // A press in the document area focuses the pane it landed in before the
@@ -11833,10 +12407,15 @@ impl MainView {
                 View::set_mods(a, mods);
                 View::mouse_down(a, doc, lx, ly, ctrl)
             }
+            TabView::Bot(b) => {
+                View::set_mods(b, mods);
+                View::mouse_down(b, doc, lx, ly, ctrl)
+            }
             TabView::Socials(a) => View::mouse_down(a, doc, lx, ly, ctrl),
             TabView::Session(s) => View::mouse_down(s, doc, lx, ly, ctrl),
             TabView::Run(r) => View::mouse_down(r, doc, lx, ly, ctrl),
             TabView::Result(r) => View::mouse_down(r, doc, lx, ly, ctrl),
+            TabView::RoutineNote(n) => View::mouse_down(n.as_mut(), doc, lx, ly, ctrl),
             TabView::Ocr(r) => View::mouse_down(r, doc, lx, ly, ctrl),
             TabView::Canvas(c) => View::mouse_down(c, doc, lx, ly, ctrl),
             TabView::Leaf(l) => Leaf::mouse_down(l, doc, lx, ly, ctrl),
@@ -11891,6 +12470,14 @@ impl MainView {
         if self.directory_modal_open() {
             return true;
         }
+        let work_owns_release = self.bot_work_owns_input();
+        if self
+            .bot_work_surface_mut()
+            .is_some_and(ChatSurface::bot_work_release)
+            || work_owns_release
+        {
+            return true;
+        }
         // A chat's lifted picture viewer takes the release of its own press.
         match self.lifted_viewer() {
             Some(LiftedViewer::AiPane) => return self.ai_chat.mouse_up(),
@@ -11899,7 +12486,7 @@ impl MainView {
             }
             Some(LiftedViewer::AiTab(_)) => {
                 let (view, doc) = self.tabs_mut().active_mut().doc(ws);
-                if let TabView::AiChat(chat) = view {
+                if let Some(chat) = view.chat_view_mut() {
                     return View::mouse_up(chat, doc);
                 }
             }
@@ -11948,6 +12535,9 @@ impl MainView {
         if self.recording_modal.is_some() {
             return self.recording_mouse_up();
         }
+        if self.new_bot_open() {
+            return self.new_bot_mouse_up();
+        }
         let reminder_blocked = self.reminder_shell.overlay_live();
         if self.reminder_shell.mouse_up() || reminder_blocked {
             return true;
@@ -11966,6 +12556,10 @@ impl MainView {
         }
         if self.ai_drag.take().is_some() {
             self.commit_ai_width();
+            return true;
+        }
+        if self.context_drag.take().is_some() {
+            self.commit_context_width();
             return true;
         }
         if let Some(drag) = self.divider_drag.take() {
@@ -12026,6 +12620,9 @@ impl MainView {
                 .settle(tab_count, i, dx, std::time::Instant::now());
         }
         // The context column's scrollbar drag ends on any release.
+        if self.bot_context_release() {
+            return true;
+        }
         if self.context_view.mouse_up() {
             return true;
         }
@@ -12034,6 +12631,20 @@ impl MainView {
         // It returns `MoveNodes` (the container is the one that can mutate the
         // document) or `OpenNode` for a click that never armed.
         if self.explore.pointer_active() {
+            // A Bot carried out of the roster and released over a pane opens
+            // there: the slot, the split, or the group (2026-11-24).
+            if let Some(bot) = self.explore.bots().carried_bot() {
+                let (x, y) = self.pointer;
+                if self.pane_at(x, y).is_some()
+                    && (self.content().contains(x, y) || self.drop_slot.is_some())
+                {
+                    let slot = self.drop_slot.take();
+                    let intent = self.split_intent.take();
+                    self.explore.bots_mut().cancel_drag();
+                    self.drop_bot_into_pane(bot, x, y, slot, intent);
+                    return true;
+                }
+            }
             let row_drag = self.explore.drag_active();
             let drag_armed = self.explore.drag_armed();
             // A document carried out of the column and released over a pane
@@ -12101,10 +12712,12 @@ impl MainView {
             TabView::Feedback(f) => View::mouse_up(f, doc),
             TabView::Diff(d) => View::mouse_up(d, doc),
             TabView::AiChat(a) => View::mouse_up(a, doc),
+            TabView::Bot(b) => View::mouse_up(b, doc),
             TabView::Socials(a) => View::mouse_up(a, doc),
             TabView::Session(s) => View::mouse_up(s, doc),
             TabView::Run(r) => View::mouse_up(r, doc),
             TabView::Result(r) => View::mouse_up(r, doc),
+            TabView::RoutineNote(n) => View::mouse_up(n.as_mut(), doc),
             TabView::Ocr(r) => View::mouse_up(r, doc),
             TabView::Canvas(c) => View::mouse_up(c, doc),
             TabView::Leaf(l) => Leaf::mouse_up(l, doc),
@@ -12179,6 +12792,9 @@ impl MainView {
         if update_pins && self.preferences.pinned_show_title != settings.pinned_show_title {
             self.apply_pinned_title_preference(settings.pinned_show_title);
         }
+        // Every chat, whatever the window last held: a chat made before the
+        // first answer started from the default.
+        self.link_previews_moved |= self.apply_link_previews(settings.link_previews);
         // Held as well as fanned out, because a Settings tab opened *later*
         // has to start from the same place the open ones were just moved to.
         self.preferences = settings.clone();
@@ -12627,6 +13243,35 @@ impl View for MainView {
             return fab.context_menu();
         }
         self.pointer = (x, y);
+        // A lifted media viewer owns the right-click as it owns every press:
+        // on the picture it opens the viewer's copy-and-save menu, and
+        // nothing under its scrim answers.
+        self.sync_viewer_lift();
+        match self.lifted_viewer() {
+            Some(LiftedViewer::FileImage) => {
+                if let Some(viewer) = self.file_images.viewer.as_mut() {
+                    viewer.context_menu(&mut self.engine, x, y);
+                }
+                return true;
+            }
+            Some(LiftedViewer::AiPane) => {
+                self.ai_chat.viewer_context_menu(x, y);
+                return true;
+            }
+            Some(LiftedViewer::AiTab(pane)) => {
+                if let Some(chat) = self.tabs_mut().active_view().chat_view_mut() {
+                    chat.viewer_context_menu(x - pane.x, y - pane.y);
+                }
+                return true;
+            }
+            Some(LiftedViewer::Document(pane)) => {
+                if let TabView::Leaf(leaf) = self.tabs_mut().active_view() {
+                    leaf.viewer_context_menu(x - pane.x, y - pane.y);
+                }
+                return true;
+            }
+            None => {}
+        }
         // A right press dismisses the place chooser the way any press outside
         // it does, and goes no further: a menu must not open beside it.
         if self.dismiss_place_chooser() | self.dismiss_launcher() {
@@ -12643,10 +13288,16 @@ impl View for MainView {
             || self.workspace_icon.is_some()
             || self.updates_modal
             || self.recording_modal.is_some()
+            || self.new_bot_open()
         {
             return true;
         }
         if self.directory_modal_open() {
+            return true;
+        }
+        // The empty Bots view covers the tab in front: no menu of a tab
+        // nobody can see.
+        if self.bots_empty_covers(x, y) {
             return true;
         }
         // **A right-click on a running session in the + menu's *Active* list**
@@ -12704,6 +13355,30 @@ impl View for MainView {
             self.submenu = None;
             self.nested = None;
             return self.ai_chat.context_menu(x, y);
+        }
+        self.sync_bot_context();
+        if self.bot_context_current()
+            && (self.bot_context.floating || self.bot_context.area.contains(x, y))
+        {
+            // A Routine's row has its own menu (2026-11-26): Run now, its
+            // Instructions, Delete. Anywhere else in the panel, none.
+            if let Some(schedule) = self.routine_row_at(x, y) {
+                self.menu = None;
+                self.submenu = None;
+                self.nested = None;
+                return self.open_subject_menu_hung(
+                    MenuSubject::Routine { schedule },
+                    vec![
+                        MenuAction::RoutineRunNow,
+                        MenuAction::RoutineInstructions,
+                        MenuAction::Divider,
+                        MenuAction::RoutineDelete,
+                    ],
+                    (x, y),
+                    MenuAnchor::Cursor,
+                );
+            }
+            return true;
         }
         let hit = self.hit_at(x, y);
         match hit {
@@ -12789,13 +13464,19 @@ impl View for MainView {
                     TabView::Diff(_) => false,
                     // The AI surface draws and handles its own popovers.
                     TabView::AiChat(_) => false,
+                    // A Bot tab's conversation row asks for the row menu its
+                    // ⋯ opens (Rename, Move to Trash), drained just below.
+                    TabView::Bot(bot) => bot.list_context_menu(lx, ly),
                     TabView::Socials(_) => false,
                     // A session grid opens no context menu in W4.1.
                     TabView::Session(_) => false,
                     // Every verb a run has is a control on its own surface,
                     // with the sentence saying what it would do beside it, and
                     // a result tab reads a version it cannot change.
-                    TabView::Run(_) | TabView::Result(_) | TabView::Ocr(_) => false,
+                    TabView::Run(_)
+                    | TabView::Result(_)
+                    | TabView::RoutineNote(_)
+                    | TabView::Ocr(_) => false,
                     // The canvas's own menu (Add card, Insert image…) is the
                     // surface's; the placeholder offers none.
                     TabView::Canvas(c) => View::context_menu(c, doc, lx, ly),
@@ -12826,6 +13507,7 @@ impl View for MainView {
                 }
                 handled
                     | acted
+                    | self.drain_bot_lifecycle_asks()
                     | self.drain_run_pill_menu((x, y))
                     | self.drain_schedule_pill_menu((x, y))
             }
@@ -12854,6 +13536,9 @@ impl View for MainView {
     /// under the button, so the walk from one to the other is continuous, which
     /// is what makes a hover menu usable at all.
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.bot_work_pointer(x, y, false) {
+            return true;
+        }
         self.pointer = (x, y);
         if self.directory_modal_open() {
             return self.directory_modal_move(x, y);
@@ -12898,6 +13583,11 @@ impl View for MainView {
             self.tooltip.set_hover(None, Instant::now());
             return self.recording_mouse_move(x, y);
         }
+        // The New bot dialog, the same.
+        if self.new_bot_open() {
+            self.tooltip.set_hover(None, Instant::now());
+            return self.new_bot_mouse_move(x, y);
+        }
         // A document's lifted diagram viewer owns the pointer over the whole
         // window, for the same reason: a drag of the drawing must follow
         // the pointer past the pane, and chrome under its scrim stays quiet.
@@ -12919,7 +13609,7 @@ impl View for MainView {
             }
             Some(LiftedViewer::AiTab(pane)) => {
                 self.tooltip.set_hover(None, Instant::now());
-                if let TabView::AiChat(chat) = self.tabs_mut().active_view() {
+                if let Some(chat) = self.tabs_mut().active_view().chat_view_mut() {
                     return View::mouse_move(chat, x - pane.x, y - pane.y);
                 }
             }
@@ -12971,6 +13661,9 @@ impl View for MainView {
         if self.directory_modal_open() {
             return true;
         }
+        if self.bot_work_owns_input() {
+            return true;
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -12980,7 +13673,7 @@ impl View for MainView {
                 return self.file_image_input(|viewer| viewer.double_click(x, y));
             }
             Some(LiftedViewer::AiTab(pane)) => {
-                if let TabView::AiChat(chat) = self.tabs_mut().active_view() {
+                if let Some(chat) = self.tabs_mut().active_view().chat_view_mut() {
                     return View::mouse_double_click(chat, ws, x - pane.x, y - pane.y);
                 }
             }
@@ -12989,7 +13682,10 @@ impl View for MainView {
         if self.updates_modal {
             return true;
         }
-        if self.recording_modal.is_some() {
+        if self.recording_modal.is_some() || self.new_bot_open() {
+            return true;
+        }
+        if self.bots_empty_covers(x, y) {
             return true;
         }
         if self.font_picker.is_some() {
@@ -13096,10 +13792,12 @@ impl View for MainView {
             TabView::Feedback(f) => View::mouse_double_click(f, doc, lx, ly),
             TabView::Diff(d) => View::mouse_double_click(d, doc, lx, ly),
             TabView::AiChat(a) => View::mouse_double_click(a, doc, lx, ly),
+            TabView::Bot(b) => View::mouse_double_click(b, doc, lx, ly),
             TabView::Socials(a) => View::mouse_double_click(a, doc, lx, ly),
             TabView::Session(s) => View::mouse_double_click(s, doc, lx, ly),
             TabView::Run(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Result(r) => View::mouse_double_click(r, doc, lx, ly),
+            TabView::RoutineNote(n) => View::mouse_double_click(n.as_mut(), doc, lx, ly),
             TabView::Ocr(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Canvas(c) => View::mouse_double_click(c, doc, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_double_click(l, doc, lx, ly),
@@ -13115,6 +13813,12 @@ impl View for MainView {
             self.directory_modal_scroll(delta);
             return;
         }
+        if self.bot_work_owns_input() {
+            if let Some(surface) = self.bot_work_surface_mut() {
+                surface.bot_work_scroll(delta);
+            }
+            return;
+        }
         if let Some(preview) = self.file_preview.as_mut() {
             preview.scroll_by(delta, self.viewport);
             return;
@@ -13124,6 +13828,17 @@ impl View for MainView {
         }
         // Nothing in the setup modal scrolls; the wheel goes no further.
         if self.recording_modal.is_some() {
+            return;
+        }
+        // The New bot dialog's body scrolls when the window is short for
+        // it; the wheel goes no further either way.
+        if self.new_bot_open() {
+            self.new_bot_scroll(-Self::wheel_lines(delta) * 32.0);
+            return;
+        }
+        // Nothing in the empty Bots view scrolls, and the tab it covers
+        // must not scroll unseen.
+        if self.bots_empty_covers(self.pointer.0, self.pointer.1) {
             return;
         }
         if self.delegation_scroll(-Self::wheel_lines(delta) * 32.0) {
@@ -13236,6 +13951,15 @@ impl View for MainView {
                 .scroll_popover(self.explore_popover_area(), self.viewport, dy);
             return;
         }
+        self.sync_bot_context();
+        if self.bot_context_current() && self.bot_context.area.contains(px, py) {
+            self.bot_context
+                .scroll_by(-Self::wheel_lines(delta) * theme::NAV_ROW_H);
+            return;
+        }
+        if self.bot_context_current() && self.bot_context.floating {
+            return;
+        }
         if (self.regions.sidebar.w > 0.0 && self.regions.sidebar.contains(px, py))
             || (self.explore_preview && self.explore_preview_rect().contains(px, py))
         {
@@ -13247,7 +13971,10 @@ impl View for MainView {
             self.ai_chat.scroll_by(delta);
             return;
         }
-        if self.context.is_open() && self.regions.context.contains(px, py) {
+        if self.context.is_open()
+            && self.snapshot_target_agrees()
+            && self.regions.context.contains(px, py)
+        {
             let dy = Self::wheel_lines(delta);
             self.context_view.scroll_by(self.regions.context, dy);
             return;
@@ -13302,7 +14029,7 @@ impl View for MainView {
                 return;
             }
             Some(LiftedViewer::AiTab(_)) => {
-                if let TabView::AiChat(chat) = self.tabs_mut().active_view() {
+                if let Some(chat) = self.tabs_mut().active_view().chat_view_mut() {
                     View::scroll_by(chat, delta);
                 }
                 return;
@@ -13332,10 +14059,12 @@ impl View for MainView {
             TabView::Feedback(f) => View::scroll_by(f, delta),
             TabView::Diff(d) => View::scroll_by(d, delta),
             TabView::AiChat(a) => View::scroll_by(a, delta),
+            TabView::Bot(b) => View::scroll_by(b, delta),
             TabView::Socials(a) => View::scroll_by(a, delta),
             TabView::Session(s) => View::scroll_by(s, delta),
             TabView::Run(r) => View::scroll_by(r, delta),
             TabView::Result(r) => View::scroll_by(r, delta),
+            TabView::RoutineNote(n) => View::scroll_by(n.as_mut(), delta),
             TabView::Ocr(r) => View::scroll_by(r, delta),
             TabView::Canvas(c) => c.wheel(delta, local.0, local.1),
             TabView::Leaf(l) => Leaf::scroll_by(l, delta),
@@ -13344,6 +14073,9 @@ impl View for MainView {
     }
 
     fn zoom_wheel(&mut self, delta: MouseScrollDelta, x: f32, y: f32) -> bool {
+        if self.bot_work_owns_input() {
+            return true;
+        }
         if let Some(claimed) = self.lifted_viewer_zoom(ViewerZoom::Wheel(delta, x, y)) {
             return claimed;
         }
@@ -13351,6 +14083,9 @@ impl View for MainView {
     }
 
     fn zoom_key(&mut self, intent: ZoomIntent) -> bool {
+        if self.bot_work_owns_input() {
+            return true;
+        }
         if let Some(claimed) = self.lifted_viewer_zoom(ViewerZoom::Key(intent)) {
             return claimed;
         }
@@ -13358,6 +14093,9 @@ impl View for MainView {
     }
 
     fn key_up(&mut self, ws: &mut WorkspaceDoc, key: &Key) -> bool {
+        if self.bot_work_owns_input() {
+            return true;
+        }
         let before = ws.version();
         let handled = self.canvas_key_up(ws, key);
         if ws.version() != before {
@@ -13381,6 +14119,7 @@ impl View for MainView {
         self.retain_rail_focus(rail_focus);
         let bell = self.reminder_bell_rect();
         self.reminder_shell.maintain_geometry(self.viewport, bell);
+        self.sync_bot_context();
     }
 
     fn set_maximized(&mut self, maximized: bool) {
@@ -13427,11 +14166,15 @@ impl View for MainView {
             TabView::Leaf(l) => View::set_mods(l, mods),
             TabView::Canvas(c) => View::set_mods(c, mods),
             TabView::AiChat(a) => View::set_mods(a, mods),
+            TabView::Bot(b) => View::set_mods(b, mods),
             _ => {}
         }
     }
 
     fn cursor_icon(&self) -> CursorIcon {
+        if self.bot_work_owns_input() {
+            return CursorIcon::Default;
+        }
         if self.file_preview.is_some() {
             return CursorIcon::Default;
         }
@@ -13446,7 +14189,7 @@ impl View for MainView {
                 return self.file_images.viewer.as_ref().unwrap().cursor();
             }
             Some(LiftedViewer::AiTab(_)) => {
-                if let TabView::AiChat(chat) = &self.panes.focused().active_tab().view {
+                if let Some(chat) = self.panes.focused().active_tab().view.chat_view() {
                     return View::cursor_icon(chat);
                 }
             }
@@ -13472,6 +14215,9 @@ impl View for MainView {
         // control, and never the document's cursor leaking through the scrim.
         if let Some(modal) = &self.recording_modal {
             return modal.cursor_icon();
+        }
+        if let Some(cursor) = self.new_bot_cursor() {
+            return cursor;
         }
         if self.font_picker.is_some() || self.move_to.is_some() {
             return CursorIcon::Default;
@@ -13597,6 +14343,14 @@ impl View for MainView {
         }
         // A library thumb keeps its vertical-resize cursor while captured,
         // including when the pointer has left the sidebar's narrow hit region.
+        if self.bot_context_current()
+            && self
+                .bot_context
+                .area
+                .contains(self.pointer.0, self.pointer.1)
+        {
+            return CursorIcon::Default;
+        }
         if self.explore.pointer_active() && !self.explore.drag_active() {
             return self.explore.cursor_icon();
         }
@@ -13606,6 +14360,11 @@ impl View for MainView {
             return CursorIcon::ColResize;
         }
         if self.ai_drag.is_some() || self.ai_grip().contains(self.pointer.0, self.pointer.1) {
+            return CursorIcon::ColResize;
+        }
+        if self.context_drag.is_some()
+            || self.context_grip().contains(self.pointer.0, self.pointer.1)
+        {
             return CursorIcon::ColResize;
         }
         let divider_axis = match self.divider_drag.as_ref() {
@@ -13637,6 +14396,11 @@ impl View for MainView {
             return CursorIcon::Grabbing;
         }
         match self.hover {
+            // The empty Bots view covers the tab in front: the cursor is
+            // its own, never the covered tab's.
+            Some(Hit::Content) | None if self.bots_empty_visible() => {
+                self.bots_empty_cursor().unwrap_or(CursorIcon::Default)
+            }
             Some(Hit::Content) | None => match &self.tabs().active_tab().view {
                 TabView::Welcome(w) => w.cursor_icon(),
                 TabView::Trash(t) => View::cursor_icon(t),
@@ -13649,16 +14413,19 @@ impl View for MainView {
                 TabView::Feedback(f) => View::cursor_icon(f),
                 TabView::Diff(d) => View::cursor_icon(d),
                 TabView::AiChat(a) => View::cursor_icon(a),
+                TabView::Bot(b) => View::cursor_icon(b),
                 TabView::Socials(a) => View::cursor_icon(a),
                 TabView::Session(s) => View::cursor_icon(s),
                 TabView::Run(r) => View::cursor_icon(r),
                 TabView::Result(r) => View::cursor_icon(r),
+                TabView::RoutineNote(n) => View::cursor_icon(n.as_ref()),
                 TabView::Ocr(r) => View::cursor_icon(r),
                 TabView::Canvas(c) => View::cursor_icon(c),
                 TabView::Leaf(l) => View::cursor_icon(l),
                 TabView::Notepad(view) => View::cursor_icon(view),
             },
             Some(Hit::Sidebar) => self.explore.cursor_icon(),
+            Some(Hit::Context) if self.bot_context_current() => CursorIcon::Default,
             Some(Hit::Context) => self.context_view.cursor_icon(),
             // Over any chrome the pointer is never the I-beam the row scrolled
             // behind it would otherwise earn. Beyond that it does not change:
@@ -13857,6 +14624,11 @@ impl View for MainView {
             || self.explore_preview_fade.is_some()
             || self.ai_panel.animating()
             || (self.ai_visible() && self.ai_chat.animating())
+            || self
+                .file_images
+                .viewer
+                .as_ref()
+                .is_some_and(|viewer| viewer.animating(Instant::now()))
             || self.context.animating()
             || self.slides().animating()
             || self.zoom_label.animating()
@@ -13913,10 +14685,12 @@ impl View for MainView {
                     TabView::Feedback(f) => View::invalidate(f),
                     TabView::Diff(d) => View::invalidate(d),
                     TabView::AiChat(a) => View::invalidate(a),
+                    TabView::Bot(b) => View::invalidate(b),
                     TabView::Socials(a) => View::invalidate(a),
                     TabView::Session(s) => View::invalidate(s),
                     TabView::Run(r) => View::invalidate(r),
                     TabView::Result(r) => View::invalidate(r),
+                    TabView::RoutineNote(n) => View::invalidate(n.as_mut()),
                     TabView::Ocr(r) => View::invalidate(r),
                     TabView::Canvas(c) => View::invalidate(c),
                     TabView::Leaf(l) => View::invalidate(l),
@@ -14098,6 +14872,14 @@ impl View for MainView {
     }
 
     fn ai_chat_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
+        // A create form's folder (Bots P1.8 S8), by its draft.
+        if let Some(draft) = self.bot_create_folder_ask.take() {
+            // The New bot dialog's draft first (O155): it is in no tab.
+            if let Some(done) = self.new_bot_folder_chosen(draft, &chosen) {
+                return done;
+            }
+            return self.bot_create_folder_chosen(draft, &chosen);
+        }
         let Some((source, chat)) = self.ai_chat_folder_ask.take() else {
             return false;
         };
@@ -14110,6 +14892,7 @@ impl View for MainView {
                     false
                 }
             }
+            AiChatFolderSource::BotTab => self.bot_folder_chosen(chat, &chosen),
         }
     }
 
@@ -14209,8 +14992,9 @@ impl View for MainView {
         };
         match source {
             AiChatFolderSource::Pane => self.ai_chat.computer_path_chosen(kind, chosen),
-            AiChatFolderSource::AiChatTab => {
-                if let TabView::AiChat(view) = self.tabs_mut().active_view() {
+            // A Bot tab's embedded chat answers as an agent chat tab's does.
+            AiChatFolderSource::AiChatTab | AiChatFolderSource::BotTab => {
+                if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
                     view.computer_path_chosen(kind, chosen)
                 } else {
                     false
@@ -14230,10 +15014,10 @@ impl View for MainView {
         let result = result.map(|document| koru_ai_ui::DocumentId::from_uuid(document.as_uuid()));
         match source {
             AiChatFolderSource::Pane => self.ai_chat.workspace_file_imported(op, result),
-            AiChatFolderSource::AiChatTab => {
+            AiChatFolderSource::AiChatTab | AiChatFolderSource::BotTab => {
                 for (_, group) in self.panes.iter_groups_mut() {
                     for tab in group.tabs_mut().iter_mut() {
-                        if let TabView::AiChat(view) = &mut tab.view
+                        if let Some(view) = tab.view.chat_view_mut()
                             && view.chat_id() == Some(chat)
                         {
                             return view.workspace_file_imported(op, result);
@@ -14341,6 +15125,12 @@ impl View for MainView {
                 _ => {}
             }
             self.drain_manage_profiles_request();
+            // A chat link held while Koru AI is off whose read went
+            // unanswered is asked about again (Bots P1.8, `bots.rs`).
+            self.ask_held_chats_again();
+            if self.explore.showing_bots() {
+                self.explore.bots_mut().owe_lifecycle_refresh();
+            }
         }
     }
     fn take_wants_stay_focused(&mut self) -> bool {
@@ -15259,6 +16049,7 @@ impl View for MainView {
         if self.entries.as_ref() == Some(&entries) && self.active_document == active {
             return false;
         }
+        let catalog_changed = self.entries.as_ref().is_some_and(|was| was != &entries);
         self.active_document = active;
         // A document the shell said was nobody's note is asked about again
         // when the library moves: the answer is read off the page records,
@@ -15330,6 +16121,11 @@ impl View for MainView {
         // The ids were already present, but could not be resolved to titles;
         // waiting for a tab switch to call this made Recent appear late.
         self.sync_welcome_lists();
+        // External Bot creation seeds the Bot's Role page in this workspace;
+        // refresh an open Bots roster when the document catalog changes.
+        if catalog_changed && self.explore.showing_bots() {
+            self.explore.bots_mut().owe_lifecycle_refresh();
+        }
         true
     }
 
@@ -15461,11 +16257,13 @@ impl View for MainView {
     /// that did not forward this would leave the manager showing a dash for
     /// everything, which is exactly what it did the first time.
     fn set_reminder_startup(&mut self, facts: koru_window::ReminderStartupFacts) -> bool {
+        let changed = self.routine_startup.observe(facts.start_on_login);
         self.reminder_preferences
             .set_startup_facts(crate::reminder_settings::StartupFacts {
                 start_on_login: facts.start_on_login,
                 reminder_explained: facts.explained,
             })
+            | changed
     }
 
     fn reminder_startup_result(
@@ -15986,7 +16784,8 @@ impl View for MainView {
                 )),
                 Instant::now(),
             )
-            .with_progress(voice_progress(fraction)),
+            .with_progress(voice_progress(fraction))
+            .with_monospace_digits(),
             ToastPayload::VoiceDownload,
         ));
         true
@@ -17123,11 +17922,14 @@ impl View for MainView {
     fn restore(&mut self, ws: &Workspace, settings: &Settings) {
         koru_editor::emoji::restore_usage(&settings.emoji_recents);
         chat_status::restore(&settings.chat_seen);
+        bot_onboard::restore(&settings.bot_setup);
         self.explore.restore_rail_order(&settings.rail_order);
         koru_editor::emoji::set_preferred_skin_tone(koru_editor::emoji::parse_skin_tone(
             &settings.emoji_skin_tone,
         ));
         self.preferences = settings.clone();
+        // Before the tabs are rebuilt, which read it as each chat is made.
+        self.link_previews_moved |= self.apply_link_previews(settings.link_previews);
         // A token, so a third mode is a name rather than a second flag. One
         // this build does not know reopens on Documents.
         match crate::panes::explore::NavigatorMode::parse(&settings.navigator_mode) {
@@ -17137,6 +17939,7 @@ impl View for MainView {
             Some(crate::panes::explore::NavigatorMode::Chats) => self.explore.show_chats(),
             Some(crate::panes::explore::NavigatorMode::Canvases) => self.explore.show_canvases(),
             Some(crate::panes::explore::NavigatorMode::Socials) => self.explore.show_socials(),
+            Some(crate::panes::explore::NavigatorMode::Bots) => self.explore.show_bots(),
             _ => self.explore.show_library(),
         }
         self.restore_session(ws, settings);
@@ -17210,6 +18013,7 @@ impl View for MainView {
                 .to_owned();
         settings.navigator_mode = self.explore.navigator_mode().token().to_owned();
         settings.chat_seen = chat_status::capture();
+        settings.bot_setup = bot_onboard::capture();
         settings.rail_order = self.explore.rail_order_storage();
         self.capture_session(settings);
     }
@@ -17252,6 +18056,15 @@ impl View for MainView {
                 .iter_groups()
                 .filter_map(|(_, group)| group.tabs().active_tab().view.maintenance_deadline())
                 .min(),
+            // A Routine's note saves by itself, in front or not.
+            self.panes
+                .iter_groups()
+                .flat_map(|(_, group)| group.iter_tabs())
+                .filter_map(|tab| match &tab.view {
+                    TabView::RoutineNote(note) => note.deadline(),
+                    _ => None,
+                })
+                .min(),
             // An open font picker waiting for the scan looks again soon.
             self.font_picker_waiting()
                 .then(|| Instant::now() + std::time::Duration::from_millis(100)),
@@ -17270,6 +18083,7 @@ impl View for MainView {
             self.task_pages_deadline(),
             self.reminders.deadline(),
             self.reminder_shell.maintenance_deadline(),
+            self.routine_startup.deadline(),
             if self.ai_visible() {
                 self.ai_chat.maintenance_deadline()
             } else {
@@ -17284,6 +18098,25 @@ impl View for MainView {
             // showing: an idle list is never a reason to wake.
             (self.explore.showing_chats() && self.explore.chats_awaiting())
                 .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            // The same for the Bots roster: only while an answer is owed to
+            // a roster that is showing.
+            (self.explore.showing_bots() && self.explore.bots_awaiting())
+                .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            // And while the window waits to learn whose a conversation it
+            // was asked to open is (Bots P1.8, B1).
+            self.bot_labels
+                .awaiting()
+                .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            // And while the Trash in front waits for the Bot owner (S14).
+            self.bot_trash
+                .awaiting()
+                .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            // The New bot dialog's creation and agent reads, only while it
+            // stands and one is on its way (O155).
+            self.new_bot_deadline(),
+            // **Every moving Bot face, at the one clock's next step**, and
+            // `None` while no working Bot's face is on screen.
+            self.bot_faces_deadline(),
             // **Not `tabs().active_tab()`, deliberately.** A feedback report is
             // sent by a worker that outlives the tab that wrote it, so the
             // window keeps ticking for it whatever is in front — otherwise a
@@ -17302,6 +18135,8 @@ impl View for MainView {
             // screen** — and a background chat tab's news only while its
             // reply is on its way (D83). An idle window asks for nothing.
             self.chat_status_deadline(),
+            // An account's usage reading, sign-in or its check on its way.
+            crate::agent_accounts::deadline(),
         ]
         .into_iter()
         .flatten()
@@ -17312,6 +18147,7 @@ impl View for MainView {
         let directories_changed = self.maintain_directories()
             | self.maintain_directory_files()
             | self.maintain_directory_file_close();
+        let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
         let preview_changed = self.maintain_explore_preview(now) | self.maintain_library_previews();
         let files_reader_changed = self.maintain_files_reader();
         self.refresh_help();
@@ -17327,7 +18163,7 @@ impl View for MainView {
         // touch no disk and this is the only thread that could.
         let delegate_folder = self.maintain_delegate_folder();
         let delegation_requested = self.drain_delegate_request();
-        let delegation_answered = self.maintain_delegation();
+        let delegation_answered = self.maintain_delegation() | self.maintain_routine_timing();
         self.refresh_device_names();
         let root_sync_changed = self.refresh_root_sync();
         let welcome_ticks = self.welcome_progress.maintain(now);
@@ -17440,8 +18276,9 @@ impl View for MainView {
         };
         let entity_changed = entity_changed || faces_changed;
         let history_target = self.history_target();
-        let history_visible =
-            self.context.is_open() && self.context_view.section() == Section::History;
+        let history_visible = self.snapshot_target_agrees()
+            && self.context.is_open()
+            && self.context_view.section() == Section::History;
         let history_changed = self
             .document_history
             .maintain(history_target, history_visible, now);
@@ -17452,8 +18289,9 @@ impl View for MainView {
         // **The Cloud tab, on the same terms as History**: one target, visible
         // only while its own section is showing, and a push into chrome only
         // when the lines actually moved.
-        let cloud_visible =
-            self.context.is_open() && self.context_view.section() == Section::CloudSync;
+        let cloud_visible = self.snapshot_target_agrees()
+            && self.context.is_open()
+            && self.context_view.section() == Section::CloudSync;
         let cloud_context = self.cloud_context(cloud_visible);
         let cloud_changed =
             self.cloud_sync
@@ -17607,6 +18445,8 @@ impl View for MainView {
         // the next pass would find it moved again.
         let clis_moved = self.agent_cli_report_moved();
         let agent_rows_changed = (probe_changed || clis_moved) && self.sync_agent_providers();
+        // Agent accounts moved — a reading, a sign-in checked, a switch.
+        let accounts_changed = self.maintain_agent_accounts();
         // An open *Agents* flyout drops the agents the answer says are not
         // here (`refresh_open_agent_flyout`); the repaint is `probe_changed`'s.
         if probe_changed {
@@ -17642,8 +18482,25 @@ impl View for MainView {
         // when the list changed, and folding in its reader's answer — never
         // on a timer.
         let chats_changed = self.maintain_chats();
+        let bots_changed = self.maintain_bots();
+        // The New bot dialog's pass, then every Bot face's pose: after the
+        // chat statuses and the roster's activity, which say who works.
+        let first_bot_changed = self.maintain_new_bot()
+            | self.sync_bot_faces(now)
+            | self.maintain_bot_setup()
+            | self.maintain_document_previews();
         let socials_changed = self.maintain_socials_navigation(now);
-        let ai_document_opened = self.open_pending_ai_document();
+        let ai_document_opened = self.open_pending_ai_document()
+            | self.open_pending_terminal()
+            | self.open_pending_forward()
+            | self.deliver_pending_forward()
+            | self.open_pending_routine_edit()
+            | self.open_pending_bot_role()
+            | self.drain_bot_lifecycle_asks()
+            | self.drain_bot_create_asks()
+            | self.drain_bot_child_open()
+            | self.drain_bot_routine_open()
+            | self.maintain_bot_trash();
         let ai_attachment_opened = self.open_pending_ai_attachment();
         let file_preview_changed = self
             .file_preview
@@ -17656,9 +18513,12 @@ impl View for MainView {
             .is_some_and(|viewer| viewer.maintain(now));
         let agent_settings_opened = self.open_agent_settings_from_chat();
         self.reveal_paths_from_chat();
+        self.save_pictures_from_chat();
         // A star pressed in a chat's model picker: stored, roaming, and
         // handed to every other chat.
         let favorites_saved = self.save_favorite_models_from_chat();
+        // An account chosen in a chat's picker, and the usage it shows.
+        let chat_accounts_changed = self.maintain_chat_accounts();
         self.ask_pending_ai_chat_folder();
         self.ask_pending_ai_computer();
         self.ask_pending_ai_import();
@@ -17776,6 +18636,16 @@ impl View for MainView {
             let (view, doc) = group.tabs_mut().active_mut().doc(ws);
             view_changed |= view.maintain(doc, now);
         }
+        // A Routine's note saves by itself, in front or not: one left right
+        // after typing still saves (2026-11-24).
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::RoutineNote(note) = &mut tab.view {
+                    view_changed |= note.background(now);
+                }
+            }
+        }
+        view_changed |= self.maintain_routine_startup();
         if reminder_submitted || reminder_cancelled {
             self.adopt_siblings(ws);
         }
@@ -17794,6 +18664,8 @@ impl View for MainView {
             || schedules_changed
             || artifacts_changed
             || chats_changed
+            || bots_changed
+            || first_bot_changed
             || socials_changed
             || probe_changed
             || search_changed
@@ -17828,8 +18700,10 @@ impl View for MainView {
             || reminder_geometry_changed
             || delegate_folder
             || agent_rows_changed
+            || accounts_changed
             || agent_settings_opened
             || favorites_saved
+            || chat_accounts_changed
             || fonts_arrived
             || delegation_requested
             || delegation_answered
@@ -17857,6 +18731,7 @@ impl View for MainView {
             || telemetry_changed
             || refresh_stats
             || root_sync_changed
+            || link_previews_moved
     }
 }
 impl MainView {
@@ -18025,7 +18900,8 @@ impl MainView {
                             | RenameTarget::File(_)
                             | RenameTarget::Schedule(_)
                             | RenameTarget::Chat(_)
-                            | RenameTarget::External(_) => Vec::new(),
+                            | RenameTarget::External(_)
+                            | RenameTarget::BotChat { .. } => Vec::new(),
                         })
                         .unwrap_or_default();
                     let out = field.key(&mut self.engine, key, text, mods, &taken);
@@ -18049,6 +18925,12 @@ impl MainView {
             // would edit a page nobody can see.
             Blockers::Modal(ModalKind::Recording) => {
                 return self.recording_key(key, text, mods);
+            }
+            // The New bot dialog answers every key while it stands, for the
+            // same reason: a chord reaching what is under its scrim would
+            // act on something nobody can see.
+            Blockers::Modal(ModalKind::NewBot) => {
+                return self.new_bot_key(key, text, mods);
             }
             // An open context menu takes the keys it cares about (Esc, the
             // arrows, Enter) and lets nothing else through — a chord must not,
@@ -18087,6 +18969,7 @@ impl MainView {
             // below reaches. Named so adding a kind stays a compile error.
             // A chat's picture viewer answers every key while it stands; a
             // document's is answered by the leaf in its own `key`.
+            Blockers::Modal(ModalKind::BotWork) => return self.bot_work_key(key, mods),
             Blockers::Modal(ModalKind::MediaViewer) => match self.lifted_viewer() {
                 Some(LiftedViewer::FileImage) => {
                     return self.file_image_input(|viewer| viewer.key(key, text, mods));
@@ -18094,7 +18977,7 @@ impl MainView {
                 Some(LiftedViewer::AiPane) => return self.ai_chat.key(key, text, mods),
                 Some(LiftedViewer::AiTab(_)) => {
                     let (view, doc) = self.tabs_mut().active_mut().doc(ws);
-                    if let TabView::AiChat(chat) = view {
+                    if let Some(chat) = view.chat_view_mut() {
                         return View::key(chat, doc, key, text, mods);
                     }
                 }
@@ -18167,6 +19050,9 @@ impl MainView {
         // view the move chords move it; asked here, they are answered before
         // the chat's *Previous / Next chat* or an editor's line move is
         // reached, and only while `F6` has put the keyboard on the rail.
+        if self.bot_context_key(key, text, mods) {
+            return true;
+        }
         if self.chrome_focus.is_some() && self.chrome_focus_key(ws, key, text, mods) {
             return true;
         }
@@ -18347,6 +19233,7 @@ impl MainView {
                     }
                 }
                 Chord::FocusChrome => self.focus_chrome(),
+                Chord::FocusChromeBack => self.focus_chrome_back(),
                 Chord::ToggleRecording => self.toggle_recording(),
                 Chord::Reminders => self.open_reminders_here(ws),
             };
@@ -18359,6 +19246,11 @@ impl MainView {
             let changed = self.ai_chat.key(key, text, mods);
             let microphones = self.serve_chat_microphones();
             return self.save_pending_ai_credential() || changed || microphones;
+        }
+        // The empty Bots view covers the tab in front (O155): what would
+        // have reached that tab is the view's, or nobody's.
+        if let Some(handled) = self.bots_empty_key(key, mods) {
+            return handled;
         }
         if self.offer_file_paste(key, text, mods) {
             return true;
@@ -18401,10 +19293,12 @@ impl MainView {
             TabView::Feedback(f) => View::key(f, doc, key, text, mods),
             TabView::Diff(d) => View::key(d, doc, key, text, mods),
             TabView::AiChat(a) => View::key(a, doc, key, text, mods),
+            TabView::Bot(b) => View::key(b, doc, key, text, mods),
             TabView::Socials(a) => View::key(a, doc, key, text, mods),
             TabView::Session(s) => View::key(s, doc, key, text, mods),
             TabView::Run(r) => View::key(r, doc, key, text, mods),
             TabView::Result(r) => View::key(r, doc, key, text, mods),
+            TabView::RoutineNote(n) => View::key(n.as_mut(), doc, key, text, mods),
             TabView::Ocr(r) => View::key(r, doc, key, text, mods),
             TabView::Canvas(c) => View::key(c, doc, key, text, mods),
             TabView::Leaf(l) => Leaf::key(l, doc, key, text, mods),
@@ -19245,23 +20139,176 @@ impl MainView {
         self.ai_panel.is_open()
     }
 
+    /// **A message the person asked to forward** (2026-11-30): a menu of
+    /// where to — the Bots on the roster, then the recent chats — at the
+    /// pointer. Nothing is sent: the chosen conversation opens with the
+    /// message in its bar, for a note and a send.
+    fn open_pending_forward(&mut self) -> bool {
+        let mut request = self.ai_chat.take_forward_request();
+        if request.is_none() {
+            self.each_tab_mut(|tab| {
+                if request.is_none()
+                    && let Some(view) = tab.view.chat_view_mut()
+                {
+                    request = view.take_forward_request();
+                }
+                false
+            });
+        }
+        let Some(markdown) = request else {
+            return false;
+        };
+        let mut names = Vec::new();
+        let mut items = Vec::new();
+        if crate::bots::shown() {
+            for bot in self.explore.bots().bots() {
+                names.push((bot.id.as_uuid(), bot.name.clone()));
+                items.push(MenuAction::ForwardToBot(bot.id));
+            }
+        }
+        let bots: std::collections::HashSet<_> = self
+            .explore
+            .bots()
+            .bots()
+            .iter()
+            .map(|bot| bot.main_chat)
+            .collect();
+        let chats: Vec<_> = self
+            .plus_recent_chats()
+            .into_iter()
+            .filter(|(chat, _)| !bots.contains(chat))
+            .collect();
+        if !items.is_empty() && !chats.is_empty() {
+            items.push(MenuAction::Divider);
+        }
+        for (chat, title) in chats {
+            names.push((chat.as_uuid(), title));
+            items.push(MenuAction::ForwardToChat(chat));
+        }
+        if items.is_empty() {
+            return false;
+        }
+        context_menu::set_forward_names(names);
+        self.open_subject_menu(MenuSubject::Forward { markdown }, items, self.pointer)
+    }
+
+    /// **Forward to a Bot or a chat, chosen**: it opens, and once its chat
+    /// is on screen the message is in its bar ([`Self::deliver_pending_forward`]).
+    fn forward_to(&mut self, markdown: String, action: MenuAction) -> bool {
+        let (opened, chat) = match action {
+            MenuAction::ForwardToBot(bot) => {
+                let Some(row) = self.explore.bots().menu_row(bot) else {
+                    return false;
+                };
+                let chat = row.main_chat;
+                (self.open_bot_tab(row), chat)
+            }
+            MenuAction::ForwardToChat(chat) => (self.open_ai_chat_tab_for(chat), chat),
+            _ => return false,
+        };
+        if opened {
+            self.pending_forward = Some((chat, markdown));
+        }
+        opened
+    }
+
+    /// The forwarded message reaches its chat's bar as soon as that chat's
+    /// view is there — a Bot's conversation is built when its tab shows.
+    fn deliver_pending_forward(&mut self) -> bool {
+        let Some((chat, markdown)) = self.pending_forward.take() else {
+            return false;
+        };
+        let mut delivered = false;
+        self.each_tab_mut(|tab| {
+            if !delivered
+                && tab.view.chat_id() == Some(chat)
+                && let Some(view) = tab.view.chat_view_mut()
+            {
+                view.forward_here(Some(chat), markdown.clone());
+                delivered = true;
+            }
+            delivered
+        });
+        if !delivered {
+            self.pending_forward = Some((chat, markdown));
+        }
+        delivered
+    }
+
+    /// **A terminal a Bot opened in a folder** (2026-11-30), or a terminal
+    /// link a Bot wrote that the person clicked: from the pane's chat or
+    /// any chat tab, a Bot's conversation included.
+    fn open_pending_terminal(&mut self) -> bool {
+        let mut request = self.ai_chat.take_open_terminal_request();
+        if request.is_none() {
+            self.each_tab_mut(|tab| {
+                if request.is_none()
+                    && let Some(view) = tab.view.chat_view_mut()
+                {
+                    request = view.take_open_terminal_request();
+                }
+                false
+            });
+        }
+        let Some(request) = request else {
+            return false;
+        };
+        self.open_terminal_in(&request.directory, &request.program)
+    }
+
+    /// **Open `program` in `directory`**, beside what is on screen: a shell
+    /// or an agent's CLI from the window's own profiles — never anything
+    /// else — in a folder that exists. The program's key as the Bots
+    /// engine's `open_terminal` names it; empty is the person's usual shell.
+    /// A pane of one group splits to the right, so the conversation stays
+    /// in view; otherwise the tab joins the group in focus.
+    pub(super) fn open_terminal_in(&mut self, directory: &std::path::Path, program: &str) -> bool {
+        use koru_session_protocol::SessionProfileKey;
+        if !directory.is_absolute() || !directory.is_dir() {
+            tracing::warn!(target: "koru::terminal", "a Bot asked for a terminal in a folder that does not exist");
+            return false;
+        }
+        let key = match koru_bots_engine_program(program) {
+            Some(key) => key,
+            None => {
+                tracing::warn!(target: "koru::terminal", "a Bot asked for a program Koru does not open");
+                return false;
+            }
+        };
+        let Some(profile) =
+            koru_session_profiles::built_in_profiles()
+                .into_iter()
+                .find(|profile| {
+                    matches!(&profile.id, SessionProfileKey::BuiltIn(id) if id.as_str() == key)
+                        && profile.label != koru_session_profiles::ProfileLabel::CodexEmbedded
+                })
+        else {
+            return false;
+        };
+        let split =
+            (self.panes.iter_groups().count() == 1).then_some(koru_editor::SplitSide::Right);
+        tracing::info!(target: "koru::terminal", program = key, "a Bot opened a terminal in a folder");
+        self.open_launch_tab_in(profile, None, split, Some(directory.to_path_buf()));
+        true
+    }
+
     /// A document chip in the AI chat opens a fresh tab, preserving the chat.
     /// Alt+click asks the same place chooser used by document references.
     fn open_pending_ai_document(&mut self) -> bool {
         let place = self.ai_chat.take_place_document_request().or_else(|| {
-            match self.tabs_mut().active_view() {
-                TabView::AiChat(view) => view.take_place_document_request(),
-                _ => None,
-            }
+            self.tabs_mut()
+                .active_view()
+                .chat_view_mut()
+                .and_then(|view| view.take_place_document_request())
         });
         if let Some(link) = place {
             return self.open_ai_document_link(link, true);
         }
         let link = self.ai_chat.take_open_document_request().or_else(|| {
-            match self.tabs_mut().active_view() {
-                TabView::AiChat(view) => view.take_open_document_request(),
-                _ => None,
-            }
+            self.tabs_mut()
+                .active_view()
+                .chat_view_mut()
+                .and_then(|view| view.take_open_document_request())
         });
         let Some(link) = link else {
             return false;
@@ -19270,6 +20317,17 @@ impl MainView {
     }
 
     fn open_ai_document_link(&mut self, link: koru_link::KoruLink, choose_place: bool) -> bool {
+        if let koru_link::KoruLink::Bot { bot, .. } = &link {
+            let Some(row) = self
+                .explore
+                .bots()
+                .menu_row(koru_ai_core::bots::BotId::from_uuid(*bot))
+            else {
+                return false;
+            };
+            self.open_bot_tab(row);
+            return true;
+        }
         let koru_link::KoruLink::Document { document, node } = link else {
             return false;
         };
@@ -19292,10 +20350,10 @@ impl MainView {
     /// loading preview now so the click has an immediate visible answer.
     fn open_pending_ai_attachment(&mut self) -> bool {
         let request = self.ai_chat.take_attachment_open_request().or_else(|| {
-            match self.tabs_mut().active_view() {
-                TabView::AiChat(view) => view.take_attachment_open_request(),
-                _ => None,
-            }
+            self.tabs_mut()
+                .active_view()
+                .chat_view_mut()
+                .and_then(|view| view.take_attachment_open_request())
         });
         let Some(request) = request else {
             return false;
@@ -19328,12 +20386,31 @@ impl MainView {
     /// or in the active chat tab — for a file that is not opened directly:
     /// show it in Explorer or Finder through the shell's one seam, the same
     /// `PaneRequest::RevealPath` Runs' *Open location* sends.
+    /// *Save as…* was chosen in a chat's picture viewer — the Koru AI
+    /// column's or the active chat tab's: the shell raises the dialog and
+    /// writes the file as it was sent.
+    fn save_pictures_from_chat(&mut self) {
+        let pane = self
+            .ai_chat
+            .take_picture_save()
+            .map(|(name, bytes)| (name, std::sync::Arc::from(&bytes[..])));
+        let tab = self
+            .tabs_mut()
+            .active_view()
+            .chat_view_mut()
+            .and_then(|view| view.take_picture_save());
+        for (name, bytes) in pane.into_iter().chain(tab) {
+            self.ask_pane(koru_workspace_host::PaneRequest::SavePicture { name, bytes });
+        }
+    }
+
     fn reveal_paths_from_chat(&mut self) {
         let pane = self.ai_chat.take_reveal_path_request();
-        let tab = match self.tabs_mut().active_view() {
-            TabView::AiChat(view) => view.take_reveal_path_request(),
-            _ => None,
-        };
+        let tab = self
+            .tabs_mut()
+            .active_view()
+            .chat_view_mut()
+            .and_then(|view| view.take_reveal_path_request());
         for path in pane.into_iter().chain(tab) {
             self.ask_pane(koru_workspace_host::PaneRequest::RevealPath(path));
         }
@@ -19344,10 +20421,11 @@ impl MainView {
     /// providers, the same page *Agents › Manage…* opens.
     fn open_agent_settings_from_chat(&mut self) -> bool {
         let pane = self.ai_chat.take_agent_settings_request();
-        let tab = match self.tabs_mut().active_view() {
-            TabView::AiChat(view) => view.take_agent_settings_request(),
-            _ => false,
-        };
+        let tab = self
+            .tabs_mut()
+            .active_view()
+            .chat_view_mut()
+            .is_some_and(|view| view.take_agent_settings_request());
         (pane || tab) && self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
     }
 
@@ -19358,6 +20436,8 @@ impl MainView {
     /// An agent chat asked for its working folder: hand the native picker to
     /// the shell and remember who asked, so the answer returns to the same
     /// surface. Either the pane's surface or the active AI chat tab may ask.
+    /// The `AiChat` arm only: a chat a container embeds works in a folder
+    /// that container's owner sets, so it never asks here.
     fn ask_pending_ai_chat_folder(&mut self) {
         let (request, source) = if let Some(request) = self.ai_chat.take_working_folder_request() {
             (Some(request), AiChatFolderSource::Pane)
@@ -19370,9 +20450,11 @@ impl MainView {
             (None, AiChatFolderSource::Pane)
         };
         let Some(request) = request else {
+            self.ask_pending_bot_folder();
             return;
         };
         self.ai_chat_folder_ask = Some((source, request.chat));
+        self.bot_create_folder_ask = None;
         self.ask_pane(koru_workspace_host::PaneRequest::ChooseAiChatFolder {
             title: koru_i18n::t(crate::format::lang(), koru_i18n::Key::AiAgentChooseFolder)
                 .to_owned(),
@@ -19384,7 +20466,7 @@ impl MainView {
     fn ask_pending_ai_computer(&mut self) {
         let (request, source) = if let Some(request) = self.ai_chat.take_computer_picker_request() {
             (Some(request), AiChatFolderSource::Pane)
-        } else if let TabView::AiChat(view) = self.tabs_mut().active_view() {
+        } else if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
             (
                 view.take_computer_picker_request(),
                 AiChatFolderSource::AiChatTab,
@@ -19413,7 +20495,7 @@ impl MainView {
         let (request, source) = if let Some(request) = self.ai_chat.take_workspace_import_request()
         {
             (Some(request), AiChatFolderSource::Pane)
-        } else if let TabView::AiChat(view) = self.tabs_mut().active_view() {
+        } else if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
             (
                 view.take_workspace_import_request(),
                 AiChatFolderSource::AiChatTab,
@@ -19498,6 +20580,20 @@ fn would_type(key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
         return false;
     }
     text.is_some_and(|t| t.chars().any(|c| !c.is_control()))
+}
+
+#[cfg(test)]
+impl MainView {
+    /// Let a wheel notch arrive in every shown document, as the frames
+    /// after it do: a notch glides, so a test that reads where the page
+    /// went has to let it get there first.
+    pub(crate) fn settle_scroll(&mut self) {
+        for (_, group) in self.panes.iter_groups_mut() {
+            if let TabView::Leaf(leaf) = group.active_view() {
+                Editing::view_mut(leaf).finish_scroll();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -19667,7 +20763,7 @@ impl MainView {
     }
 
     fn sync_entity_picker(&mut self) -> bool {
-        let link = self.sync_link_picker();
+        let link = self.sync_link_picker() | self.sync_bot_page_picker();
         let Some((_, _, _, current)) = self.pane_context.as_ref() else {
             return link;
         };
@@ -19949,6 +21045,32 @@ impl MainView {
                 document.kind == "file" || document.kind == koru_core::explore::KIND_FILE,
             );
             self.entity_trashed.remove(&key);
+        }
+        // A Bot tab's *Add a page…* asked: it takes the documents (S5).
+        if matches!(&self.tabs().active_tab().view, TabView::Bot(b) if b.page_picker_open()) {
+            let hits = update
+                .documents
+                .iter()
+                .filter(|document| {
+                    document.kind != "file" && document.kind != koru_core::explore::KIND_FILE
+                })
+                .map(
+                    |document| koru_editor::components::entity_picker::DocumentChoice {
+                        target: koru_editor::trigger::DocumentTarget {
+                            document: koru_core::DocumentId::from_uuid(document.document.as_uuid()),
+                            node: None,
+                        },
+                        title: document.title.clone(),
+                        breadcrumb: document.breadcrumb.clone(),
+                        is_file: false,
+                    },
+                )
+                .collect();
+            if let TabView::Bot(view) = self.active_view() {
+                view.set_picker_results(hits, update.unavailable);
+            }
+            self.sync_bot_page_picker();
+            return true;
         }
         // The Tasks page's *Add existing* picker asked: it takes the answer,
         // documents and files together.
@@ -20296,7 +21418,7 @@ impl MainView {
             // A hovered history row answers with the exact moment behind its
             // relative time. Keys sit past the caption buttons' 1..4 so a
             // pointer sliding between rows re-anchors while staying warm.
-            Hit::Context => self
+            Hit::Context if self.snapshot_target_agrees() => self
                 .context_view
                 .history_tooltip(self.regions.context)
                 .map(|(row, anchor, detail)| TooltipContent::new(100 + row as u64, anchor, detail)),
@@ -20363,6 +21485,10 @@ impl MainView {
                 self.open_socials_tab();
                 self.explore.focus_tree(self.explore_area());
             }
+            crate::panes::explore::NavigatorMode::Bots => {
+                self.explore.show_bots();
+                self.explore.focus_tree(self.explore_area());
+            }
         }
         self.retain_rail_focus(rail_focus);
         self.explore_stale = true;
@@ -20408,6 +21534,12 @@ impl MainView {
         }
         if self.profile_wait_mouse_move(x, y) {
             return true;
+        }
+        // The empty Bots view covers the tab in front: the pointer over
+        // the content area is its own.
+        let empty_moved = self.bots_empty_mouse_move(x, y);
+        if self.bots_empty_covers(x, y) {
+            return empty_moved;
         }
         if let Some((dialog, _)) = self.confirm.as_mut() {
             // The scrim is modal over the entire window. Update button hover,
@@ -20458,6 +21590,9 @@ impl MainView {
         }
         if let Some(grab) = self.ai_drag {
             return self.set_ai_width(self.regions.edge.x - (x - grab));
+        }
+        if let Some(grab) = self.context_drag {
+            return self.set_context_width(self.regions.edge.x - (x - grab));
         }
         // The same contract as the two pane edges above: the ratio is cheap
         // geometry, so the hairline and the strips follow the pointer live;
@@ -20662,6 +21797,12 @@ impl MainView {
 
         let preview_changed = self.preview_pointer(x, y);
         let hit = self.hit_at(x, y);
+        if !self.carrying() && !self.popover_hit(x, y) {
+            if let Some(changed) = self.bot_context_hover(x, y) {
+                self.hover = Some(Hit::Context);
+                return changed;
+            }
+        }
         let hover_changed = preview_changed || self.hover != Some(hit);
         self.hover = Some(hit);
         // Leaving the toggle re-arms its hint: pointing at it again is a fresh
@@ -20768,7 +21909,9 @@ impl MainView {
         };
         // A live scrollbar drag follows the pointer out of the column, the
         // way every other drag in the app does.
-        let context_moved = if hit == Hit::Context || self.context_view.is_dragging() {
+        let context_moved = if self.snapshot_target_agrees()
+            && (hit == Hit::Context || self.context_view.is_dragging())
+        {
             self.context_view.mouse_move(self.regions.context, x, y)
         } else {
             self.context_view.clear_hover()
@@ -20897,10 +22040,12 @@ impl MainView {
             TabView::Feedback(f) => View::mouse_move(f, lx, ly),
             TabView::Diff(d) => View::mouse_move(d, lx, ly),
             TabView::AiChat(a) => View::mouse_move(a, lx, ly),
+            TabView::Bot(b) => View::mouse_move(b, lx, ly),
             TabView::Socials(a) => View::mouse_move(a, lx, ly),
             TabView::Session(s) => View::mouse_move(s, lx, ly),
             TabView::Run(r) => View::mouse_move(r, lx, ly),
             TabView::Result(r) => View::mouse_move(r, lx, ly),
+            TabView::RoutineNote(n) => View::mouse_move(n.as_mut(), lx, ly),
             TabView::Ocr(r) => View::mouse_move(r, lx, ly),
             TabView::Canvas(c) => View::mouse_move(c, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_move(l, lx, ly),
@@ -20926,4 +22071,28 @@ fn poll_terminal_prefs() {
     reader
         .get_or_insert_with(crate::terminal_prefs::Reader::new)
         .poll();
+}
+
+/// **The window's profile key for a program a Bot named**: the Bots
+/// engine's `open_terminal` keys and the aliases an agent may write, and
+/// nothing else.
+fn koru_bots_engine_program(program: &str) -> Option<&'static str> {
+    let wanted = program.trim().to_ascii_lowercase();
+    let key = match wanted.as_str() {
+        "" | "shell" | "terminal" | "cmd" | "command-prompt" | "platform-shell" => "platform-shell",
+        "pwsh" | "powershell" => "powershell",
+        "bash" | "git-bash" | "gitbash" | "sh" => "bash",
+        "codex" | "codex-cli" => "codex-cli",
+        "claude" | "claude-code" => "claude",
+        "opencode" => "opencode",
+        "grok" => "grok",
+        "kimi" => "kimi",
+        "copilot" | "github-copilot" => "copilot",
+        "qwen" => "qwen",
+        "antigravity" => "antigravity",
+        "muse" => "muse",
+        "devin" => "devin",
+        _ => return None,
+    };
+    Some(key)
 }

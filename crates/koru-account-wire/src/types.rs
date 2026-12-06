@@ -281,6 +281,12 @@ pub struct GoogleWebStartRequestV1 {
     /// Opaque BFF correlation value, sealed into the flow and returned only to
     /// the configured fixed BFF callback.
     pub client_state: OAuthState,
+    /// Optional native browser flow opened by the desktop or phone app
+    /// (`/login?flow=<id>`). When present, Google/Apple OAuth attaches to that
+    /// flow's device registration, PKCE challenge, and loopback return so the
+    /// waiting app completes sign-in directly after provider callback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_flow_id: Option<AuthFlowId>,
 }
 impl fmt::Debug for GoogleWebStartRequestV1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

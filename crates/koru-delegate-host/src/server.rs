@@ -42,6 +42,8 @@ pub struct Identity {
     pub launch_id: String,
     pub authority: String,
     pub device_id: String,
+    pub run_authority: Option<koru_delegate_api::authority::RunAuthorityCredential>,
+    pub run_authorities: crate::authority::AuthorityProjection,
 }
 
 pub fn spawn(
@@ -128,6 +130,30 @@ fn handle(
     };
     let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
     let command = match request {
+        Request::ResolveRunAuthority {
+            authority,
+            run,
+            generation,
+        } => {
+            let response = if identity
+                .run_authority
+                .as_ref()
+                .is_some_and(|expected| expected.matches(&authority))
+            {
+                match identity.run_authorities.resolve(run, generation) {
+                    Ok(()) => Response::RunAuthorityConfirmed {},
+                    Err(failure) => Response::Failure(failure),
+                }
+            } else {
+                Response::Failure(Failure::new(
+                    "run_authority_unavailable",
+                    "The Run authority credential does not match.",
+                    false,
+                ))
+            };
+            write(&stream, &response);
+            return;
+        }
         Request::Hello => {
             write(
                 &stream,

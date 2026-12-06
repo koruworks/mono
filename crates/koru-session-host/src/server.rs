@@ -12,9 +12,7 @@ use koru_session_profiles::ProfileLabel;
 use koru_session_protocol::{
     AttachmentId, ControllerLeaseToken, ControllerState, ErrorCode, SessionFailure, SessionId,
 };
-use koru_session_runtime::providers::{
-    AcpFactory, AcpRoute, CodexFactory, ManagedProviderRegistry, ProviderCatalogCache,
-};
+use koru_session_runtime::providers::{ProviderCatalogCache, builtin_providers};
 use koru_session_runtime::{
     AgentEventUpdate, AttachmentPathResolver, EnvironmentPolicy, RawOutputUpdate, SessionCreate,
     SessionLaunch, SessionRegistry, SessionResourceLifecycle, SessionRuntimeConfig, SpawnRequest,
@@ -30,6 +28,8 @@ use tokio::sync::{Notify, Semaphore, mpsc};
 
 use crate::lifecycle::LifecycleQueue;
 use crate::projects::ProjectRegistry;
+
+mod instructions;
 
 /// The first negotiated version that can carry the project verbs.
 const PROJECTS_PROTOCOL_VERSION: u32 = 10;
@@ -182,6 +182,20 @@ impl ConnectionProtocol {
         self.version >= koru_session_protocol::TURN_MODEL_PROTOCOL_VERSION
     }
 
+    fn begin_pending_input(&self) -> bool {
+        self.version >= koru_session_protocol::BEGIN_PENDING_INPUT_PROTOCOL_VERSION
+            && self
+                .capabilities
+                .supports(koru_session_protocol::capability::BEGIN_PENDING_INPUT)
+    }
+
+    fn conditional_steering(&self) -> bool {
+        self.version >= koru_session_protocol::CONDITIONAL_STEERING_PROTOCOL_VERSION
+            && self
+                .capabilities
+                .supports(koru_session_protocol::capability::CONDITIONAL_TURN_STEERING)
+    }
+
     fn path_references(&self) -> bool {
         self.version >= koru_session_protocol::PATH_REFERENCES_PROTOCOL_VERSION
             && self
@@ -250,7 +264,11 @@ pub async fn serve(
     );
     tracing::info!(
         target: "koru::startup",
-        version = env!("CARGO_PKG_VERSION"),
+        // The release this build was stamped as. The Cargo package version
+        // is the same in every build and names nothing a report can use.
+        version = koru_channel::build_info().version,
+        build = koru_channel::build_info().build_number,
+        channel = koru_channel::build_info().channel,
         pid = std::process::id(),
         root = %bootstrap.root.display(),
         "session host started"
@@ -306,38 +324,7 @@ pub async fn serve(
     let lifecycle: Arc<dyn koru_session_runtime::SessionLifecycleSink> = Arc::new(
         LifecycleQueue::start(bootstrap.segment.clone(), bootstrap.root.clone()),
     );
-    let mut managed_providers = ManagedProviderRegistry::default();
-    managed_providers
-        .register(
-            koru_session_profiles::CODEX_REGISTRATION,
-            Arc::new(CodexFactory::new(resources.clone())),
-        )
-        .expect("built-in provider registrations are valid and unique");
-    for (registration, route) in [
-        (
-            koru_session_profiles::CLAUDE_REGISTRATION,
-            AcpRoute::claude_code(),
-        ),
-        (
-            koru_session_profiles::OPENCODE_REGISTRATION,
-            AcpRoute::opencode(),
-        ),
-        (koru_session_profiles::KIMI_REGISTRATION, AcpRoute::kimi()),
-        (koru_session_profiles::GROK_REGISTRATION, AcpRoute::grok()),
-        (
-            koru_session_profiles::ANTIGRAVITY_REGISTRATION,
-            AcpRoute::antigravity(),
-        ),
-        (koru_session_profiles::DEVIN_REGISTRATION, AcpRoute::devin()),
-    ] {
-        managed_providers
-            .register(
-                registration,
-                Arc::new(AcpFactory::new(route, resources.clone())),
-            )
-            .expect("built-in provider registrations are valid and unique");
-    }
-    let managed_providers = Arc::new(managed_providers);
+    let managed_providers = Arc::new(builtin_providers(resources.clone()));
     // The catalog loads its file before the first probe, so a persisted
     // list is there to show while every agent still reads *Checking*.
     let catalog = ProviderCatalogCache::new(
@@ -362,7 +349,10 @@ pub async fn serve(
             SessionRuntimeConfig::from_env(Arc::clone(&lifecycle))
                 .with_resources(resources.clone())
                 .with_attachment_paths(resources.clone())
-                .with_managed_providers(managed_providers),
+                .with_managed_providers(managed_providers)
+                .with_accounts(koru_agent_accounts::Accounts::in_sessions_dir(
+                    bootstrap.sessions_directory.clone(),
+                )),
         ),
         projects: ProjectRegistry::open(&paths, lifecycle),
         attachments,
@@ -950,6 +940,38 @@ fn handle_request(
                         .remove_attachment(controller_lease, attachment_id)
                         .map_err(failure)?;
                     Ok(Response::AttachmentRemoved { attachment })
+                })
+            }
+        }
+        Request::BeginPendingInput(request) => {
+            if !protocol.begin_pending_input()
+                || !protocol.attachments
+                || (request.input.needs_agent_commands() && !protocol.agent_commands())
+                || (request.input.needs_path_references() && !protocol.path_references())
+            {
+                Err(failure(ErrorCode::CapabilityNotNegotiated))
+            } else {
+                with_session(state, request.session_id, |session| {
+                    session
+                        .begin_pending_input(request.controller_lease, request.input)
+                        .map(|result| Response::PendingInputSent { result })
+                        .map_err(failure)
+                })
+            }
+        }
+        Request::SteerPendingInput(request) => {
+            if !protocol.conditional_steering() {
+                Err(failure(ErrorCode::CapabilityNotNegotiated))
+            } else {
+                with_session(state, request.session_id, |session| {
+                    session
+                        .steer_pending_input(
+                            request.controller_lease,
+                            request.expected_turn,
+                            request.input,
+                        )
+                        .map(|result| Response::PendingInputSent { result })
+                        .map_err(failure)
                 })
             }
         }
@@ -1920,13 +1942,14 @@ fn create_profile_session(
                     // agent that asks them (koru-ai D108); every other
                     // session's agent declines, as before v21.
                     questions: protocol.questions(),
+                    orientation: instructions::capture(&request, &state.bootstrap),
                     // A chat's agent gets Koru's own tools through the
                     // desktop bridge; a terminal's or a run's does not.
                     mcp_servers: match request.origin {
                         koru_session_protocol::SessionOrigin::Chat { .. } => state
                             .bridge
                             .iter()
-                            .map(|bridge| bridge_for(bridge, provider.as_str()))
+                            .map(|bridge| chat_bridge_for(bridge, provider.as_str()))
                             .collect(),
                         _ => Vec::new(),
                     },
@@ -2291,6 +2314,18 @@ fn bridge_for(
     bridge
 }
 
+/// The bridge as Koru AI's in-app chat starts it: same paging rule as
+/// `bridge_for`, plus `--internal` so messages sent to Bots from Koru's own
+/// chat are not attributed as an external agent.
+fn chat_bridge_for(
+    bridge: &koru_session_runtime::providers::McpServerLaunch,
+    program: &str,
+) -> koru_session_runtime::providers::McpServerLaunch {
+    let mut bridge = bridge_for(bridge, program);
+    bridge.args.push("--internal".into());
+    bridge
+}
+
 /// What a raw tab of `label` adds for the bridge, when this host has the
 /// bridge, could write the files, and the label's CLI has a per-process form.
 fn tab_bridge_for(state: &HostState, label: ProfileLabel) -> Option<tab_bridge::TabBridge> {
@@ -2443,6 +2478,11 @@ mod bridge_pages_tests {
         assert_eq!(
             bridge.args,
             ["serve", "--stdio", "--root", "/data"].map(std::ffi::OsString::from)
+        );
+        let chat = chat_bridge_for(&bridge, "codex");
+        assert_eq!(
+            chat.args,
+            ["serve", "--stdio", "--root", "/data", "--internal"].map(std::ffi::OsString::from)
         );
     }
 }

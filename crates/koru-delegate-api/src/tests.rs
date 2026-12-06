@@ -18,6 +18,8 @@ use uuid::Uuid;
 use crate::ipc::{Caller, Request, Response, WIRE_VERSION};
 use crate::*;
 
+mod run_view;
+
 fn v4(n: u8) -> Uuid {
     format!("00000000-0000-4000-8000-0000000000{n:02x}")
         .parse()
@@ -328,6 +330,23 @@ fn a_stale_v5_hello_is_incompatible_before_its_old_shape_is_decoded() {
     assert!(!failure.retryable);
 }
 
+/// IPC21. A worker on another frame version drops the request without
+/// replying (it refuses by version before decoding), so the connection closes
+/// unanswered: the client sees `delegate_unavailable`, retryable, not
+/// `delegate_incompatible`. Only a peer that does answer in another version is
+/// `delegate_incompatible` (above). Existing behaviour, pinned for the bump.
+#[test]
+fn a_peer_that_drops_the_frame_unanswered_is_delegate_unavailable_not_incompatible() {
+    assert_eq!(WIRE_VERSION, 21);
+    let mut header_only = koru_ipc::frame::encode(WIRE_VERSION, &serde_json::json!({})).unwrap();
+    header_only.truncate(koru_ipc::frame::HEADER_LEN);
+    for bytes in [Vec::new(), header_only] {
+        let failure = crate::local::read_current_response(&mut bytes.as_slice()).unwrap_err();
+        assert_eq!(failure.code, "delegate_unavailable");
+        assert!(failure.retryable);
+    }
+}
+
 fn schedule_view() -> ScheduleView {
     let request = schedule_request();
     ScheduleView {
@@ -339,6 +358,7 @@ fn schedule_view() -> ScheduleView {
             created_at_ms: 10,
             initial_owner: DeviceId::from_uuid(v4(8)),
             definition: ScheduleDefinition {
+                routine: None,
                 revision: 1,
                 effective_at_ms: 10,
                 template: request.template,
@@ -413,7 +433,7 @@ fn v6_carries_every_schedule_management_request_and_response() {
         let bytes = koru_ipc::frame::encode(WIRE_VERSION, &request).unwrap();
         let (version, decoded): (u8, Request) =
             koru_ipc::frame::read_frame(&mut bytes.as_slice()).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, WIRE_VERSION);
         assert_eq!(decoded, request);
     }
 
@@ -436,7 +456,7 @@ fn v6_carries_every_schedule_management_request_and_response() {
         let bytes = koru_ipc::frame::encode(WIRE_VERSION, &response).unwrap();
         let (version, decoded): (u8, Response) =
             koru_ipc::frame::read_frame(&mut bytes.as_slice()).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, WIRE_VERSION);
         assert_eq!(decoded, response);
     }
 }

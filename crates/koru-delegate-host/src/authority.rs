@@ -23,6 +23,9 @@
 //! generation, never by asking for the same token again (ADR-348). Nothing
 //! in this file logs a token, a title or a path.
 
+mod projection;
+pub(crate) use projection::AuthorityProjection;
+
 use std::collections::HashMap;
 
 use koru_api_client::Client;
@@ -75,14 +78,20 @@ pub struct GatewayAuthority {
     /// not.
     base_override: Option<String>,
     tools: McpToolAllowlist,
+    projection: AuthorityProjection,
 }
 
 impl GatewayAuthority {
-    pub fn new(client: Client, base_override: Option<String>) -> Self {
+    pub(crate) fn with_projection(
+        client: Client,
+        base_override: Option<String>,
+        projection: AuthorityProjection,
+    ) -> Self {
         Self {
             client,
             base_override: base_override.map(|base| base.trim_end_matches('/').to_owned()),
             tools: allowlist(),
+            projection,
         }
     }
 
@@ -95,6 +104,16 @@ impl GatewayAuthority {
 }
 
 impl McpEndpoints for GatewayAuthority {
+    fn publish_authority(
+        &mut self,
+        run: RunId,
+        generation: koru_delegate_core::AttemptGeneration,
+    ) -> PortResult<()> {
+        self.projection.publish(run, generation).map_err(|failure| {
+            PortError::new(Port::Mcp, failure.code, "publish exact Run authority")
+        })
+    }
+
     fn launch(&mut self, launch: McpLaunch<'_>) -> PortResult<DelegationLaunch> {
         let run = launch.run;
         let run_workspace = RunWorkspace::new(launch.run_workspace)
@@ -123,6 +142,7 @@ impl McpEndpoints for GatewayAuthority {
                 .map_err(|failure| refusal("advance a run generation", &failure))?,
             Err(failure) => return Err(refusal("issue a run authority", &failure)),
         };
+        self.publish_authority(run, launch.generation)?;
         let endpoint = self.endpoint(run, issued.url);
         Ok(DelegationLaunch {
             model: None,
@@ -134,6 +154,7 @@ impl McpEndpoints for GatewayAuthority {
             })?),
             tools: self.tools.clone(),
             resume: None,
+            children_allowed: false,
         })
     }
 
@@ -155,6 +176,7 @@ impl McpEndpoints for GatewayAuthority {
     /// store, and a delete that silently left it there would be a delete
     /// that did not happen.
     fn forget(&mut self, run: RunId) -> PortResult<()> {
+        self.projection.remove(run);
         self.client
             .artifacts()
             .forget_run_authority(run)
@@ -163,6 +185,7 @@ impl McpEndpoints for GatewayAuthority {
     }
 
     fn revoke(&mut self, run: RunId) {
+        self.projection.remove(run);
         if let Err(failure) = self.client.artifacts().revoke_run_authority(run) {
             // Best effort, and said so in the port's doc comment: a
             // revocation that did not land leaves an authority whose run is

@@ -98,7 +98,7 @@ impl ManageView {
             scene::stroke(
                 canvas,
                 root,
-                if tile_focused {
+                if tile_focused && koru_draw::focus::shown() {
                     p.focus_ring
                 } else {
                     p.control_border
@@ -261,7 +261,7 @@ impl ManageView {
                         disabled: !enabled,
                     },
                 );
-                if focused {
+                if focused && koru_draw::focus::shown() {
                     scene::stroke(
                         canvas,
                         root,
@@ -300,7 +300,7 @@ impl ManageView {
             Look::Disclosure(open) => {
                 let p = theme::p();
                 let style = theme::role::meta();
-                if focused {
+                if focused && koru_draw::focus::shown() {
                     scene::stroke(
                         canvas,
                         root,
@@ -334,7 +334,7 @@ impl ManageView {
             Look::Link => {
                 let p = theme::p();
                 let style = theme::role::meta();
-                if focused {
+                if focused && koru_draw::focus::shown() {
                     scene::stroke(
                         canvas,
                         root,

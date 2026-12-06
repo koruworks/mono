@@ -6,6 +6,9 @@
 //! behavior, window behavior, PTY, emulator, or reconnect loop. Interactive
 //! bytes therefore cannot drift into `koru-agent-wire` by convenience.
 
+mod steering;
+pub use steering::{BeginPendingInput, SteerPendingInput};
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -281,6 +284,9 @@ impl SubscriptionId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    /// Protocol25: strictly join expected_turn, never start a turn.
+    SteerPendingInput(SteerPendingInput),
+    BeginPendingInput(BeginPendingInput),
     /// End only this client connection, releasing its controller lease while
     /// leaving every session process alive.
     Disconnect,
@@ -1364,6 +1370,7 @@ mod tests {
             .unwrap(),
             credential: Some("SECRET_BEARER_92741".parse().unwrap()),
             resume: Some("SECRET_RESUME_92741".parse().unwrap()),
+            children_allowed: false,
         };
         let create = CreateProfileSession {
             idempotency_key: key,

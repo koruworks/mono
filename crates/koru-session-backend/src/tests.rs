@@ -495,7 +495,11 @@ fn v10_managed_and_presented_capabilities_are_explicit() {
     // carry how much of its context window is occupied. There is no
     // capability for it, so there is nothing here to decline; a terminal
     // view simply reads it as one more event.
-    assert_eq!(offer.versions.max, 24);
+    // **v25 is strict conditional text steering** and **v26 is initial-only
+    // managed input with retained replay**: both are managed-turn verbs a
+    // terminal view never sends; this backend advertises the current protocol
+    // maximum without offering capabilities it does not use.
+    assert_eq!(offer.versions.max, 26);
     assert!(
         !offer
             .capabilities

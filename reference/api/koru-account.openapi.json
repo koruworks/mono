@@ -5269,6 +5269,20 @@
           "locale": {
             "type": "string"
           },
+          "native_flow_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AuthFlowId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Optional native browser flow opened by the desktop or phone app\n(`/login?flow=<id>`). When present, Google/Apple OAuth attaches to that\nflow's device registration, PKCE challenge, and loopback return so the\nwaiting app completes sign-in directly after provider callback."
+          },
           "return_target": {
             "$ref": "#/components/schemas/SymbolicReturnTarget"
           },

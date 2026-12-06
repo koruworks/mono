@@ -305,6 +305,7 @@ fn launch_secrets_are_bounded_and_never_printed() {
         credential: Some(bearer),
         tools: duplicates,
         resume: Some(token),
+        children_allowed: false,
     };
     assert!(!format!("{launch:?}").contains(SECRET));
     let request = ManagedProviderRequest {
@@ -315,6 +316,7 @@ fn launch_secrets_are_bounded_and_never_printed() {
         selection: None,
         mcp_servers: Vec::new(),
         questions: false,
+        account: None,
     };
     let printed = format!("{request:?}");
     assert!(!printed.contains(SECRET), "{printed}");
@@ -482,6 +484,7 @@ impl FakeControl {
             approval_id,
             summary: "fixture approval".into(),
             choices: Vec::new(),
+            detail: None,
         }));
     }
 

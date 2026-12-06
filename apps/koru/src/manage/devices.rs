@@ -789,7 +789,7 @@ impl ManageView {
         if hovered && row.index.is_some() {
             scene::fill(canvas, root, p.hover_tint, &inner);
         }
-        if focused {
+        if focused && koru_draw::focus::shown() {
             scene::stroke(canvas, root, p.focus_ring, theme::BORDER_W * 2.0, &inner);
         }
         let b = row.badge;

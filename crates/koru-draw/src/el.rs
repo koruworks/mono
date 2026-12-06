@@ -89,6 +89,9 @@ pub enum Role {
     List,
     ListItem,
     Image,
+    /// A field a person types into: the host publishes its text as the
+    /// node's value, which the element does not hold.
+    TextInput,
 }
 
 /// A request a node advertises and the host implements for its key.
@@ -385,6 +388,8 @@ pub enum TextMode {
     Single,
     /// One line, elided to the box's width.
     Truncate,
+    /// One line retaining its beginning and end, with an ellipsis between.
+    TruncateMiddle,
     /// One line: the words that fit the box's width, cut at a word with no
     /// ellipsis. How chrome has long cut a label (`draw_layout_first_line`);
     /// the Profiles page's names are set this way (ELEMENTS-PLAN P5).
@@ -811,6 +816,13 @@ impl El {
         self
     }
 
+    /// The top corner at the start edge alone (a rail inside a panel that
+    /// goes on below it).
+    pub fn radius_top_start(mut self, radius: Radius) -> Self {
+        self.radius[0] = radius;
+        self
+    }
+
     /// The two corners at the end edge.
     pub fn radius_end(mut self, radius: Radius) -> Self {
         self.radius[1] = radius;
@@ -990,9 +1002,27 @@ impl El {
         self
     }
 
+    /// This weight over the role's own, always: a label whose weight is
+    /// part of what it is rather than a state, such as a Bot's name in the
+    /// roster.
+    pub fn weight(mut self, weight: FontWeight) -> Self {
+        if let Kind::Text(t) = &mut self.kind {
+            t.weight = Some(weight);
+        }
+        self
+    }
+
     pub fn truncate(mut self) -> Self {
         if let Kind::Text(t) = &mut self.kind {
             t.mode = TextMode::Truncate;
+        }
+        self
+    }
+
+    /// One line retaining both ends, such as a path's drive and final folder.
+    pub fn truncate_middle(mut self) -> Self {
+        if let Kind::Text(t) = &mut self.kind {
+            t.mode = TextMode::TruncateMiddle;
         }
         self
     }

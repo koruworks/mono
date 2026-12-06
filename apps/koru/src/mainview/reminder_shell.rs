@@ -966,7 +966,7 @@ impl Shell {
                 disabled: false,
             },
         );
-        if self.bell_focused {
+        if self.bell_focused && koru_draw::focus::shown() {
             scene::stroke(
                 canvas,
                 root,

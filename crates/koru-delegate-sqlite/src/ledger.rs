@@ -30,6 +30,8 @@ pub enum WriteOutcome {
 pub struct RunsDb {
     conn: Connection,
     clock: Box<dyn Clock>,
+    // Volatile identity for internal retry cursors; never stored or authority.
+    publication_cursor_epoch: uuid::Uuid,
     #[cfg(any(test, feature = "crash-points"))]
     crash: crate::crash::CrashArm,
 }
@@ -53,6 +55,7 @@ impl RunsDb {
         Ok(Self {
             conn,
             clock,
+            publication_cursor_epoch: uuid::Uuid::new_v4(),
             #[cfg(any(test, feature = "crash-points"))]
             crash: crate::crash::CrashArm::default(),
         })
@@ -76,6 +79,10 @@ impl RunsDb {
         &self.conn
     }
 
+    pub(crate) fn publication_cursor_epoch(&self) -> uuid::Uuid {
+        self.publication_cursor_epoch
+    }
+
     pub(crate) fn now_ms(&self) -> i64 {
         self.clock.now_ms()
     }
@@ -89,15 +96,26 @@ impl RunsDb {
         op: WriteOp,
         body: impl FnOnce(&Transaction<'_>, i64) -> Result<T, LedgerError>,
     ) -> Result<T, LedgerError> {
+        self.write_with_error(op, body)
+    }
+
+    /// Domain-specific refusals use the same transaction and crash boundary.
+    /// In particular, an error from the body must roll back, not become a
+    /// successful transaction containing an `Err` result.
+    pub(crate) fn write_with_error<T, E: From<LedgerError>>(
+        &mut self,
+        op: WriteOp,
+        body: impl FnOnce(&Transaction<'_>, i64) -> Result<T, E>,
+    ) -> Result<T, E> {
         #[cfg(not(any(test, feature = "crash-points")))]
         let _ = op;
         #[cfg(any(test, feature = "crash-points"))]
         self.crash.check(op, crate::Moment::BeforeWrite)?;
-        let now = self.clock.now_ms();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| LedgerError::sql("begin a write", error))?;
+        let now = self.clock.now_ms();
         let out = body(&tx, now)?;
         #[cfg(any(test, feature = "crash-points"))]
         self.crash

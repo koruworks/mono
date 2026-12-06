@@ -53,9 +53,11 @@
 //! rendezvous rather than asked of the supervisor.
 
 mod bootstrap;
+mod bots_workspace;
 mod composition;
 mod discovery;
 mod lifecycle;
+mod mcp_bots;
 
 pub use lifecycle::{
     BuildIdentity, Completion, Gateway, GatewayConfig, Readiness, ShutdownRequest, StoreCompletion,

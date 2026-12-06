@@ -43,6 +43,7 @@ fn transcript() -> ChatTranscript {
     let now = Timestamp::from_millis(1);
     let chat_id = ChatId::new();
     ChatTranscript {
+        active_attempt: None,
         sources: Vec::new(),
         chat: Chat {
             id: chat_id,
@@ -59,6 +60,7 @@ fn transcript() -> ChatTranscript {
             agent_fast: None,
             pinned_at: None,
             profile_id: None,
+            bot: None,
             created_at: now,
             updated_at: now,
         },
@@ -113,6 +115,7 @@ fn row(chat: ChatId, questions: Vec<AgentQuestion>, blocking: bool) -> ToolActiv
             choices: Vec::new(),
             questions,
         }),
+        parent: None,
     }
 }
 

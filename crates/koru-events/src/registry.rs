@@ -323,7 +323,13 @@ pub const DELEGATE_AGENT_TOKENS: &[&str] = &["codex", "claude", "gemini", "openc
 
 /// `WorkspaceScope`'s variants. `none` is a run created before a scope was
 /// chosen; P1.5 refuses to *start* it, so it can be created and never run.
-const DELEGATE_SCOPE_KINDS: &[&str] = &["none", "project_root", "project_folder", "temporary"];
+const DELEGATE_SCOPE_KINDS: &[&str] = &[
+    "none",
+    "project_root",
+    "project_folder",
+    "temporary",
+    "bot_folder",
+];
 
 /// `PriorAttempt` (§7.6): what recovery could prove about the attempt a
 /// restart interrupted.
@@ -332,6 +338,38 @@ const DELEGATE_PRIOR_ATTEMPT: &[&str] = &["ended", "unknown"];
 /// `ResumeSeam` (P1.9): the adapter's own resume token, or the objective
 /// re-submitted with the recorded pins and the artifacts so far.
 const DELEGATE_RESUME_SEAM: &[&str] = &["native", "recorded_context"];
+
+/// The two stored states of a child request (M6).
+const DELEGATE_CHILD_STATE: &[&str] = &["open", "settled"];
+
+/// A child request's own 15-minute clock.
+const DELEGATE_CHILD_CLOCK: &[&str] = &["running", "paused", "stopped"];
+
+/// Who settled a child request. A request settles exactly once.
+const DELEGATE_CHILD_SETTLED_BY: &[&str] = &["child_ended", "timed_out", "parent_stopped"];
+
+/// `PrivateOperationKind` (M5): what one private operation does. One read.
+const DELEGATE_PRIVATE_KIND: &[&str] = &["read_item"];
+
+/// The final stages of a private effect. `prepared` and `dispatched` are open
+/// stages and are never reported.
+const DELEGATE_PRIVATE_STAGE: &[&str] = &["confirmed", "refused", "unknown"];
+
+/// `PrivateEffectRefusal`: why a private operation was not performed. A
+/// closed code, never a vendor message.
+const DELEGATE_PRIVATE_REFUSAL: &[&str] = &[
+    "not_dispatched",
+    "access_denied",
+    "revoked",
+    "wrong_account",
+    "credential_expired",
+    "credential_locked",
+    "credential_missing",
+    "item_unavailable",
+    "destination_changed",
+    "vendor_rejected",
+    "unavailable",
+];
 
 /// D29: a completed run that registered no artifact is finished needing
 /// attention, never a delivered result.
@@ -461,6 +499,12 @@ pub const AREAS: &[&str] = &[
     // service, and the distinct id its batches carry is a keyed hash of an
     // app connection, never an installation's.
     "mcp",
+    // Bots as the AI worker sees them (M8): the team pause, and the streams
+    // and copies of this person's linked computers. Its own area rather than
+    // a corner of `delegate`: none of these is a fact about a run, and the
+    // emitter is the AI worker (with the gateway's Bot ingress for a stream
+    // it turns away), which publishes no `delegate.*` row.
+    "bots",
     // What the Store's read model now answers, when that moved. Its own area
     // rather than a row under `task`: ADR-273 holds `task` to the twelve
     // facts a command on this device states, and these are a different kind
@@ -578,6 +622,120 @@ pub const MCP_TEARDOWN_REASONS: &[&str] = &[
     "refused_after_write",
     "cloud_unresponsive",
 ];
+
+// ------------------------------------------------ the Bots vocabularies (M8)
+//
+// Each closed set below is spelled once more as an enum in
+// [`crate::catalog::bots`], and `m8_events_content_free_tokens_are_the_vocabularies`
+// holds the two equal. The emitter maps its own closed enums to those by
+// exhaustive `match`, and maps a code it holds as text by lookup, so a code
+// outside a set becomes `other` **on this machine** (the `LANGUAGE_TOKENS`
+// rule) and never a token outside the row.
+
+/// `bots.team_pause.changed`'s `stage`: whether what runs the Bots has
+/// confirmed the row.
+pub const BOTS_TEAM_PAUSE_STAGES: &[&str] = &["pending", "acknowledged"];
+
+/// `bots.client.session`'s `stage`.
+pub const BOTS_SESSION_STAGES: &[&str] = &["admitted", "refused", "closed"];
+
+/// The three roles of a Bot client stream.
+pub const BOTS_CLIENT_ROLES: &[&str] = &["feed", "command", "live"];
+
+/// Why a Bot client stream was refused or closed: the eight refusals of Bot
+/// client protocol 1, then the endings that carry no refusal.
+pub const BOTS_SESSION_REASONS: &[&str] = &[
+    "unsupported_version",
+    "principal_mismatch",
+    "not_own_device",
+    "wrong_owner",
+    "busy",
+    "bots_unavailable",
+    "unsupported_message",
+    "protocol_error",
+    "closed",
+    "timeout",
+    "idle",
+    "other",
+];
+
+/// The eleven kinds a linked device may send, plus `other` for a recorded
+/// kind this build does not know.
+pub const BOTS_COMMAND_KINDS: &[&str] = &[
+    "send_turn",
+    "retry_turn",
+    "cancel_attempt",
+    "steer",
+    "create_chat",
+    "pause_bot",
+    "resume_bot",
+    "pause_team",
+    "resume_team",
+    "answer_decision",
+    "update_bot",
+    "other",
+];
+
+/// What a recorded command's receipt says became of it.
+pub const BOTS_COMMAND_OUTCOMES: &[&str] = &["completed", "accepted", "refused", "unknown"];
+
+/// The failure codes a receipt row is expected to keep. A receipt keeps the
+/// local command's own code, which is an open set; anything not listed here
+/// is `other`.
+pub const BOTS_COMMAND_FAILURES: &[&str] = &[
+    "executing_computer_only",
+    "not_applied",
+    "busy",
+    "chat_busy",
+    "invalid_request",
+    "not_found",
+    "wrong_owner",
+    "workspace_unavailable",
+    "request_conflict",
+    "revision_conflict",
+    "folder_locked",
+    "storage_error",
+    "bot_operation_pending",
+    "team_paused",
+    "team_revision_conflict",
+    "bots_unavailable",
+    "bot_unavailable",
+    "bot_stale",
+    "ai_worker_timeout",
+    "ai_unavailable",
+    "refused",
+    "other",
+];
+
+/// Why the owner did not accept a client's cursor: the `gap` reasons of Bot
+/// client protocol 1.
+pub const BOTS_RESET_REASONS: &[&str] = &[
+    "first_subscribe",
+    "feed_replaced",
+    "feed_rewound",
+    "client_requested",
+];
+
+/// What a copy of another computer's Bots is shown as.
+pub const BOTS_MIRROR_STATES: &[&str] =
+    &["never", "current", "stale", "unsupported", "withdrawing"];
+
+/// What happened to a copy: why its state changed, or which end of a reset
+/// this is.
+pub const BOTS_MIRROR_REASONS: &[&str] = &[
+    "linked",
+    "caught_up",
+    "stream_lost",
+    "worker_started",
+    "needs_update",
+    "unlinked",
+    "reset_started",
+    "reset_finished",
+    "reset_dropped",
+];
+
+/// Why a copy was deleted. One reason today: nothing purges a Bot yet.
+pub const BOTS_MIRROR_REMOVED_REASONS: &[&str] = &["unlinked"];
 
 /// The table. Domain lifecycle first, then app-side instrumentation.
 pub const REGISTRY: &[EventSpec] = &[
@@ -1810,6 +1968,334 @@ pub const REGISTRY: &[EventSpec] = &[
               slept-through slot is skipped with zero catch-up (D25), and a \
               busy scope is skipped rather than overlapped (D34). The actor is \
               the delegate worker; a planned skipped RunId is never exposed.",
+    },
+    // ------------------------------------------------- private operations
+    //
+    // M5. Content-free: ids, closed tokens, a flag and a size. The row never
+    // carries an account label, a connection name, an item title, a vendor
+    // reference, a link, a token, content that was read or a vendor message.
+    // No subscriber acts on it: it wakes readers, which then read
+    // authoritative state.
+    //
+    // The contract's second row, `connection.changed`, is not registered
+    // here: `connection` is not an area of the event-name grammar
+    // (`AREAS`, which grows by review), and adding an area is a decision of
+    // its own.
+    EventSpec {
+        name: "delegate.private_operation.settled",
+        version: 1,
+        class: EventClass::Domain,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr("run", "The run the operation belongs to."),
+            id_attr("bot", "The Bot that ran it."),
+            id_attr(
+                "operation",
+                "The effect's own id: the operation id its tool call carried.",
+            ),
+            id_attr("connection", "The connection the operation used."),
+            token_attr("kind", DELEGATE_PRIVATE_KIND, "What the operation does."),
+            token_attr(
+                "stage",
+                DELEGATE_PRIVATE_STAGE,
+                "The final stage. `unknown` means the call may have reached \
+                 the vendor and no trustworthy answer was recorded; it is \
+                 never resent.",
+            ),
+            optional(token_attr(
+                "refusal",
+                DELEGATE_PRIVATE_REFUSAL,
+                "Why it was not performed, exactly for `refused`. A closed \
+                 code, never a vendor message.",
+            )),
+            optional(flag_attr(
+                "withheld",
+                "Exactly for `confirmed`: `true` when the content was dropped \
+                 because access was revoked while the call was in flight.",
+            )),
+            optional(id_attr(
+                "decision",
+                "The decision that allowed the operation, when a person was \
+                 asked.",
+            )),
+            optional(count_attr(
+                "outcome_bytes",
+                "Exactly for `confirmed`: the size of what was read. Never \
+                 the content, and never a digest of it.",
+            )),
+        ],
+        doc: "One private operation reached a final stage: `confirmed`, \
+              `refused` or `unknown`. Published after the ledger committed \
+              that stage, under an id derived from the run and the operation, \
+              so a retry is deduplicated and an effect has one row. Every \
+              final stage is final. The actor is the orchestrator.",
+    },
+    // ------------------------------------------------ child requests (M6)
+    //
+    // One Bot Run asked another Bot. Both rows are content-free wakes on the
+    // parent Run's chain: a reader reads the requests from the delegate, and
+    // no subscriber starts work from a row. `run` is the parent Run, as on
+    // every `delegate.*` row, so the contract's `parent_run` is not repeated.
+    //
+    // The contract's third item, an attention token `waiting_for_bot`, is
+    // not registered: this registry has no attention vocabulary. A waiting
+    // marker is a fact of the Run document, not an attribute of any row.
+    EventSpec {
+        name: "delegate.child.requested",
+        version: 1,
+        class: EventClass::Domain,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr("run", "The parent run: the one that asked."),
+            id_attr("request", "The child request's own id."),
+            id_attr("child_run", "The run admitted for the Bot that was asked."),
+            id_attr("parent_bot", "The Bot that asked."),
+            id_attr("recipient_bot", "The Bot that was asked."),
+            count_attr(
+                "revision",
+                "The request's committed revision this row reports. One row \
+                 per revision.",
+            ),
+        ],
+        doc: "One Bot run asked another Bot. Published after the transaction \
+              that admitted the ask, once per request, under an id derived \
+              from the request and its revision, so a retry is deduplicated. \
+              A wake, never a fact to act on: it carries no task, title or \
+              page. The actor is the orchestrator.",
+    },
+    EventSpec {
+        name: "delegate.child.changed",
+        version: 1,
+        class: EventClass::Domain,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr("run", "The parent run: the one that asked."),
+            id_attr("request", "The child request's own id."),
+            id_attr("child_run", "The run admitted for the Bot that was asked."),
+            id_attr("parent_bot", "The Bot that asked."),
+            id_attr("recipient_bot", "The Bot that was asked."),
+            count_attr(
+                "revision",
+                "The request's committed revision this row reports. One row \
+                 per revision.",
+            ),
+            token_attr(
+                "state",
+                DELEGATE_CHILD_STATE,
+                "Whether the request is still open.",
+            ),
+            token_attr(
+                "clock",
+                DELEGATE_CHILD_CLOCK,
+                "The request's clock: running, paused with its parent Bot, or \
+                 stopped because the request settled. Never a time.",
+            ),
+            optional(token_attr(
+                "settled_by",
+                DELEGATE_CHILD_SETTLED_BY,
+                "Who settled the request, exactly for `settled`: the child's \
+                 own ending, the timeout, or the parent's stop.",
+            )),
+        ],
+        doc: "A later committed change of a child request: its clock paused \
+              or restarted, or it settled. Published after the change is \
+              committed, under an id derived from the request and its \
+              revision. A wake: a reader reads the request from the delegate. \
+              The actor is the orchestrator.",
+    },
+    // ------------------------------- team pause and linked desktops (M8)
+    //
+    // Six diagnostic rows. Content-free: device ids, a request id, closed
+    // tokens, a flag and counts. No row carries a Bot's name or id, a
+    // conversation, a message, a path, a credential, or the name of a person
+    // or a computer. No subscriber acts on one: a reader reads the team
+    // pause, a receipt or a copy from the AI worker.
+    //
+    // **One row per durable transition, none on a replay.** The emitter
+    // publishes after the commit that made the transition and only when that
+    // commit changed something: a repeated command answered from its row and
+    // a page that was sent again write nothing, so they publish nothing.
+    // Publication is best-effort: nothing is queued for a journal that did
+    // not take a row.
+    EventSpec {
+        name: "bots.team_pause.changed",
+        version: 1,
+        class: EventClass::Domain,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr(
+                "owner_device",
+                "The computer whose Bots the pause holds: this one.",
+            ),
+            count_attr(
+                "epoch",
+                "The team row's revision, which is the epoch sent to what runs \
+                 the Bots. Moves by one with every change.",
+            ),
+            flag_attr("paused", "Whether the row says the team is paused."),
+            token_attr(
+                "stage",
+                BOTS_TEAM_PAUSE_STAGES,
+                "`pending` when the row moved; `acknowledged` when what runs \
+                 the Bots confirmed that same epoch.",
+            ),
+        ],
+        doc: "The team pause row of this computer moved to a new epoch \
+              (`pending`), or the epoch it holds was confirmed by what runs \
+              the Bots (`acknowledged`). At most one row for each stage of an \
+              epoch. A pause or resume answered from the row, and an echo of \
+              an older epoch, publish nothing. The actor is the AI worker.",
+    },
+    EventSpec {
+        name: "bots.client.session",
+        version: 1,
+        class: EventClass::Instrumentation,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr(
+                "peer_device",
+                "The linked device at the other end, as the device network \
+                 authenticated it.",
+            ),
+            token_attr(
+                "stage",
+                BOTS_SESSION_STAGES,
+                "`admitted` when the stream's hello was answered; `refused` \
+                 when it was turned away before that; `closed` when a stream \
+                 ended any other way.",
+            ),
+            optional(token_attr(
+                "role",
+                BOTS_CLIENT_ROLES,
+                "The role the stream's hello asked for. Absent when no hello \
+                 was read.",
+            )),
+            optional(count_attr(
+                "protocol_version",
+                "The Bot client protocol version the two agreed on. Absent \
+                 when none was agreed.",
+            )),
+            optional(token_attr(
+                "reason",
+                BOTS_SESSION_REASONS,
+                "Why, exactly for `refused` and `closed`: the refusal the \
+                 stream ended with, or how it ended without one.",
+            )),
+        ],
+        doc: "One Bot stream of a linked device, on the computer that runs \
+              the Bots: its hello was answered, it was refused, or it ended. \
+              A stream publishes `admitted` at most once and then exactly one \
+              of `refused` or `closed`. Says which devices connect, in which \
+              role, and why a stream does not stay open. The actor is the AI \
+              worker, or the gateway for a stream it turned away before the \
+              AI worker saw it.",
+    },
+    EventSpec {
+        name: "bots.client.command",
+        version: 1,
+        class: EventClass::Domain,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr("peer_device", "The linked device that sent the command."),
+            id_attr(
+                "request",
+                "The command's request id: the key of its receipt.",
+            ),
+            token_attr("kind", BOTS_COMMAND_KINDS, "Which command it was."),
+            token_attr(
+                "outcome",
+                BOTS_COMMAND_OUTCOMES,
+                "What the receipt records. `unknown` means the command may \
+                 have run and no answer was recorded; it is never applied \
+                 again.",
+            ),
+            optional(token_attr(
+                "failure",
+                BOTS_COMMAND_FAILURES,
+                "The code the receipt keeps, when it keeps one. A closed \
+                 code, never a message.",
+            )),
+        ],
+        doc: "A linked device's command was recorded with its outcome: its \
+              receipt was closed. Once per request id. A command refused \
+              before anything was recorded, and a repeat answered from its \
+              receipt, publish nothing. It carries no Bot, conversation or \
+              text. The actor is the AI worker.",
+    },
+    EventSpec {
+        name: "bots.client.reset",
+        version: 1,
+        class: EventClass::Instrumentation,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr("peer_device", "The linked device whose copy is rebuilt."),
+            token_attr(
+                "reason",
+                BOTS_RESET_REASONS,
+                "Why its cursor was not accepted.",
+            ),
+        ],
+        doc: "The computer that runs the Bots did not accept a linked \
+              device's cursor: it said `gap` and sends the whole copy again. \
+              Published when the `gap` was written. A subscription that \
+              continues from its cursor publishes nothing. The actor is the \
+              AI worker.",
+    },
+    EventSpec {
+        name: "bots.mirror.state",
+        version: 1,
+        class: EventClass::Instrumentation,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr(
+                "owner_device",
+                "The linked computer that runs the Bots this copy is of.",
+            ),
+            token_attr(
+                "state",
+                BOTS_MIRROR_STATES,
+                "What the copy is shown as after the change.",
+            ),
+            token_attr(
+                "reason",
+                BOTS_MIRROR_REASONS,
+                "Why the state changed, or which end of a reset this is.",
+            ),
+            count_attr(
+                "cursor",
+                "The cursor of the copy that can be read, after the change. \
+                 A position in that computer's feed, never a count of \
+                 anything a person wrote.",
+            ),
+        ],
+        doc: "The copy this computer keeps of a linked computer's Bots \
+              changed state, or a reset of it started or ended (finished, or \
+              dropped before it finished). Published after the transaction \
+              that made the change, from the copy's own row before and after \
+              it, so a page that changes neither publishes nothing and a page \
+              that was sent again is refused and publishes nothing. The actor \
+              is the AI worker.",
+    },
+    EventSpec {
+        name: "bots.mirror.removed",
+        version: 1,
+        class: EventClass::Domain,
+        telemetry: TelemetryPolicy::Never,
+        attrs: &[
+            id_attr(
+                "owner_device",
+                "The computer whose Bots the deleted copy was of.",
+            ),
+            token_attr(
+                "reason",
+                BOTS_MIRROR_REMOVED_REASONS,
+                "Why the copy was deleted.",
+            ),
+        ],
+        doc: "The last row of a copy of another computer's Bots was deleted \
+              from this computer, after that computer stopped being one of \
+              this person's linked computers. Once per copy. The actor is the \
+              AI worker.",
     },
     // ------------------------------------------- the Store's catalog facts
     //

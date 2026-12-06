@@ -516,7 +516,11 @@ impl WorkerState {
                 // The agent's words are the row's, stored: the label it gave
                 // the call and what it asked the tool to do (schema 8).
                 row.agent_label = (!label.is_empty()).then_some(label);
-                row.agent_input = input.as_deref().and_then(bound_agent_content);
+                row.agent_input = if private_tool_label(&row) {
+                    None
+                } else {
+                    input.as_deref().and_then(bound_agent_content)
+                };
                 self.repository.create_tool_activity(&row).and_then(|()| {
                     row.text_offset = self.recorded_text_offset(invocation)?;
                     row.status = ToolActivityStatus::Running;
@@ -539,7 +543,12 @@ impl WorkerState {
                 // the one Koru's own tools already keep theirs in. What the
                 // tool produced is the row's too (schema 8, UC17).
                 row.error_message = if succeeded { None } else { detail };
-                row.agent_output = output.as_deref().and_then(bound_agent_content);
+                if private_tool_label(row) {
+                    row.agent_input = None;
+                    row.agent_output = None;
+                } else {
+                    row.agent_output = output.as_deref().and_then(bound_agent_content);
+                }
                 // A kind the agent left unnamed is read from the call's
                 // label: *Read README.md* is filed as a read.
                 row.tool_name = tool
@@ -812,7 +821,7 @@ impl WorkerState {
         self.agent_rows.entry(attempt).or_default().push(invocation);
     }
 
-    fn agent_row_mut(
+    pub(super) fn agent_row_mut(
         &mut self,
         invocation: ToolInvocationId,
         change: impl FnOnce(&mut ToolActivity),
@@ -1009,7 +1018,10 @@ impl WorkerState {
     /// **Skip a set answered by the next message** after its reply ended:
     /// the row is denied as any skipped set is, and nothing reaches the
     /// agent — a skip costs nothing.
-    fn skip_next_message(&mut self, activity: &ToolActivity) -> ApiResult<ToolDecisionResponse> {
+    pub(super) fn skip_next_message(
+        &mut self,
+        activity: &ToolActivity,
+    ) -> ApiResult<ToolDecisionResponse> {
         self.next_message_rows.remove(&activity.id);
         self.agent_live.remove(&activity.id);
         if let Some(agents) = &self.agents {
@@ -1130,9 +1142,11 @@ impl WorkerState {
     /// the agent takes the answers.
     pub(super) fn send_answers_turn(
         &mut self,
+        context: RequestContext,
         request: SendTurnRequest,
         next: koru_ai_core::NextMessageAnswers,
     ) -> ApiResult<AiResponseStream> {
+        authorize(&context, AiScope::Chat)?;
         if !request.markdown.trim().is_empty()
             || !request.attachment_ids.is_empty()
             || !request.explicit_refs.is_empty()
@@ -1143,6 +1157,7 @@ impl WorkerState {
                 false,
             ));
         }
+
         let chat = self
             .repository
             .chat(request.chat_id)
@@ -1182,35 +1197,37 @@ impl WorkerState {
             .find(|message| message.role == ChatRole::User)
             .ok_or_else(|| failure("invalid_request", "The chat has no message.", false))?
             .id;
-        let Some(agents) = self.agents.clone() else {
-            return Err(tool_not_resumable());
-        };
-        match agents
-            .live()
-            .check_next_message_answers(chat.id, activity.id, &next.answers)
         {
-            Ok(()) => {}
-            Err(AnswerError::NotLive) => {
-                self.close_next_message_row(activity.id, None);
-                return Err(failure(
-                    "questions_closed",
-                    koru_ai_core::AGENT_QUESTIONS_CLOSED,
-                    false,
-                ));
-            }
-            Err(AnswerError::ChoiceRequired) => {
-                return Err(failure(
-                    "answers_required",
-                    "These questions take answers; send one for each.",
-                    false,
-                ));
-            }
-            Err(_) => {
-                return Err(failure(
-                    "invalid_request",
-                    "Those answers do not fit the questions.",
-                    false,
-                ));
+            let Some(agents) = self.agents.clone() else {
+                return Err(tool_not_resumable());
+            };
+            match agents
+                .live()
+                .check_next_message_answers(chat.id, activity.id, &next.answers)
+            {
+                Ok(()) => {}
+                Err(AnswerError::NotLive) => {
+                    self.close_next_message_row(activity.id, None);
+                    return Err(failure(
+                        "questions_closed",
+                        koru_ai_core::AGENT_QUESTIONS_CLOSED,
+                        false,
+                    ));
+                }
+                Err(AnswerError::ChoiceRequired) => {
+                    return Err(failure(
+                        "answers_required",
+                        "These questions take answers; send one for each.",
+                        false,
+                    ));
+                }
+                Err(_) => {
+                    return Err(failure(
+                        "invalid_request",
+                        "Those answers do not fit the questions.",
+                        false,
+                    ));
+                }
             }
         }
         let ordinal = messages.last().map_or(Ok(0), |message| {
@@ -1284,12 +1301,11 @@ impl WorkerState {
         };
         // A reply of its own, after the one that asked; no message of the
         // person's is written — the answers are read on the set's card.
-        self.repository
-            .begin_retry(&PendingRetry {
-                assistant_message,
-                attempt: attempt.clone(),
-            })
-            .map_err(ai_failure)?;
+        let pending = PendingRetry {
+            assistant_message,
+            attempt: attempt.clone(),
+        };
+        self.repository.begin_retry(&pending).map_err(ai_failure)?;
         let (stream_sender, events) = sync_channel(STREAM_CAPACITY);
         self.streams.insert(
             attempt_id,
@@ -1324,9 +1340,7 @@ impl WorkerState {
         };
         self.work_started(attempt_id);
         let started_at = Timestamp::now();
-        // No context goes with answers: the chat's pinned documents are not
-        // read again, and nothing is recorded against the asking message.
-        let job = ContextJob {
+        let job = Ok(ContextJob {
             attempt_id,
             user_message_id: user,
             chat_id: chat.id,
@@ -1337,9 +1351,12 @@ impl WorkerState {
             replace_pinned_documents: false,
             started_at,
             cancellation,
-        };
-        match self.context_pool.try_submit(job) {
-            Ok(()) => self.work_admitted(attempt_id),
+        });
+        match job {
+            Ok(job) => match self.context_pool.try_submit(job) {
+                Ok(()) => self.work_admitted(attempt_id),
+                Err(error) => self.fail_context(attempt_id, started_at, error),
+            },
             Err(error) => self.fail_context(attempt_id, started_at, error),
         }
         tracing::info!(attempt = %attempt_id, "AI attempt queued with an agent's answers");
@@ -1557,7 +1574,23 @@ fn steer_unavailable() -> Failure {
     )
 }
 
-fn agent_row(
+/// The Run tools whose input and output the worker never keeps (M5,
+/// contract 2.6): what one is asked may hold a link a model supplied, and
+/// what one returns is a private file's content or its titles.
+pub(crate) const PRIVATE_TOOL_NAMES: [&str; 2] = ["read_connection_item", "list_connection_items"];
+
+/// Whether the label the agent gave this call names a private tool. The
+/// worker does not see a tool's registered name, so this is recognition by
+/// the agent's own words; a turn that planned a private read keeps nothing
+/// for any of its rows, whatever their labels say.
+pub(in crate::worker) fn private_tool_label(row: &ToolActivity) -> bool {
+    row.agent_label.as_deref().is_some_and(|label| {
+        let label = label.to_ascii_lowercase();
+        PRIVATE_TOOL_NAMES.iter().any(|name| label.contains(name))
+    })
+}
+
+pub(super) fn agent_row(
     invocation: ToolInvocationId,
     attempt_id: InferenceAttemptId,
     chat_id: ChatId,
@@ -1590,6 +1623,7 @@ fn agent_row(
         text_offset: None,
         display_target: None,
         live: None,
+        parent: None,
     }
 }
 
@@ -1620,16 +1654,78 @@ pub(super) fn agent_validation(
         });
     };
     let readiness = agents.readiness(&kind.kind).map_err(ai_failure)?;
-    let (status, code) = readiness_status(readiness.map(|row| row.availability), || {
-        koru_ai_provider_agent::agent_program_present(&kind)
-    });
+    // `Missing` asks the disk once, and both answers share it.
+    let present = std::cell::OnceCell::new();
+    let program_present =
+        || *present.get_or_init(|| koru_ai_provider_agent::agent_program_present(&kind));
+    let (status, code) = readiness_status(
+        readiness.as_ref().map(|row| row.availability.clone()),
+        program_present,
+    );
+    let reason = readiness_reason(readiness.as_ref(), program_present);
     Ok(ProviderValidationResponse {
         provider,
         status,
         models: Vec::new(),
         selected_model: None,
-        failure: code.map(|code| failure(code, "The agent is not ready.", true)),
+        failure: code
+            .map(|code| with_reason(failure(code, "The agent is not ready.", true), reason)),
     })
+}
+
+/// **Why an agent cannot run, as far as its readiness row says**
+/// (`koru_ai_wire::agent_readiness_reasons`); `None` when it is ready. It is
+/// finer than [`readiness_status`]'s code only where the session host's row
+/// is: the version the agent printed against what the route accepts, and the
+/// stage and diagnostic of a failed check. A missing row reads as not
+/// installed, as the code does: the two are not told apart.
+pub(super) fn readiness_reason(
+    readiness: Option<&koru_session_protocol::ProviderReadiness>,
+    program_present: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    use koru_ai_wire::agent_readiness_reasons as reason;
+    use koru_session_protocol::{ProviderDiagnostic as D, ProviderStage as S, VersionNeed};
+    let Some(row) = readiness else {
+        return Some(reason::NOT_INSTALLED);
+    };
+    Some(match &row.availability {
+        ExecutableAvailability::Available { .. } => return None,
+        ExecutableAvailability::Checking => reason::CHECKING,
+        ExecutableAvailability::Missing if program_present() => reason::ADAPTER_MISSING,
+        ExecutableAvailability::Missing => reason::NOT_INSTALLED,
+        ExecutableAvailability::SignedOut { .. } => reason::SIGNED_OUT,
+        ExecutableAvailability::Incompatible {
+            found: Some(_),
+            needed: Some(VersionNeed::AtLeast(_)),
+            ..
+        } => reason::VERSION_TOO_OLD,
+        ExecutableAvailability::Incompatible {
+            found: Some(_),
+            needed: Some(VersionNeed::Reviewed(_)),
+            ..
+        } => reason::VERSION_NOT_REVIEWED,
+        ExecutableAvailability::Incompatible { .. } => reason::UNSUPPORTED_VERSION,
+        ExecutableAvailability::Failed { .. } => match row.failure.as_ref() {
+            Some(failure) => match (failure.stage, failure.diagnostic) {
+                (_, D::Timeout) => reason::CHECK_TIMED_OUT,
+                (_, D::Spawn)
+                | (S::Spawn | S::Version | S::Initialize | S::Read, D::UnexpectedExit) => {
+                    reason::FAILED_TO_START
+                }
+                (_, D::RuntimeUnavailable) => reason::RUNTIME_MISSING,
+                _ => reason::CHECK_FAILED,
+            },
+            None => reason::CHECK_FAILED,
+        },
+    })
+}
+
+/// `failure` with `reason` as its `details.reason`, when one is known.
+pub(super) fn with_reason(mut failure: Failure, reason: Option<&str>) -> Failure {
+    if let Some(reason) = reason {
+        failure.details.insert("reason".into(), reason.into());
+    }
+    failure
 }
 
 /// **A readiness row as a validation status and its closed code.**

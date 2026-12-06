@@ -1,4 +1,11 @@
 {
+  "ANCHOR": {
+    "filled": null,
+    "lucide": "anchor",
+    "remix": "Map/anchor-line",
+    "remix_filled": "Map/anchor-fill",
+    "tabler": "anchor"
+  },
   "ALIGN_CENTER": {
     "filled": null,
     "lucide": "align-center",
@@ -796,6 +803,20 @@
     "remix_filled": "Arrows/arrow-go-forward-fill",
     "tabler": "arrow-forward-up"
   },
+  "REPLY": {
+    "filled": null,
+    "lucide": "reply",
+    "remix": "Arrows/corner-up-left-line",
+    "remix_filled": "Arrows/corner-up-left-fill",
+    "tabler": "corner-up-left"
+  },
+  "FORWARD": {
+    "filled": null,
+    "lucide": "forward",
+    "remix": "Arrows/corner-up-right-line",
+    "remix_filled": "Arrows/corner-up-right-fill",
+    "tabler": "corner-up-right"
+  },
   "REPLACE": {
     "filled": null,
     "lucide": "arrow-left-right",
@@ -1023,6 +1044,13 @@
     "remix_filled": "System/checkbox-multiple-blank-fill",
     "tabler": "arrows-minimize"
   },
+  "CORNERS_OUT": {
+    "filled": null,
+    "lucide": "maximize-2",
+    "remix": "Media/fullscreen-line",
+    "remix_filled": "Media/fullscreen-fill",
+    "tabler": "arrows-maximize"
+  },
   "WRENCH": {
     "filled": null,
     "lucide": "wrench",
@@ -1043,5 +1071,19 @@
     "remix": "Logos/youtube-line",
     "remix_filled": "Logos/youtube-fill",
     "tabler": "brand-youtube"
+  },
+  "ARROW_LEFT": {
+    "filled": null,
+    "lucide": "arrow-left",
+    "remix": "Arrows/arrow-left-line",
+    "remix_filled": "Arrows/arrow-left-fill",
+    "tabler": "arrow-left"
+  },
+  "ACTIVITY": {
+    "filled": null,
+    "lucide": "activity",
+    "remix": "Health & Medical/pulse-line",
+    "remix_filled": "Health & Medical/pulse-fill",
+    "tabler": "activity"
   }
 }

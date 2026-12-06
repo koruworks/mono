@@ -7,6 +7,7 @@ use loro::{LoroValue, ValueOrContainer, VersionVector};
 
 fn definition(revision: u32) -> ScheduleDefinition {
     ScheduleDefinition {
+        routine: None,
         revision,
         effective_at_ms: revision as i64 * 1_000,
         template: DelegationTemplate {
@@ -60,6 +61,50 @@ fn skip_plan(occurrence_ms: i64, run: RunId) -> ScheduleClaimPlan {
 }
 
 #[test]
+fn retained_routine_header_decodes_but_cannot_claim_or_mutate() {
+    let schedule = schedule();
+    let mut header = schedule.header().unwrap();
+    header.definition.routine = Some(RoutineAssociation {
+        owner: BotOwner {
+            user_scope: koru_store_core::UserScopeId::new(),
+            device: header.initial_owner,
+        },
+        bot: BotId::from_uuid(v4(40)),
+        home: WorkspaceId::from_uuid(v4(41)),
+        creation_request: BotRequestId::from_uuid(v4(42)),
+    });
+    assert!(ScheduleDocument::create(&header).is_err());
+    let root = schedule.doc().get_map("schedule");
+    root.insert("schema", BOT_SCHEDULE_DOCUMENT_SCHEMA_VERSION)
+        .unwrap();
+    root.insert(
+        "definition",
+        LoroValue::from(serde_json::to_value(&header.definition).unwrap()),
+    )
+    .unwrap();
+    schedule.doc().commit();
+    let before = schedule.version();
+    assert_eq!(schedule.header().unwrap(), header);
+    assert!(!schedule.is_writable());
+    assert!(!schedule.may_claim(header.initial_owner).unwrap());
+    assert!(
+        schedule
+            .claim_authority(
+                WorkspaceId::from_uuid(v4(41)),
+                header.initial_owner,
+                run_plan(2_000, RunId::from_uuid(v4(43)))
+            )
+            .is_err()
+    );
+    assert!(
+        schedule
+            .update_definition(header.initial_owner, &header.definition)
+            .is_err()
+    );
+    assert_eq!(schedule.version(), before);
+}
+
+#[test]
 fn shape_round_trip_and_newer_gate_are_local_to_the_schedule() {
     let schedule = schedule();
     assert!(
@@ -84,7 +129,7 @@ fn shape_round_trip_and_newer_gate_are_local_to_the_schedule() {
     reopened
         .doc()
         .get_map("schedule")
-        .insert("schema", 2)
+        .insert("schema", SCHEDULE_DOCUMENT_SCHEMA_VERSION + 1)
         .unwrap();
     reopened.doc().commit();
     let newer = ScheduleDocument::from_snapshot(&reopened.export_snapshot().unwrap()).unwrap();
@@ -112,7 +157,7 @@ fn shape_round_trip_and_newer_gate_are_local_to_the_schedule() {
     replica
         .doc()
         .get_map("schedule")
-        .insert("schema", 2)
+        .insert("schema", SCHEDULE_DOCUMENT_SCHEMA_VERSION + 1)
         .unwrap();
     replica.doc().commit();
     schedule

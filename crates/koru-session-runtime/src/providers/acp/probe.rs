@@ -257,6 +257,7 @@ impl ManagedProviderFactory for AcpFactory {
             version,
             self.attachment_paths.clone(),
         )?
+        .with_account(request.account)
         .with_delegation(request.delegation)
         .with_selection(request.selection)
         .with_mcp_servers(request.mcp_servers)

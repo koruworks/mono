@@ -4496,12 +4496,15 @@ impl Agent {
                     }
                 }
             }
-            // **A build that hides Koru AI opens nothing**, whoever asks: the
-            // in-document link is gated in the shells, but a `koru://chat/…`
-            // from Mail or Safari (LaunchServices on a Mac, `koru-agent
-            // koru://…` on Windows) reaches this arm. `Ok` is silent in the
-            // shell, so the link simply does nothing (koru-features, M39).
-            Request::OpenChatLink { .. } if !koru_features::ai() => {
+            // **A build that can open no chat opens nothing**, whoever asks:
+            // the in-document link is gated in the shells, but a
+            // `koru://chat/…` from Mail or Safari (LaunchServices on a Mac,
+            // `koru-agent koru://…` on Windows) reaches this arm. A link is
+            // delivered while Koru AI *or* Bots can open it
+            // (`koru_features::chat_links`); the window then decides by the
+            // chat's Bot label. `Ok` is silent in the shell, so a link no
+            // surface can open simply does nothing (koru-features, M39).
+            Request::OpenChatLink { .. } if !koru_features::chat_links() => {
                 self.reply(connection, id, Response::Ok);
             }
             // **A chat opens as a tab in a Koru window.** Answered at once:
@@ -4543,6 +4546,7 @@ impl Agent {
                     owns_the_machine: self.machine_input_enabled,
                     sync: self.sync_status.clone(),
                     reminders: reminder_diagnostics(&self.reminder_report),
+                    workers: worker_diagnostics(self.session_lifecycle.as_ref()),
                 };
                 self.reply(connection, id, body);
             }
@@ -5161,6 +5165,8 @@ impl Agent {
             .spawn(move || {
                 // The delegate worker first: it reaches the gateway, and a
                 // run's last commit must not race the Store it goes to.
+                crate::mcp_host::stop();
+                crate::bots_host::stop();
                 if let Some(delegate) = crate::delegate_host::current() {
                     routing_log.event(format_args!(
                         "{reason}: delegate {}",
@@ -5230,6 +5236,19 @@ impl Agent {
     fn quit_because_asked(&mut self) {
         self.announce_quit();
         self.stop_sessions_then_quit();
+    }
+
+    /// The same quit, for the display-free supervisor's signal handling
+    /// (`crate::server`), and for nothing else.
+    ///
+    /// A termination signal has nobody to ask. The tray's path
+    /// ([`Self::request_agent_quit`]) asks for confirmation while sessions are
+    /// active, and where no dialog exists the answer is "no": a server with a
+    /// running Bot would refuse to stop. This is the entry `Request::Shutdown`
+    /// already reaches over a connection, opened to one more caller inside the
+    /// crate; no desktop path calls it.
+    pub(crate) fn quit_without_asking(&mut self) {
+        self.quit_because_asked();
     }
 
     /// Queue [`Push::Quitting`] for every live window.
@@ -5871,9 +5890,10 @@ impl Agent {
         profile: Option<ProfileId>,
     ) {
         // The in-document link and the overlay's chat hits are both absent in
-        // a build that hides Koru AI; this is the same answer at the door
-        // (koru-features).
-        if !koru_features::ai() {
+        // a build that can open no chat; this is the same answer at the door.
+        // With Koru AI off and Bots on the chat is still delivered: only the
+        // window knows whether it is a Bot's conversation (koru-features).
+        if !koru_features::chat_links() {
             return;
         }
         if self.restart_gate_pending() {
@@ -5904,7 +5924,7 @@ impl Agent {
         block: Option<uuid::Uuid>,
         profile: Option<ProfileId>,
     ) {
-        if !koru_features::ai() {
+        if !koru_features::chat_links() {
             return;
         }
         match self.chat_window(profile) {
@@ -6498,6 +6518,35 @@ fn merge_reminder_report(
     }
     let changed = next.failure != current.failure;
     (next, changed)
+}
+
+fn worker_diagnostics(
+    session_lifecycle: Option<&crate::session_host::Lifecycle>,
+) -> Vec<koru_agent_wire::WorkerDiagnostic> {
+    let mut out = Vec::new();
+    let mut push = |report: koru_agent_worker::supervisor::StatusReport| {
+        out.push(koru_agent_wire::WorkerDiagnostic {
+            role: report.role.to_owned(),
+            state: format!("{:?}", report.state).to_ascii_lowercase(),
+            last_error: report.last_error,
+        });
+    };
+    if let Some(supervisor) = crate::gateway_host::current() {
+        push(supervisor.status());
+    }
+    if let Some(supervisor) = crate::delegate_host::current() {
+        push(supervisor.status());
+    }
+    if let Some(report) = crate::bots_host::status() {
+        push(report);
+    }
+    if let Some(report) = crate::mcp_host::status() {
+        push(report);
+    }
+    if let Some(lifecycle) = session_lifecycle {
+        push(lifecycle.status());
+    }
+    out
 }
 
 fn reminder_diagnostics(

@@ -57,7 +57,10 @@ pub use clock::{Clock, SystemClock};
 pub use crash::WriteOp;
 #[cfg(any(test, feature = "crash-points"))]
 pub use crash::{CrashPoint, Moment};
-pub use db::{DATABASE_NAME, OpenError, RUNS_SCHEMA_VERSION, runs_db_path};
+pub use db::{
+    DATABASE_NAME, OpenError, RETAINED_DECISIONS_DETAIL, RETAINED_DECISIONS_UPGRADE,
+    RUNS_SCHEMA_VERSION, runs_db_path,
+};
 pub use deletions::DeletionRecord;
 pub use domains::{AttemptPhase, IntentState, Projection, SlotOutcome, SlotState};
 pub use error::LedgerError;
@@ -68,7 +71,10 @@ pub use inspect::{
 };
 pub use intents::{IntentFacts, IntentRecord, PendingIntent};
 pub use ledger::{RunsDb, WriteOutcome};
-pub use publications::{OpenPublication, PublicationBody, PublicationRecord};
+pub use publications::{
+    OpenPublication, PendingPublicationRunCursor, PendingPublicationRunSeek, PublicationBody,
+    PublicationRecord,
+};
 pub use restart::{LookupAnswer, RestartVerdict, ResumePolicy, classify_at_restart};
 pub use schedule_publications::{
     SchedulePublicationBody, SchedulePublicationCursor, SchedulePublicationFact,

@@ -2221,7 +2221,7 @@ impl Surface {
                 // focus a person cannot see is not a focus (§7.1). No
                 // `enabled` test: a standing pill's three buttons are always
                 // available, which is the whole reason it is standing.
-                if self.focus == Some(hit) {
+                if self.focus == Some(hit) && koru_draw::focus::shown() {
                     scene::stroke(
                         canvas,
                         root,
@@ -2369,7 +2369,7 @@ impl Surface {
                     rect.y + 10.0,
                     theme::p().text,
                 );
-                if self.focus == Some(Hit::Preset(*preset)) {
+                if self.focus == Some(Hit::Preset(*preset)) && koru_draw::focus::shown() {
                     scene::stroke(
                         canvas,
                         root,
@@ -2771,7 +2771,7 @@ fn draw_action(
     } else {
         button.draw_disabled(canvas, root, engine, rect);
     }
-    if surface.focus == Some(hit) && geometry.enabled(hit) {
+    if surface.focus == Some(hit) && geometry.enabled(hit) && koru_draw::focus::shown() {
         scene::stroke(
             canvas,
             root,

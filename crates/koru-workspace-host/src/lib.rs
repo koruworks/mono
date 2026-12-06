@@ -44,6 +44,7 @@ pub mod export;
 pub mod formats;
 mod image_import;
 pub mod images;
+mod import_log;
 mod inspector;
 /// The F12 inspector for a host that is not [`app`]'s: the same inspector,
 /// handed window events and answering with what the host should do, with its
@@ -3165,6 +3166,12 @@ pub enum PaneRequest {
     /// stays out of sight, which is what a file manager does and must not read
     /// as a failure.
     RestoreDocuments(Vec<koru_core::DocumentId>),
+    /// Restore a trashed document in a specific workspace (which may differ
+    /// from the window's active workspace, e.g., a Bot's home workspace).
+    RestoreDocumentIn {
+        workspace: koru_core::WorkspaceId,
+        document: koru_core::DocumentId,
+    },
     /// **Destroy every trashed document.** The one irreversible action in the
     /// product; the confirm is the view's, and this is what it confirms.
     EmptyDocumentTrash,
@@ -3379,6 +3386,12 @@ pub enum PaneRequest {
     /// Put a picture of a drawn diagram on the clipboard. Served against the
     /// window that asked, like a save: its device rasterises the bitmap.
     CopyDiagram(CopyDiagram),
+    /// Save a picture shown in a chat's viewer — the file as it was sent —
+    /// at a path the person picks, starting from its own name.
+    SavePicture {
+        name: String,
+        bytes: std::sync::Arc<[u8]>,
+    },
     /// Open a workspace image in Koru's viewer, or another file through its
     /// operating system association. Hosts without a viewer use the latter.
     OpenFile(koru_core::DocumentId),
@@ -3535,6 +3548,7 @@ impl PaneRequest {
             Self::ListWorkspaceDocuments(..) => "request.list_workspace_documents",
             Self::TrashDocuments(..) => "request.trash_documents",
             Self::RestoreDocuments(..) => "request.restore_documents",
+            Self::RestoreDocumentIn { .. } => "request.restore_document_in",
             Self::EmptyDocumentTrash => "request.empty_trash",
             Self::PurgeDocuments(..) => "request.purge_documents",
             Self::SwitchProfile(..) => "request.switch_profile",
@@ -3580,6 +3594,7 @@ impl PaneRequest {
             Self::RescanWorkspaceFiles(..) => "request.rescan_workspace_files",
             Self::SaveDiagram(..) => "request.save_diagram",
             Self::CopyDiagram(..) => "request.copy_diagram",
+            Self::SavePicture { .. } => "request.save_picture",
             Self::OpenFile(..) => "request.open_file",
             Self::OpenFiles(..) => "request.open_files",
             Self::OpenFileNote(..) => "request.open_file_note",

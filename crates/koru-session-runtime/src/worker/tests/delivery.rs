@@ -41,16 +41,22 @@ struct NativeState {
 #[derive(Default)]
 struct NativeInner {
     calls: Vec<AgentInput>,
+    attempted: Vec<AgentInput>,
     failing: BTreeSet<AttachmentId>,
     events: VecDeque<AgentEvent>,
     woken: bool,
     stopped: bool,
     reject_submit: bool,
+    /// A fixture's explicit proof that this refusal happened before dispatch.
+    reject_known_unsent: bool,
     hold_events: bool,
     hold_submit: bool,
     /// A provider that takes text into the running turn.
     steerable: bool,
     steered: Vec<AgentInput>,
+    steer_calls: usize,
+    hold_steer: bool,
+    steer_failure: Option<ErrorCode>,
     /// A set's answers sent as the next message (D108), and whether they
     /// were steered into the running turn.
     answered: Vec<(AgentInput, koru_session_protocol::QuestionsReply, bool)>,
@@ -63,7 +69,7 @@ impl ProviderWake for NativeWake {
         let mut inner = self.0.inner.lock().unwrap();
         inner.woken = true;
         drop(inner);
-        self.0.ready.notify_one();
+        self.0.ready.notify_all();
     }
 }
 
@@ -73,6 +79,10 @@ struct NativeControl {
 }
 
 impl AgentControl for NativeControl {
+    fn submission_known_unsent(&self, turn_id: AgentTurnId) -> bool {
+        let inner = self.state.inner.lock().unwrap();
+        inner.reject_known_unsent && !inner.calls.iter().any(|call| call.turn_id == turn_id)
+    }
     fn start(&mut self, _start: AgentStart) -> Result<AgentCapabilities, ProviderFailure> {
         Ok(self.capabilities.clone())
     }
@@ -83,6 +93,7 @@ impl AgentControl for NativeControl {
 
     fn submit(&mut self, input: AgentInput) -> Result<(), ProviderFailure> {
         let mut inner = self.state.inner.lock().unwrap();
+        inner.attempted.push(input.clone());
         if inner.reject_submit {
             return Err(ProviderFailure::new(
                 ErrorCode::DeliveryUnsupported,
@@ -129,6 +140,24 @@ impl AgentControl for NativeControl {
 
     fn steer(&mut self, input: AgentInput) -> Result<(), ProviderFailure> {
         let mut inner = self.state.inner.lock().unwrap();
+        inner.steer_calls += 1;
+        self.state.ready.notify_all();
+        while inner.hold_steer {
+            let (next, waited) = self
+                .state
+                .ready
+                .wait_timeout(inner, Duration::from_secs(5))
+                .unwrap();
+            inner = next;
+            assert!(!waited.timed_out(), "fixture must release native steering");
+        }
+        if let Some(code) = inner.steer_failure.clone() {
+            return Err(ProviderFailure::new(
+                code,
+                crate::providers::ProviderStage::Submit,
+                crate::providers::ProviderDiagnostic::InvalidState,
+            ));
+        }
         if !inner.steerable {
             return Err(ProviderFailure::new(
                 ErrorCode::InvalidTransition,
@@ -263,6 +292,13 @@ struct ManagedHarness {
 }
 
 fn managed_harness(capabilities: CapabilitySet) -> ManagedHarness {
+    managed_harness_oriented(capabilities, None)
+}
+
+fn managed_harness_oriented(
+    capabilities: CapabilitySet,
+    orientation: Option<koru_delegate_preamble::Resolved>,
+) -> ManagedHarness {
     let state = Arc::new(NativeState::default());
     let mut providers = crate::providers::ManagedProviderRegistry::default();
     providers
@@ -281,6 +317,7 @@ fn managed_harness(capabilities: CapabilitySet) -> ManagedHarness {
         resources: Arc::new(NoopResourceLifecycle),
         attachment_paths: Arc::new(NoopAttachmentPathResolver),
         managed_providers: Arc::new(providers),
+        accounts: None,
     });
     let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let provider = ProviderKind::from_str("codex").unwrap();
@@ -300,6 +337,7 @@ fn managed_harness(capabilities: CapabilitySet) -> ManagedHarness {
                 selection: None,
                 mcp_servers: Vec::new(),
                 questions: false,
+                orientation,
             },
             created_at_ms: 10,
             origin: Default::default(),
@@ -1324,3 +1362,12 @@ fn an_inputs_skills_reach_the_adapter_and_never_ride_a_steer() {
     harness.state.ready.notify_one();
     eventually(|| handle.summary().active_turn_id.is_none());
 }
+
+#[path = "delivery/conditional.rs"]
+mod conditional;
+
+#[path = "delivery/initial.rs"]
+mod initial;
+
+#[path = "delivery/orientation.rs"]
+mod orientation;

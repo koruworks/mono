@@ -4246,17 +4246,17 @@ window:
   below.
 
 The window first asks **When**. **Run once** is selected by default and keeps
-the ordinary delegation path below. **Repeat** creates a schedule instead of a
-run. Nothing runs at the moment the schedule is created. When Repeat began
-from a document or task, Koru leaves one schedule pill on that originating
+the ordinary delegation path below. **Repeat** creates a routine instead of a
+run. Nothing runs at the moment the routine is created. When Repeat began
+from a document or task, Koru leaves one routine pill on that originating
 row; the `+` menu has no document and therefore leaves none. Each later firing
-creates its own separately named run without adding another schedule pill.
+creates its own separately named run without adding another routine pill.
 
 For a repeating delegation, choose **Hourly**, **Daily**, **Weekly** or
 **Monthly**. Weekly rules offer Monday-through-Sunday chips, while daily,
 weekly and monthly rules take a time in the format this device normally uses.
 Monthly rules also take a day of the month. **This device’s local time** keeps
-the wall-clock time with whichever device owns the schedule; **Fixed time
+the wall-clock time with whichever device owns the routine; **Fixed time
 zone** keeps it in the named IANA zone. The sentence below the controls is the
 rule Koru will store.
 
@@ -4271,7 +4271,7 @@ unselected because none of them represents it. Choosing a chip deliberately
 returns to a simple rule. The advanced value is rewritten in canonical form
 when you leave the field. An
 invalid partial stays in the field so you can correct it, leaves the last valid
-rule intact, says what needs correcting, and disables **Create schedule**.
+rule intact, says what needs correcting, and disables **Create routine**.
 Invalid times, monthly days outside 1–31, and invalid IANA zone names behave
 the same way. Monthly days accept and display the current locale's digits.
 
@@ -4341,9 +4341,9 @@ and you can take any of it away with **Remove**. When the tab behind the window
 is showing a page that is not already in the list, **Attach the open document**
 adds it. For **Run once**, what is attached is captured the moment you press
 Delegate: editing the page afterwards does not change what the run was handed,
-and neither does deleting it. For **Repeat**, the schedule keeps live pointers
+and neither does deleting it. For **Repeat**, the routine keeps live pointers
 to those documents and rows. Each firing captures what they contain then; a
-source that no longer exists pauses the schedule visibly instead of silently
+source that no longer exists pauses the routine visibly instead of silently
 using an old copy.
 
 Below those, **What the agent may reach** says in one sentence what this run
@@ -4363,80 +4363,128 @@ you chose, it says so and names it — both will run, which is your call to make
 For **Repeat**, a required **Name** appears and is filled once from the first
 line of the current objective. Editing either field after that does not change
 the other. The name must be one non-empty line of at most 128 characters.
-Pressing **Create schedule** stores the named recurring intent and
-the window says **Schedule created**; there is no run yet to name or open. If
+Pressing **Create routine** stores the named recurring intent and
+the window says **Routine created**; there is no run yet to name or open. If
 Koru cannot create either one it says so with the reason. Close the window
 while it is still sending and the answer arrives as a notice instead. Until
 that answer arrives, starting another delegation shows the current progress
 instead of replacing the request that is still being created. A
-schedule error offers **Try again**, which replays the same request and
-Schedule identity so an answer lost after creation cannot turn one press into
-two schedules. A Run once error is Close-only: start it again from the form so
+routine error offers **Try again**, which replays the same request and
+Routine identity so an answer lost after creation cannot turn one press into
+two routines. A Run once error is Close-only: start it again from the form so
 its context is captured once, at that new press, under a new Run identity.
 
 While a create or Edit form is still being filled in, clicking the gray area
 outside the panel closes it without saving. The outside click is consumed and
 does not activate the document underneath.
 
-The schedule pill uses the schedule name and clock icon. Renaming the schedule
+The routine pill uses the routine name and clock icon. Renaming the routine
 updates its label; pausing it replaces the clock with a pause icon, and
 resuming restores the clock. Choose the pill to open the Agents column with
-that schedule selected; it remains selected even though the document is still
+that routine selected; it remains selected even though the document is still
 the active tab. Right-click it for the same Rename, Edit, Pause or Resume, and
-Delete menu as the schedule row. Rename edits the pill in place when the Agents
+Delete menu as the routine row. Rename edits the pill in place when the Agents
 column is not visible.
 
-### Finding scheduled work
+### Finding routines
 
-Open the **Agents** column and look under **Schedules**, beside the
-Projects and Runs sections. Each schedule is labeled by the name you gave it.
+This section describes repeating delegations created with **Repeat**.
+New Bot-created routines start on and are managed in the Bot’s **Routines**
+context, described next; the ordinary controls below do not change a Bot
+routine’s access.
+
+#### A Bot’s routines
+
+Open a Bot, open the context pane and choose **Routines**. Each routine shows
+its name, a switch and, while it is on, its next time. Paused routines say
+**Paused**. Choose the name to open its details and runs; **All routines**
+returns to the list. The segmented control also keeps **Library** available.
+
+Choose **Add routine**, enter a name and what the Bot should do, then choose
+its timing and **Create routine**. It starts on, with default access; you can
+also ask the Bot to create a routine in the conversation. Cancel closes the
+form. A refused request keeps your entries for correction. If the answer is
+uncertain, Retry checks the same request without creating another routine.
+
+The sidebar shows one row per Bot, with its latest main-chat reply beneath the
+name. An accent dot means an unread main-chat reply, a pending routine result,
+or an open request. An open request replaces the preview with **Needs you**.
+Use **Conversations** inside the Bot tab to open its other conversations or
+manage their names and Trash. Routine history stays in **Routines**; later runs
+reuse the same routine conversation.
+
+- **Turn on or pause.** Use the switch. It reads *Turning on…* or *Pausing…*
+  until the computer that owns the routine confirms, and only then shows the
+  new state. If the change is refused, the row says why. Pausing does not stop
+  a run that has already started.
+- **Run now.** Requests one occurrence without changing the routine's on/off
+  setting. Its actual progress and answer appear in the routine's history.
+- **The routine name** opens the timing, the time zone, the access and the history.
+  *Time zone* is this computer’s zone when this computer owns the routine, and
+  *Owner local* otherwise.
+- **Edit timing** changes the name and the time in one save. It works while
+  the routine is on or paused; while it is on, the new time applies right away.
+  The task itself cannot be edited.
+- **Change access** is offered only while the routine is paused. A new routine
+  starts with the default access: it asks before editing pages it did not
+  create or was not given. The other choice lets it edit any page in the Bot’s
+  home workspace.
+- **History** lists each occurrence's actual progress, answer, missed time or
+  busy outcome. **Open conversation** opens the routine's persistent thread.
+  Missed runs are not caught up.
+
+Archiving a Bot or moving it to Trash pauses its routines first. After you
+unarchive or restore the Bot they stay paused until you turn them on.
+
+Open the **Agents** column and look under **Routines**, beside the
+Projects and Runs sections. Each routine is labeled by the name you gave it.
 Open its fold to see its rule in ordinary words — for example, *Every weekday
 at 09:00* — when it will fire next, which device owns it, and whether
 it is active, paused, or waiting for an ownership handoff.
 
-Runs that a schedule actually started sit under that schedule. Choose one to
+Runs that a routine actually started sit under that routine. Choose one to
 open the same run view you would reach from the Runs section. A busy or missed
 occurrence is recorded as a skip and does not pretend that a run exists, so it
-adds no child row. A schedule with no firings simply has no run children.
+adds no child row. A routine with no firings simply has no run children.
 
-Point at a schedule or any of its rule/next/owner/state details and press `F2`,
+Point at a routine or any of its rule/next/owner/state details and press `F2`,
 or right-click and choose **Rename…**, to edit its name in place. `Enter`
 saves and `Esc` cancels. Empty names, names over 128 characters, and control
 characters are refused beside the field. A fired Run child remains a Run and
-the Schedules heading remains a heading; neither can rename its parent.
-Schedules owned by another device show where they must be managed instead of
+the Routines heading remains a heading; neither can rename its parent.
+Routines owned by another device show where they must be managed instead of
 pretending the action can work locally. Choose **Edit…** to reopen the same
-delegation form in fixed Repeat mode. It starts with the schedule's complete
+delegation form in fixed Repeat mode. It starts with the routine's complete
 stored request: name, objective, agent, model, working folder, context, reach,
 rule, and time-zone choice. Those exact choices stay selected and **Save
 changes** remains available if their provider, model catalog, or folder is
-temporarily unavailable; a schedule that cannot fire pauses visibly instead.
+temporarily unavailable; a routine that cannot fire pauses visibly instead.
 Saving affects only future firings; runs already made keep what they were
 given. Cancel or a refusal changes nothing.
 If another update made the form stale, Koru asks you to close it, review the
-current schedule, and try again instead of combining the two edits.
-An active schedule's menu offers **Pause**. This stops future firings but does
-not cancel a Run that was already started. Any paused schedule offers
+current routine, and try again instead of combining the two edits.
+An active routine's menu offers **Pause**. This stops future firings but does
+not cancel a Run that was already started. Any paused routine offers
 **Resume**, whether it was paused by you or because a provider, folder, or
 context was unavailable. Resume starts with the next future occurrence; it
 does not make up occurrences that passed while paused. If the unavailable
-thing is still unavailable, the next firing can pause the schedule again.
-Choose **Delete…** to stop the schedule permanently. The confirmation defaults
+thing is still unavailable, the next firing can pause the routine again.
+Choose **Delete…** to stop the routine permanently. The confirmation defaults
 to **Cancel** and explains that future Runs stop, existing Runs remain, and the
-schedule cannot be restored. Confirming removes the schedule row; its existing
+routine cannot be restored. Confirming removes the routine row; its existing
 Run children remain available under Runs with their original provenance. It
 does not put anything in Trash.
 
-Schedule parent rows can be selected together with Ctrl-click or a Shift
-range. Run and Schedule selections remain separate. A same-state local
-selection offers **Pause** when every schedule is active or **Resume** when
-every schedule is paused, plus **Delete…** for the complete set. Mixed active
+Routine parent rows can be selected together with Ctrl-click or a Shift
+range. Run and Routine selections remain separate. A same-state local
+selection offers **Pause** when every routine is active or **Resume** when
+every routine is paused, plus **Delete…** for the complete set. Mixed active
 and paused selections offer Delete only; Rename and Edit remain single-
-schedule actions. Bulk Delete asks once, defaults to Cancel, stops future Runs
-for every confirmed schedule, and preserves all Runs already made.
+routine actions. Bulk Delete asks once, defaults to Cancel, stops future Runs
+for every confirmed routine, and preserves all Runs already made.
 
 If only part of the
-catalog could be read, Koru keeps the schedules it did receive on screen and
+catalog could be read, Koru keeps the routines it did receive on screen and
 says that the list is incomplete. Loading, failure, and a genuinely empty list
 are also named separately.
 
@@ -4464,12 +4512,12 @@ Choose a run and it opens in a tab with three views:
   nothing reported reads *not reported* rather than nought.
 - **Activity** — everything it did, newest first, one sentence a step. You
   should be able to work out what happened without opening the terminal; if
-  you cannot, that is a bug worth reporting. A run started by a schedule has
-  one provenance line above those steps saying that it was a scheduled firing,
-  with the schedule's stable id, the exact occurrence time in your local date
-  and clock format, and the schedule revision that fired. That line remains
+  you cannot, that is a bug worth reporting. A run started by a routine has
+  one provenance line above those steps saying that it was a routine run,
+  with the routine's stable id, the exact occurrence time in your local date
+  and clock format, and the routine revision at that occurrence. That line remains
   when Activity is empty and when you load earlier steps. A direct **Run once**
-  has no schedule line. The line describes this historical firing; it does not
+  has no routine line. The line describes this historical firing; it does not
   reinterpret it through a recurrence rule you may have edited since.
   **A step where tool calls failed says which ones, and why.** Under
   *6 tool calls, 2 of them failed* there is a line per kind of failure —
@@ -4627,6 +4675,40 @@ there.
 **Re-run is not Resume.** Resume continues *the same run* and only ever
 appears on a run that was interrupted; Re-run appears only once a run has
 ended, and makes a separate one. You will never see both on the same run.
+
+### Shared instructions for Koru AI sessions
+
+Koru supplies a common orientation explaining the workspace, session mode, and
+how to find available Koru tools. Its shipped copy is
+`docs/prompts/session.md` beside the application (on macOS, under
+`Contents/Resources`). It is separate from a Bot's Role and from the delegated
+artifact instructions below. Editing instructions does not grant additional
+tool access.
+
+To keep your own version across updates, copy that file into the `prompts`
+folder beside `preferences.conf` and edit it as UTF-8:
+
+| Installation | Override file |
+| --- | --- |
+| Windows | `%APPDATA%\koru\prompts\session.md` |
+| macOS | `~/Library/Application Support/koru/prompts/session.md` |
+| Linux | `$XDG_CONFIG_HOME/koru/prompts/session.md`, or `~/.config/koru/prompts/session.md` |
+| A separate `--root` | `<root>/settings/prompts/session.md` |
+
+Koru reads this override before the installed default. Removing the override
+returns to the shipped instructions. The file must contain text, be valid
+UTF-8, and be no larger than 64 KiB. An unreadable or invalid file falls back
+to the compiled default; Koru does not rewrite your file. Ordinary AI chats,
+native Bots and managed Agent sessions show a notice for that fallback;
+artifact sessions currently record it in their logs.
+
+API chat requests read the instructions for each request. Managed agent
+sessions retain the instructions sent with their initial input; start a new
+session to use an edit. Each new Bot execution captures the current instructions,
+including a later Routine firing in the same conversation. An uncertain retry
+retains its original instructions. Raw Shell and raw CLI terminals receive no
+injected prompt. The Runs **System
+prompt** editor continues to edit the separate artifact instructions below.
 
 ### The instructions a delegated agent starts with
 
@@ -5445,7 +5527,21 @@ workspace you have open. The format choices are available in three places:
 You can also drag one or several supported files or packages from File Explorer
 or Finder anywhere into the Koru window. A `.zip` is sniffed: OneNote packages
 first, then Notion exports (filenames ending in a 32-character id), otherwise
-TextPack. Imported notes become ordinary Koru documents in the current
+TextPack.
+
+Adding a file through a file picker (**Choose files…** on the Welcome tab,
+**Add files** or **Import files…** in Files) or pasting copied files does the
+same for another app's
+export: an Evernote `.enex`, a OneNote file or package, a TextBundle or
+TextPack, or a `.zip` that is a OneNote or Notion export is imported, not
+stored as a file. A Markdown file and any other `.zip` added this way are kept
+as files, because adding a file means keeping it. A file attached to a document
+or a task is always kept as the file it is.
+
+A single stored file, including each attachment inside an import, can be up to
+2 GiB. The export being imported has no size limit of its own.
+
+Imported notes become ordinary Koru documents in the current
 workspace. For Markdown, the first H1 is used as the page title and is not
 repeated in the body; without an H1, the filename is the title. Headings,
 paragraphs, quotes, lists, tasks, code blocks, tables, dividers, links and
@@ -5526,6 +5622,11 @@ visible text but do not become Koru tasks. Their completion status, due date,
 reminder, recurrence, flag and assignee are not imported; **FAILED** names each
 affected note. Ordinary Evernote reminders do not become due dates, and merged
 table cells are flattened while their text is kept.
+
+A note Koru cannot import is left out on its own, and **FAILED** names it by
+its number and title; every other note in the export is still imported. An
+export is refused as a whole only when the file around the notes is itself
+unsafe to read.
 
 A note Evernote marked deleted or inactive is created directly in the workspace
 Trash, using Evernote's deletion time when it is valid. It never flashes in the
@@ -7001,6 +7102,171 @@ restart.
 | `Alt+1` … `Alt+8` | the views down the Explore column's rail, by place (top is `Alt+1`) |
 | `Ctrl+Shift+J` or **+ → AI Chat** | show / hide Koru AI in the right-hand pane slot (it replaces Context) |
 
+## Bot conversations
+
+To create a Bot, press **+** in the Bots heading, choose **New bot** from the
+tab's **+** menu, or choose **Bot** in the creation picker. Enter a name, choose an avatar,
+and pick its agent/runtime from the pills below **This device**. The selected
+runtime's readiness appears beneath the choices. **Manage agent providers**
+opens agent configuration and keeps your draft in a New bot tab so you can
+return to it. **More** contains working-folder options. The runtime choice is
+fixed after creation.
+
+Open Bot tabs show their colored avatars in the open-tabs switcher as well as
+the tab strip.
+
+A Bot can ask other Bots in side
+conversations. A small grouped receipt shows who was messaged and how many have
+replied. Returned answers appear beneath it, named by their sender. Click a Bot
+in the receipt or reply heading to observe that exchange. Conversations between
+Bots are read-only; continue your own discussion in the originating chat.
+Use `@` in your composer to address particular Bots. Without a mention, the
+conversation's starting Bot receives your message.
+
+Bot chats follow new replies at the bottom. Scroll up to read earlier messages
+without being pulled away; return to the bottom to follow again. Sending does
+not lift your message to the top or add an empty area beneath it. The model
+picker shows context statistics once the conversation has started.
+
+Changing the model while an answer is in progress keeps the activity line and
+**Stop** available. A five-second notice confirms that the selected model
+applies to your next message. Reopening the conversation also restores the
+in-progress reply and its Stop control.
+
+Bot references show a subtle background on hover. Click them to navigate;
+they do not open a URL preview tooltip.
+
+Bot replies default to concise, conversational answers. Ask for more detail
+when you want it. This guidance lives in the editable shared session
+instructions and applies only to Bot conversations.
+
+The Bot's messages have a subtle background. Bot chats use a narrower centered
+column, with both sides' message bubbles limited to 80% of that column; short
+messages fit their text. The animated avatar and current activity appear below
+the latest reply while the Bot works.
+
+The activity words shimmer gently and follow observed work: waiting to start,
+thinking, searching, reading, or typing as the answer arrives. Tool activity can
+name a page or Bot already known to the workspace. The label does not generate
+another AI response. Working rings in the Bots sidebar animate like the tabs.
+Reduced motion keeps the face, label and rings still; the activity line disappears
+when the response ends. Waiting to start means the request is queued, not that
+the model has begun answering.
+
+Hover over a reply to show its anchor in the bottom action row, or reach it
+with the keyboard. Reply action buttons show their names on hover. The anchor
+opens that reply's retained work history with all calls collapsed.
+Expand a call to inspect its results and copy values; close the modal to return to
+the conversation. Questions or approvals needing your answer remain visible
+in the conversation. Tool details are currently
+available only for activity observed while that conversation is open.
+
+The activity line uses the current tool action, for example **Reading Top News
+Today**, **Asking Scout** or **Creating daily news routine**. Koru uses names
+it already knows and falls back to a general action when the event provides
+less detail. Producing this label does not make another AI request or consume
+additional model tokens.
+
+Messages arriving in the same conversation while a Bot is answering wait for
+its next turn. Bot chats do not offer branching; use **New conversation** to
+start another discussion.
+
+Saved outputs appear as cards beside the conversation. Main also lists outputs
+from the Bot's other conversations under **Artifacts**. Open a card to view its
+page. A Bot's words alone do not count as a saved output.
+
+Ask a Bot to create a routine, then choose **Routines** in the context pane to review the
+timing, time zone and separate access. New routines start on; existing paused
+routines stay paused. **Run now** requests one occurrence without changing that setting. History
+shows what actually happened, including missed or busy occurrences, and keeps
+each occurrence's own reply. Select a completed result to review that exact
+result above the Bot's main composer. The composer count lists results waiting
+for your attention across this Bot's routines. Reading or closing a result
+leaves it pending; **Skip** removes it from the queue while keeping it in history.
+Long results have **More** to continue reading. Routine result cards do not
+appear between main-chat messages.
+
+While a result is open, type in the main composer to ask the Bot to act on it.
+The result is attached to that message and leaves the queue once the message
+is accepted. A failed send keeps your message and context. The short reply line
+above your sent message opens the original result again, so you can act on it
+again later. Opening a handled or skipped result does not add it back to the queue.
+
+You can also ask the Bot to run an existing routine. It
+requests the run and briefly confirms whether it was queued or skipped; the
+routine does the work in its own conversation. Later runs keep that same
+conversation, named for the routine.
+
+A routine starts with default access, without inheriting broader Bot access.
+Pause it to change access in the pane. Floating timing follows the device's
+time zone; a selected fixed zone keeps its own timing. If Koru cannot confirm
+a control's outcome, **Retry** repeats that same request.
+
+The first enabled routine offers to start Koru at login when you open Routines. Accepting changes
+the existing device setting; declining leaves it unchanged. Routines need the
+Koru Agent running, but the window may be closed. Missed scheduled work does
+not run later to catch up.
+
+Bots use the native engine in ordinary builds. Old Bot data is not converted
+or deleted; it does not appear in this runtime. Connection screens and remote
+Bot access remain later work. Archive, Trash and Restore are available;
+permanent Bot deletion is not yet implemented.
+
+## A Bot's Library
+
+Open a Bot, then **Settings → Library**. **Open role page** opens its standing
+instructions as an ordinary page. Under **Knowledge**, add up to 16 pages from
+the Bot's home workspace and use the arrow controls to put them in order.
+**Save** applies this list to new tasks; an existing task keeps the versions
+captured when it started. A page can be both the Role and a Knowledge source.
+
+Retrying a task reads its context again. When Koru automatically retries a
+refused task, it keeps the pages selected for that task separately from the
+Bot's Role and Knowledge. A selected page remains selected if it also appears
+in the Library. If Koru cannot verify that selection, it leaves the failed
+reply for you to retry.
+
+Knowledge supplies context. It does not grant permission to edit those pages;
+the separate **Access** settings control that permission. The Knowledge draft
+also stays separate from unsaved Access changes. **Discard edits** returns to
+the last list read from the Bot, and **Reload Library** reads its current list
+without throwing away a different draft.
+
+If a save's reply is lost, **Retry** sends the same change again. Editing or
+discarding that pending change is unavailable until its outcome is known.
+If someone else changed the Bot, your draft stays visible while its current
+settings reload. Archived Bots let you read and open their Library pages,
+but cannot change the list. A Bot in Trash has no Library editor.
+
+In a Bot conversation, open the context pane to see **Library**. It lists the
+saved Role and Knowledge pages; **Manage Library** opens the same Settings
+draft. Changes waiting in Settings are identified separately from the saved
+list. A bound Memory page also has an ordinary page link.
+
+The context pane becomes a floating disclosure when the window is narrow.
+Escape or an outside press dismisses it. F6 reaches its controls while it is
+open and stays within the narrow disclosure; Tab and Shift+Tab move through
+the controls. Document History remains available
+when a document is selected. The desktop Bot context pane currently provides
+Library; Upcoming and Computer sections are not available yet.
+
+### A Bot's Memory
+
+Memory is an ordinary page in the Bot's home workspace. Create a page with the
+normal page editor, then open **Settings → Library → Memory** and choose
+**Choose a page…**. The picker excludes the current Role, Knowledge and Memory
+pages. Selecting a page saves the binding; Role and Knowledge stay as they are.
+
+**Open Memory page** opens the bound page for normal reading and editing.
+Removing the binding leaves the page and its content in the workspace. Choosing
+a different page changes the binding without deleting the previous page.
+There is no special fact list or Memory creation workflow.
+
+If the save's reply is lost, use the Library's **Retry** action to repeat the
+same request. A concurrent change keeps the current binding until Koru can read
+its actual revision. Archived Bots allow reading and opening their pages but
+do not allow changing their Library.
+
 ## Chatting with a local agent
 
 Press **New chat** and open the model chip. Under **Local agents** are the
@@ -7036,6 +7302,12 @@ koru.bat* — and afterwards the row keeps only what kind of thing it was, how i
 ended and when. When the agent asks permission, the row shows the choices it
 offered; nothing happens until you answer, and a rejection is the safe answer.
 **Stop** cancels the turn even while the agent is silent.
+
+Open a tool row to inspect its Input and Output. JSON objects and arrays are
+formatted as code. **Copy output** copies the complete result retained by Koru,
+including text hidden by display folding. Tab reaches Copy and Enter or Space
+activates it. If the provider itself shortened a result before sending it,
+Copy cannot restore the missing part.
 
 The agent runs on this computer with its own account and settings, in your
 home folder, and stays alive while Koru runs. One agent conversation belongs

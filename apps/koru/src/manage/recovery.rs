@@ -577,7 +577,7 @@ impl ManageView {
                 if hovered && is_row {
                     scene::fill(canvas, root, p.hover_tint, &inner);
                 }
-                if focused && is_row {
+                if focused && is_row && koru_draw::focus::shown() {
                     scene::stroke(canvas, root, p.focus_ring, theme::BORDER_W * 2.0, &inner);
                 }
                 Tile {

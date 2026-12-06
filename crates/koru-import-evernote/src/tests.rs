@@ -682,18 +682,80 @@ fn build_pass_commits_the_converted_body_snapshot() {
     );
 }
 
+/// A note that declares its own entity is never expanded and never imported,
+/// and it costs nothing but itself: the note staged before it still arrives.
+/// It used to take the whole export with it.
 #[test]
-fn hostile_inner_enml_drops_every_document_already_staged_for_that_source() {
+fn a_hostile_note_is_left_out_and_the_notes_around_it_still_commit() {
     let prepared = planned(&[("Hostile.enex", BODY_INNER_SECURITY)]);
     let (documents, warnings) = build_planned_body(&prepared, &[BODY_INNER_SECURITY]);
 
-    assert!(documents.is_empty());
     assert_eq!(
-        warnings
+        documents
             .iter()
-            .filter(|warning| warning.code == Some(ImportWarningCode::EnexSecurityRejected))
-            .count(),
-        1
+            .map(|document| document.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Hostile", "First staged"]
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning.code == Some(ImportWarningCode::EnexSecurityRejected))
+    );
+    let omitted: Vec<_> = warnings
+        .iter()
+        .filter(|warning| warning.code == Some(ImportWarningCode::EvernoteNoteOmitted))
+        .collect();
+    assert_eq!(omitted.len(), 1);
+    // The person reads which note; the log reads why. Neither quotes the note.
+    assert_eq!(omitted[0].arguments, ["2", "Hostile ENML"]);
+    assert!(
+        omitted[0]
+            .message
+            .starts_with("note 2 was left out: unsafe markup")
+    );
+    assert!(!omitted[0].message.contains("expanded"));
+}
+
+/// The report this exists for: a note used `&nbsp;`, which the note format
+/// defines, and the whole export was refused as unsafe XML.
+#[test]
+fn the_note_formats_own_named_characters_are_text_and_refuse_nothing() {
+    let export = br#"<en-export>
+  <note><title>Named</title><content><![CDATA[<en-note><div title="a&nbsp;b">caf&eacute;&nbsp;&mdash;&nbsp;&copy;</div></en-note>]]></content></note>
+</en-export>"#;
+    let prepared = planned(&[("Named.enex", export)]);
+    let (documents, warnings) = build_planned_body(&prepared, &[export]);
+
+    assert!(warnings.is_empty());
+    assert_eq!(documents.len(), 2);
+    let note = WorkspaceDoc::from_snapshot(&documents[1].snapshot).unwrap();
+    let title = note.children(Parent::Root).unwrap()[0];
+    let rows = note.children(Parent::Node(title)).unwrap();
+    assert_eq!(
+        note.read(rows[0]).unwrap().content.as_text(),
+        Some("caf\u{e9}\u{a0}\u{2014}\u{a0}\u{a9}")
+    );
+}
+
+/// A note the document model refuses is one note's problem. It used to end
+/// the import: thirty thousand notes lost to one.
+#[test]
+fn a_note_with_a_wrapped_title_and_wrapped_text_imports_as_single_lines() {
+    let export = b"<en-export>
+  <note><title>Wrapped\n  title</title><content><![CDATA[<en-note><div>one\ntwo</div></en-note>]]></content></note>
+  <note><title>Sibling</title><content><![CDATA[<en-note><div>kept</div></en-note>]]></content></note>
+</en-export>";
+    let prepared = planned(&[("Wrapped.enex", export)]);
+    let (documents, warnings) = build_planned_body(&prepared, &[export]);
+
+    assert!(warnings.is_empty());
+    assert_eq!(
+        documents
+            .iter()
+            .map(|document| document.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Wrapped", "Wrapped title", "Sibling"]
     );
 }
 
@@ -712,7 +774,7 @@ fn malformed_enml_is_note_local_and_a_sibling_still_commits() {
     assert_eq!(
         warnings
             .iter()
-            .filter(|warning| warning.code == Some(ImportWarningCode::EvernoteUnknownElement))
+            .filter(|warning| warning.code == Some(ImportWarningCode::EvernoteNoteOmitted))
             .count(),
         1
     );

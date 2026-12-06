@@ -161,6 +161,19 @@ pub enum TabRef {
     /// words, prefixes or a bare node id (`chat:<uuid>` is not a uuid), so it
     /// drops this one entry and keeps every other tab.
     Chat(uuid::Uuid),
+    /// **A Bot's tab**, by the Bot and the conversation it shows (Bots P1.8
+    /// S4). Both are the AI service's ids, held as uuids for the reason
+    /// [`Chat`](Self::Chat) gives. The conversation is part of the tab's
+    /// identity: it is what one chat, one container is keyed by, before the
+    /// Bot service has answered anything.
+    ///
+    /// Written as `bot:<bot uuid>@<chat uuid>`. An **older reader** — every
+    /// build before this one, `chat:` included — matches none of its words or
+    /// prefixes, and `bot:…` is not a node id, so it drops this one entry and
+    /// keeps every other tab; it never reopens the conversation as an
+    /// ordinary chat. A pin splits its workspace off the *last* `@`, so the
+    /// one inside survives a pin as a session's does.
+    Bot { bot: uuid::Uuid, chat: uuid::Uuid },
 }
 
 /// One agent's terminal look: each half is `None` when that half follows the
@@ -413,6 +426,8 @@ impl TabRef {
             }
             // Hyphenated, so its last segment can never read as the scroll.
             Self::Chat(chat) => format!("chat:{}", chat.hyphenated()),
+            // Hyphenated, for the same reason.
+            Self::Bot { bot, chat } => format!("bot:{}@{}", bot.hyphenated(), chat.hyphenated()),
         }
     }
 
@@ -439,6 +454,15 @@ impl TabRef {
             other if other.starts_with("chat:") => uuid::Uuid::try_parse(&other["chat:".len()..])
                 .ok()
                 .map(Self::Chat),
+            // Strict on both halves: a Bot tab that cannot name its Bot and
+            // its conversation drops itself, never half a tab.
+            other if other.starts_with("bot:") => {
+                let (bot, chat) = other["bot:".len()..].split_once('@')?;
+                Some(Self::Bot {
+                    bot: uuid::Uuid::try_parse(bot).ok()?,
+                    chat: uuid::Uuid::try_parse(chat).ok()?,
+                })
+            }
             other => match other.strip_prefix("session:") {
                 Some(rest) => Self::parse_session(rest),
                 None => match other.strip_prefix("doc:") {
@@ -977,6 +1001,9 @@ pub struct Settings {
     /// The document body size the person chose, in px, or `None` while it
     /// follows the default. Documents only; the app's own text has density.
     pub doc_text_size: Option<u8>,
+    /// The app's own text size the person chose, in px, or `None` while it
+    /// follows the default (14). Every chrome text step is set from it.
+    pub app_text_size: Option<u8>,
     /// The window's base color — the frame around the panes — chosen for the
     /// light theme, as `0xRRGGBB`, or `None` while it follows the theme.
     pub base_color_light: Option<u32>,
@@ -1017,6 +1044,10 @@ pub struct Settings {
     /// The spelling language, or `None` for automatic — the profile's locale.
     /// Stored as its BCP 47 tag, or `auto`.
     pub spellcheck_language: Option<koru_spell::SpellLang>,
+    /// **Link previews in chat replies** — on by default. While on, a web
+    /// link in a Bot or AI reply shows the page's title, icon and a hover
+    /// card, fetched from this computer; off, nothing is fetched.
+    pub link_previews: bool,
     /// **Which quality of model a dictation asks for**, which is never a model
     /// name — see [`ModelTier`].
     ///
@@ -1073,6 +1104,15 @@ pub struct Settings {
     pub ai_open: bool,
     /// Remembered logical width of the independent Koru AI pane.
     pub ai_w: f32,
+    /// Remembered logical width of the context column (2026-11-24: it
+    /// widens by its grip, 268 to 450).
+    pub context_w: f32,
+    /// **The height the person dragged a Routine card to** (2026-11-27:
+    /// "Remember the height of the card the user selected"), in logical
+    /// pixels; `None` until one has been. Kept as chosen: each card is cut
+    /// to the room above its composer where it is drawn, so a height from a
+    /// taller window never overflows a shorter one.
+    pub routine_card_h: Option<f32>,
     /// Which workspace this window had open. `None` on a first run, and on a
     /// settings file written before there was more than one.
     ///
@@ -1215,6 +1255,17 @@ pub struct Settings {
     /// it on its next save — every chat then reads as seen, which is the safe
     /// way to be wrong. Empty writes no line.
     pub chat_seen: String,
+    /// **The Bots whose quick setup the person ended, on this device**
+    /// (Bots, QUESTIONS O155): the `bot_setup=` line, a comma list of Bot
+    /// ids, opaque here: `apps/koru`'s `bots::onboard::SetupBook` reads and
+    /// writes it. Device-local, like [`chat_seen`](Self::chat_seen): the
+    /// card is a presentation of this install, not a fact about the Bot.
+    ///
+    /// **An older build ignores the line** (`from_text`'s `_ => {}`) and
+    /// drops it on its next save; a Bot whose conversation is still empty
+    /// then offers its setup again, which is the safe way to be wrong.
+    /// Empty writes no line.
+    pub bot_setup: String,
     /// **The order of the views down the rail, on this device**: the
     /// `rail_order=` line, a comma list of view tokens, opaque here —
     /// `apps/koru`'s `panes::sidebar::rail_order` reads and writes it, and
@@ -1259,6 +1310,7 @@ pub(crate) struct PreIdentityPreferences {
     pub(crate) text_rendering: koru_settings::TextRenderingPreferences,
     pub(crate) heading_weight: u16,
     pub(crate) doc_text_size: Option<u8>,
+    pub(crate) app_text_size: Option<u8>,
     pub(crate) base_color_light: Option<u32>,
     pub(crate) base_color_dark: Option<u32>,
     pub(crate) accent_color_light: Option<u32>,
@@ -1312,6 +1364,7 @@ impl PreIdentitySettings {
             text_rendering: self.values.text_rendering,
             heading_weight: self.values.heading_weight,
             doc_text_size: self.values.doc_text_size,
+            app_text_size: self.values.app_text_size,
             base_color_light: self.values.base_color_light,
             base_color_dark: self.values.base_color_dark,
             accent_color_light: self.values.accent_color_light,
@@ -1498,6 +1551,7 @@ impl Default for Settings {
             text_rendering: koru_settings::TextRenderingPreferences::default(),
             heading_weight: koru_settings::text_rendering::DEFAULT_HEADING_WEIGHT,
             doc_text_size: None,
+            app_text_size: None,
             base_color_light: None,
             base_color_dark: None,
             accent_color_light: None,
@@ -1508,6 +1562,7 @@ impl Default for Settings {
             dictation_language: Requested::Auto,
             spellcheck_enabled: true,
             spellcheck_language: None,
+            link_previews: true,
             dictation_tier: ModelTier::default(),
             dictation_input: InputChoice::SystemDefault,
             zoom: 1.0,
@@ -1518,6 +1573,8 @@ impl Default for Settings {
             context_open: false,
             ai_open: false,
             ai_w: 480.0,
+            context_w: 268.0,
+            routine_card_h: None,
             profile_mru: Vec::new(),
             tabs: Vec::new(),
             tab: 0,
@@ -1552,6 +1609,7 @@ impl Default for Settings {
             close_behavior: koru_window::CloseBehavior::default(),
             last_export_dir: None,
             chat_seen: String::new(),
+            bot_setup: String::new(),
             rail_order: String::new(),
         }
     }
@@ -2396,6 +2454,21 @@ impl Settings {
                         s.ai_w = w;
                     }
                 }
+                "context_w" => {
+                    if let Ok(w) = value.parse::<f32>()
+                        && (268.0..=450.0).contains(&w)
+                    {
+                        s.context_w = w;
+                    }
+                }
+                // A height a drag could have made, and no taller than any
+                // screen: anything else reopens at the card's usual height.
+                "routine_card_h" => {
+                    s.routine_card_h = value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|h| (100.0..=8000.0).contains(h));
+                }
                 // `welcome`, `workspace` or a uuid, each optionally `:<scroll>`.
                 // An entry that will not parse is skipped on its own — losing
                 // one tab is survivable, losing the session is not.
@@ -2516,6 +2589,8 @@ impl Settings {
                 }
                 // Read whole and untouched: its reader is the Chats list's.
                 "chat_seen" => s.chat_seen = value.to_owned(),
+                // Read whole and untouched: its reader is the Bots' setup.
+                "bot_setup" => s.bot_setup = value.to_owned(),
                 // Read whole and untouched too: its reader is the rail's.
                 "rail_order" => s.rail_order = value.to_owned(),
                 _ => {}
@@ -2646,7 +2721,7 @@ impl Settings {
              # geometry are elsewhere - see docs/contributing/operations/RUNBOOK.md.\n",
         );
         out.push_str(&format!(
-            "hide_completed={}\nsidebar={}\nnavigator_files={}\nnavigator_mode={}\ncontext={}\nai={}\nai_w={}\n",
+            "hide_completed={}\nsidebar={}\nnavigator_files={}\nnavigator_mode={}\ncontext={}\nai={}\nai_w={}\ncontext_w={}\n",
             u8::from(self.hide_completed),
             u8::from(self.sidebar_open),
             // **Both keys, deliberately.** The token is what this build reads;
@@ -2662,7 +2737,11 @@ impl Settings {
             u8::from(self.context_open),
             u8::from(self.ai_open),
             self.ai_w,
+            self.context_w,
         ));
+        if let Some(height) = self.routine_card_h {
+            out.push_str(&format!("routine_card_h={height}\n"));
+        }
         if !self.profile_mru.is_empty() {
             out.push_str("profile_mru=");
             out.push_str(
@@ -2733,6 +2812,9 @@ impl Settings {
         }
         if !self.chat_seen.is_empty() {
             out.push_str(&format!("chat_seen={}\n", self.chat_seen));
+        }
+        if !self.bot_setup.is_empty() {
+            out.push_str(&format!("bot_setup={}\n", self.bot_setup));
         }
         if !self.rail_order.is_empty() {
             out.push_str(&format!("rail_order={}\n", self.rail_order));
@@ -3271,6 +3353,8 @@ mod tests {
             context_open: false,
             ai_open: true,
             ai_w: 712.0,
+            context_w: 402.0,
+            routine_card_h: Some(512.5),
             tabs: vec![
                 (TabRef::Welcome, 0.0),
                 (TabRef::Node(a), 120.0),
@@ -3549,6 +3633,130 @@ mod tests {
             ["pin"],
             "the pinned chat dropped, the document kept"
         );
+    }
+
+    /// **A Bot tab round-trips** (Bots P1.8 S4): in `tabs`, as a pin — whose
+    /// workspace is split off the last `@`, past the one inside the token —
+    /// and in a column of the tree, spelled `bot:<bot>@<chat>`.
+    #[test]
+    fn a_bot_tab_round_trips_in_every_place_a_tab_is_written() {
+        let ws = WorkspaceId::new();
+        let bot = TabRef::Bot {
+            bot: uuid::Uuid::new_v4(),
+            chat: uuid::Uuid::new_v4(),
+        };
+        let pin = PinnedTabRef {
+            target: TabRef::Bot {
+                bot: uuid::Uuid::new_v4(),
+                chat: uuid::Uuid::new_v4(),
+            },
+            workspace: ws,
+            scroll: 0.0,
+            show_title: true,
+        };
+        let before = Settings {
+            workspace: Some(ws),
+            tabs: vec![(TabRef::Welcome, 0.0), (bot.clone(), 0.0)],
+            tab: 1,
+            pinned_tabs: vec![pin.clone()],
+            pane_tree: Some(PaneTreeState {
+                root: PaneNodeState::Group {
+                    main: vec![(bot.clone(), 0.0)],
+                    pinned: vec![pin],
+                    active: GroupActiveState::Main(0),
+                },
+                focused: vec![],
+            }),
+            ..Settings::default()
+        };
+        let body = before.profile_body();
+        let TabRef::Bot { bot: id, chat } = &bot else {
+            unreachable!()
+        };
+        assert!(body.contains(&format!("bot:{id}@{chat}")), "{body}");
+        let after = Settings::from_text(&body);
+        assert_eq!(after.tabs, before.tabs);
+        assert_eq!(after.pinned_tabs, before.pinned_tabs);
+        assert_eq!(after.pane_tree, before.pane_tree);
+        assert!(
+            after.remembered_documents().is_empty(),
+            "a Bot is no document"
+        );
+    }
+
+    /// A Bot entry that cannot name both its Bot and its conversation drops
+    /// itself and nothing else.
+    #[test]
+    fn a_bot_entry_missing_a_half_is_dropped_alone() {
+        let chat = uuid::Uuid::new_v4();
+        let line = format!("welcome:0,bot:{chat}:0,bot:nope@{chat}:0,bot:{chat}@nope:0,trash:0");
+        assert_eq!(
+            parse_tabs(&line),
+            vec![(TabRef::Welcome, 0.0), (TabRef::Trash, 0.0)]
+        );
+    }
+
+    /// **What a Bot entry means to a build that has never heard of one** —
+    /// every build before it, whose grammar (this build's, `chat:` included,
+    /// less `bot:`) is replicated below reduced to *what kind of tab came
+    /// back*. A `bot:` entry falls through all of it — it is not a node id —
+    /// so that build drops the one entry, keeps every neighbour, and never
+    /// opens the conversation as an ordinary chat in its place. Its pin is
+    /// dropped the same way.
+    #[test]
+    fn an_older_reader_skips_a_bot_entry_and_keeps_the_other_tabs() {
+        fn old_parse(s: &str) -> Option<&'static str> {
+            match s {
+                "welcome" | "workspaces" | "profiles" | "manage" | "trash" | "whatsnew"
+                | "sync-settings" | "draft" => Some("keyword"),
+                other if other.starts_with("tasks:") => Some("tasks"),
+                other if other.starts_with("chat:") => {
+                    uuid::Uuid::try_parse(&other[5..]).ok().map(|_| "chat")
+                }
+                other if other.starts_with("session:") => Some("session"),
+                other => match other.strip_prefix("doc:") {
+                    Some(rest) => {
+                        let id = rest.split_once('@').map_or(rest, |(id, _)| id);
+                        koru_core::DocumentId::parse(id).map(|_| "document")
+                    }
+                    None => NodeId::parse(other).map(|_| "node"),
+                },
+            }
+        }
+        let ws = WorkspaceId::new();
+        let bot = TabRef::Bot {
+            bot: uuid::Uuid::new_v4(),
+            chat: uuid::Uuid::new_v4(),
+        };
+        let line = write_tabs(&[
+            (TabRef::Welcome, 0.0),
+            (bot.clone(), 0.0),
+            (TabRef::Chat(uuid::Uuid::new_v4()), 0.0),
+            (TabRef::document(DocumentId::new(), Some(ws)), 40.0),
+        ]);
+        let survivors: Vec<&str> = line
+            .split(',')
+            .filter_map(|entry| {
+                let which = match entry.rsplit_once(':') {
+                    Some((w, sc)) if sc.parse::<f32>().is_ok() => w,
+                    _ => entry,
+                };
+                old_parse(which)
+            })
+            .collect();
+        assert_eq!(survivors, ["keyword", "chat", "document"]);
+
+        let pins = write_pinned_tabs(&[PinnedTabRef {
+            target: bot,
+            workspace: ws,
+            scroll: 0.0,
+            show_title: false,
+        }]);
+        let target = pins
+            .rsplit_once('@')
+            .map(|(target, _)| target)
+            .expect("a pin names its workspace");
+        assert_eq!(old_parse(target), None, "the pinned Bot is dropped too");
     }
 
     /// **Any tab may be pinned, so any tab's token may be a pin's target.**
@@ -4119,6 +4327,27 @@ mod tests {
         assert_eq!(back.chat_seen, line);
         assert_eq!(back.ai_w, 420.0);
         assert!(!Settings::default().profile_body().contains("chat_seen="));
+    }
+
+    /// **The Bots whose quick setup was ended** (QUESTIONS O155) ride the
+    /// session file the same way: one opaque line, none while there is none,
+    /// and every other key reads as before beside it.
+    #[test]
+    fn the_bot_setup_line_round_trips_and_is_absent_when_empty() {
+        let line = "8b0c4d1e000040008000000000000001,8b0c4d1e000040008000000000000002";
+        let s = Settings {
+            bot_setup: line.into(),
+            chat_seen: "8b0c4d1e-0000-4000-8000-000000000001:12:-:u".into(),
+            ai_w: 420.0,
+            ..Settings::default()
+        };
+        let body = s.profile_body();
+        assert!(body.contains(&format!("bot_setup={line}\n")), "{body}");
+        let back = Settings::from_text(&body);
+        assert_eq!(back.bot_setup, line);
+        assert_eq!(back.chat_seen, s.chat_seen);
+        assert_eq!(back.ai_w, 420.0);
+        assert!(!Settings::default().profile_body().contains("bot_setup="));
     }
 
     /// **The rail's order** rides the session file the same way: one opaque

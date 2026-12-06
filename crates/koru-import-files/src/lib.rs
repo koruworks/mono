@@ -29,7 +29,10 @@ use koru_import::{
 };
 use koru_store_core::ids::DocumentId;
 
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The Store's ceiling for one stored file, by name. A file kept as it is
+/// becomes one blob, so this is the one importer where the source's own size
+/// is the stored size.
+const MAX_FILE_BYTES: u64 = koru_import::MAX_IMPORT_BLOB_BYTES;
 
 pub static DESCRIPTOR: ImporterDescriptor = ImporterDescriptor {
     id: "files",
@@ -74,8 +77,9 @@ impl Importer for FileImporter {
             match path.metadata() {
                 Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => accepted.push(path),
                 Ok(meta) if meta.len() > MAX_FILE_BYTES => warnings.push(format!(
-                    "{} is larger than the 2 GiB file limit",
-                    path.display()
+                    "{} is larger than the {} GiB limit for one stored file",
+                    path.display(),
+                    MAX_FILE_BYTES / (1024 * 1024 * 1024)
                 )),
                 Ok(_) => warnings.push(format!("{} is not a file", path.display())),
                 Err(error) => warnings.push(format!("{}: {error}", path.display())),
@@ -135,9 +139,25 @@ impl PreparedImport for PreparedFiles {
             progress.update(ImportStage::ReadingMedia, index, Some(total));
             let title = filename(&path);
             let result: Result<ImportedDocument, ImportError> = (|| {
-                let bytes = std::fs::read(&path).map_err(import_failed)?;
                 let mime = mime_for_name(&title);
-                let stored = context.blobs.put(bytes, mime, Some(&title))?;
+                // **Streamed, never read whole.** A file near the ceiling read
+                // into a `Vec` is that many bytes of memory held for the whole
+                // upload. The factory reopens the file from byte zero, which is
+                // what lets the sink retry without this crate keeping a copy.
+                //
+                // Opened once here first: a file that cannot be read is then
+                // reported in the operating system's words, not as whatever
+                // the upload makes of a body that failed on its first byte.
+                std::fs::File::open(&path).map_err(import_failed)?;
+                let source = path.clone();
+                let stored = context.blobs.put_from(
+                    &move || match std::fs::File::open(&source) {
+                        Ok(file) => Box::new(file) as Box<dyn std::io::Read + Send>,
+                        Err(error) => Box::new(FailedRead(Some(error))),
+                    },
+                    mime,
+                    Some(&title),
+                )?;
                 let id = DocumentId::new();
                 let mut root = Node::file(&title, BlobHash(stored.hash), stored.mime.clone())
                     .map_err(import_failed)?;
@@ -220,6 +240,19 @@ fn mime_for_name(name: &str) -> &'static str {
         Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
+    }
+}
+
+/// A source that could not be reopened, as a reader: the factory a sink
+/// retries through cannot return an error, so the error is the first read.
+struct FailedRead(Option<std::io::Error>);
+
+impl std::io::Read for FailedRead {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(self
+            .0
+            .take()
+            .unwrap_or_else(|| std::io::Error::other("the file could not be reopened")))
     }
 }
 

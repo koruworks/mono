@@ -6,14 +6,18 @@
 //! Store through [`Client::store`] and AI through [`Client::ai`]; both use the
 //! same discovered gateway endpoint and renewable bearer authority.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
+#[cfg(feature = "ai")]
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use bytes::Bytes;
+#[cfg(feature = "ai")]
 use koru_ai_core::{
     AiProviderId, ChatId, DocumentExportId, InferenceAttemptId, MessageId, ToolInvocationId,
 };
+#[cfg(feature = "ai")]
 use koru_ai_wire::{
     AiSearchRequest, AiSearchResponse, AttemptResponse, BranchChatRequest, BranchChatResponse,
     CancelAttemptResponse, CancelModelPullResponse, ChatToolPolicyResponse, ChatTranscript,
@@ -29,11 +33,15 @@ use koru_ai_wire::{
     UsageResponse,
 };
 
+#[cfg(feature = "ai")]
+pub use koru_ai_wire::bot_routines;
 use koru_store_core::errors::{Code, Error, Result};
 
+pub use koru_api_wire::WorkspaceLifecycleAction;
+#[cfg(feature = "ai")]
 pub use koru_api_wire::{
     FederatedSearchHit, FederatedSearchPage, FederatedSearchRequest, FederatedSearchResponse,
-    SearchSource, SearchSourceState, SearchSourceStatus, WorkspaceLifecycleAction,
+    SearchSource, SearchSourceState, SearchSourceStatus,
 };
 pub mod events;
 pub mod grants;
@@ -131,6 +139,7 @@ pub struct Client {
     capabilities: Vec<String>,
     gateway: Option<Arc<GatewaySession>>,
     http: Option<reqwest::blocking::Client>,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     stream_http: Option<reqwest::blocking::Client>,
 }
 
@@ -196,25 +205,74 @@ impl GatewaySession {
     }
 }
 
-fn http_client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("build the bounded gateway HTTP client")
+/// A process-wide HTTP adapter, built on first use and cloned after.
+///
+/// **One per timeout policy for the whole process, and a failure is an
+/// answer.** Each blocking `reqwest` client owns a thread and an event loop,
+/// which costs file descriptors before any connection is open. Built once per
+/// [`Client`], a window's readers and workers spent a macOS app's 256
+/// descriptors on adapters alone, and the constructor then *panicked* with
+/// `Too many open files` on whichever thread asked next: an import worker
+/// died that way and left its progress notice up for good. A clone shares the
+/// thread, the event loop and the pool. The bearer is a header on each
+/// request, so no session is shared by sharing the adapter.
+///
+/// A build that fails is returned as [`Code::StoreUnreachable`] and is not
+/// remembered, so the next caller tries again instead of inheriting it.
+fn shared_adapter(
+    slot: &'static OnceLock<reqwest::blocking::Client>,
+    what: &str,
+    build: impl FnOnce() -> reqwest::Result<reqwest::blocking::Client>,
+) -> Result<reqwest::blocking::Client> {
+    if let Some(shared) = slot.get() {
+        return Ok(shared.clone());
+    }
+    let built = build().map_err(|error| {
+        Error::new(
+            Code::StoreUnreachable,
+            format!("could not build the {what}: {}", error_chain(&error)),
+        )
+    })?;
+    Ok(slot.get_or_init(|| built).clone())
 }
 
-fn stream_http_client() -> reqwest::blocking::Client {
+/// An error with every cause behind it. `reqwest`'s builder error prints as
+/// `builder error` and keeps the reason that matters, the operating system's,
+/// one `source()` down.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+fn http_client() -> Result<reqwest::blocking::Client> {
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    shared_adapter(&SHARED, "gateway HTTP client", || {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+    })
+}
+
+fn stream_http_client() -> Result<reqwest::blocking::Client> {
     // **An explicit read limit.** A blocking client left unset reads with a
     // 30 s default, and an agent can be silent longer than that while it
     // thinks or waits on a permission: the stream was cut and the window said
     // *Connection interrupted*. The gateway now sends a keep-alive comment
     // every 15 s, so 60 s of nothing at all means the connection is gone.
-    reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .expect("build the bounded gateway stream client")
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    shared_adapter(&SHARED, "gateway stream client", || {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+    })
 }
 
 impl Client {
@@ -424,6 +482,11 @@ impl Client {
             refresh_gate: Mutex::new(()),
             renewal,
         });
+        // Before the Store adapter, so a process that cannot build one comes
+        // back with an error here; the Store adapter's own build has no error
+        // path and would panic on the same condition.
+        let http = http_client()?;
+        let stream_http = stream_http_client()?;
         let store = match gateway.renewal.is_some() {
             true => {
                 let session = Arc::clone(&gateway);
@@ -438,8 +501,8 @@ impl Client {
             store,
             capabilities,
             gateway: Some(gateway),
-            http: Some(http_client()),
-            stream_http: Some(stream_http_client()),
+            http: Some(http),
+            stream_http: Some(stream_http),
         })
     }
 
@@ -447,6 +510,7 @@ impl Client {
         StoreClient { client: self }
     }
 
+    #[cfg(feature = "ai")]
     pub fn ai(&self) -> AiClient<'_> {
         AiClient { client: self }
     }
@@ -519,6 +583,7 @@ impl Client {
         &self.capabilities
     }
 
+    #[cfg(feature = "ai")]
     pub fn search(&self, request: &FederatedSearchRequest) -> Result<FederatedSearchResponse> {
         if self.gateway.is_none() {
             let response = self.store.search(&SearchRequest {
@@ -557,19 +622,106 @@ impl Client {
         path: &str,
         request: &impl serde::Serialize,
     ) -> Result<T> {
-        self.ai()
-            .json(
-                reqwest::Method::POST,
-                path.to_owned(),
-                Some(json_body(request).map_err(ai_to_store_error)?),
+        let body = serde_json::to_vec(request).map(Bytes::from).map_err(|_| {
+            Error::new(
+                Code::SearchUnavailable,
+                "The gateway request could not be encoded.",
             )
-            .map_err(ai_to_store_error)
+        })?;
+        self.gateway_request_json(reqwest::Method::POST, path, Some(body))
     }
 
     fn gateway_get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
-        self.ai()
-            .json(reqwest::Method::GET, path.to_owned(), None)
-            .map_err(ai_to_store_error)
+        self.gateway_request_json(reqwest::Method::GET, path, None)
+    }
+
+    fn gateway_request_json<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Bytes>,
+    ) -> Result<T> {
+        let session = self.gateway.as_ref().ok_or_else(|| {
+            Error::new(
+                Code::StoreUnreachable,
+                "This client was not created from a Koru API gateway session.",
+            )
+        })?;
+        let current = session.current()?;
+        let http = self
+            .http
+            .as_ref()
+            .expect("a gateway session owns its HTTP adapters");
+        let send = |current: &koru_api_discovery::GatewayHello| {
+            let mut request = http
+                .request(method.clone(), format!("{}{}", current.api_endpoint, path))
+                .bearer_auth(current.session.expose());
+            if let Some(body) = &body {
+                request = request
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body.clone());
+            }
+            request.send()
+        };
+        let response = match send(&current) {
+            Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                let renewed = session.refresh_after_rejection(current.session.expose())?;
+                if renewed.session.expose() == current.session.expose() {
+                    response
+                } else {
+                    send(&renewed).map_err(|_| {
+                        Error::new(
+                            Code::StoreUnreachable,
+                            "The Koru API gateway connection ended.",
+                        )
+                    })?
+                }
+            }
+            Ok(response) => response,
+            Err(_) => {
+                let renewed = session.refresh("unreachable")?;
+                send(&renewed).map_err(|_| {
+                    Error::new(
+                        Code::StoreUnreachable,
+                        "The Koru API gateway connection ended.",
+                    )
+                })?
+            }
+        };
+        if response.status().is_success() {
+            return response.json().map_err(|_| {
+                Error::new(
+                    Code::SearchUnavailable,
+                    "The Koru API gateway returned an invalid response.",
+                )
+            });
+        }
+        let status = response.status();
+        #[derive(serde::Deserialize)]
+        struct GatewayFailureBody {
+            code: String,
+            message: String,
+        }
+        match response.json::<GatewayFailureBody>() {
+            Ok(failure) => {
+                let code = match failure.code.as_str() {
+                    "invalid_request" | "invalid_cursor" => Code::InvalidRequest,
+                    "unauthenticated" => Code::Unauthenticated,
+                    "forbidden" => Code::Forbidden,
+                    "ai_unavailable" | "gateway_unavailable" => Code::StoreUnreachable,
+                    _ => Code::SearchUnavailable,
+                };
+                Err(Error::new(code, failure.message))
+            }
+            Err(_) => Err(Error::new(
+                if status == reqwest::StatusCode::UNAUTHORIZED {
+                    Code::Unauthenticated
+                } else {
+                    Code::SearchUnavailable
+                },
+                "The Koru API gateway returned an invalid error response.",
+            )),
+        }
     }
 }
 
@@ -637,33 +789,67 @@ impl std::ops::Deref for Client {
     }
 }
 
+#[cfg(feature = "ai")]
 pub struct AiClient<'a> {
     client: &'a Client,
 }
 
+#[cfg(feature = "ai")]
 pub type AiResult<T> = std::result::Result<T, AiFailure>;
 
+#[cfg(feature = "ai")]
 pub struct AiResponseStream {
     pub accepted: SendTurnAccepted,
     pub events: AiEventStream,
 }
 
+#[cfg(feature = "ai")]
 pub struct AiEventStream {
     reader: BufReader<reqwest::blocking::Response>,
     finished: bool,
 }
 
+#[cfg(feature = "ai")]
 pub struct ModelPullResponseStream {
     pub accepted: PullOllamaModelAccepted,
     pub events: ModelPullEventStream,
 }
 
+#[cfg(feature = "ai")]
 pub struct ModelPullEventStream {
     reader: BufReader<reqwest::blocking::Response>,
     finished: bool,
 }
 
+#[cfg(feature = "ai")]
 impl AiClient<'_> {
+    pub fn bots(&self, request: &koru_ai_wire::BotCommand) -> AiResult<koru_ai_wire::BotResponse> {
+        self.json(
+            reqwest::Method::POST,
+            "/v1/ai/bots".into(),
+            Some(json_body(request)?),
+        )
+    }
+    pub fn bot_thread(
+        &self,
+        request: &koru_ai_wire::bot_threads::Command,
+    ) -> AiResult<koru_ai_wire::bot_threads::Response> {
+        self.json(
+            reqwest::Method::POST,
+            "/v1/ai/bots/threads".into(),
+            Some(json_body(request)?),
+        )
+    }
+    pub fn bot_routine(
+        &self,
+        request: &koru_ai_wire::bot_routines::Command,
+    ) -> AiResult<koru_ai_wire::bot_routines::Response> {
+        self.json(
+            reqwest::Method::POST,
+            "/v1/ai/bots/routines".into(),
+            Some(json_body(request)?),
+        )
+    }
     pub fn available(&self) -> bool {
         self.client.capabilities.iter().any(|value| value == "ai")
     }
@@ -1363,6 +1549,7 @@ impl AiClient<'_> {
     }
 }
 
+#[cfg(feature = "ai")]
 impl Iterator for AiEventStream {
     type Item = AiResult<StreamEvent>;
 
@@ -1395,6 +1582,7 @@ impl Iterator for AiEventStream {
     }
 }
 
+#[cfg(feature = "ai")]
 fn decode_ai_event(data: &str) -> AiResult<Option<StreamEvent>> {
     let value: serde_json::Value = serde_json::from_str(data)
         .map_err(|_| protocol_failure("An AI stream event was invalid."))?;
@@ -1417,6 +1605,7 @@ fn decode_ai_event(data: &str) -> AiResult<Option<StreamEvent>> {
             | "completed"
             | "failed"
             | "cancelled"
+            | "needed_you"
     ) {
         return Ok(None);
     }
@@ -1425,12 +1614,14 @@ fn decode_ai_event(data: &str) -> AiResult<Option<StreamEvent>> {
         .map_err(|_| protocol_failure("An AI stream event was invalid."))
 }
 
+#[cfg(feature = "ai")]
 impl AiEventStream {
     fn next_frame(&mut self) -> AiResult<Option<(String, String)>> {
         read_sse_frame(&mut self.reader)
     }
 }
 
+#[cfg(feature = "ai")]
 impl Iterator for ModelPullEventStream {
     type Item = AiResult<ModelPullEvent>;
 
@@ -1458,6 +1649,7 @@ impl Iterator for ModelPullEventStream {
     }
 }
 
+#[cfg(feature = "ai")]
 impl ModelPullEventStream {
     fn next_frame(&mut self) -> AiResult<Option<(String, String)>> {
         read_sse_frame(&mut self.reader)
@@ -1467,6 +1659,7 @@ impl ModelPullEventStream {
 /// One `event:`/`data:` frame. Comment lines (`: keep-alive`, which the
 /// gateway sends while an agent is quiet) and the blank lines after them are
 /// skipped, so they never reach a caller as a frame.
+#[cfg(feature = "ai")]
 fn read_sse_frame(reader: &mut impl BufRead) -> AiResult<Option<(String, String)>> {
     let mut name = String::new();
     let mut data = Vec::new();
@@ -1499,6 +1692,7 @@ fn read_sse_frame(reader: &mut impl BufRead) -> AiResult<Option<(String, String)
 
 /// A tool decision travels with a body only when it carries a choice, so a
 /// gateway that predates the body sees the same empty POST it always did.
+#[cfg(feature = "ai")]
 fn tool_decision_body(choice: Option<String>) -> AiResult<Option<Bytes>> {
     choice
         .map(|choice| {
@@ -1512,6 +1706,7 @@ fn tool_decision_body(choice: Option<String>) -> AiResult<Option<Bytes>> {
 
 /// A refusal the client makes before anything is sent, with the code the
 /// service would answer.
+#[cfg(feature = "ai")]
 fn local_attachment_failure(code: &str, message: &str) -> AiFailure {
     AiFailure {
         code: code.into(),
@@ -1523,6 +1718,7 @@ fn local_attachment_failure(code: &str, message: &str) -> AiFailure {
 
 /// Percent-encode a query value: unreserved characters stay, every other
 /// byte of its UTF-8 is `%XX`.
+#[cfg(feature = "ai")]
 fn percent_encode_query(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -1535,12 +1731,14 @@ fn percent_encode_query(value: &str) -> String {
     encoded
 }
 
+#[cfg(feature = "ai")]
 fn json_body<T: serde::Serialize>(value: &T) -> AiResult<Bytes> {
     serde_json::to_vec(value)
         .map(Bytes::from)
         .map_err(|_| protocol_failure("The AI request could not be encoded."))
 }
 
+#[cfg(feature = "ai")]
 fn checked(response: reqwest::blocking::Response) -> AiResult<reqwest::blocking::Response> {
     if response.status().is_success() {
         return Ok(response);
@@ -1562,6 +1760,7 @@ fn checked(response: reqwest::blocking::Response) -> AiResult<reqwest::blocking:
     }
 }
 
+#[cfg(feature = "ai")]
 fn protocol_failure(message: &str) -> AiFailure {
     AiFailure {
         code: "invalid_response".into(),
@@ -1571,6 +1770,7 @@ fn protocol_failure(message: &str) -> AiFailure {
     }
 }
 
+#[cfg(feature = "ai")]
 fn gateway_failure(error: Error) -> AiFailure {
     AiFailure {
         code: "gateway_unavailable".into(),
@@ -1580,21 +1780,12 @@ fn gateway_failure(error: Error) -> AiFailure {
     }
 }
 
-fn ai_to_store_error(error: AiFailure) -> Error {
-    let code = match error.code.as_str() {
-        "invalid_request" | "invalid_cursor" => Code::InvalidRequest,
-        "unauthenticated" => Code::Unauthenticated,
-        "forbidden" => Code::Forbidden,
-        "ai_unavailable" | "gateway_unavailable" => Code::StoreUnreachable,
-        _ => Code::SearchUnavailable,
-    };
-    Error::new(code, error.message)
-}
-
+#[cfg(feature = "ai")]
 fn transport_failure(_: reqwest::Error) -> AiFailure {
     transport_failure_message()
 }
 
+#[cfg(feature = "ai")]
 fn transport_failure_message() -> AiFailure {
     AiFailure {
         code: "gateway_unavailable".into(),
@@ -1795,6 +1986,7 @@ mod tests {
     /// **A quiet agent is not a dropped stream.** The gateway's keep-alive
     /// comments between two events are skipped: the reader sees the two
     /// events and then the end, nothing in between.
+    #[cfg(feature = "ai")]
     #[test]
     fn keep_alive_comments_between_events_are_skipped() {
         let wire = b"event: event\ndata: {\"a\":1}\n\n: keep-alive\n\n: keep-alive\n\nevent: event\ndata: {\"b\":2}\n\n";
@@ -1810,6 +2002,7 @@ mod tests {
         assert_eq!(read_sse_frame(&mut reader).unwrap(), None);
     }
 
+    #[cfg(feature = "ai")]
     #[test]
     fn ai_namespace_stays_disabled_without_the_capability() {
         let client = Client::from_gateway(koru_api_discovery::GatewayHello {
@@ -1846,6 +2039,7 @@ mod tests {
         assert!(client.events().available());
     }
 
+    #[cfg(feature = "ai")]
     #[test]
     fn unknown_ai_event_variants_are_skipped_but_malformed_known_events_fail() {
         let unknown = r#"{"version":1,"sequence":2,"event":{"type":"future_signal"}}"#;
@@ -1861,6 +2055,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "ai")]
     #[test]
     fn mini_app_offers_survive_sse_framing_before_completion_with_exact_host() {
         use koru_ai_core::{ProfileId, Timestamp, mini_apps};
@@ -1937,6 +2132,39 @@ mod tests {
         assert_eq!(received, expected);
     }
 
+    /// O128: the "Needed you" closing event reaches the chat as a terminal
+    /// event, a reason this client does not know reads as none, and an older
+    /// client (one that does not list the type) skips it like any other
+    /// additive variant.
+    #[cfg(feature = "ai")]
+    #[test]
+    fn a_needed_you_closing_event_reaches_the_chat() {
+        let attempt = InferenceAttemptId::new();
+        for (reason, expected) in [
+            (
+                r#","reason":"declined""#,
+                Some(koru_ai_wire::NeededYouReason::Declined),
+            ),
+            (r#","reason":"from_a_newer_server""#, None),
+            ("", None),
+        ] {
+            let frame = format!(
+                r#"{{"version":1,"sequence":3,"event":{{"type":"needed_you","attempt_id":"{attempt}"{reason},"at":1}}}}"#
+            );
+            let event = decode_ai_event(&frame).unwrap().unwrap();
+            assert!(event.event.is_terminal());
+            assert_eq!(
+                event.event,
+                koru_ai_wire::PublicAiEvent::NeededYou {
+                    attempt_id: attempt,
+                    reason: expected,
+                    at: koru_ai_core::Timestamp::from_millis(1),
+                }
+            );
+        }
+    }
+
+    #[cfg(feature = "ai")]
     #[test]
     fn a_notice_reaches_the_chat() {
         let attempt = InferenceAttemptId::new();

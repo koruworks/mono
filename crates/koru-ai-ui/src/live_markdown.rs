@@ -102,6 +102,10 @@ pub(crate) fn plain_block(
         table: None,
         image: None,
         diagram: None,
+        quote: false,
+        heading: false,
+        code: false,
+        rule: false,
     }
 }
 

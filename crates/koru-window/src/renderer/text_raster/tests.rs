@@ -232,7 +232,7 @@ fn light_ink_on_dark_surfaces_in_light_theme_uses_dark_text_rendering() {
     draw(&mut light_scene, lp.bg); // Inverted button ("Start using Koru")
     draw(&mut light_scene, lp.on_accent); // Primary accent button
     draw(&mut light_scene, lp.bubble_fg.multiply_alpha(0.5)); // Fading tooltip
-    prepare_themed(&mut light_scene, light, dark, false);
+    prepare_themed(&mut light_scene, light, dark, false, &[]);
 
     let read = |scene: &Scene, index: usize| {
         let run = &scene.encoding().resources.glyph_runs[index];
@@ -272,7 +272,7 @@ fn light_ink_on_dark_surfaces_in_light_theme_uses_dark_text_rendering() {
     draw(&mut dark_scene, dp.placeholder);
     draw(&mut dark_scene, dp.bg); // White inverted button in dark theme
     draw(&mut dark_scene, dp.on_accent); // Light accent button in dark theme
-    prepare_themed(&mut dark_scene, light, dark, true);
+    prepare_themed(&mut dark_scene, light, dark, true, &[]);
 
     assert_eq!(read(&dark_scene, 0), (dark.gamma, dark.cutoff, dark.offset));
     assert_eq!(read(&dark_scene, 1), (dark.gamma, dark.cutoff, dark.offset));
@@ -283,5 +283,123 @@ fn light_ink_on_dark_surfaces_in_light_theme_uses_dark_text_rendering() {
     assert_eq!(
         read(&dark_scene, 3),
         (light.gamma, light.cutoff, light.offset)
+    );
+}
+
+#[test]
+fn per_surface_theme_override_uses_matching_text_rendering_for_mixed_theme_panes() {
+    let font = FontData::new(
+        Blob::new(Arc::new(vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+        0,
+    );
+    let light = koru_settings::TextRendering {
+        hinting: true,
+        antialiasing: koru_settings::TextAntialiasing::Msaa16,
+        offset: 0.0,
+        gamma: 1.75,
+        cutoff: 0.05,
+    };
+    let dark = koru_settings::TextRendering {
+        hinting: false,
+        antialiasing: koru_settings::TextAntialiasing::Msaa16,
+        offset: 0.25,
+        gamma: 0.75,
+        cutoff: 0.15,
+    };
+    let draw = |scene: &mut Scene, color: Color| {
+        scene.draw_glyphs(&font).font_size(13.0).brush(color).draw(
+            Fill::NonZero,
+            [Glyph {
+                id: 1,
+                x: 0.0,
+                y: 10.0,
+            }]
+            .into_iter(),
+        );
+    };
+    let read = |scene: &Scene, index: usize| {
+        let run = &scene.encoding().resources.glyph_runs[index];
+        let off = run.stream_offsets.draw_data;
+        (
+            f32::from_bits(scene.encoding().draw_data[off + 1]),
+            f32::from_bits(scene.encoding().draw_data[off + 2]),
+            run.transform.translation[0],
+            run.hint,
+        )
+    };
+
+    // Light window hosting a dark terminal pane (runs 1..5) and a light label after it (run 5).
+    let mut content = Scene::new();
+    let muted_gray = Color::from_rgb8(0x76, 0x76, 0x76); // luma ~0.46 (< 0.80)
+    let ansi_blue = Color::from_rgb8(0x5c, 0x9c, 0xe6); // luma ~0.58 (< 0.80)
+    let bright_white = Color::from_rgb8(0xf5, 0xf5, 0xf5);
+    let pure_black = Color::from_rgb8(0x00, 0x00, 0x00);
+
+    draw(&mut content, pure_black); // run 0: light window text
+    let dark_start = content.encoding().resources.glyph_runs.len();
+    draw(&mut content, muted_gray); // run 1: muted gray in dark terminal
+    draw(&mut content, ansi_blue); // run 2: ANSI blue in dark terminal
+    draw(&mut content, bright_white); // run 3: bright white in dark terminal
+    draw(&mut content, pure_black); // run 4: inverted black on bright highlight in dark terminal
+    let dark_end = content.encoding().resources.glyph_runs.len();
+    koru_draw::text_rendering::record_surface_theme(&content, dark_start..dark_end, true);
+    draw(&mut content, muted_gray); // run 5: muted gray in light window chrome
+
+    // Transfer through a scene append (like koru-window::gpu::redraw).
+    let mut frame = Scene::new();
+    frame.append(&content, None);
+    koru_draw::text_rendering::transfer_surface_themes(&content, &frame, 0);
+    let surface_themes = koru_draw::text_rendering::take_surface_themes(&frame);
+    prepare_themed(&mut frame, light, dark, false, &surface_themes);
+
+    assert_eq!(
+        read(&frame, 0),
+        (light.gamma, light.cutoff, light.offset, light.hinting)
+    );
+    assert_eq!(
+        read(&frame, 1),
+        (dark.gamma, dark.cutoff, dark.offset, dark.hinting)
+    );
+    assert_eq!(
+        read(&frame, 2),
+        (dark.gamma, dark.cutoff, dark.offset, dark.hinting)
+    );
+    assert_eq!(
+        read(&frame, 3),
+        (dark.gamma, dark.cutoff, dark.offset, dark.hinting)
+    );
+    assert_eq!(
+        read(&frame, 4),
+        (light.gamma, light.cutoff, light.offset, light.hinting)
+    );
+    assert_eq!(
+        read(&frame, 5),
+        (light.gamma, light.cutoff, light.offset, light.hinting)
+    );
+    assert!(
+        koru_draw::text_rendering::take_surface_themes(&frame).is_empty(),
+        "draining surface themes leaves nothing stale for the next frame"
+    );
+
+    // Mirror: dark window hosting a light terminal pane (runs 1..3).
+    let mut dark_win = Scene::new();
+    draw(&mut dark_win, muted_gray); // run 0: dark window text
+    koru_draw::text_rendering::record_surface_theme(&dark_win, 1..3, false);
+    draw(&mut dark_win, muted_gray); // run 1: muted gray in light terminal
+    draw(&mut dark_win, ansi_blue); // run 2: ANSI blue in light terminal
+    let light_surface = koru_draw::text_rendering::take_surface_themes(&dark_win);
+    prepare_themed(&mut dark_win, light, dark, true, &light_surface);
+
+    assert_eq!(
+        read(&dark_win, 0),
+        (dark.gamma, dark.cutoff, dark.offset, dark.hinting)
+    );
+    assert_eq!(
+        read(&dark_win, 1),
+        (light.gamma, light.cutoff, light.offset, light.hinting)
+    );
+    assert_eq!(
+        read(&dark_win, 2),
+        (light.gamma, light.cutoff, light.offset, light.hinting)
     );
 }

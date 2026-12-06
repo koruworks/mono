@@ -9,7 +9,9 @@ use super::state::sample_summary;
 /// pins the two together so a host gate cannot drift from the changelog.
 #[test]
 fn the_delegation_family_rides_protocol_fourteen_and_its_own_capability() {
-    assert_eq!(MAX_PROTOCOL_VERSION, 24);
+    assert_eq!(MAX_PROTOCOL_VERSION, 26);
+    assert_eq!(BEGIN_PENDING_INPUT_PROTOCOL_VERSION, 26);
+    assert_eq!(CONDITIONAL_STEERING_PROTOCOL_VERSION, 25);
     assert_eq!(CONTEXT_USAGE_PROTOCOL_VERSION, 24);
     assert_eq!(PATH_REFERENCES_PROTOCOL_VERSION, 23);
     assert_eq!(TURN_MODEL_PROTOCOL_VERSION, 22);
@@ -30,7 +32,7 @@ fn the_delegation_family_rides_protocol_fourteen_and_its_own_capability() {
     // `managed-questions`, rides v21: the creating peer draws an agent's
     // questions (koru-ai D108). The thirty-third, `agent-commands`, rides
     // v21 too: an agent's skills listed and named with an input (D121).
-    assert_eq!(capability::ALL.len(), 34);
+    assert_eq!(capability::ALL.len(), 36);
     assert_eq!(
         capability::DELEGATION
             .parse::<CapabilityName>()
@@ -181,6 +183,7 @@ fn model_identity_round_trips_unknown_and_stays_bounded() {
         cached_input_tokens: Some(3),
         cached_input: CachedInputRelationship::Included,
         model: Some("gpt-5.1-codex".parse().unwrap()),
+        ..Default::default()
     };
     let value = serde_json::to_value(&reported).unwrap();
     assert_eq!(value["model"], "gpt-5.1-codex");
@@ -267,5 +270,47 @@ fn a_retired_creation_is_a_stable_conflict_code() {
     assert_eq!(
         serde_json::from_str::<ErrorCode>("\"creation_retired\"").unwrap(),
         ErrorCode::CreationRetired
+    );
+}
+
+/// The launch allowlist wire bound accepts 128 distinct tool names and refuses
+/// 129, both in the constructor and through the JSON launch codec.
+#[test]
+fn mcp_tool_allowlist_accepts_128_and_refuses_129() {
+    assert_eq!(MAX_MCP_TOOLS, 128);
+    let names = |count: usize| -> Vec<McpToolName> {
+        (0..count)
+            .map(|index| format!("tool_{index}").parse().unwrap())
+            .collect()
+    };
+
+    let at_bound = McpToolAllowlist::new(names(128)).expect("128 tools fit the wire bound");
+    assert_eq!(at_bound.len(), 128);
+
+    let launch = DelegationLaunch {
+        model: None,
+        mcp_endpoint: "http://127.0.0.1:4200/mcp".parse().unwrap(),
+        credential: None,
+        tools: at_bound.clone(),
+        resume: None,
+        children_allowed: false,
+    };
+    let encoded = serde_json::to_value(&launch).unwrap();
+    let decoded: DelegationLaunch = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(decoded.tools, at_bound);
+
+    assert!(
+        McpToolAllowlist::new(names(129)).is_err(),
+        "129 tools exceed MAX_MCP_TOOLS"
+    );
+    let mut over_bound = encoded;
+    over_bound["tools"] = serde_json::json!(
+        (0..129)
+            .map(|index| format!("tool_{index}"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        serde_json::from_value::<DelegationLaunch>(over_bound).is_err(),
+        "the launch codec rejects 129 tool names"
     );
 }

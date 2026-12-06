@@ -122,6 +122,10 @@ impl Gateway {
 
         let launch_id = uuid::Uuid::new_v4().to_string();
         let bootstrap = LaunchBootstrap {
+            device_id: None,
+            run_authority: None,
+            bots_engine: None,
+            mcp_bots_service: None,
             launch_id: launch_id.clone(),
             bridge_version: BRIDGE_VERSION,
             channel: segment().into(),

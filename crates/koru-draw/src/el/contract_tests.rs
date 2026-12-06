@@ -372,3 +372,35 @@ fn two_differently_themed_subtrees_paint_in_their_own_themes() {
         ]
     );
 }
+
+/// **A ring for the keyboard only** (Steven, 2026-12-03): a focused control
+/// keeps its focus after a pointer press, but not its ring; the next key
+/// draws it again.
+#[test]
+fn a_pointer_press_hides_the_focus_ring_until_a_key() {
+    const RINGED: StateRecipe = StateRecipe {
+        focus: Some(Ring::Line(Line::Focus)),
+        ..PLATE
+    };
+    let key = Key::model(1, "ringed");
+    let tree = row("Root").child(
+        leaf("Ringed", Fixed(40.0, 20.0))
+            .semantic()
+            .states(&RINGED)
+            .id(key)
+            .hit()
+            .focusable(),
+    );
+    let cx = FrameCx::root().with_interaction(Interaction {
+        focused: Some(key),
+        ..Interaction::default()
+    });
+    let ring = || lay(&tree, area(), cx).node(key).unwrap().ring;
+    assert!(ring().is_some(), "focused from the keyboard");
+    crate::focus::pointer_pressed();
+    let frame = lay(&tree, area(), cx);
+    assert!(frame.node(key).unwrap().state.focused, "still focused");
+    assert!(frame.node(key).unwrap().ring.is_none(), "but no ring");
+    crate::focus::key_pressed();
+    assert!(ring().is_some(), "a key brings it back");
+}

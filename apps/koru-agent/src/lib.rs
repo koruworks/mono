@@ -52,6 +52,8 @@
 pub mod account;
 pub mod agents_menu;
 pub mod app;
+pub mod bots_host;
+pub mod bots_worker;
 pub mod build_stamp;
 pub mod cli;
 pub mod cli_updates;
@@ -74,6 +76,8 @@ pub mod handshake;
 pub mod hotkey;
 pub mod identity;
 mod launched_by;
+pub mod mcp_host;
+pub mod mcp_worker;
 pub mod network;
 pub(crate) mod notification_activation;
 pub mod paths;
@@ -83,6 +87,7 @@ pub mod rendezvous;
 pub mod route;
 pub mod routing_log;
 pub mod run;
+pub mod server;
 pub mod service;
 pub mod session_host;
 pub mod session_worker;
@@ -99,6 +104,7 @@ pub use paths::Paths;
 pub use registry::{ConnectionId, Registry};
 pub use route::{Routed, Router};
 pub use run::{StartError, run};
+pub use server::{ServerExit, run_server};
 
 /// This build's channel — the segment the agent binds and the store is found on.
 ///

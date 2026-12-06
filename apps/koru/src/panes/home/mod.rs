@@ -446,7 +446,9 @@ impl HomePage {
         }
         self.content_h = y + self.scroll + PAD_BOTTOM;
         // The ring, over whatever has it.
-        if let Some((_, r)) = self.drawn.iter().find(|(t, _)| Some(*t) == self.focus) {
+        if let Some((_, r)) = self.drawn.iter().find(|(t, _)| Some(*t) == self.focus)
+            && koru_draw::focus::shown()
+        {
             scene::stroke(
                 scene,
                 root,

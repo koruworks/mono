@@ -115,6 +115,7 @@ fn every_row_of_the_table_writes_what_it_says_and_nothing_else() {
             tool_call_id: ToolCallId::mint(),
             label: "tool".into(),
             input: None,
+            parent: None,
         },
     );
     let commits_before = h.documents.lock().unwrap().commits;
@@ -145,6 +146,7 @@ fn every_row_of_the_table_writes_what_it_says_and_nothing_else() {
             approval_id: approval(1),
             summary: "APPROVAL-SUMMARY-SENTINEL".into(),
             choices: Vec::new(),
+            detail: None,
         },
     );
     assert!(
@@ -175,6 +177,7 @@ fn every_row_of_the_table_writes_what_it_says_and_nothing_else() {
             approval_id: approval(2),
             summary: String::new(),
             choices: Vec::new(),
+            detail: None,
         },
     );
     h.agent(

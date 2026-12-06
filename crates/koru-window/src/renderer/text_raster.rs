@@ -29,17 +29,19 @@ const GLYPH_COLOR_TAG: u32 = 0x4c;
 /// away by light-on-white gamma; dark ink on a light surface in dark theme
 /// mirrors the rule.
 pub fn prepare_window_text(scene: &mut vello::Scene) {
+    let surface_themes = koru_draw::text_rendering::take_surface_themes(scene);
     prepare_themed(
         scene,
         koru_draw::text_rendering::current_for(false),
         koru_draw::text_rendering::current_for(true),
         koru_draw::theme::is_dark(),
+        &surface_themes,
     );
 }
 
 #[cfg(test)]
 fn prepare(scene: &mut vello::Scene, settings: koru_settings::TextRendering) {
-    prepare_themed(scene, settings, settings, false);
+    prepare_themed(scene, settings, settings, false, &[]);
 }
 
 fn prepare_themed(
@@ -47,17 +49,19 @@ fn prepare_themed(
     light: koru_settings::TextRendering,
     dark: koru_settings::TextRendering,
     dark_theme: bool,
+    surface_themes: &[(std::ops::Range<usize>, bool)],
 ) {
-    let primary = if dark_theme { dark } else { light };
     let encoding = scene.encoding_mut();
-    for run in &mut encoding.resources.glyph_runs {
+    for (index, run) in encoding.resources.glyph_runs.iter_mut().enumerate() {
+        let run_dark = surface_dark_at(surface_themes, index).unwrap_or(dark_theme);
+        let primary = if run_dark { dark } else { light };
         let settings = if encoding
             .draw_tags
             .get(run.stream_offsets.draw_tags)
             .is_some_and(|tag| tag.0 == GLYPH_COLOR_TAG)
         {
             let offset = run.stream_offsets.draw_data;
-            let selected = select_run_settings(encoding.draw_data[offset], light, dark, dark_theme);
+            let selected = select_run_settings(encoding.draw_data[offset], light, dark, run_dark);
             let gamma = if selected.gamma.is_finite() {
                 selected.gamma.clamp(0.0, 3.0)
             } else {
@@ -78,6 +82,17 @@ fn prepare_themed(
         run.transform.translation[1] += settings.offset;
         run.hint = settings.hinting;
     }
+}
+
+fn surface_dark_at(
+    surface_themes: &[(std::ops::Range<usize>, bool)],
+    index: usize,
+) -> Option<bool> {
+    surface_themes
+        .iter()
+        .rev()
+        .find(|(range, _)| range.contains(&index))
+        .map(|(_, dark)| *dark)
 }
 
 /// Unpremultiplied sRGB luminance of a packed little-endian premultiplied RGBA8

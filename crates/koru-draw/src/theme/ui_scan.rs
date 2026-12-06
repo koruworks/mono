@@ -28,12 +28,17 @@ const MIGRATED: &[&str] = &[
     "apps/koru/src/panes/explore/heading_elements.rs",
     "apps/koru/src/panes/explore/workspace_menu_elements.rs",
     // The chat's model picker (koru-ai D64, QUESTIONS M7): its tree and its
-    // paint, every leaf a named adapter; its tokens are defined beside them
-    // in `model_picker/tokens.rs`.
+    // leaves, every leaf a named adapter, moved into the agent-configuration
+    // control (Bots P1.8); its tokens are defined beside them in
+    // `picker/tokens.rs`. The chat's side keeps the layout its other
+    // composer panels share.
+    "crates/koru-agent-config-ui/src/picker/elements.rs",
+    "crates/koru-agent-config-ui/src/picker/paint.rs",
     "crates/koru-ai-ui/src/model_picker/elements.rs",
-    "crates/koru-ai-ui/src/model_picker/paint.rs",
     // The composer's approval-mode list (koru-ai D7, D105): boxes, text and
-    // icons only; its tokens are beside it in `approval_modes/tokens.rs`.
+    // icons only, moved into the agent-configuration control (Bots P1.8);
+    // its tokens are beside it in `modes/tokens.rs`.
+    "crates/koru-agent-config-ui/src/modes/elements.rs",
     "crates/koru-ai-ui/src/approval_modes/elements.rs",
     // The composer's workspace-access panel (koru-ai D106): its filter field
     // is the picker's `SearchLeaf`; its tokens are in `privacy/tokens.rs`.

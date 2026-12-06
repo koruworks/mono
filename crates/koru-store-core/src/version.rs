@@ -62,7 +62,9 @@ pub const API_VERSION: u32 = 1;
 /// and drops `profile_personal_crdts` and `profile_reminder_due` — all in one
 /// transaction, so a failure leaves a 12 that the next open retries
 /// (migration 025, part SQL and part Rust).
-pub const CATALOG_SCHEMA_VERSION: i64 = 13;
+/// `14` adds local native effect deny/drain fences, retained across content purge
+/// (migration 026), after the special root-catalog conversion to 13.
+pub const CATALOG_SCHEMA_VERSION: i64 = 14;
 
 /// `workspace.db`, held in SQLite's `PRAGMA user_version`.
 ///
@@ -99,7 +101,9 @@ pub const CATALOG_SCHEMA_VERSION: i64 = 13;
 /// `documents.note_doc`, the derived projection of a file's attached note.
 /// `12` admits Cloud provenance in the existing journal JSON. Its empty
 /// structural migration fences older writers that would silently lose it.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 12;
+/// `13` retains immutable local creation-origin evidence independently of
+/// expiring transport receipts and checkpoint-pruned seed updates.
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 13;
 
 /// The manifest `LoroDoc`'s shape, stored as `meta.schema_version`.
 ///

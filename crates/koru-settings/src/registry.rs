@@ -287,6 +287,17 @@ pub const REGISTRY: &[SettingSpec] = &[
               follows the finger and is not scaled.",
     },
     SettingSpec {
+        field: "app_text_size",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Token,
+        doc: "The app's own text size in px: 14, 15, 16, 17 or 18, written as \
+              `app_text_size=`. Menus, the sidebar, controls and chats are set from it, \
+              each at a whole pixel size; documents keep their own size. Absent until \
+              chosen, which follows the build's default (14).",
+    },
+    SettingSpec {
         field: "document_text_size",
         section: Section::Global,
         storage: StorageClass::Roaming,
@@ -476,6 +487,17 @@ pub const REGISTRY: &[SettingSpec] = &[
               follows the person. An agent turned off on a machine keeps its favorites \
               and the picker hides them there.",
     },
+    SettingSpec {
+        field: "link_previews",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Flag,
+        doc: "Whether web links in Bot and AI replies show the linked page's title, \
+              site icon and a hover preview card. Koru fetches each linked page from \
+              this computer, so the site sees the person's IP address; off fetches \
+              nothing and links read as written. On by default.",
+    },
     // ------------------------------ Global, device-local: desktop-v1.json
     SettingSpec {
         field: "close_behavior",
@@ -526,6 +548,14 @@ pub const REGISTRY: &[SettingSpec] = &[
               field is refused unless a host has installed a \
               `StartOnLoginPort`. A stored `true` that the registry never got \
               is a lie the person cannot see.",
+    },
+    SettingSpec {
+        field: "bots_session_capacity",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "Maximum live Bot agent sessions, running or idle. A positive integer; null uses five, lowered to one per 2 GB of installed RAM, at least one. Applied at the next admission; reducing it does not kill running work.",
     },
     SettingSpec {
         field: "reminder_start_on_login_explained",

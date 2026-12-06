@@ -159,6 +159,21 @@ pub type PortResult<T> = Result<T, PortError>;
 /// test. The method set is the ledger's own; the port exists so the
 /// orchestrator can be driven with no file.
 pub trait RunStore: ScheduleLedger {
+    fn pending_publication_run_anchor(
+        &self,
+    ) -> Result<Option<koru_delegate_sqlite::PendingPublicationRunCursor>, LedgerError>;
+    fn next_pending_publication_run(
+        &self,
+        after: Option<koru_delegate_sqlite::PendingPublicationRunCursor>,
+        through: koru_delegate_sqlite::PendingPublicationRunCursor,
+        before_or_at: Option<koru_delegate_sqlite::PendingPublicationRunCursor>,
+    ) -> Result<koru_delegate_sqlite::PendingPublicationRunSeek, LedgerError>;
+    fn bounded_open_publications_for(
+        &self,
+        run: RunId,
+        limit: usize,
+    ) -> Result<Vec<OpenPublication>, LedgerError>;
+
     /// Validate an existing RunId without creating an intent. Used before
     /// scope preflight so an exact satisfied retry keeps its §7.1 answer.
     fn validate_intent(
@@ -1032,6 +1047,9 @@ pub trait RunEvents {
 /// P1.12's `resolve`, bound to the installation by the host.
 pub trait Preamble {
     fn resolve(&mut self) -> koru_delegate_preamble::Resolved;
+    fn orientation(&mut self) -> koru_delegate_preamble::Resolved {
+        koru_delegate_preamble::session::bundled()
+    }
 }
 
 // ------------------------------------------------------------- the endpoint
@@ -1060,6 +1078,11 @@ pub struct McpLaunch<'a> {
 /// The stable per-run MCP endpoint, its bearer and its tool allowlist
 /// (§7.3), filled by P1.11's run authority.
 pub trait McpEndpoints {
+    /// Publish only after an ordinary Run was positively opened on this device.
+    fn publish_authority(&mut self, _run: RunId, _generation: AttemptGeneration) -> PortResult<()> {
+        Ok(())
+    }
+
     /// Issue this attempt's authority — or advance the generation, when the
     /// run already has one — and answer with what the adapter must render:
     /// the endpoint, the bearer shown once, and the tools.

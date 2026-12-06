@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{ChatsSurface, Listing, Press, Row};
 
+mod actions;
 mod buttons;
 mod dependency;
 mod freshness;
@@ -69,6 +70,7 @@ pub(crate) fn chat(n: u32, title: &str, ago_ms: i64) -> Chat {
         agent_fast: None,
         pinned_at: None,
         profile_id: None,
+        bot: None,
         created_at: Timestamp::from_millis(NOW - ago_ms - 1_000),
         updated_at: Timestamp::from_millis(NOW - ago_ms),
     }

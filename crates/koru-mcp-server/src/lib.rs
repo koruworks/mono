@@ -53,11 +53,15 @@ use koru_workspace::store::{StoreSession, Synced};
 pub mod access;
 pub mod apps;
 mod attribution;
+pub mod bot_service_wire;
+pub mod bot_tools;
 mod capabilities;
 mod chat_tools;
 pub mod effects;
 mod external_folders;
 pub mod hosted;
+pub mod relay_session;
+pub mod relay_wire;
 pub use access::{
     AccessResolution, AccessResolver, AccessResolverSeam, AccessRevision, PendingWorkspace,
     ResolvedAccess,
@@ -65,18 +69,15 @@ pub use access::{
 pub use attribution::{ACTOR_V1, ActorCreate, ActorMessage, ChangeAttribution};
 pub use capabilities::{HostCapabilities, RUNG1_READ_TOOLS, RUNG1_TOOLS};
 pub use chat_tools::CHAT_TOOL_NAMES;
-/// The tools that read folders on disk a workspace holds. Only a bridge
-/// that dials the Koru Agent serves them; an embedded host — Koru AI — has
-/// no gateway to read through and leaves them out of its catalog.
-pub const DISK_FOLDER_TOOLS: [&str; 4] = external_folders::NAMES;
 use chat_tools::{ListChatsToolRequest, ReadChatToolRequest, SearchChatsToolRequest};
 use effects::{EffectKind, Ledger, Recovery};
-use revision::{revision, validate_base};
+use revision::{hex, revision, unhex, validate_base};
 
 mod image_upload;
 mod local_ids;
 mod peers;
 mod published_schema;
+pub mod registry;
 mod revision;
 mod shared_surface;
 pub use shared_surface::{
@@ -85,11 +86,18 @@ pub use shared_surface::{
 };
 mod mini_apps;
 pub mod tasks;
+/// This crate's in-memory Store. In no normal build: compiled for this crate's
+/// own tests, and for another crate's only behind `test-support`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod tool_pages;
 mod toolsets;
 pub use image_upload::{
     DocumentClaims, ImageBlobStore, ImageUploadGrant, ImageUploads, UploadScope, VerifiedImage,
     bind_loopback, spawn_upload_server,
+};
+pub use registry::{
+    CallerKind, Callers, CatalogSelection, HandlerFamilies, HandlerFamily, ToolSpec,
 };
 pub use toolsets::{Toolset, Toolsets};
 
@@ -557,6 +565,10 @@ pub struct RequestContext {
     /// ([`access`]): asked before each tool that needs a content scope. Empty
     /// on every local host, whose access is `All` and never moves.
     pub access_resolver: AccessResolverSeam,
+    /// Display-only label identifying the external MCP client that invoked a
+    /// Person Bot tool (for example `"External · Claude Code"`). `None` for
+    /// Koru's own in-app chat and non-relay callers.
+    pub external_sender: Option<String>,
 }
 
 /// Optional hosted claim check. `Debug` does not print the gate.
@@ -638,7 +650,16 @@ impl RequestContext {
             document_claims: DocumentClaimGate::default(),
             access_revision: None,
             access_resolver: AccessResolverSeam::default(),
+            external_sender: None,
         }
+    }
+
+    /// Local desktop person context isolated to one supervised MCP relay
+    /// session so per-session upload grants cannot cross relay sessions.
+    pub fn local_for_session(session_id: uuid::Uuid) -> Self {
+        let mut ctx = Self::local();
+        ctx.principal = format!("desktop-user:{session_id}");
+        ctx
     }
 
     /// Build a context whose workspace authority is explicit and deny-by-default.
@@ -662,6 +683,7 @@ impl RequestContext {
             document_claims: DocumentClaimGate::default(),
             access_revision: None,
             access_resolver: AccessResolverSeam::default(),
+            external_sender: None,
         }
     }
 
@@ -721,8 +743,69 @@ pub trait Backend: Send + Sync {
 /// implementation. The desktop MCP bridge uses its existing local client;
 /// embedded product hosts implement this port over their bounded Store worker.
 pub trait EmbeddedStore: Send + Sync {
+    /// Targeted current workspace metadata under the host's authority check.
+    fn workspace(&self, _workspace: StoreWorkspaceId) -> Result<Workspace, ToolError> {
+        Err(native::unavailable())
+    }
+    /// Targeted live metadata including ancestor Trash; use the Store's live
+    /// manifest helper, not a potentially stale raw listing projection.
+    fn document_entry(
+        &self,
+        _workspace: StoreWorkspaceId,
+        _document: StoreDocumentId,
+    ) -> Result<Option<DocumentEntry>, ToolError> {
+        Err(native::unavailable())
+    }
+
+    /// Trusted embedded-only proof; ordinary HTTP stores do not emulate it.
+    fn creation_origin(
+        &self,
+        _workspace: StoreWorkspaceId,
+        _document: StoreDocumentId,
+    ) -> Result<koru_store_core::CreationOriginLookup, ToolError> {
+        Err(native::unavailable())
+    }
+    /// Refused proves the effect was not entered. Once seed/publication starts,
+    /// an unproven failure must remain Unconfirmed, including transport timeout.
+    fn seed_document_with_origin(
+        &self,
+        _request: EmbeddedSeedDocument,
+        _identity: native::NativeStoreIdentity,
+    ) -> Result<koru_store_core::ProvenSeededCreation, native::NativeWriteError> {
+        Err(native::NativeWriteError::Refused(native::unavailable()))
+    }
+    /// Preserve the Store's typed preflight versus effect-bearing failure stage.
+    fn persist_update_at_version(
+        &self,
+        _workspace: StoreWorkspaceId,
+        _document: StoreDocumentId,
+        _expected_version: Vec<u8>,
+        _update: Vec<u8>,
+        _identity: native::NativeStoreIdentity,
+        _request_fingerprint: [u8; 32],
+    ) -> Result<koru_store_core::ports::DocumentVersion, native::NativeWriteError> {
+        Err(native::NativeWriteError::Refused(native::unavailable()))
+    }
+    fn retain_creation_version(
+        &self,
+        _workspace: StoreWorkspaceId,
+        _identity: native::NativeStoreIdentity,
+        _request_hash: String,
+    ) -> Result<koru_store_core::ports::DocumentVersion, ToolError> {
+        Err(native::unavailable())
+    }
+
     fn workspaces(&self) -> Result<Vec<Workspace>, ToolError>;
     fn documents(&self, workspace: StoreWorkspaceId) -> Result<Vec<DocumentEntry>, ToolError>;
+    /// Whether `document` exists in `workspace`'s Trash (directly or via a
+    /// trashed ancestor), used when [`Self::documents`] only returns live rows.
+    fn is_trashed(
+        &self,
+        _workspace: StoreWorkspaceId,
+        _document: StoreDocumentId,
+    ) -> Result<bool, ToolError> {
+        Ok(false)
+    }
     fn search(
         &self,
         request: SearchRequest,
@@ -865,7 +948,7 @@ pub struct EmbeddedSeededDocument {
 }
 
 /// Provider-neutral safety metadata published by the shared workspace catalog.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSafety {
     pub read_only: bool,
     pub destructive: bool,
@@ -888,120 +971,7 @@ pub struct WorkspaceTool {
     pub safety: ToolSafety,
 }
 
-#[derive(Copy, Clone)]
-enum WorkspaceTarget {
-    None,
-    List,
-    One,
-    /// The tool names `workspace_ids` and the executor intersects that list with
-    /// what this principal may reach.
-    ///
-    /// **The empty answer travels with the target**, as the function that builds
-    /// one. When the intersection is empty the executor answers without calling
-    /// the backend at all, and that answer has to be *this tool's* shape — an
-    /// empty search page is not an empty task page, and a client handed the
-    /// wrong envelope reads a missing field rather than an empty list. Carrying
-    /// the builder here makes adding a third scoped tool a compile error until
-    /// somebody says what its empty page looks like.
-    Scoped(fn() -> Value),
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum ToolDomain {
-    Workspace,
-    Chat,
-}
-
-#[derive(Copy, Clone)]
-struct ToolPolicy {
-    scope: Option<Scope>,
-    workspace: WorkspaceTarget,
-    domain: ToolDomain,
-}
-
-fn tool_policy(name: &str) -> Option<ToolPolicy> {
-    let read = Some(Scope::ReadDocuments);
-    let edit = Some(Scope::EditDocuments);
-    Some(match name {
-        "get_documentation" => ToolPolicy {
-            scope: None,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Workspace,
-        },
-        "mini_app_tool" | "list_chats" | "search_chats" | "read_chat" => ToolPolicy {
-            scope: None,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Chat,
-        },
-        "list_workspaces" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::List,
-            domain: ToolDomain::Workspace,
-        },
-        "search_documents" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::Scoped(empty_search_result),
-            domain: ToolDomain::Workspace,
-        },
-        // **`list_tasks` reads under the ordinary document-read boundary.**
-        // `Scope::ReadTasks` exists and is deliberately not required here: this
-        // release has one trusted user with peered devices, so a second scope
-        // in front of a list of that user's own tasks would gate nothing and
-        // would have to be granted by every host that already grants reads
-        // (roadmap rev6 §1, SPEC §10).
-        "list_tasks" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::Scoped(empty_task_page),
-            domain: ToolDomain::Workspace,
-        },
-        "list_documents"
-        | "list_files"
-        | "search_files"
-        | "get_file"
-        | "read_file"
-        | external_folders::LIST_FOLDERS
-        | external_folders::LIST_ENTRIES
-        | external_folders::READ
-        | external_folders::SEARCH
-        | "read_document"
-        | apps::READ_IMAGE
-        | apps::WATCH_DOCUMENT
-        | "list_document_versions"
-        | "compare_document_versions" => ToolPolicy {
-            scope: read,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        "create_document"
-        | "edit_document"
-        | "update_task"
-        | "create_image_upload"
-        | "add_image"
-        | "replace_image"
-        | "ensure_file_note"
-        | "extract_to_document"
-        | "save_document_version"
-        | "restore_document_version" => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        // Hosted only (`hosted`): a claim changes what other agents may do,
-        // so it needs Read & edit. Taking one names its Workspace; releasing
-        // one names only its handle, which names its document server-side.
-        hosted::CLAIM_DOCUMENT => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::One,
-            domain: ToolDomain::Workspace,
-        },
-        hosted::RELEASE_DOCUMENT => ToolPolicy {
-            scope: edit,
-            workspace: WorkspaceTarget::None,
-            domain: ToolDomain::Workspace,
-        },
-        _ => return None,
-    })
-}
+use registry::{ToolDomain, WorkspaceTarget, filter_workspaces, tool_policy};
 
 /// The shared authorization and execution boundary used by MCP and Koru AI.
 #[derive(Clone)]
@@ -1171,38 +1141,6 @@ impl WorkspaceToolExecutor {
     }
 }
 
-fn filter_workspaces(mut result: Value, access: &WorkspaceAccess) -> Result<Value, ToolError> {
-    let Some(selected) = access.selected_ids() else {
-        return Ok(result);
-    };
-    let workspaces = result
-        .get_mut("workspaces")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| ToolError::invalid("list_workspaces returned an invalid result"))?;
-    workspaces.retain(|entry| {
-        entry
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(StoreWorkspaceId::parse)
-            .is_some_and(|workspace| selected.contains(&workspace))
-    });
-    Ok(result)
-}
-
-fn empty_search_result() -> Value {
-    json!({
-        "hits": [],
-        "next_offset": null,
-        "updating_workspaces": [],
-        "corrected_query": null,
-    })
-}
-
-/// What `list_tasks` answers when this principal may reach no workspace at all.
-///
-/// **`restarted` is `false` and not absent.** A caller paging with a cursor
-/// branches on it, and a missing boolean is a third state nobody wrote a branch
-/// for.
 fn claim_id_list(arguments: &Value) -> Vec<String> {
     arguments
         .get("claim_ids")
@@ -1216,15 +1154,6 @@ fn claim_id_list(arguments: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn empty_task_page() -> Value {
-    json!({
-        "tasks": [],
-        "updating_workspaces": [],
-        "next_after": null,
-        "restarted": false,
-    })
-}
-
 #[derive(Debug)]
 pub struct ToolError {
     pub code: String,
@@ -1236,6 +1165,22 @@ impl ToolError {
     fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: "invalid_request".into(),
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            code: "not_found".into(),
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    fn in_trash(message: impl Into<String>) -> Self {
+        Self {
+            code: "in_trash".into(),
             message: message.into(),
             details: None,
         }
@@ -1741,6 +1686,17 @@ impl LocalBackend {
         match &self.embedded {
             Some(store) => store.documents(workspace),
             None => self.store(|client| client.documents(workspace)),
+        }
+    }
+
+    fn is_trashed(
+        &self,
+        workspace: StoreWorkspaceId,
+        document: StoreDocumentId,
+    ) -> Result<bool, ToolError> {
+        match &self.embedded {
+            Some(store) => store.is_trashed(workspace, document),
+            None => Ok(false),
         }
     }
 
@@ -2310,16 +2266,49 @@ impl LocalBackend {
         document: StoreDocumentId,
         field: &str,
     ) -> Result<(), ToolError> {
-        if self
-            .documents(workspace)?
-            .into_iter()
-            .any(|entry| entry.id == document && readable_kind(&entry.kind))
-        {
-            return Ok(());
+        let entries = self.documents(workspace)?;
+        if let Some(entry) = entries.iter().find(|entry| entry.id == document) {
+            if is_entry_trashed(entry, &entries) {
+                return Err(ToolError::in_trash(format!("{field} is in the Trash")));
+            }
+            if readable_kind(&entry.kind) {
+                return Ok(());
+            }
+            return Err(ToolError::invalid(format!(
+                "{field} is not a page or a note in this workspace; use get_file for files"
+            )));
         }
-        Err(ToolError::invalid(format!(
-            "{field} is not a page or a note in this workspace; use get_file for files"
+        if self.is_trashed(workspace, document)? {
+            return Err(ToolError::in_trash(format!("{field} is in the Trash")));
+        }
+        Err(ToolError::not_found(format!(
+            "{field} was not found in this workspace"
         )))
+    }
+
+    fn ensure_file(
+        &self,
+        workspace: StoreWorkspaceId,
+        file: StoreDocumentId,
+    ) -> Result<DocumentEntry, ToolError> {
+        let entries = self.documents(workspace)?;
+        if let Some(entry) = entries.iter().find(|entry| entry.id == file) {
+            if is_entry_trashed(entry, &entries) {
+                return Err(ToolError::in_trash("file_id is in the Trash"));
+            }
+            if entry.kind == koru_core::explore::KIND_FILE {
+                return Ok(entry.clone());
+            }
+            return Err(ToolError::invalid(
+                "file_id is not a file in this workspace",
+            ));
+        }
+        if self.is_trashed(workspace, file)? {
+            return Err(ToolError::in_trash("file_id is in the Trash"));
+        }
+        Err(ToolError::not_found(
+            "file_id was not found in this workspace",
+        ))
     }
 
     fn inline_context(&self, workspace: StoreWorkspaceId) -> Result<InlineContext, ToolError> {
@@ -3382,6 +3371,28 @@ fn readable_kind(kind: &str) -> bool {
     kind == koru_core::explore::KIND_DOCUMENT || kind == koru_core::explore::KIND_NOTE
 }
 
+fn is_entry_trashed(entry: &DocumentEntry, entries: &[DocumentEntry]) -> bool {
+    if entry.trashed_at.is_some() {
+        return true;
+    }
+    let mut current = entry.parent;
+    let mut steps = 0usize;
+    while let Some(parent_id) = current {
+        if steps > entries.len() {
+            return false;
+        }
+        steps += 1;
+        let Some(parent) = entries.iter().find(|candidate| candidate.id == parent_id) else {
+            return false;
+        };
+        if parent.trashed_at.is_some() {
+            return true;
+        }
+        current = parent.parent;
+    }
+    false
+}
+
 fn stamp_image_fields(
     answer: &mut Value,
     node_id: &str,
@@ -3567,11 +3578,7 @@ impl Backend for LocalBackend {
                 let a: FileRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
                 let id = document(&a.file_id)?;
-                let entry = self
-                    .documents(ws)?
-                    .into_iter()
-                    .find(|entry| entry.id == id && entry.kind == koru_core::explore::KIND_FILE)
-                    .ok_or_else(|| ToolError::invalid("file_id is not a file in this workspace"))?;
+                let entry = self.ensure_file(ws, id)?;
                 self.file_json(ws, entry)
             }
             external_folders::LIST_FOLDERS
@@ -3583,11 +3590,7 @@ impl Backend for LocalBackend {
                 let a: ReadFileRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
                 let id = document(&a.file_id)?;
-                let entry = self
-                    .documents(ws)?
-                    .into_iter()
-                    .find(|entry| entry.id == id && entry.kind == koru_core::explore::KIND_FILE)
-                    .ok_or_else(|| ToolError::invalid("file_id is not a file in this workspace"))?;
+                let entry = self.ensure_file(ws, id)?;
                 let metadata = self.file_json(ws, entry)?;
                 let hash = metadata
                     .get("hash")
@@ -4134,7 +4137,7 @@ struct ReadFileRequest {
     /// Number of bytes, capped at 1 MiB per call.
     length: Option<usize>,
 }
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateDocumentRequest {
     /// UUID of the workspace returned by `list_workspaces`.
@@ -4183,7 +4186,7 @@ struct RestoreRequest {
     entry_id: String,
     base_revision: String,
 }
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EditDocumentRequest {
     /// UUID of the workspace returned by `list_workspaces`.
@@ -6485,14 +6488,9 @@ fn semantic_node_json(node: &koru_history::SemanticNode) -> Value {
     )
 }
 
-fn node_json(
-    node: &Node,
-    parent: Parent,
-    ordinal: usize,
-    depth: usize,
-    runs: &[koru_core::TextRun],
-) -> Value {
-    let content = match &node.content {
+/// Shared typed content projection. Does not resolve references or load blobs.
+pub fn project_node_content(content: &Content, runs: &[koru_core::TextRun]) -> Value {
+    match content {
         Content::Text { text, attrs } => json!({
             "type":"text",
             "text":text,
@@ -6514,7 +6512,17 @@ fn node_json(
             "attributes":attrs.iter().map(attr_json).collect::<Vec<_>>(),
         }),
         Content::Embed { target } => json!({"type":"embed", "target":ref_json(target)}),
-    };
+    }
+}
+
+fn node_json(
+    node: &Node,
+    parent: Parent,
+    ordinal: usize,
+    depth: usize,
+    runs: &[koru_core::TextRun],
+) -> Value {
+    let content = project_node_content(&node.content, runs);
     let mut value = json!({
         "node_id":node.id.to_storage(),
         "parent_id":match parent { Parent::Root => None, Parent::Node(p) => Some(p.to_storage()) },
@@ -6812,6 +6820,112 @@ pub fn workspace_tool_catalog() -> Vec<WorkspaceTool> {
         .collect()
 }
 
+/// Maximum display length (in Unicode scalar values) of an external MCP
+/// client attribution label stored on a message sent to a Bot.
+pub const MAX_EXTERNAL_SENDER_CHARS: usize = 80;
+
+/// Format the display label shown on messages an outside MCP client sends to a
+/// Bot. Combines the MCP `client_info.name` from the initialize handshake with
+/// any explicit `--client-name` configured on `koru-mcp serve`.
+pub fn format_external_sender(
+    peer_client_name: Option<&str>,
+    client_label: Option<&str>,
+) -> String {
+    let client = peer_client_name.and_then(pretty_mcp_client_name);
+    let label = client_label.and_then(clean_sender_segment);
+    let raw = match (client, label) {
+        (Some(client), Some(label)) if !client.eq_ignore_ascii_case(&label) => {
+            format!("External · {client} · {label}")
+        }
+        (Some(client), _) => format!("External · {client}"),
+        (None, Some(label)) => format!("External · {label}"),
+        (None, None) => "External agent".to_owned(),
+    };
+    truncate_sender_label(&raw, MAX_EXTERNAL_SENDER_CHARS)
+}
+
+fn clean_sender_segment(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn pretty_mcp_client_name(raw: &str) -> Option<String> {
+    let cleaned = clean_sender_segment(raw)?;
+    let lower = cleaned.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "claude-code" | "claude code" | "claudecode" => Some("Claude Code"),
+        "claude-desktop" | "claude desktop" | "claude-ai" | "claude" => Some("Claude"),
+        "codex" | "codex-cli" | "openai-codex" | "codex-mcp-client" => Some("Codex"),
+        "cursor" | "cursor-vscode" => Some("Cursor"),
+        "windsurf" => Some("Windsurf"),
+        "antigravity" | "antigravity-cli" => Some("Antigravity"),
+        "chatgpt" | "chatgpt-desktop" => Some("ChatGPT"),
+        "opencode" | "open-code" => Some("OpenCode"),
+        "cline" => Some("Cline"),
+        "zed" => Some("Zed"),
+        "vscode" | "visual-studio-code" => Some("VS Code"),
+        "gemini-cli" | "gemini" => Some("Gemini CLI"),
+        _ => None,
+    };
+    if let Some(name) = canonical {
+        return Some(name.to_owned());
+    }
+    // Leave mixed-case brand names (e.g. "Devin", "MyAgent") intact; only
+    // title-case kebab/snake/all-lowercase identifiers.
+    let has_upper = cleaned.chars().any(|c| c.is_ascii_uppercase());
+    if has_upper && !cleaned.contains(['-', '_']) {
+        return Some(cleaned);
+    }
+    let words: Vec<String> = cleaned
+        .split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) if !word.chars().any(|c| c.is_ascii_uppercase()) => {
+                    let mut titled = first.to_uppercase().to_string();
+                    titled.push_str(chars.as_str());
+                    titled
+                }
+                _ => word.to_owned(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        None
+    } else {
+        Some(words.join(" "))
+    }
+}
+
+fn truncate_sender_label(label: &str, max_chars: usize) -> String {
+    if label.chars().count() <= max_chars {
+        return label.to_owned();
+    }
+    let mut out: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+    let trimmed = out.trim_end().to_owned();
+    out = trimmed;
+    out.push('…');
+    out
+}
+
 #[derive(Clone)]
 pub struct KoruMcp {
     executor: WorkspaceToolExecutor,
@@ -6825,6 +6939,15 @@ pub struct KoruMcp {
     // The toolsets this bridge serves; the router has every other tool
     // disabled, so it is neither listed nor called.
     toolsets: Toolsets,
+    // Handler families implemented by this MCP server instance.
+    families: HandlerFamilies,
+    // Optional transport-free Bot-domain port for Person Bot tools (M3).
+    bot_tools: Option<Arc<dyn bot_tools::BotTools>>,
+    // True when this server is running for Koru's own in-app chat or a direct
+    // in-process host rather than an outside MCP client relay session.
+    internal_session: bool,
+    // Optional human-readable label configured via `koru-mcp --client-name`.
+    client_label: Option<String>,
 }
 impl KoruMcp {
     fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
@@ -6853,7 +6976,33 @@ impl KoruMcp {
             tool_router,
             paged_tools: PAGED_TOOLS_BY_DEFAULT,
             toolsets: Toolsets::all(),
+            families: HandlerFamilies::local_mcp_m2(),
+            bot_tools: None,
+            internal_session: true,
+            client_label: None,
         }
+    }
+
+    /// Configure whether this MCP session belongs to Koru's own in-app chat
+    /// (`internal == true`) or an outside MCP client, along with any optional
+    /// `--client-name` label.
+    pub fn with_session_origin(mut self, internal: bool, client_label: Option<String>) -> Self {
+        self.internal_session = internal;
+        self.client_label = client_label;
+        self
+    }
+
+    /// Select which handler families this MCP server exposes.
+    pub fn with_families(mut self, families: HandlerFamilies) -> Self {
+        self.families = families;
+        self
+    }
+
+    /// Attach the transport-free Bot-domain port used when
+    /// `HandlerFamily::BotDomain` is enabled.
+    pub fn with_bot_tools(mut self, bot_tools: Arc<dyn bot_tools::BotTools>) -> Self {
+        self.bot_tools = Some(bot_tools);
+        self
     }
 
     /// Serve `tools/list` in pages, or in one reply.
@@ -6893,7 +7042,8 @@ impl KoruMcp {
     }
     fn call<T: serde::Serialize>(&self, name: &str, value: T) -> CallToolResult {
         let started = Instant::now();
-        tracing::info!(tool = name, "tool started");
+        let group = Toolset::of(name).map(Toolset::name).unwrap_or("unknown");
+        tracing::debug!(tool = name, group, caller = "person", "tool started");
         let value = serde_json::to_value(value).map_err(|e| ToolError::invalid(e.to_string()));
         // rmcp dispatches this synchronous handler on its Tokio runtime. The
         // local backend deliberately uses the Store's blocking client, so run
@@ -6923,16 +7073,22 @@ impl KoruMcp {
             // named envelopes; this fallback keeps every future backend and
             // error path protocol-shaped even if one returns a scalar/array.
             Ok(value @ Value::Object(_)) => {
-                tracing::info!(
+                tracing::debug!(
                     tool = name,
+                    group,
+                    caller = "person",
+                    outcome = "ok",
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                     "tool completed"
                 );
                 CallToolResult::structured(value)
             }
             Ok(value) => {
-                tracing::info!(
+                tracing::debug!(
                     tool = name,
+                    group,
+                    caller = "person",
+                    outcome = "ok",
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                     "tool completed"
                 );
@@ -6941,9 +7097,10 @@ impl KoruMcp {
             Err(e) => {
                 tracing::warn!(
                     tool = name,
-                    code = %e.code,
+                    group,
+                    caller = "person",
+                    outcome = %e.code,
                     elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
-                    error = %e.message,
                     "tool failed"
                 );
                 let mut error = json!({"code":e.code,"message":e.message});
@@ -7195,7 +7352,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "Edit a Koru document",
-        description = "Apply operations atomically, in order, at base_revision from the latest read_document. Read koru://docs/essentials before the first mutation. An op on an existing node sends expected, its exact current text (\"\" for an image); on stale_node or a mismatch, reread and retry. A new node_id is omitted or a local name later ops use; created maps it to the minted UUID. parent_id is the title node for body blocks, never the absolute CRDT root; after_node_id is a sibling, null for first; numeric ordinals are unsupported. *_utf8 are UTF-8 byte offsets into expected, on character boundaries. highlight: yellow, green, blue, pink, null clears. Callout icon: one emoji; color: red, orange, yellow, green, teal, blue, purple, pink, gray; null restores the default, absent keeps it. Link url: http, https or mailto. set_attribute koru.due: date {value:YYYY-MM-DD} or datetime_zoned {instant_ms, timezone:IANA}; koru.priority: text low, medium, high or urgent; other keys take the shape read_document reports. add_tag/remove_tag: tag (a name) or tag_id. Rules: get_documentation sections typed-blocks-text-and-ordering, attributes-and-tags, tasks.",
+        description = "Apply operations atomically at base_revision from the latest read_document. Read koru://docs/essentials before the first mutation. Existing-node ops send expected, its exact current text (\"\" for an image); on stale_node or a mismatch, reread and retry. New node_id is omitted or a local name mapped in created. parent_id is the title node for body blocks, never the absolute CRDT root; after_node_id is a sibling or null for first (numeric ordinals are unsupported). *_utf8 are UTF-8 byte offsets on char boundaries. Value shapes & colors: get_documentation sections typed-blocks-text-and-ordering, attributes-and-tags, tasks.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -7384,6 +7541,26 @@ impl ServerHandler for KoruMcp {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        if let Some(refusal) = self.context.capabilities.refusal(&request.name) {
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                CallToolResult::structured_error(json!({
+                    "code": refusal.code,
+                    "message": refusal.message,
+                    "details": refusal.details,
+                })),
+            ));
+        }
+        if let Some(spec) = registry::spec(&request.name)
+            && !self.families.contains(spec.family)
+        {
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                CallToolResult::structured_error(json!({
+                    "code": "tool_not_available",
+                    "message": format!("{} is not available on this Koru host", request.name),
+                    "details": { "tool": request.name },
+                })),
+            ));
+        }
         if let Some(refusal) = self.toolsets.refusal(&request.name) {
             tracing::warn!(
                 tool = %request.name,
@@ -7392,11 +7569,92 @@ impl ServerHandler for KoruMcp {
             );
             return Ok(rmcp::model::CallToolResponse::Complete(refusal));
         }
-        if mini_apps::NAMES.contains(&request.name.as_ref()) {
+        if registry::is_mini_app(&request.name) {
             let result = self.mini_app_call(
                 &request.name,
                 Value::Object(request.arguments.unwrap_or_default()),
             );
+            return Ok(rmcp::model::CallToolResponse::Complete(result));
+        }
+        if registry::spec(&request.name).is_some_and(|spec| {
+            spec.family == HandlerFamily::BotDomain && spec.callers.allows(CallerKind::Person)
+        }) {
+            let Some(bot_tools) = self.bot_tools.clone() else {
+                return Ok(rmcp::model::CallToolResponse::Complete(
+                    CallToolResult::structured_error(json!({
+                        "code": "bots_unavailable",
+                        "message": "the local Bots service is not connected",
+                        "details": { "tool": request.name },
+                    })),
+                ));
+            };
+            let tool_name = request.name.to_string();
+            let group = Toolset::of(&tool_name).map(Toolset::name).unwrap_or("bots");
+            let arguments = Value::Object(request.arguments.unwrap_or_default());
+            let mut tool_context = self.context.clone();
+            if !self.internal_session {
+                let peer_info = context.peer.peer_info();
+                let peer_name = peer_info
+                    .as_ref()
+                    .map(|info| info.client_info.name.as_str());
+                tool_context.external_sender = Some(format_external_sender(
+                    peer_name,
+                    self.client_label.as_deref(),
+                ));
+            }
+            let started = Instant::now();
+            tracing::debug!(tool = %tool_name, group, caller = "person", "bot tool started");
+            let outcome = tokio::task::spawn_blocking(move || {
+                bot_tools.invoke(&tool_context, &tool_name, arguments)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Err(ToolError {
+                    code: "internal_error".into(),
+                    message: "the Koru Bot tool worker stopped unexpectedly".into(),
+                    details: None,
+                })
+            });
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            let result = match outcome {
+                Ok(value @ Value::Object(_)) => {
+                    tracing::debug!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = "ok",
+                        elapsed_ms,
+                        "bot tool completed"
+                    );
+                    CallToolResult::structured(value)
+                }
+                Ok(value) => {
+                    tracing::debug!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = "ok",
+                        elapsed_ms,
+                        "bot tool completed"
+                    );
+                    CallToolResult::structured(json!({ "result": value }))
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        tool = %request.name,
+                        group,
+                        caller = "person",
+                        outcome = %error.code,
+                        elapsed_ms,
+                        "bot tool failed"
+                    );
+                    let mut body = json!({"code": error.code, "message": error.message});
+                    if let (Value::Object(object), Some(details)) = (&mut body, error.details) {
+                        object.insert("details".into(), details);
+                    }
+                    CallToolResult::structured_error(body)
+                }
+            };
             return Ok(rmcp::model::CallToolResponse::Complete(result));
         }
         // A view tool is in no router: it runs as the tool it presents
@@ -7468,6 +7726,13 @@ impl ServerHandler for KoruMcp {
         tools.extend(apps::app_tools().into_iter().filter(|tool| {
             apps::listed_with(&tool.name).is_some_and(|with| self.toolsets.refusal(with).is_none())
         }));
+        if self.families.contains(HandlerFamily::BotDomain) {
+            tools.extend(
+                bot_tools::rmcp_tools(CallerKind::Person)
+                    .into_iter()
+                    .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
+            );
+        }
         tools.sort_by(|a, b| a.name.cmp(&b.name));
         let page = if self.paged_tools {
             tool_pages::page(tools, cursor.as_deref())
@@ -7483,7 +7748,7 @@ impl ServerHandler for KoruMcp {
             })
         };
         match &page {
-            Ok(page) => tracing::info!(
+            Ok(page) => tracing::debug!(
                 cursor = cursor.as_deref().unwrap_or(""),
                 tools = page.tools.len(),
                 next_cursor = page.next_cursor.as_deref().unwrap_or(""),
@@ -7548,7 +7813,7 @@ impl ServerHandler for KoruMcp {
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
         let started = Instant::now();
-        tracing::info!(uri = %request.uri, "resource read started");
+        tracing::debug!(uri = %request.uri, "resource read started");
         // A desktop bridge's hosts are never a directory's: the view is
         // declared as it always was (`apps::ViewDeclaration`).
         let result = match apps::read_app_resource(&request.uri, apps::ViewDeclaration::Implicit) {
@@ -7559,7 +7824,7 @@ impl ServerHandler for KoruMcp {
         }
         .map(Into::into);
         match &result {
-            Ok(_) => tracing::info!(
+            Ok(_) => tracing::debug!(
                 uri = %request.uri,
                 elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0,
                 "resource read completed"
@@ -7595,6 +7860,7 @@ impl ServerHandler for KoruMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::{empty_search_result, empty_task_page};
     use rmcp::model::JsonObject;
 
     struct Fake;
@@ -8058,10 +8324,12 @@ mod tests {
             }
         }
 
-        // The whole list in one reply: the budget is on the list, whether or
-        // not it is then served in pages.
-        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
-        let server = KoruMcp::new(Arc::new(Fake), RequestContext::local()).with_paged_tools(false);
+        // The whole list in one reply: the budget is on the complete supervised
+        // M3 list (every toolset on), whether or not it is then served in pages.
+        let (server_transport, client_transport) = tokio::io::duplex(128 * 1024);
+        let server = KoruMcp::new(Arc::new(Fake), RequestContext::local())
+            .with_families(HandlerFamilies::local_mcp_with_bots())
+            .with_paged_tools(false);
         let server_task = tokio::spawn(async move { server.serve(server_transport).await });
         let client = ().serve(client_transport).await.expect("MCP initialize handshake");
         let listed = client
@@ -8071,8 +8339,10 @@ mod tests {
             .expect("tools/list over stdio");
         server_task.abort();
 
-        // The router's 29, three view tools and three live mini-app tools.
-        assert_eq!(listed.tools.len(), 35);
+        // The router's 29 (four of them read folders on disk), three view
+        // tools, three live mini-app tools, and eight Person Bot-domain tools
+        // (routines: 1, memory: 2, bots: 5).
+        assert_eq!(listed.tools.len(), 43);
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
             .expect("reply JSON");
@@ -8386,8 +8656,8 @@ mod tests {
         every_task.abort();
     }
 
-    /// Koru AI reads the catalog, not `tools/list`: paging never hides a tool
-    /// from it.
+    /// Hosts read the shared catalog, not `tools/list`: paging never hides
+    /// a tool.
     #[test]
     fn koru_ai_catalog_sees_every_tool_whether_or_not_the_bridge_pages() {
         let names: HashSet<String> = workspace_tool_catalog()
@@ -8705,7 +8975,12 @@ mod tests {
         );
         assert_eq!(essentials["section"], Value::Null);
         let guide = read_model_document().unwrap();
-        assert!(guide.contains(text), "the short form is the contract's own");
+        // section_of joins logical lines with LF; a Windows checkout may
+        // contain CRLF. Compare the same text independent of checkout EOLs.
+        assert!(
+            guide.replace("\r\n", "\n").contains(text),
+            "the short form is the contract's own"
+        );
 
         let section =
             documentation(MODEL_RESOURCE_URI, Some("Creating a complete document")).unwrap();
@@ -12502,20 +12777,6 @@ mod tests {
         (doc, root, line)
     }
 
-    fn a_history_entry() -> koru_store_wire::HistoryEntry {
-        koru_store_wire::HistoryEntry {
-            id: HistoryEntryId::new(),
-            document: StoreDocumentId::new(),
-            version: koru_store_core::ids::DocumentVersionId::new(),
-            reason: "manual".into(),
-            recorded_at: 1_700_000_000_000,
-            label: Some("Before the rewrite".into()),
-            message: None,
-            boundary: Some(uuid::Uuid::new_v4().to_string()),
-            pinned: true,
-        }
-    }
-
     /// What the backend really answers with, per tool. The values come from the
     /// Store and model types and from the two projection functions; only the
     /// one-line envelope is repeated, and a tool with no entry here fails
@@ -13171,466 +13432,7 @@ mod tests {
     // it is not the thing under test — the filters and the wiring in
     // `LocalBackend` are.
 
-    struct MemoryStore {
-        workspace: StoreWorkspaceId,
-        entries: Mutex<Vec<DocumentEntry>>,
-        snapshots: Mutex<HashMap<StoreDocumentId, Vec<u8>>>,
-        blobs: Mutex<Vec<Blob>>,
-        /// The bytes of the blobs a test stored, by hash.
-        blob_bytes: Mutex<HashMap<String, Vec<u8>>>,
-        search_hits: Mutex<Vec<koru_store_wire::search::SearchHit>>,
-        /// Every history marker captured, with the document as it stood.
-        markers: Mutex<Vec<(HistoryEntry, Vec<u8>)>>,
-        /// Each `create_document` idempotency key: the request hash, the
-        /// document it made, and that document's first update.
-        seeds: Mutex<HashMap<String, (String, StoreDocumentId, Vec<u8>)>>,
-        /// Every tasks query the port was asked.
-        task_queries: Mutex<Vec<TaskQuery>>,
-    }
-
-    impl MemoryStore {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                workspace: StoreWorkspaceId::new(),
-                entries: Mutex::new(Vec::new()),
-                snapshots: Mutex::new(HashMap::new()),
-                blobs: Mutex::new(Vec::new()),
-                blob_bytes: Mutex::new(HashMap::new()),
-                search_hits: Mutex::new(Vec::new()),
-                markers: Mutex::new(Vec::new()),
-                seeds: Mutex::new(HashMap::new()),
-                task_queries: Mutex::new(Vec::new()),
-            })
-        }
-
-        /// Register a file entry exactly as an import leaves one: a manifest
-        /// row of kind `file` whose document carries a single `Kind::File`
-        /// root, plus the blob metadata `file_json` measures size from.
-        fn add_file(self: &Arc<Self>, name: &str, mime: &str) -> StoreDocumentId {
-            let id = StoreDocumentId::new();
-            let hash = koru_core::BlobHash::new("b3", "0123abcd");
-            let mut doc =
-                WorkspaceDoc::create(CoreWorkspaceId::from_uuid(self.workspace.as_uuid()), name)
-                    .unwrap();
-            doc.insert(Parent::Root, Node::file(name, hash.clone(), mime).unwrap())
-                .unwrap();
-            self.snapshots
-                .lock()
-                .unwrap()
-                .insert(id, doc.export_snapshot().unwrap());
-            self.entries.lock().unwrap().push(DocumentEntry {
-                id,
-                parent: None,
-                ordinal: 0,
-                title: name.into(),
-                kind: koru_core::explore::KIND_FILE.into(),
-                mime: Some(mime.into()),
-                note: None,
-                trashed_at: None,
-                trashed_by: None,
-            });
-            self.blobs.lock().unwrap().push(Blob {
-                hash: koru_store_core::model::BlobHash::parse(&hash.0).unwrap(),
-                size: 3,
-                mime: mime.into(),
-                filename: Some(name.into()),
-                created_at: koru_store_core::model::Timestamp::from_millis(1),
-                attributes: Default::default(),
-            });
-            id
-        }
-
-        /// Register an ordinary page, so a refusal can be told apart from a
-        /// missing id.
-        fn add_page(self: &Arc<Self>, title: &str) -> StoreDocumentId {
-            self.add_document(koru_core::explore::KIND_DOCUMENT, title, "")
-        }
-
-        /// Register a document of any manifest kind as an ordinary node tree —
-        /// a root and one `line` — so that a tool which did not ask the kind
-        /// would have everything it needs to succeed.
-        fn add_document(self: &Arc<Self>, kind: &str, title: &str, line: &str) -> StoreDocumentId {
-            let id = StoreDocumentId::new();
-            self.entries.lock().unwrap().push(DocumentEntry {
-                id,
-                parent: None,
-                ordinal: 0,
-                title: title.into(),
-                kind: kind.into(),
-                mime: None,
-                note: None,
-                trashed_at: None,
-                trashed_by: None,
-            });
-            self.seed_root_and_line(id, title, line);
-            id
-        }
-
-        /// Put an image block at the end of a document's body, with its
-        /// bytes in the blob store, and answer the block's id.
-        fn add_image_block(
-            &self,
-            document: StoreDocumentId,
-            digest: &str,
-            bytes: Vec<u8>,
-        ) -> NodeId {
-            let hash = koru_core::BlobHash::new("b3", digest);
-            let mut doc =
-                WorkspaceDoc::from_snapshot(&self.snapshots.lock().unwrap()[&document]).unwrap();
-            let root = doc.children(Parent::Root).unwrap()[0];
-            let id = doc
-                .insert(
-                    Parent::Node(root),
-                    Node::image(hash.clone(), "image/png", None, None).unwrap(),
-                )
-                .unwrap();
-            self.snapshots
-                .lock()
-                .unwrap()
-                .insert(document, doc.export_snapshot().unwrap());
-            self.blob_bytes.lock().unwrap().insert(hash.0, bytes);
-            id
-        }
-
-        /// Write the `Kind::Document` root and first paragraph — the opener's
-        /// job in every app (ADR-80), done here so a note the tool just
-        /// created can be read and edited the way a desktop-opened one is.
-        fn seed_document_root(&self, document: StoreDocumentId, title: &str) {
-            self.seed_root_and_line(document, title, "");
-        }
-
-        fn seed_root_and_line(&self, document: StoreDocumentId, title: &str, line: &str) {
-            let mut doc =
-                WorkspaceDoc::create(CoreWorkspaceId::from_uuid(self.workspace.as_uuid()), title)
-                    .unwrap();
-            let root = doc
-                .insert(Parent::Root, Node::document(title).unwrap())
-                .unwrap();
-            doc.insert(Parent::Node(root), Node::paragraph(line).unwrap())
-                .unwrap();
-            self.snapshots
-                .lock()
-                .unwrap()
-                .insert(document, doc.export_snapshot().unwrap());
-        }
-
-        /// What a client would have read before writing — the revision and the
-        /// first body line — taken from the store, because `read_document`
-        /// refuses some of the documents these tests write to.
-        fn stored(&self, document: StoreDocumentId) -> (String, NodeId) {
-            let doc =
-                WorkspaceDoc::from_snapshot(&self.snapshots.lock().unwrap()[&document]).unwrap();
-            let root = doc.children(Parent::Root).unwrap()[0];
-            let line = doc.children(Parent::Node(root)).unwrap()[0];
-            (revision(&doc), line)
-        }
-
-        /// A history marker taken through the port itself, for a document no
-        /// tool may mark.
-        fn mark(&self, document: StoreDocumentId) -> HistoryEntry {
-            self.capture_history(
-                self.workspace,
-                document,
-                CaptureHistory {
-                    reason: "manual".into(),
-                    frontiers: None,
-                    label: None,
-                    message: None,
-                    boundary: None,
-                },
-            )
-            .unwrap()
-        }
-
-        /// Everything a write could change: every stored document, the number
-        /// of history markers and the number of manifest rows.
-        fn state(&self) -> (HashMap<StoreDocumentId, Vec<u8>>, usize, usize) {
-            (
-                self.snapshots.lock().unwrap().clone(),
-                self.markers.lock().unwrap().len(),
-                self.entries.lock().unwrap().len(),
-            )
-        }
-
-        fn backend(self: &Arc<Self>) -> LocalBackend {
-            LocalBackend::with_embedded(self.clone())
-        }
-    }
-
-    impl EmbeddedStore for MemoryStore {
-        fn workspaces(&self) -> Result<Vec<Workspace>, ToolError> {
-            let mut workspace = Workspace::new(
-                koru_store_core::ProfileId::new(),
-                "Notes",
-                koru_store_core::model::Timestamp::from_millis(1),
-            )
-            .unwrap();
-            workspace.id = self.workspace;
-            Ok(vec![workspace])
-        }
-
-        fn documents(&self, workspace: StoreWorkspaceId) -> Result<Vec<DocumentEntry>, ToolError> {
-            assert_eq!(workspace, self.workspace);
-            Ok(self.entries.lock().unwrap().clone())
-        }
-
-        fn search(
-            &self,
-            _request: SearchRequest,
-        ) -> Result<koru_store_wire::search::SearchResponse, ToolError> {
-            Ok(koru_store_wire::search::SearchResponse {
-                page: koru_store_wire::search::SearchPage {
-                    hits: self.search_hits.lock().unwrap().clone(),
-                    next_offset: None,
-                    updating_workspaces: Vec::new(),
-                    request_seq: 0,
-                    corrected_query: None,
-                    reading: None,
-                },
-                facets: None,
-                recent_queries: None,
-            })
-        }
-
-        /// An empty, projected page: what a swept workspace with nothing
-        /// outstanding answers.
-        fn query_tasks(&self, query: TaskQuery) -> Result<TaskQueryResponse, ToolError> {
-            let limit = query.limit;
-            self.task_queries.lock().unwrap().push(query);
-            Ok(TaskQueryResponse {
-                rows: Vec::new(),
-                definitions: Vec::new(),
-                tags: Vec::new(),
-                groups: Vec::new(),
-                projected: true,
-                updating_workspaces: Vec::new(),
-                limit,
-                next_after: None,
-                restarted: false,
-                covered: None,
-            })
-        }
-
-        fn snapshot(
-            &self,
-            _workspace: StoreWorkspaceId,
-            document: StoreDocumentId,
-        ) -> Result<Vec<u8>, ToolError> {
-            self.snapshots
-                .lock()
-                .unwrap()
-                .get(&document)
-                .cloned()
-                .ok_or_else(|| ToolError::invalid("the memory store has no such document"))
-        }
-
-        fn create_document(
-            &self,
-            _workspace: StoreWorkspaceId,
-            _title: String,
-            _kind: String,
-            _attribution: Option<&str>,
-        ) -> Result<StoreDocumentId, ToolError> {
-            unreachable!("no test here creates a bare document, and a refused extract must not")
-        }
-
-        fn manifest_id(&self, _workspace: StoreWorkspaceId) -> Result<StoreDocumentId, ToolError> {
-            unreachable!("no test here reports a manifest effect")
-        }
-
-        fn ensure_file_note(
-            &self,
-            workspace: StoreWorkspaceId,
-            file: StoreDocumentId,
-        ) -> Result<(StoreDocumentId, bool), ToolError> {
-            assert_eq!(workspace, self.workspace);
-            let mut entries = self.entries.lock().unwrap();
-            let position = entries
-                .iter()
-                .position(|entry| entry.id == file)
-                .ok_or_else(|| ToolError {
-                    code: "document_not_found".into(),
-                    message: "no such document".into(),
-                    details: None,
-                })?;
-            if let Some(note) = entries[position].note {
-                return Ok((note, false));
-            }
-            if entries[position].kind != koru_core::explore::KIND_FILE {
-                return Err(ToolError::invalid("a note can only be attached to a file"));
-            }
-            let note = StoreDocumentId::new();
-            let title = entries[position].title.clone();
-            entries[position].note = Some(note);
-            entries.push(DocumentEntry {
-                id: note,
-                parent: Some(file),
-                ordinal: 0,
-                title,
-                kind: koru_core::explore::KIND_NOTE.into(),
-                mime: None,
-                note: None,
-                trashed_at: None,
-                trashed_by: None,
-            });
-            drop(entries);
-            // Registered empty, exactly as `Store::ensure_file_note` leaves it.
-            let empty = loro::LoroDoc::new();
-            self.snapshots
-                .lock()
-                .unwrap()
-                .insert(note, empty.export(loro::ExportMode::Snapshot).unwrap());
-            Ok((note, true))
-        }
-
-        /// The store's idempotency contract, in memory: a key seen with the
-        /// same request hash replays the document it made, with a different
-        /// one it is a conflict.
-        fn seed_document(
-            &self,
-            request: EmbeddedSeedDocument,
-        ) -> Result<EmbeddedSeededDocument, ToolError> {
-            let mut seeds = self.seeds.lock().unwrap();
-            if let Some((hash, id, update)) = seeds.get(&request.idempotency_key) {
-                if *hash != request.request_hash {
-                    return Err(ToolError {
-                        code: "idempotency_conflict".into(),
-                        message: "that key made a different document".into(),
-                        details: None,
-                    });
-                }
-                return Ok(EmbeddedSeededDocument {
-                    id: *id,
-                    initial_update: update.clone(),
-                    replayed: true,
-                });
-            }
-            let id = StoreDocumentId::new();
-            let doc = loro::LoroDoc::new();
-            doc.import(&request.initial_update)
-                .map_err(|error| ToolError::invalid(error.to_string()))?;
-            self.snapshots.lock().unwrap().insert(
-                id,
-                doc.export(loro::ExportMode::Snapshot)
-                    .map_err(|error| ToolError::invalid(error.to_string()))?,
-            );
-            self.entries.lock().unwrap().push(DocumentEntry {
-                id,
-                parent: request.parent,
-                ordinal: 0,
-                title: request.title,
-                kind: koru_core::explore::KIND_DOCUMENT.into(),
-                mime: None,
-                note: None,
-                trashed_at: None,
-                trashed_by: None,
-            });
-            seeds.insert(
-                request.idempotency_key,
-                (request.request_hash, id, request.initial_update.clone()),
-            );
-            Ok(EmbeddedSeededDocument {
-                id,
-                initial_update: request.initial_update,
-                replayed: false,
-            })
-        }
-
-        fn persist_update(
-            &self,
-            _workspace: StoreWorkspaceId,
-            document: StoreDocumentId,
-            update: Vec<u8>,
-        ) -> Result<(), ToolError> {
-            let doc = loro::LoroDoc::new();
-            let mut snapshots = self.snapshots.lock().unwrap();
-            let stored = snapshots
-                .get(&document)
-                .ok_or_else(|| ToolError::invalid("the memory store has no such document"))?;
-            doc.import(stored)
-                .and_then(|_| doc.import(&update))
-                .map_err(|error| ToolError::invalid(error.to_string()))?;
-            snapshots.insert(
-                document,
-                doc.export(loro::ExportMode::Snapshot)
-                    .map_err(|error| ToolError::invalid(error.to_string()))?,
-            );
-            Ok(())
-        }
-
-        /// A marker keeps the document as the store holds it, which is all
-        /// the tools here need back: `history` lists it and
-        /// `history_snapshot` opens it.
-        fn capture_history(
-            &self,
-            workspace: StoreWorkspaceId,
-            document: StoreDocumentId,
-            request: CaptureHistory,
-        ) -> Result<HistoryEntry, ToolError> {
-            let snapshot = self.snapshot(workspace, document)?;
-            let mut entry = a_history_entry();
-            entry.document = document;
-            entry.reason = request.reason;
-            self.markers.lock().unwrap().push((entry.clone(), snapshot));
-            Ok(entry)
-        }
-
-        fn history(
-            &self,
-            _workspace: StoreWorkspaceId,
-            document: StoreDocumentId,
-            _query: HistoryQuery,
-        ) -> Result<HistoryPage, ToolError> {
-            Ok(HistoryPage {
-                entries: self
-                    .markers
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(entry, _)| entry.document == document)
-                    .map(|(entry, _)| entry.clone())
-                    .collect(),
-                next_before_at: None,
-                next_before_id: None,
-                stale: None,
-            })
-        }
-
-        fn history_snapshot(
-            &self,
-            _workspace: StoreWorkspaceId,
-            entry: HistoryEntryId,
-        ) -> Result<Vec<u8>, ToolError> {
-            self.markers
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|(marker, _)| marker.id == entry)
-                .map(|(_, snapshot)| snapshot.clone())
-                .ok_or_else(|| ToolError::invalid("the memory store has no such history entry"))
-        }
-
-        fn blobs(&self, _workspace: StoreWorkspaceId) -> Result<Vec<Blob>, ToolError> {
-            Ok(self.blobs.lock().unwrap().clone())
-        }
-
-        fn get_blob(
-            &self,
-            _workspace: StoreWorkspaceId,
-            hash: koru_store_core::model::BlobHash,
-        ) -> Result<Vec<u8>, ToolError> {
-            self.blob_bytes
-                .lock()
-                .unwrap()
-                .get(hash.as_str())
-                .cloned()
-                .ok_or_else(|| ToolError::invalid("the memory store holds no such blob"))
-        }
-
-        fn status(&self) -> Result<Status, ToolError> {
-            unreachable!("the note tests never ask for status")
-        }
-    }
+    use crate::test_support::MemoryStore;
 
     /// The document view's wait (`apps`): a revision the document has left
     /// is answered at once with the one it is at; and a host with no room to
@@ -14036,6 +13838,74 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.code, "invalid_request");
         assert!(refused.message.contains("get_file"), "{refused}");
+    }
+
+    #[test]
+    fn trashed_and_missing_documents_and_files_return_resource_errors() {
+        let store = MemoryStore::new();
+        let page = store.add_page("Trashed page");
+        let file = store.add_file("trashed.png", "image/png");
+        let live_page = store.add_page("Live page");
+        {
+            let mut entries = store.entries.lock().unwrap();
+            for entry in entries.iter_mut() {
+                if entry.id == page || entry.id == file {
+                    entry.trashed_at = Some(koru_store_core::model::Timestamp::from_millis(42));
+                }
+            }
+        }
+        let backend = store.backend();
+        let context = RequestContext::local();
+        let workspace_id = store.workspace.to_storage();
+        let missing_id = StoreDocumentId::new().to_storage();
+
+        let trashed_doc = backend
+            .invoke(
+                &context,
+                "read_document",
+                json!({"workspace_id": workspace_id, "document_id": page.to_storage()}),
+            )
+            .unwrap_err();
+        assert_eq!(trashed_doc.code, "in_trash", "{trashed_doc}");
+        assert!(trashed_doc.message.contains("Trash"), "{trashed_doc}");
+
+        let missing_doc = backend
+            .invoke(
+                &context,
+                "read_document",
+                json!({"workspace_id": workspace_id, "document_id": missing_id}),
+            )
+            .unwrap_err();
+        assert_eq!(missing_doc.code, "not_found", "{missing_doc}");
+
+        for tool in ["get_file", "read_file"] {
+            let trashed_file = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": file.to_storage()}),
+                )
+                .unwrap_err();
+            assert_eq!(trashed_file.code, "in_trash", "{tool}: {trashed_file}");
+
+            let missing_file = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": missing_id}),
+                )
+                .unwrap_err();
+            assert_eq!(missing_file.code, "not_found", "{tool}: {missing_file}");
+
+            let wrong_kind = backend
+                .invoke(
+                    &context,
+                    tool,
+                    json!({"workspace_id": workspace_id, "file_id": live_page.to_storage()}),
+                )
+                .unwrap_err();
+            assert_eq!(wrong_kind.code, "invalid_request", "{tool}: {wrong_kind}");
+        }
     }
 
     /// Search admits note hits beside page hits; file hits stay out, and a
@@ -14546,7 +14416,10 @@ mod tests {
             .unwrap();
         assert_eq!(read["document_id"], made["document_id"]);
         assert_eq!(read["root_node_id"], made["root_node_id"]);
-        assert_eq!(read["revision"], placed["revision"]);
+        assert_eq!(
+            decoded_revision(read["revision"].as_str().unwrap()).unwrap(),
+            decoded_revision(placed["revision"].as_str().unwrap()).unwrap()
+        );
         let nodes = read["nodes"].as_array().unwrap();
         assert!(
             nodes
@@ -14561,12 +14434,35 @@ mod tests {
         let before = WorkspaceDoc::from_snapshot(&created_snapshot).unwrap();
         let after =
             WorkspaceDoc::from_snapshot(&store.snapshots.lock().unwrap()[&document]).unwrap();
-        assert_eq!(revision(&before), made["revision"].as_str().unwrap());
+        assert_eq!(
+            before.version(),
+            decoded_revision(made["revision"].as_str().unwrap()).unwrap()
+        );
         assert!(
             after.doc().oplog_vv().includes_vv(&before.doc().oplog_vv()),
             "the creation's history is a prefix of the document's, not a new lineage"
         );
         assert!(placed.get("history").is_none());
+    }
+
+    // A revision is a causal vector, not a canonical byte encoding: Loro's
+    // map iteration can encode equal vectors in different entry orders.
+    fn decoded_revision(encoded: &str) -> Result<loro::VersionVector, ToolError> {
+        let bytes = unhex(encoded)?;
+        loro::VersionVector::decode(&bytes)
+            .map_err(|error| ToolError::invalid(format!("invalid revision: {error}")))
+    }
+
+    #[test]
+    fn revision_comparison_decodes_entry_order_and_refuses_invalid_evidence() {
+        let first = "029493bab193e8c5c20150c4f9a99c9db5ebf68d0116";
+        let reordered = "02c4f9a99c9db5ebf68d01169493bab193e8c5c20150";
+        assert_ne!(first, reordered);
+        let vector = decoded_revision(first).unwrap();
+        assert_eq!(vector, decoded_revision(reordered).unwrap());
+        assert_ne!(vector, loro::VersionVector::default());
+        assert!(decoded_revision("zz").is_err());
+        assert!(decoded_revision("ff").is_err());
     }
 
     // ------------------------------------------ writes reach only what reads reach
@@ -15137,3 +15033,9 @@ mod tests {
         assert_eq!(refused.code, "invalid_request");
     }
 }
+
+/// Owner-scoped semantic page operations for embedded native clients.
+pub mod native;
+
+#[cfg(test)]
+mod content_projection_tests;

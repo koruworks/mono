@@ -104,6 +104,9 @@ blake3.workspace = true
 # that crate's own `ContextStore` port. Naming the three is what keeps the
 # modal from inventing a fourth vocabulary for a run.
 koru-delegate-core = { path = "../../crates/koru-delegate-core" }
+# The Bot owner's command and record types (`/v1/ai/bots`), for the Bots
+# roster's link. Already in the test graph; no new crate in the lock.
+koru-ai-core = { path = "../../crates/koru-ai-core" }
 koru-delegate-api = { path = "../../crates/koru-delegate-api" }
 koru-delegate-context = { path = "../../crates/koru-delegate-context" }
 koru-delegate-document = { path = "../../crates/koru-delegate-document" }
@@ -136,8 +139,10 @@ koru-workspaces-ui = { path = "../../crates/koru-workspaces-ui" }
 # connection — asking for the controller, giving it back, opening the tab.
 koru-runs-ui = { path = "../../crates/koru-runs-ui" }
 koru-ai-provider = { path = "../../crates/koru-ai-provider" }
-koru-ai-core = { path = "../../crates/koru-ai-core" }
 koru-ai-ui = { path = "../../crates/koru-ai-ui" }
+# Several logins per coding agent, and how much of each plan is left
+# (docs/features/agent-accounts). `usage` is the HTTP reading.
+koru-agent-accounts = { path = "../../crates/koru-agent-accounts", features = ["usage"] }
 koru-socials-ui = { path = "../../crates/koru-socials-ui" }
 koru-session-profiles = { path = "../../crates/koru-session-profiles" }
 koru-session-protocol = { path = "../../crates/koru-session-protocol" }

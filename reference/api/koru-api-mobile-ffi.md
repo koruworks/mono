@@ -60,6 +60,10 @@ These public HTTP/client operations are catalogued but have no mobile FFI or Pro
 | `ai.discover_agent_commands` | `client.ai().discover_agent_commands` | POST /v1/ai/providers/{provider}/commands | Local agents run on the desktop that installed them |
 | `ai.pull_ollama_model` | `client.ai().pull_ollama_model` | POST /v1/ai/providers/ollama/pulls | Desktop-local Ollama lifecycle is unavailable on mobile |
 | `ai.cancel_ollama_pull` | `client.ai().cancel_ollama_pull` | POST /v1/ai/providers/ollama/pulls/cancel | Desktop-local Ollama lifecycle is unavailable on mobile |
+| `ai.bot_command` | `client.ai().bots` | POST /v1/ai/bots | Bot configuration and Knowledge Library commands require the vouched desktop owner |
+| `ai.bot_engine_command` | `client.ai().bot_engine` | POST /v1/ai/bots/engine | Bot engine commands require the vouched desktop owner |
+| `ai.bot_thread_command` | `client.ai().bot_thread` | POST /v1/ai/bots/threads | Bot conversations require the vouched desktop owner |
+| `ai.bot_routine_command` | `client.ai().bot_routine` | POST /v1/ai/bots/routines | Native Routine history and controls require the vouched desktop owner |
 | `ai.create_chat` | `client.ai().create_chat` | POST /v1/ai/chats | Phase 1 ships desktop chat before a mobile chat host |
 | `ai.list_chats` | `client.ai().list_chats` | GET /v1/ai/chats | Phase 1 ships desktop chat before a mobile chat host |
 | `ai.read_chat` | `client.ai().read_chat` | GET /v1/ai/chats/{chat} | Phase 1 ships desktop chat before a mobile chat host |

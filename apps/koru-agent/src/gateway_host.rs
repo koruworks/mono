@@ -534,9 +534,15 @@ static GATEWAY: OnceLock<Supervisor> = OnceLock::new();
 ///
 /// **Returns immediately.** The first spawn happens on the supervision thread;
 /// nothing here opens a Store, reads an image or waits for readiness.
-pub fn start(paths: &Paths) -> &'static Supervisor {
+pub fn start(
+    paths: &Paths,
+    device: koru_device::DeviceId,
+    run_authority: koru_network_bridge::RunAuthorityCredential,
+) -> &'static Supervisor {
     install(Supervisor::over(Box::new(worker::start(gateway_spec(
         paths,
+        device,
+        Some(run_authority),
     )))))
 }
 
@@ -823,7 +829,11 @@ impl Supervisor {
 // ------------------------------------------------------------------ the spec
 
 /// The role's whole knowledge, spelled as the worker crate's closures.
-fn gateway_spec(paths: &Paths) -> WorkerSpec<GatewayChild> {
+fn gateway_spec(
+    paths: &Paths,
+    device: koru_device::DeviceId,
+    run_authority: Option<koru_network_bridge::RunAuthorityCredential>,
+) -> WorkerSpec<GatewayChild> {
     let segment: String = crate::segment().into();
     let root = paths.root().to_path_buf();
     let store_dir = paths.store_dir();
@@ -848,6 +858,14 @@ fn gateway_spec(paths: &Paths) -> WorkerSpec<GatewayChild> {
             }
             let launch_id = uuid::Uuid::new_v4().to_string();
             let bootstrap = koru_network_bridge::LaunchBootstrap {
+                device_id: Some(device.to_storage()),
+                run_authority: run_authority.clone(),
+                bots_engine: Some(koru_network_bridge::BotEngineAuthority::new(
+                    crate::bots_host::authority(),
+                )),
+                mcp_bots_service: Some(koru_network_bridge::McpBotsServiceAuthority::new(
+                    crate::mcp_host::bots_service_authority(),
+                )),
                 launch_id: launch_id.clone(),
                 bridge_version: koru_network_bridge::BRIDGE_VERSION,
                 channel: launch_segment.clone(),

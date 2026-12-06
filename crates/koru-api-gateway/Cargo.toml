@@ -14,6 +14,7 @@ description = "Desktop host for Koru's public API gateway and embedded domain wo
 # executable to stamp a Windows resource onto.
 
 [dependencies]
+koru-bots-engine = { path = "../koru-bots-engine" }
 # The Artifact Store the gateway worker hosts (D13): the SQLite database
 # and the service over it, composed beside the AI worker.
 koru-artifact-api = { path = "../koru-artifact-api" }
@@ -37,7 +38,8 @@ koru-autostart = { path = "../koru-autostart" }
 koru-api-wire = { path = "../koru-api-wire" }
 koru-channel = { path = "../koru-channel" }
 koru-network-bridge = { path = "../koru-network-bridge" }
-koru-ipc = { path = "../koru-ipc" }
+koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
+koru-mcp-server = { path = "../koru-mcp-server" }
 koru-store-server = { path = "../../apps/koru-store-server" }
 koru-session-protocol = { path = "../koru-session-protocol" }
 # The settings authority. This process hosts it: it resolves the locations and

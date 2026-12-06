@@ -82,6 +82,9 @@ pub struct CodexControl {
     /// that streamed none has its `text` read instead, so a message never
     /// vanishes and one that streamed is never said twice.
     streamed_messages: BTreeSet<(AgentTurnId, String)>,
+    /// The message whose words the turn said last, by its item id: a
+    /// different one starts a new paragraph.
+    speaking: BTreeMap<AgentTurnId, String>,
     attachment_paths: BTreeMap<(AgentTurnId, String), AttachmentId>,
     events: VecDeque<AgentEvent>,
     diagnostics: ProviderDiagnostics,
@@ -181,6 +184,7 @@ impl CodexControl {
             approvals: BTreeMap::new(),
             questions: BTreeMap::new(),
             streamed_messages: BTreeSet::new(),
+            speaking: BTreeMap::new(),
             attachment_paths: BTreeMap::new(),
             events: VecDeque::new(),
             diagnostics: ProviderDiagnostics::default(),
@@ -225,11 +229,19 @@ impl CodexControl {
                 &self.config.mcp_servers,
                 &self.config.executable_version,
             );
-            let env = launch::child_env(self.config.delegation.as_ref());
+            let mut env = launch::child_env(self.config.delegation.as_ref());
+            let unset = match &self.config.account {
+                Some(account) => {
+                    env.extend(account.set.iter().cloned());
+                    account.unset.clone()
+                }
+                None => Vec::new(),
+            };
             self.transport = Some(Box::new(StdioJsonRpc::spawn(
                 &self.config.executable,
                 &argv,
                 &env,
+                &unset,
                 &self.config.working_directory,
                 self.config.maximum_frame_bytes,
                 self.config.maximum_frame_bytes,
@@ -618,6 +630,10 @@ impl CodexControl {
 }
 
 impl AgentControl for CodexControl {
+    fn submission_known_unsent(&self, turn_id: AgentTurnId) -> bool {
+        // The retained turn is inserted before turn/start, including failures.
+        !self.turns.contains_key(&turn_id)
+    }
     fn start(&mut self, start: AgentStart) -> Result<AgentCapabilities, ProviderFailure> {
         if let Some(capabilities) = &self.capabilities {
             return if self.session_id == Some(start.session_id) {
@@ -732,6 +748,7 @@ impl AgentControl for CodexControl {
             capability::MANAGED_APPROVAL,
             capability::DYNAMIC_APPROVALS,
             capability::MANAGED_USAGE,
+            capability::CONDITIONAL_TURN_STEERING,
         ];
         if model.image {
             names.push(capability::NATIVE_ATTACHMENT_DELIVERY);

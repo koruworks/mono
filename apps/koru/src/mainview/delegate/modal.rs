@@ -60,6 +60,9 @@ pub(crate) enum Hit {
     ScheduleDaily,
     ScheduleWeekly,
     ScheduleMonthly,
+    /// **The Routine form's *Advanced***: the person writes the cron rule
+    /// (2026-11-24).
+    ScheduleCustom,
     ScheduleWeekday(koru_recurrence::Weekday),
     ScheduleTime,
     ScheduleDay,
@@ -67,6 +70,11 @@ pub(crate) enum Hit {
     ScheduleFloating,
     ScheduleZoned,
     ScheduleZone,
+    /// **A Routine's model** (2026-11-26): 0 is the agent's default, then
+    /// the models its form offers.
+    RunModel(usize),
+    /// **A Routine's effort**: 0 is the model's default, then its levels.
+    RunEffort(usize),
     Submit,
     /// Retry a refused schedule with its retained request, token, and
     /// `ScheduleId`. Run once never exposes this control because repinning its
@@ -117,6 +125,13 @@ pub(crate) enum Phase {
 /// What the container should do about a gesture.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Outcome {
+    CreateRoutine {
+        name: String,
+        objective: String,
+        recurrence: koru_recurrence::RecurrenceRule,
+        /// The model and effort it runs as (2026-11-26).
+        run: koru_ai_core::bots::routines::RoutineRun,
+    },
     /// Nothing the container needs to know about; the surface changed.
     Keep,
     /// Redraw is not needed either.
@@ -136,6 +151,21 @@ pub(crate) enum Outcome {
     /// window opens it through `MainView::open_run_tab`, the one door every
     /// other gesture that opens a run already goes through.
     ViewRun(RunId),
+    /// **Save a Bot Routine's timing and name** (P4.3). The surface holds no
+    /// Bot link: the window hands the three values to the Bot's tab, which
+    /// sends one command and answers through
+    /// [`Delegation::routine_answered`].
+    SaveRoutineTiming {
+        schedule: ScheduleId,
+        name: koru_delegate_schedule::ScheduleName,
+        recurrence: koru_recurrence::RecurrenceRule,
+        /// The task as the Edit dialog left it; absent from the timing-only
+        /// dialog.
+        objective: Option<String>,
+        /// The model and effort the Edit dialog left (2026-11-26); absent
+        /// from the timing-only dialog.
+        run: Option<koru_ai_core::bots::routines::RoutineRun>,
+    },
     /// Pin the context and create the run, off the window thread.
     ///
     /// Boxed: every keystroke in the surface returns an `Outcome`, and the one
@@ -171,6 +201,21 @@ pub(crate) struct EditSeed {
     pub(crate) expected_name: koru_delegate_schedule::ScheduleName,
     pub(crate) requested_by: koru_delegate_core::ActorRef,
     pub(crate) grants: std::collections::BTreeSet<WorkspaceId>,
+}
+
+/// **A Bot Routine's timing and name, edited in this surface** (P4.3,
+/// D8). Only the name and the recurrence picker are shown: the task, the
+/// agent, the folder and the access are not this dialog's to change.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct RoutineTiming {
+    pub(crate) bot: koru_ai_core::bots::BotId,
+    /// The tab that asked: its Bot link sends the command.
+    pub(crate) tab: u64,
+    pub(crate) schedule: ScheduleId,
+    /// The Routine is on: the new time applies right away, and says so.
+    pub(crate) on: bool,
+    /// The time zone line, already in the reader's language.
+    pub(crate) zone: String,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -277,6 +322,9 @@ pub(crate) struct Delegation {
     pub(crate) grant: bool,
     pub(crate) kind: repeat::Kind,
     pub(crate) edit: Option<EditSeed>,
+    /// Set when the surface edits one Bot Routine's timing and name.
+    pub(crate) routine: Option<RoutineTiming>,
+    pub(crate) routine_creation: Option<crate::bots::view::routine_modal::form::Host>,
     other_grants: std::collections::BTreeSet<WorkspaceId>,
     pub(crate) repeat: repeat::RepeatEditor,
     pub(crate) focus: usize,
@@ -360,6 +408,8 @@ impl Delegation {
             grant: world.grant,
             kind: repeat::Kind::RunOnce,
             edit: None,
+            routine: None,
+            routine_creation: None,
             other_grants: std::collections::BTreeSet::new(),
             repeat,
             schedule_name,
@@ -418,6 +468,69 @@ impl Delegation {
         modal.edit = Some(seed);
         modal.focus_on(Hit::Objective);
         modal
+    }
+
+    /// **The timing and name of one Bot Routine**: the same name field and
+    /// recurrence picker as a Repeat, and nothing else. Opening it reads
+    /// nothing; `name` and `recurrence` are what the Bot's pane last read.
+    pub(crate) fn open_routine_timing(
+        engine: &mut TextEngine,
+        world: World,
+        locale: koru_i18n::time::LocaleFormat,
+        current_zone: &str,
+        timing: RoutineTiming,
+        name: &koru_delegate_schedule::ScheduleName,
+        recurrence: &koru_recurrence::RecurrenceRule,
+    ) -> Self {
+        let mut modal = Self::open_with_environment(engine, world, locale, current_zone);
+        modal.kind = repeat::Kind::Repeat;
+        modal.schedule_name.set_text(engine, name.as_str());
+        modal.schedule_name_seeded = true;
+        modal.repeat.set_rule(engine, recurrence);
+        modal.routine = Some(timing);
+        modal.focus_on(Hit::ScheduleName);
+        modal
+    }
+
+    /// **The Bot's tab answered a Save**, or could not send it: the form
+    /// comes back with what the person typed and the sentence for why. A
+    /// Save that was applied closes the surface instead (the window does).
+    pub(crate) fn routine_answered(&mut self, problem: I18nKey) {
+        if self.routine.is_none() && self.routine_creation.is_none() {
+            return;
+        }
+        self.phase = Phase::Editing {
+            problem: Some(problem),
+        };
+        self.focus_on(Hit::ScheduleName);
+    }
+
+    /// The recurrence picker's controls, in the order they are drawn.
+    fn schedule_controls(&self, controls: &mut Vec<Hit>) {
+        controls.extend([
+            Hit::ScheduleHourly,
+            Hit::ScheduleDaily,
+            Hit::ScheduleWeekly,
+            Hit::ScheduleMonthly,
+        ]);
+        if self.repeat.frequency == koru_recurrence::RuleShape::Weekly {
+            controls.extend(
+                koru_recurrence::Weekday::ALL
+                    .into_iter()
+                    .map(Hit::ScheduleWeekday),
+            );
+        }
+        if self.repeat.frequency != koru_recurrence::RuleShape::Hourly {
+            controls.push(Hit::ScheduleTime);
+        }
+        if self.repeat.frequency == koru_recurrence::RuleShape::Monthly {
+            controls.push(Hit::ScheduleDay);
+        }
+        controls.push(Hit::ScheduleAdvanced);
+        controls.extend([Hit::ScheduleFloating, Hit::ScheduleZoned]);
+        if self.repeat.basis == repeat::TimeBasis::Zoned {
+            controls.push(Hit::ScheduleZone);
+        }
     }
 
     /// Accepted host changes update the open picker without discarding its draft.
@@ -544,6 +657,17 @@ impl Delegation {
     /// empty only when this machine has none, and the modal says so in its own
     /// sentence rather than by dimming a button with no explanation.
     pub(crate) fn ready(&self) -> bool {
+        if self.routine_creation.is_some() {
+            return !self.objective.value().trim().is_empty()
+                && self.repeat.rule().is_some()
+                && koru_delegate_schedule::ScheduleName::new(self.schedule_name.value()).is_ok();
+        }
+        // A Routine's timing needs a valid name and a valid time, and
+        // nothing of a run's.
+        if self.routine.is_some() {
+            return self.repeat.rule().is_some()
+                && koru_delegate_schedule::ScheduleName::new(self.schedule_name.value()).is_ok();
+        }
         self.execution_choices_ready()
             && !self.objective.value().trim().is_empty()
             && (self.kind == repeat::Kind::RunOnce || self.repeat.rule().is_some())
@@ -558,6 +682,43 @@ impl Delegation {
     /// shape onboarding uses, and for the same reason.
     pub(crate) fn controls(&self) -> Vec<Hit> {
         match self.phase {
+            Phase::Editing { .. } if self.routine_creation.is_some() => {
+                let mut controls = Vec::new();
+                let host = self.routine_creation.as_ref().unwrap();
+                if !host.uncertain {
+                    controls.extend([Hit::ScheduleName, Hit::Objective]);
+                    self.schedule_controls(&mut controls);
+                    // The design's form keeps to the device's own time (no
+                    // time basis), and its cron field stands in for the
+                    // picker's days and time once *Advanced* is chosen
+                    // (2026-11-24).
+                    let advanced = self.repeat.advanced_shown();
+                    controls.retain(|hit| match hit {
+                        Hit::ScheduleFloating | Hit::ScheduleZoned | Hit::ScheduleZone => false,
+                        Hit::ScheduleAdvanced => advanced,
+                        Hit::ScheduleWeekday(_) | Hit::ScheduleTime | Hit::ScheduleDay => !advanced,
+                        _ => true,
+                    });
+                    if let Some(at) = controls.iter().position(|hit| *hit == Hit::ScheduleMonthly) {
+                        controls.insert(at + 1, Hit::ScheduleCustom);
+                    }
+                    controls.extend(host.run_controls());
+                }
+                if self.ready() {
+                    controls.push(Hit::Submit);
+                }
+                controls.push(Hit::Cancel);
+                controls
+            }
+            Phase::Editing { .. } if self.routine.is_some() => {
+                let mut controls = vec![Hit::ScheduleName];
+                self.schedule_controls(&mut controls);
+                if self.ready() {
+                    controls.push(Hit::Submit);
+                }
+                controls.push(Hit::Cancel);
+                controls
+            }
             Phase::Editing { .. } => {
                 let mut controls = Vec::new();
                 if self.edit.is_none() {
@@ -594,30 +755,7 @@ impl Delegation {
                     controls.push(Hit::GrantRemove);
                 }
                 if self.kind == repeat::Kind::Repeat {
-                    controls.extend([
-                        Hit::ScheduleHourly,
-                        Hit::ScheduleDaily,
-                        Hit::ScheduleWeekly,
-                        Hit::ScheduleMonthly,
-                    ]);
-                    if self.repeat.frequency == koru_recurrence::RuleShape::Weekly {
-                        controls.extend(
-                            koru_recurrence::Weekday::ALL
-                                .into_iter()
-                                .map(Hit::ScheduleWeekday),
-                        );
-                    }
-                    if self.repeat.frequency != koru_recurrence::RuleShape::Hourly {
-                        controls.push(Hit::ScheduleTime);
-                    }
-                    if self.repeat.frequency == koru_recurrence::RuleShape::Monthly {
-                        controls.push(Hit::ScheduleDay);
-                    }
-                    controls.push(Hit::ScheduleAdvanced);
-                    controls.extend([Hit::ScheduleFloating, Hit::ScheduleZoned]);
-                    if self.repeat.basis == repeat::TimeBasis::Zoned {
-                        controls.push(Hit::ScheduleZone);
-                    }
+                    self.schedule_controls(&mut controls);
                 }
                 if self.ready() {
                     controls.push(Hit::Submit);
@@ -657,6 +795,7 @@ impl Delegation {
 
     pub(crate) fn recurrence_field_mut(&mut self, hit: Hit) -> Option<&mut koru_ui::TextField> {
         match hit {
+            Hit::ScheduleName => Some(&mut self.schedule_name),
             Hit::ScheduleTime => Some(&mut self.repeat.time),
             Hit::ScheduleDay => Some(&mut self.repeat.day),
             Hit::ScheduleAdvanced => Some(&mut self.repeat.advanced),
@@ -967,6 +1106,20 @@ impl Delegation {
                 self.repeat.basis = repeat::TimeBasis::Zoned;
                 Outcome::Keep
             }
+            Hit::RunModel(index) => {
+                self.focus_on(hit);
+                if let Some(host) = self.routine_creation.as_mut() {
+                    host.choose_model(index);
+                }
+                Outcome::Keep
+            }
+            Hit::RunEffort(index) => {
+                self.focus_on(hit);
+                if let Some(host) = self.routine_creation.as_mut() {
+                    host.choose_effort(index);
+                }
+                Outcome::Keep
+            }
             Hit::ScheduleTime | Hit::ScheduleDay | Hit::ScheduleAdvanced | Hit::ScheduleZone => {
                 self.focus_on(hit);
                 Outcome::Keep
@@ -998,6 +1151,13 @@ impl Delegation {
                 _ => Outcome::Ignored,
             },
             Hit::Cancel | Hit::Close => Outcome::Close,
+            Hit::ScheduleCustom => {
+                // The cron field takes over, holding the rule the picker
+                // said; the caret goes to it.
+                self.repeat.custom = true;
+                self.focus_on(Hit::ScheduleAdvanced);
+                Outcome::Keep
+            }
         }
     }
 
@@ -1020,6 +1180,62 @@ impl Delegation {
     fn submit(&mut self) -> Outcome {
         if !matches!(self.phase, Phase::Editing { .. }) {
             return Outcome::Ignored;
+        }
+        if self
+            .routine_creation
+            .as_ref()
+            .is_some_and(|host| !host.editing)
+        {
+            if !self.ready() {
+                return Outcome::Keep;
+            }
+            self.phase = Phase::Scheduling;
+            self.focus = 0;
+            return Outcome::CreateRoutine {
+                name: self.schedule_name.value().trim().to_owned(),
+                objective: self.objective.value().trim().to_owned(),
+                recurrence: self.repeat.rule().expect("validated creation rule"),
+                run: self
+                    .routine_creation
+                    .as_ref()
+                    .map(|host| host.run())
+                    .unwrap_or_default(),
+            };
+        }
+        // **A Routine's timing: one Save is one command**, with the name
+        // and the time together. Nothing of a run is read or sent.
+        if let Some(routine) = &self.routine {
+            let Ok(name) = koru_delegate_schedule::ScheduleName::new(self.schedule_name.value())
+            else {
+                self.focus_on(Hit::ScheduleName);
+                return Outcome::Keep;
+            };
+            let Some(recurrence) = self.repeat.rule() else {
+                self.phase = Phase::Editing {
+                    problem: Some(I18nKey::BotsRoutineInvalidTime),
+                };
+                return Outcome::Keep;
+            };
+            let schedule = routine.schedule;
+            // The Edit dialog (the Routine form, editing) saves its task too.
+            let objective = self
+                .routine_creation
+                .as_ref()
+                .map(|_| self.objective.value().trim().to_owned());
+            if objective.as_deref().is_some_and(str::is_empty) {
+                self.focus_on(Hit::Objective);
+                return Outcome::Keep;
+            }
+            self.phase = Phase::Scheduling;
+            self.focus = 0;
+            let run = self.routine_creation.as_ref().map(|host| host.run());
+            return Outcome::SaveRoutineTiming {
+                schedule,
+                name,
+                recurrence,
+                objective,
+                run,
+            };
         }
         let objective = self.objective.value();
         if objective.trim().is_empty() {

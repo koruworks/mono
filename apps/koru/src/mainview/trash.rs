@@ -79,7 +79,14 @@ pub(super) enum ConfirmSubject {
     /// would be a second thing that could be out of date by the time somebody
     /// answers.
     VoiceConsent,
+    /// The first enabled Routine's opt-in device startup offer.
+    RoutineStartup,
     ClearPersonalDictionary,
+    /// **Restart now, for the graphics renderer just picked** (Steven,
+    /// 2026-12-03: "Ask me if I want to restart"). A yes starts a fresh Koru
+    /// on this Profile and ends this one; a no keeps the pick for the next
+    /// start.
+    RestartForRenderer,
     /// A project in the Agents tree. Not a document at all: a yes sends the
     /// typed delete verb to the session host, which is the project registry's
     /// one authority (ADR-264) — nothing in this window's workspace moves.
@@ -111,6 +118,52 @@ pub(super) enum ConfirmSubject {
     /// row, with a sentence under it, if the service refuses — a chat whose
     /// agent could not be stopped is not gone (UC13).
     DeleteChats(Vec<koru_ai_ui::ChatId>),
+    /// **A Bot's Archive or Move to Trash** (Bots P1.8 S14). A yes hands
+    /// the ask to the Bot's tab, which sends it at the revision it read and
+    /// shows it as moving until the owner says it is done; a no sends
+    /// nothing. Either way the keyboard goes back to the tab's ⋯.
+    BotLifecycle {
+        bot: koru_ai_core::bots::BotId,
+        /// The tab that asked, by its identity (`Tab::id`).
+        tab: u64,
+        ask: crate::bots::lifecycle::Ask,
+    },
+    /// **One Bot conversation to Trash** (S14), the same way: only that
+    /// conversation's work is stopped, and its row leaves when the owner
+    /// says so.
+    TrashBotConversation {
+        bot: koru_ai_core::bots::BotId,
+        /// The tab that asked, by its identity (`Tab::id`).
+        tab: u64,
+        chat: koru_ai_ui::ChatId,
+    },
+    /// **Delete a Routine for good** (2026-11-24). A yes goes to the Bot's
+    /// tab that asked, which sends it at the revision it last confirmed; a
+    /// no sends nothing.
+    DeleteRoutine {
+        bot: koru_ai_core::bots::BotId,
+        /// The tab that asked, by its identity (`Tab::id`).
+        tab: u64,
+        schedule: koru_delegate_core::ScheduleId,
+    },
+    /// **Abandon an unfinished creation** (Bots P1.8 S8). A yes is sent by
+    /// whoever asked — the create tab, by its draft, or the roster's
+    /// Unfinished row, by the creation's request — and deletes nothing; a
+    /// no sends nothing. The keyboard goes back to the tab's *Abandon*.
+    AbandonBotCreation(AbandonFrom),
+    /// **Pause all Bots?** (Bots M8). A yes is sent by the roster, which
+    /// asked; a no sends nothing. Nothing is deleted and nothing running is
+    /// stopped.
+    PauseAllBots,
+}
+
+/// Who asked to abandon a creation, and so who sends it on a yes.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) enum AbandonFrom {
+    /// A create tab, by the BotId its draft reserves.
+    Tab(koru_ai_core::bots::BotId),
+    /// The roster's Unfinished row, by the creation's request.
+    Roster(koru_ai_core::bots::BotRequestId),
 }
 
 /// More nested documents than this and the deletion is confirmed first.
@@ -217,8 +270,12 @@ impl MainView {
         // **A run goes to the delegate worker first.** Its restore is two
         // halves and only the second is a manifest edit; sending it down the
         // document path would find no such document and fail in silence.
+        // **A Bot row goes to the Bot owner** (S14): it is no document, and
+        // its Restore names the Trash this window's book knows.
+        let (bots, nodes) = self.split_trash_bots(nodes);
+        let restored_bots = self.restore_trashed_bots(bots);
         let (runs, nodes) = self.split_runs(nodes);
-        let restored_runs = self.restore_runs(runs);
+        let restored_runs = self.restore_runs(runs) || restored_bots;
         // The same call the toast's Undo makes, so "Undo" and "Restore" cannot
         // drift — and a forward operation rather than `undo`, which still
         // declines on a node another peer deleted.
@@ -307,13 +364,26 @@ impl MainView {
         let Some((nodes, asked)) = self.pending_delete_forever.take() else {
             return false;
         };
-        if nodes.is_empty() {
+        // **A Bot row goes to the Bot owner** (2026-11-24): it is no
+        // document, and the owner removes what it kept for it.
+        let all = nodes.clone();
+        let (bots, nodes) = self.split_trash_bots(nodes);
+        if nodes.is_empty() && bots.is_empty() {
             return false;
         }
         if !asked {
-            let count = nodes.len();
+            let count = nodes.len() + bots.len();
             let lang = crate::format::lang();
-            let (title, body) = if count == 1 {
+            let (title, mut body) = if let ([bot], true) = (bots.as_slice(), nodes.is_empty()) {
+                let name = self.bot_trash.name_of(*bot).unwrap_or_default();
+                (
+                    koru_i18n::t(lang, koru_i18n::Key::DocumentDeleteForeverTitle).to_owned(),
+                    koru_i18n::fill(
+                        koru_i18n::t(lang, koru_i18n::Key::DocumentDeleteForeverBody),
+                        &[&name],
+                    ),
+                )
+            } else if count == 1 {
                 // **A run is named by the two words a person knows it by.**
                 // `name_of` reads the open document, which holds no run: a
                 // run's row here is a manifest entry whose title is the
@@ -338,22 +408,29 @@ impl MainView {
                     ),
                 )
             };
+            // What a Bot takes with it, and what stays: its own paragraph,
+            // as the empty's note is.
+            if !bots.is_empty() {
+                body.push_str("\n\n");
+                body.push_str(koru_i18n::t(lang, koru_i18n::Key::TrashEmptyBotsNote));
+            }
             self.confirm = Some((
                 Confirm::new(
                     title,
                     body,
                     koru_i18n::t(lang, koru_i18n::Key::DocumentDeleteForeverConfirm),
                 ),
-                ConfirmSubject::DeleteForever(nodes),
+                ConfirmSubject::DeleteForever(all),
             ));
             return true;
         }
+        let deleted_bots = self.delete_trashed_bots(bots);
         // **A run's permanent delete is the worker's first.** Everything
         // device-local it left behind goes there — the ledger's rows, its
         // authority record and its working folder when Koru made it — and
         // the Run document only follows once that has answered.
         let (runs, nodes) = self.split_runs(nodes);
-        let mut acted = self.purge_runs(runs);
+        let mut acted = self.purge_runs(runs) || deleted_bots;
         // **Documents go to the shell, which owns the manifest** — the split
         // `drain_restore` and `queue_trash` make. A Trash row's `NodeId` is a
         // `DocumentId`'s bytes, so `ws.delete_permanently` found no such node
@@ -388,11 +465,14 @@ impl MainView {
         // plus the runs, which are in the same bin and on their own road.
         let documents = self.trashed_documents.as_ref().map_or(0, Vec::len);
         let runs = self.trashed_runs();
+        // **Bots and Bot conversations go too** (2026-11-24), by the owner.
+        let bots = self.trashed_bot_subjects();
         let n = if self.trashed_documents.is_some() {
             documents
         } else {
             ws.trash_len()
-        } + runs.len();
+        } + runs.len()
+            + bots.len();
         if n == 0 {
             return false;
         }
@@ -414,13 +494,27 @@ impl MainView {
                     &[&koru_i18n::number::decimal(lang, runs.len() as u64)],
                 ));
             }
+            // **What a Bot takes with it, and what stays** (2026-11-24).
+            // Its own paragraph: the body above is still English-only (it
+            // predates the string table), and a sentence of another
+            // language joined onto it mid-paragraph would read as one
+            // garbled sentence; a paragraph break is the same in every
+            // language.
+            if !bots.is_empty() {
+                body.push_str("\n\n");
+                body.push_str(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::TrashEmptyBotsNote,
+                ));
+            }
             self.confirm = Some((
                 Confirm::new("Empty the Trash?".to_owned(), body, "Empty Trash"),
                 ConfirmSubject::EmptyTrash,
             ));
             return true;
         }
-        let emptied_runs = self.purge_runs(runs);
+        let emptied_bots = self.delete_trashed_bots(bots);
+        let emptied_runs = self.purge_runs(runs) || emptied_bots;
         if self.trashed_documents.is_some() {
             if documents > 0 {
                 self.ask_pane(koru_workspace_host::PaneRequest::EmptyDocumentTrash);
@@ -513,6 +607,13 @@ impl MainView {
                     super::ToastPayload::RestoreRuns(runs) => {
                         self.restore_runs(runs);
                     }
+                    // A link's Bot conversation in Trash (S14): through the
+                    // Trash's own feed, whose receipt says what happened.
+                    super::ToastPayload::RestoreBotChat { bot, chat } => {
+                        self.bot_trash.start(crate::search::gateway_root());
+                        self.bot_trash
+                            .restore(crate::bots::trash::BotSubject::Chat { bot, chat });
+                    }
                     super::ToastPayload::Restore(nodes) => {
                         // **`restore`, not general history undo.** The toast
                         // names these exact nodes even if another local edit
@@ -584,7 +685,7 @@ impl MainView {
                     } => {
                         self.view_added_task(document, node, target);
                     }
-                    super::ToastPayload::None => {}
+                    super::ToastPayload::None | super::ToastPayload::BotChatInTrash { .. } => {}
                 }
                 self.toast = None;
                 let _ = ws;
@@ -756,13 +857,40 @@ impl MainView {
         let Some((_, subject)) = self.confirm.take() else {
             return false;
         };
-        // **The voice step is answered either way**, which is what makes it
-        // different from every other subject here: the shell is holding a
+        // **The voice step is answered either way**: the shell is holding a
         // catalog entry until somebody says yes or no, and a Cancel that only
         // closed the dialog would leave it holding one forever — and the next
         // press would be ignored as *already offering*.
         if subject == ConfirmSubject::VoiceConsent {
             self.ask_pane(koru_workspace_host::PaneRequest::VoiceConsent(confirmed));
+            return true;
+        }
+        if subject == ConfirmSubject::RoutineStartup {
+            self.answer_routine_startup(confirmed);
+            return true;
+        }
+        // **A Bot's question is answered by its tab**, either way: a yes
+        // sends, a no sends nothing, and the keyboard goes back to the
+        // control that asked (S14).
+        if let ConfirmSubject::AbandonBotCreation(from) = &subject {
+            self.settle_abandon_creation(*from, confirmed);
+            return true;
+        }
+        if subject == ConfirmSubject::PauseAllBots {
+            if confirmed {
+                self.explore.bots_mut().pause_team_confirmed();
+            }
+            return true;
+        }
+        if let ConfirmSubject::BotLifecycle { bot, tab, .. }
+        | ConfirmSubject::TrashBotConversation { bot, tab, .. }
+        | ConfirmSubject::DeleteRoutine { bot, tab, .. } = &subject
+        {
+            let (bot, tab) = (*bot, *tab);
+            self.settle_bot_confirm(&subject, confirmed);
+            if let Some(view) = self.asking_bot_tab_mut(tab, bot) {
+                view.dialog_closed();
+            }
             return true;
         }
         if !confirmed {
@@ -851,17 +979,26 @@ impl MainView {
             }
             // Answered above, before the cancel path — it is the one subject
             // whose *no* is as much of an answer as its *yes*.
-            ConfirmSubject::VoiceConsent => {}
+            ConfirmSubject::VoiceConsent | ConfirmSubject::RoutineStartup => {}
             ConfirmSubject::ClearPersonalDictionary => {
                 koru_workspace_host::spelling::edit(
                     koru_workspace_host::spelling::SpellEdit::ClearPersonal,
                 );
+            }
+            ConfirmSubject::RestartForRenderer => {
+                self.ask_pane(koru_workspace_host::PaneRequest::Relaunch);
             }
             ConfirmSubject::DeleteChats(chats) => {
                 for chat in chats {
                     self.explore.chats_mut().delete(chat);
                 }
             }
+            // Answered above, by the Bot's tab.
+            ConfirmSubject::BotLifecycle { .. }
+            | ConfirmSubject::TrashBotConversation { .. }
+            | ConfirmSubject::DeleteRoutine { .. }
+            | ConfirmSubject::PauseAllBots
+            | ConfirmSubject::AbandonBotCreation(_) => {}
         }
         true
     }
@@ -1192,7 +1329,7 @@ impl MainView {
                 // answer, and keeping your own fork is the other one — so it is
                 // a text button rather than a second box competing with it.
                 NoticeHit::SaveCopy => {
-                    let l = self.engine.simple_layout(SAVE_COPY, button::LABEL);
+                    let l = self.engine.simple_layout(SAVE_COPY, button::label_style());
                     scene::draw_layout_first_line(
                         scene,
                         root_t,

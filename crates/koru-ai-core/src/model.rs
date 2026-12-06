@@ -11,6 +11,15 @@ use crate::{
     ReasoningChoice, RequestMeasurements, Timestamp, ToolInvocationId, WorkspaceId,
 };
 
+/// **The title a chat is made with, until its first message names it.**
+/// Stored, never shown as a name: a client shows a new chat for it in the
+/// reader's language and renames the chat from its first message. The chat
+/// surface (`koru-ai-ui`'s `DEFAULT_CHAT_TITLE`) makes ordinary chats with
+/// it, and a Bot's additional conversation is made with it too, so the
+/// Bot's name stays on the Bot label (`Chat::bot`) rather than in every
+/// conversation's title.
+pub const NEW_CHAT_TITLE: &str = "New chat";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Chat {
@@ -49,6 +58,14 @@ pub struct Chat {
     /// answers: [`crate::place_chat`]), and on an older server's answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<ProfileId>,
+    /// **The Bot this conversation belongs to** (P1.8), present only in an
+    /// answer to a caller whose current proof admits this Bot conversation;
+    /// absent on every ordinary chat and to every other caller, who cannot
+    /// see a Bot conversation at all. Display data, never authority, and
+    /// never stored: the association lives in `bot_chats`. Older readers
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<crate::bots::BotChatLabel>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -203,6 +220,11 @@ pub struct ToolActivity {
     /// `agent_*` fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<crate::AgentActivityLive>,
+    /// **The call that started the sub-agent making this one** (2026-12-01),
+    /// when the agent said: the work view lists it under that call. `None`
+    /// for the agent's own calls and for every stored row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ToolInvocationId>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

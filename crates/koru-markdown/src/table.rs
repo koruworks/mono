@@ -209,11 +209,12 @@ fn layout_cell(
             );
         }
     }
+    let underline = styles.link_underline_color();
     for link in links {
         let range = link.range.clone();
         builder.push(StyleProperty::Underline(true), range.clone());
         builder.push(
-            StyleProperty::UnderlineBrush(Some(Brush(theme::p().accent))),
+            StyleProperty::UnderlineBrush(Some(Brush(underline))),
             range.clone(),
         );
         builder.push(StyleProperty::Brush(Brush(theme::p().accent)), range);
@@ -291,6 +292,172 @@ pub fn link_at(grid: &TableGrid, x: f32, y: f32) -> Option<LinkHit<'_>> {
     })
 }
 
+/// **A table read as text** (Steven, 2026-11-27: "I'm not able to select
+/// text inside a table"): cell after cell in reading order, a tab between
+/// cells and a new line between rows — what a spreadsheet, a document
+/// editor and a plain text field each take a pasted table as. A selection
+/// in a table is a byte range in this text, so it is copied, lit and
+/// extended as one in a paragraph is.
+impl TableGrid {
+    /// The text of the cell at `(row, column)`, row 0 the header.
+    pub fn cell_text(&self, row: usize, column: usize) -> &str {
+        let cells = if row == 0 {
+            Some(&self.parsed.header)
+        } else {
+            self.parsed.rows.get(row - 1)
+        };
+        cells
+            .and_then(|cells| cells.get(column))
+            .map_or("", |cell| cell.text.as_str())
+    }
+
+    fn shape(&self) -> (usize, usize) {
+        (
+            self.rows.len(),
+            self.rows.first().map_or(0, |row| row.len()),
+        )
+    }
+
+    /// The whole table as text, in reading order.
+    pub fn reading_text(&self) -> String {
+        let (rows, columns) = self.shape();
+        let mut text = String::new();
+        for row in 0..rows {
+            if row > 0 {
+                text.push('\n');
+            }
+            for column in 0..columns {
+                if column > 0 {
+                    text.push('\t');
+                }
+                text.push_str(self.cell_text(row, column));
+            }
+        }
+        text
+    }
+
+    /// Where the cell's text starts in [`reading_text`](Self::reading_text).
+    pub fn cell_start(&self, row: usize, column: usize) -> usize {
+        let (_, columns) = self.shape();
+        let mut start = 0;
+        for r in 0..=row {
+            for c in 0..columns {
+                if r == row && c == column {
+                    return start;
+                }
+                start += self.cell_text(r, c).len() + 1;
+            }
+        }
+        start
+    }
+
+    /// Where the cell's text is drawn, from the grid's top-left.
+    fn text_origin(&self, row: usize, column: usize) -> (f32, f32) {
+        (
+            self.columns[..column].iter().sum::<f32>() + CELL_PAD_X,
+            self.row_heights[..row].iter().sum::<f32>() + CELL_PAD_Y,
+        )
+    }
+
+    /// The cell under `(x, y)` from the grid's top-left, or the nearest
+    /// one — a drag past the grid's edge still lands in it.
+    fn nearest_cell(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.rows.is_empty() || self.columns.is_empty() {
+            return None;
+        }
+        let x = x.clamp(0.0, (self.width - 0.01).max(0.0));
+        let y = y.clamp(0.0, (self.height - 0.01).max(0.0));
+        cell_at(self, (0.0, 0.0), x, y, 0.0)
+    }
+
+    /// **The byte of the reading text under `(x, y)`**, from the grid's
+    /// top-left: in the cell there, at the nearest place in its text.
+    pub fn byte_at(&self, x: f32, y: f32) -> Option<(usize, parley::layout::Affinity)> {
+        let (row, column) = self.nearest_cell(x, y)?;
+        let layout = self.rows.get(row)?.get(column)?;
+        let (left, top) = self.text_origin(row, column);
+        let cursor = parley::editing::Selection::from_point(layout, x - left, y - top).focus();
+        Some((
+            self.cell_start(row, column) + cursor.index().min(self.cell_text(row, column).len()),
+            cursor.affinity(),
+        ))
+    }
+
+    /// The word under `(x, y)`, as a range of the reading text: a double
+    /// click's, never reaching past its cell.
+    pub fn word_at(&self, x: f32, y: f32) -> Option<std::ops::Range<usize>> {
+        let (row, column) = self.nearest_cell(x, y)?;
+        let layout = self.rows.get(row)?.get(column)?;
+        let (left, top) = self.text_origin(row, column);
+        let word = parley::editing::Selection::word_from_point(layout, x - left, y - top);
+        let len = self.cell_text(row, column).len();
+        let (a, b) = (
+            word.anchor().index().min(len),
+            word.focus().index().min(len),
+        );
+        let start = self.cell_start(row, column);
+        Some(start + a.min(b)..start + a.max(b))
+    }
+
+    /// The part of `range` (of the reading text) inside the cell, in the
+    /// cell's own text.
+    pub fn cell_range(
+        &self,
+        range: &std::ops::Range<usize>,
+        row: usize,
+        column: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let start = self.cell_start(row, column);
+        let end = start + self.cell_text(row, column).len();
+        let from = range.start.max(start);
+        let to = range.end.min(end);
+        (from < to).then(|| from - start..to - start)
+    }
+
+    /// **Each box `range` lights**, from the grid's top-left: the selected
+    /// part of every cell it crosses, as `(x, y, w, h)`.
+    pub fn selection_boxes(
+        &self,
+        range: &std::ops::Range<usize>,
+        mut each: impl FnMut(f32, f32, f32, f32),
+    ) {
+        let (rows, columns) = self.shape();
+        for row in 0..rows {
+            for column in 0..columns {
+                let Some(local) = self.cell_range(range, row, column) else {
+                    continue;
+                };
+                let (left, top) = self.text_origin(row, column);
+                cell_selection(&self.rows[row][column], &local, |x, y, w, h| {
+                    each(left + x, top + y, w, h)
+                });
+            }
+        }
+    }
+}
+
+/// The boxes `range` of a cell's text lights, from the text's top-left.
+pub fn cell_selection(
+    layout: &Layout<Brush>,
+    range: &std::ops::Range<usize>,
+    mut each: impl FnMut(f32, f32, f32, f32),
+) {
+    use parley::editing::{Cursor, Selection};
+    use parley::layout::Affinity;
+    let selection = Selection::new(
+        Cursor::from_byte_index(layout, range.start, Affinity::Downstream),
+        Cursor::from_byte_index(layout, range.end, Affinity::Upstream),
+    );
+    selection.geometry_with(layout, |bb, _| {
+        each(
+            bb.x0 as f32,
+            bb.y0 as f32,
+            (bb.x1 - bb.x0) as f32,
+            (bb.y1 - bb.y0) as f32,
+        );
+    });
+}
+
 pub trait CellOverlay {
     fn background(
         &self,
@@ -313,6 +480,15 @@ pub trait CellOverlay {
     }
 }
 
+/// Visual chrome around a laid-out Markdown table.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TableStyle {
+    /// Full cell borders and tinted header row (documents and Markdown reader).
+    Grid,
+    /// No header background and horizontal rules only (chat replies).
+    HorizontalRules,
+}
+
 pub fn draw_grid(
     scene: &mut Scene,
     root: Affine,
@@ -322,7 +498,30 @@ pub fn draw_grid(
     scroll_x: f32,
     overlay: Option<&dyn CellOverlay>,
 ) {
+    draw_grid_styled(
+        scene,
+        root,
+        grid,
+        x,
+        top,
+        scroll_x,
+        overlay,
+        TableStyle::Grid,
+    );
+}
+
+pub fn draw_grid_styled(
+    scene: &mut Scene,
+    root: Affine,
+    grid: &TableGrid,
+    x: f32,
+    top: f32,
+    scroll_x: f32,
+    overlay: Option<&dyn CellOverlay>,
+    style: TableStyle,
+) {
     let mut y = top;
+    let row_count = grid.rows.len();
     for (row_index, row) in grid.rows.iter().enumerate() {
         let height = grid.row_heights[row_index];
         let mut cell_x = x - scroll_x;
@@ -335,13 +534,15 @@ pub fn draw_grid(
                 (cell_x + width) as f64,
                 (y + height) as f64,
             );
-            if row_index == 0 {
+            if style == TableStyle::Grid && row_index == 0 {
                 fill(scene, root, theme::p().code_bg, &cell);
             }
             if let Some(overlay) = overlay {
                 overlay.background(scene, root, rect, row_index, column);
             }
-            stroke(scene, root, theme::p().panel_border, 1.0, &cell);
+            if style == TableStyle::Grid {
+                stroke(scene, root, theme::p().panel_border, 1.0, &cell);
+            }
             if let Some(overlay) = overlay {
                 overlay.under_text(scene, root, rect, row_index, column, layout);
             }
@@ -354,6 +555,15 @@ pub fn draw_grid(
                 None,
             );
             cell_x += width;
+        }
+        if style == TableStyle::HorizontalRules && (row_index == 0 || row_index + 1 < row_count) {
+            let rule_h = theme::BORDER_W as f32;
+            fill(
+                scene,
+                root,
+                theme::p().panel_border,
+                &koru_draw::scene::rect(x - scroll_x, y + height - rule_h, grid.width, rule_h),
+            );
         }
         y += height;
     }
@@ -408,6 +618,46 @@ mod tests {
             left + ((bb.x0 + bb.x1) / 2.0) as f32,
             top + ((bb.y0 + bb.y1) / 2.0) as f32,
         )
+    }
+
+    /// **A table reads as text, and a point finds its place in it**
+    /// (2026-11-27): tabs between cells, new lines between rows; a point
+    /// in a cell lands in that cell's text, past the grid in the nearest
+    /// cell; a word never reaches past its cell; a range lights a box in
+    /// each cell it crosses.
+    #[test]
+    fn a_table_reads_as_text_and_a_point_finds_its_byte() {
+        let source = "| Field | Enter |\n| --- | --- |\n| Server Name | Koru |\n| Category | Productivity first |";
+        let mut engine = TextEngine::new();
+        let grid = layout(&mut engine, source, 600.0, Sizing::Fit, &Styles::ui()).unwrap();
+        let text = grid.reading_text();
+        assert_eq!(
+            text,
+            "Field\tEnter\nServer Name\tKoru\nCategory\tProductivity first"
+        );
+        let koru = text.find("Koru").unwrap();
+        assert_eq!(grid.cell_start(1, 1), koru);
+        let (x, y) = point_in(&grid, 1, 1, 0..4);
+        let (byte, _) = grid.byte_at(x, y).unwrap();
+        assert!((koru..=koru + 4).contains(&byte), "{byte}");
+        // Below and left of the grid: the last row's first cell.
+        let category = text.find("Category").unwrap();
+        let (byte, _) = grid.byte_at(-40.0, grid.height + 40.0).unwrap();
+        assert!((category..=category + 8).contains(&byte), "{byte}");
+        let (x, y) = point_in(&grid, 2, 1, 0..5);
+        let word = grid.word_at(x, y).unwrap();
+        assert_eq!(&text[word], "Productivity");
+        // From inside "Server Name" to inside "Koru": a box in each cell.
+        let range = text.find("Name").unwrap()..koru + 2;
+        assert_eq!(grid.cell_range(&range, 1, 0), Some(7..11));
+        assert_eq!(grid.cell_range(&range, 1, 1), Some(0..2));
+        assert_eq!(grid.cell_range(&range, 0, 0), None);
+        let mut boxes = 0;
+        grid.selection_boxes(&range, |_, _, w, h| {
+            assert!(w > 0.0 && h > 0.0);
+            boxes += 1;
+        });
+        assert_eq!(boxes, 2);
     }
 
     /// **A link in a table's cell is a link** (koru-ai D95): found under the
@@ -490,5 +740,40 @@ mod tests {
         // face; requested attributes remain meaningful for every shaped run.
         assert_eq!(first_weight(&grid.rows[0][0]), 700.0);
         assert_eq!(first_weight(&grid.rows[1][0]), Styles::ui().weight());
+    }
+
+    #[test]
+    fn chat_table_links_use_20_percent_underline_and_horizontal_rules_draw() {
+        let source = "| Feature | Link |\n| :--- | :--- |\n| Site | [Koru](https://www.koru.do) |";
+        let mut engine = TextEngine::new();
+        let grid = layout(&mut engine, source, 480.0, Sizing::Fit, &Styles::chat()).unwrap();
+        assert_eq!(first_weight(&grid.rows[0][0]), 700.0);
+        let underline_alpha = grid.rows[1][1]
+            .lines()
+            .flat_map(|line| line.items())
+            .find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => run
+                    .style()
+                    .underline
+                    .as_ref()
+                    .map(|u| u.brush.0.components[3]),
+                _ => None,
+            })
+            .expect("table link underline");
+        assert!(
+            (underline_alpha - crate::CHAT_LINK_UNDERLINE_ALPHA).abs() < 0.01,
+            "table link underline alpha: {underline_alpha}"
+        );
+        let mut scene = Scene::new();
+        draw_grid_styled(
+            &mut scene,
+            Affine::IDENTITY,
+            &grid,
+            0.0,
+            0.0,
+            0.0,
+            None,
+            TableStyle::HorizontalRules,
+        );
     }
 }

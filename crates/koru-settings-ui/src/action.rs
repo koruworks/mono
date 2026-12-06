@@ -99,6 +99,7 @@ impl FontRole {
 
 /// One control, named by what it sets.
 pub(crate) enum Action {
+    BotsCapacity(Option<u32>),
     ShowPage(crate::PageId),
     // ------------------------------------------------------------- Global
     Theme(ThemeChoice),
@@ -117,6 +118,8 @@ pub(crate) enum Action {
     Font(FontRole, FontChoice),
     /// A document body size, in px, from `DocTextSize::ALL`.
     DocTextSize(u8),
+    /// The app's own text size, in px, from `AppTextSize::ALL`.
+    AppTextSize(u8),
     /// The base colour — the window's frame — for the light (`false`) or
     /// dark (`true`) theme:
     /// `0xRRGGBB`, or `None` for the theme's own.
@@ -143,6 +146,8 @@ pub(crate) enum Action {
     VoiceGesture(DictationGesture),
     SpellcheckEnabled(bool),
     SpellcheckLanguage(LanguageChoice),
+    /// *Link previews*: the value the switch moves to.
+    LinkPreviews(bool),
     ClearPersonalDictionary,
     DownloadDictionary,
     /// *Install…* or *Remove*, whichever the reading calls for.
@@ -198,6 +203,31 @@ pub(crate) enum Action {
     InstallAgent(String),
     /// *Update*: run the agent CLI's own updater, by key.
     UpdateAgent(String),
+    /// *Use* on an account: the agent's key and the account (`None`: the
+    /// person's own login).
+    UseAgentAccount(String, Option<String>),
+    /// *Add account* under an agent's accounts.
+    AddAgentAccount(String),
+    /// *Sign in again* on an account.
+    SignInAgentAccount(String),
+    /// *Remove* on an account.
+    RemoveAgentAccount(String),
+    /// *N accounts* on an agent's row: show or hide its accounts. The
+    /// page's own; the host is not asked.
+    ToggleAgentAccounts(String),
+    /// *Rename* on an account: its name becomes a field.
+    RenameAgentAccount(String),
+    /// *Open sign-in page* on an account signing in.
+    OpenAccountSignIn(String),
+    /// *Remove* on an agent's *Default* login, by the agent's key.
+    RemoveDefaultLogin(String),
+    /// *Show* the agent's *Default* login again, by its key.
+    ShowDefaultLogin(String),
+    /// A colour swatch pressed while an account is edited: its id and the
+    /// workspace colour's name.
+    AgentAccountColor(String, &'static str),
+    /// *Cancel* on an account signing in.
+    CancelAccountSignIn(String),
     /// *Default permission for new chats*: `true` for the *Other agents*
     /// row, and the permission chosen.
     AgentPermission(bool, koru_settings::AgentPermission),
@@ -214,6 +244,8 @@ pub(crate) enum Action {
 /// and performs them in its own vocabulary.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
+    /// Host-owned Global link: None restores the automatic device limit.
+    SetBotsCapacity(Option<u32>),
     /// Change the whole-window display scale through the host's zoom path.
     ZoomIn,
     ZoomOut,
@@ -241,6 +273,9 @@ pub enum Request {
     /// (`koru-workspace-host`'s `spelling`), the voice route exactly.
     SetSpellcheckEnabled(bool),
     SetSpellcheckLanguage(LanguageChoice),
+    /// *Link previews* in chat replies, on or off. The host holds the value
+    /// with the window's preferences and hands it to every chat it owns.
+    SetLinkPreviews(bool),
     /// Clear the active Profile's synced personal spelling dictionary.
     ClearPersonalDictionary,
     /// Download the spelling dictionary the check would use; see
@@ -284,6 +319,40 @@ pub enum Request {
     RefreshAgentStatus,
     /// Open an agent's setup guide in the browser: a fixed vendor page.
     OpenAgentGuide(&'static str),
+    /// Make an account the agent's default (`None`: the person's own
+    /// login): what new chats, Bots and terminal tabs start on. A chat or
+    /// Bot already started keeps its own (docs/features/agent-accounts).
+    UseAgentAccount {
+        key: String,
+        account: Option<String>,
+    },
+    /// Add an account: the host makes its home and runs the agent's own
+    /// sign-in there, in the browser.
+    AddAgentAccount(String),
+    /// Sign an account in again, in the browser.
+    SignInAgentAccount(String),
+    /// Remove an account and its login.
+    RemoveAgentAccount(String),
+    /// Name an account (agent-accounts); an empty name goes back to its
+    /// email.
+    RenameAgentAccount {
+        id: String,
+        name: String,
+    },
+    /// An account's colour, by a workspace colour's name.
+    SetAgentAccountColor {
+        id: String,
+        color: String,
+    },
+    /// Remove an agent's own login (*Default*) from Koru, by its key; its
+    /// CLI stays signed in.
+    RemoveDefaultLogin(String),
+    /// Offer an agent's own login again, by its key.
+    ShowDefaultLogin(String),
+    /// Open the page an account's running sign-in sends the person to.
+    OpenAccountSignIn(String),
+    /// End an account's running sign-in.
+    CancelAccountSignIn(String),
     /// Install an agent, by key: the host opens a terminal tab running the
     /// vendor's install command, where the person sees its output and
     /// answers its prompts, and checks the agent again when it ends.

@@ -74,11 +74,14 @@ VIAddVersionKey "LegalCopyright" "Koru Works, Inc. Mozilla Public License 2.0."
 ; **Nothing happens until the person says Install** (rev2 §12): a page
 ; that says what Setup does, then the folder, whose button reads Install
 ; because it is the last page before the files.
+Var WelcomeTitle
+Var WelcomeIntro
+Var InstalledVersion
 Var Situation
 Var DirectoryIntegration
 Var DirectoryIntegrationCheckbox
-!define MUI_WELCOMEPAGE_TITLE "Install ${PRODUCT}"
-!define MUI_WELCOMEPAGE_TEXT "Setup will install ${PRODUCT} ${VERSION} for you only. No administrator rights are needed, and Koru keeps itself up to date after this.$\r$\n$\r$\n$Situation$\r$\n$\r$\nClick Next to choose how and where it goes."
+!define MUI_WELCOMEPAGE_TITLE "$WelcomeTitle"
+!define MUI_WELCOMEPAGE_TEXT "$WelcomeIntro$\r$\n$\r$\n$Situation$\r$\n$\r$\nClick Next to choose how and where it goes."
 
 Function .onInit
   ; First installation is checked. A previous explicit setup/tray choice wins
@@ -91,10 +94,24 @@ Function .onInit
       StrCpy $DirectoryIntegration ${BST_UNCHECKED}
     ${EndIf}
   ${EndIf}
+  ReadRegStr $InstalledVersion HKCU "${UNINSTALL_KEY}" "DisplayVersion"
   ${If} ${FileExists} "$INSTDIR\koru.exe"
-    StrCpy $Situation "${PRODUCT} is already installed in $INSTDIR, so Setup will upgrade it. Save local edits and close all Koru windows, including other copies, before continuing. Your workspaces are not touched."
+    ${If} $InstalledVersion == "${VERSION}"
+      StrCpy $WelcomeTitle "${PRODUCT} is already installed"
+      StrCpy $WelcomeIntro "${PRODUCT} ${VERSION} is already installed in $INSTDIR. Setup can reinstall it for you only; no administrator rights are needed."
+    ${Else}
+      StrCpy $WelcomeTitle "Upgrade ${PRODUCT}"
+      ${If} $InstalledVersion != ""
+        StrCpy $WelcomeIntro "${PRODUCT} $InstalledVersion is already installed in $INSTDIR. Setup will upgrade it to ${VERSION} for you only; no administrator rights are needed."
+      ${Else}
+        StrCpy $WelcomeIntro "${PRODUCT} is already installed in $INSTDIR. Setup will upgrade it to ${VERSION} for you only; no administrator rights are needed."
+      ${EndIf}
+    ${EndIf}
+    StrCpy $Situation "Save local edits and close all Koru windows, including other copies, before continuing. Setup then stops ${PRODUCT}'s background services (including MCP); your workspaces are not touched."
   ${Else}
-    StrCpy $Situation "Save local edits and close all Koru windows, including other copies, before continuing. Setup can then stop this channel's background services safely; your workspaces are not touched."
+    StrCpy $WelcomeTitle "Install ${PRODUCT}"
+    StrCpy $WelcomeIntro "Setup will install ${PRODUCT} ${VERSION} for you only. No administrator rights are needed, and Koru keeps itself up to date after this."
+    StrCpy $Situation "If ${PRODUCT} is running from somewhere else, Setup asks you to close its windows, then stops its background services; your workspaces are not touched."
   ${EndIf}
 FunctionEnd
 
@@ -219,11 +236,16 @@ UninstPage custom un.FeedbackPage un.FeedbackLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; All frontends must be closed BEFORE asking the Agent to stop: otherwise a
-; dirty window would lose the gateway it needs to save. The conservative
-; cross-copy preflight is Q12. After stopping this channel's services, only
-; processes in this install directory are checked. Nothing is force-killed.
-; The directory reaches PowerShell through the environment, never as code.
+; All Koru windows must be closed BEFORE anything is stopped: a window with
+; unsaved edits to a file on disk would otherwise lose them, so Setup asks
+; and stops rather than closing one. Once no window is open, the agent is
+; asked to stop (`koru-agent.exe stop`), as the updater asks it, so the Store
+; closes cleanly; then stop-koru-install-dir.ps1 waits for koru-agent.exe to
+; exit, force-stops any background process still running from $INSTDIR
+; (koru-mcp.exe started by external assistants, workers) and waits for
+; Windows to release their file locks. Uses Sysnative 64-bit PowerShell when
+; running under WOW64 (NSIS is 32-bit) plus CIM so 64-bit executable paths
+; are always visible.
 !macro STOP_KORU AGENT
   nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if (@(Get-Process -Name koru -ErrorAction SilentlyContinue).Count -gt 0) { exit 1 }"`
   Pop $0
@@ -236,8 +258,15 @@ UninstPage custom un.FeedbackPage un.FeedbackLeave
   ${If} ${FileExists} "${AGENT}"
     ExecWait '"${AGENT}" stop'
   ${EndIf}
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\stop-koru-install-dir.ps1" "${__FILEDIR__}\stop-koru-install-dir.ps1"
   System::Call 'Kernel32::SetEnvironmentVariable(t "KORU_INSTALL_DIR", t "$INSTDIR")'
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:KORU_INSTALL_DIR.TrimEnd('\') + '\'; $$deadline = (Get-Date).AddSeconds(15); do { $$running = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase) }); if (-not $$running) { break }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$deadline); if ($$running) { exit 1 }"`
+  ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    StrCpy $0 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  ${Else}
+    StrCpy $0 "powershell.exe"
+  ${EndIf}
+  nsExec::Exec /TIMEOUT=20000 '"$0" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-koru-install-dir.ps1"'
   Pop $0
   ${If} $0 != 0
     DetailPrint "Koru is still open; installed programs were preserved."

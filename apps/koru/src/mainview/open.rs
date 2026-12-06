@@ -808,10 +808,12 @@ impl MainView {
     /// known to list ever *replaces* a tab — the tab handed back is closed,
     /// and it must not be the page the person was reading.
     pub(crate) fn open_chat_where(&mut self, target: ChatTarget, where_: OpenWhere) -> bool {
-        if !koru_features::ai() {
+        let id = koru_ai_ui::ChatId::from_uuid(target.chat);
+        // A Bot's conversation follows agents, not the Koru AI switch
+        // (QUESTIONS O32).
+        if !self.chat_door_open(target, where_) {
             return false;
         }
-        let id = koru_ai_ui::ChatId::from_uuid(target.chat);
         let block = target.block.map(koru_ai_ui::MessageBlockId::from_uuid);
         tracing::info!(
             target: "koru::chat_link",
@@ -842,9 +844,7 @@ impl MainView {
             group
                 .tabs()
                 .iter()
-                .position(
-                    |tab| matches!(&tab.view, TabView::AiChat(view) if view.chat_id() == Some(chat)),
-                )
+                .position(|tab| tab.view.chat_id() == Some(chat))
                 .map(|index| (path, index))
         })
     }
@@ -879,7 +879,7 @@ impl MainView {
         }
         self.record_jump();
         let left = self.tabs().active_tab().document;
-        let mut tab = Tab::ai_chat_existing_at(id, block);
+        let mut tab = self.chat_tab(id, block);
         let active = self.tabs_mut().active_mut();
         // The same tab, so Back returns to the page in it.
         tab.id = active.id;
@@ -913,9 +913,8 @@ impl MainView {
             }
             return true;
         }
-        let i = self
-            .tabs_mut()
-            .insert_inactive(Tab::ai_chat_existing_at(id, block));
+        let tab = self.chat_tab(id, block);
+        let i = self.tabs_mut().insert_inactive(tab);
         self.mark_tab_widths_stale();
         self.ensure_tab_visible(i);
         true
@@ -936,13 +935,14 @@ impl MainView {
             self.take_tab_from_group(&path, tab_id)
         });
         let Some(tab) = existing else {
-            self.split_with(Tab::ai_chat_existing_at(id, block), side);
+            let tab = self.chat_tab(id, block);
+            self.split_with(tab, side);
             return true;
         };
         let moved = tab.id;
         self.split_with(tab, side);
         if block.is_some()
-            && let TabView::AiChat(view) = &mut self.tabs_mut().active_mut().view
+            && let Some(view) = self.tabs_mut().active_mut().view.chat_view_mut()
         {
             view.open_link(id, block);
         }
@@ -1008,7 +1008,7 @@ impl MainView {
     fn ensure_working_tab(&mut self) -> bool {
         // Opening from a chat keeps the conversation in place and gives the
         // selected document its own tab, even if another working tab exists.
-        if matches!(self.tabs().active_tab().view, TabView::AiChat(_)) {
+        if self.tabs().active_tab().view.chat_view().is_some() {
             return false;
         }
         if self.tabs().active_tab().is_reusable() {
@@ -1126,7 +1126,9 @@ impl MainView {
     /// away — the drop there opens the document, so the ghost's "move" would
     /// be lying.
     pub(super) fn update_explore_drop(&mut self, x: f32, y: f32) {
-        let armed = self.explore.drag_armed() && self.explore.dragged_roots().len() == 1;
+        // A Bot carried out of the roster lands the same way (2026-11-24).
+        let armed = (self.explore.drag_armed() && self.explore.dragged_roots().len() == 1)
+            || self.explore.bots().carried_bot().is_some();
         let target = if armed { self.pane_at(x, y) } else { None };
         self.explore.set_carried_hidden(target.is_some());
         let Some(target) = target else {

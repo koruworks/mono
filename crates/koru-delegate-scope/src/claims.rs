@@ -135,6 +135,9 @@ impl ScopeClaims {
         roots: &dyn ScopeRoots,
         origin: StartOrigin,
     ) -> Admission {
+        if matches!(scope, WorkspaceScope::BotFolder { .. }) {
+            return Admission::Refused(ScopeRefusal::NotAdmissible);
+        }
         match ScopeIdentity::resolve(scope, run, roots) {
             Ok(identity) => self.admit_resolved(run, attempt, identity, origin),
             Err(refusal) => Admission::Refused(refusal),
