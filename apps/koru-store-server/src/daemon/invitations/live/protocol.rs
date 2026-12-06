@@ -2,40 +2,36 @@
 
 //! Closed outer Live1 allocation: common version1, family18, Live version1.
 //! These parsed frames are untrusted and confer no authority or persistence.
+//!
+//! Live carries page content only. Membership travels on auth's own session
+//! (`koru_auth_server::peer`); the only membership Live states is its cut,
+//! so content made at a cut the receiver has not reached yet waits for it.
+//!
+//! | Kind | Frame |
+//! | --- | --- |
+//! | 1 | Begin |
+//! | 2 | Challenge |
+//! | 3 | Proof |
+//! | 4 | Ready |
+//! | 5 | GovernanceHave: the sender's cut |
+//! | 6 | Chunk |
+//! | 7 | ResourceHave |
+//! | 8 | ResourceHeader |
+//! | 9 | Accepted |
+//! | 10 | Unavailable |
+//! | 11 | presence (`koru_store_core::presence::envelope::LiveObservation`) |
 
 use koru_device::collaboration::member_read_proof::{Context, MESSAGE_LEN, Scope};
-use koru_store_core::collaboration::{FactId, Generation, MAX_FACTS, MAX_MEMBER_PROFILES};
+use koru_store_core::collaboration::{FactId, Generation};
 use koru_store_core::collaborator_live::{GovernanceCut, TransferId, version};
 use koru_store_core::profile_units::binding::{BindingReference, MAX_ENCODED_BYTES};
 use koru_store_core::scoped_content::{MAX_BATCH_BYTES, MAX_BATCH_FRAMES};
-use koru_store_core::{Code, DocumentId, Error, ProfileId, Result, WorkspaceId};
+use koru_store_core::{Code, DocumentId, Error, Result, WorkspaceId};
 
 pub const FAMILY: u8 = 18;
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = koru_network_edge::collaborator::MAX_FRAME_BYTES;
 pub const CHUNK_BYTES: usize = MAX_FRAME - 40;
-pub const MAX_REFERENCES: usize = MAX_FACTS + 1;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TerminalMode {
-    RecipientRemoved,
-    SenderLeaves,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Terminal {
-    pub mode: TerminalMode,
-    pub profile: ProfileId,
-    pub generation: Generation,
-    pub loss: FactId,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AcceptedKind {
-    Governance,
-    Resource,
-    Terminal,
-}
 
 /// What a `ResourceHeader` announces. Kind 2, the managed Manifest and
 /// new-resource bundle, is decoded (and, structurally, encoded) so a session
@@ -50,10 +46,8 @@ pub enum ResourceHeaderKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnavailableReason {
     Unsupported,
-    NoCurrentWitness,
     GovernancePending,
     MissingAncestors,
-    AuthorityChanged,
     ResourceUnavailable,
     PayloadRefused,
 }
@@ -74,16 +68,10 @@ pub enum Frame {
     },
     Proof([u8; 64]),
     Ready,
+    /// The sender's governance cut: a heartbeat, and what content made at
+    /// another cut is checked against.
     GovernanceHave {
         cut: GovernanceCut,
-        facts: Vec<FactId>,
-    },
-    GovernanceHeader {
-        transfer: TransferId,
-        total: u32,
-        facts: u16,
-        references: u16,
-        terminal: Option<Terminal>,
     },
     Chunk {
         transfer: TransferId,
@@ -104,12 +92,11 @@ pub enum Frame {
         frames: u16,
     },
     Accepted {
-        kind: AcceptedKind,
         transfer: TransferId,
     },
     Unavailable {
         reason: UnavailableReason,
-        transfer: Option<TransferId>,
+        transfer: TransferId,
     },
 }
 
@@ -240,47 +227,8 @@ impl Frame {
             }
             3 => Self::Proof(read.array()?),
             4 => Self::Ready,
-            5 => {
-                let cut = read.cut()?;
-                let count = usize::from(read.u16()?);
-                if count > MAX_FACTS + MAX_MEMBER_PROFILES || count > read.0.len() / 32 {
-                    return Err(oversized());
-                }
-                let mut facts = Vec::with_capacity(count);
-                for _ in 0..count {
-                    facts.push(FactId(read.array()?));
-                }
-                Self::GovernanceHave { cut, facts }
-            }
+            5 => Self::GovernanceHave { cut: read.cut()? },
             6 => {
-                let purpose = read.byte()?;
-                let transfer = read.transfer()?;
-                let total = read.u32()?;
-                let facts = read.u16()?;
-                let references = read.u16()?;
-                let terminal = match purpose {
-                    1 => None,
-                    2 => Some(Terminal {
-                        mode: match read.byte()? {
-                            1 => TerminalMode::RecipientRemoved,
-                            2 => TerminalMode::SenderLeaves,
-                            _ => return Err(invalid()),
-                        },
-                        profile: ProfileId::from_uuid(uuid::Uuid::from_bytes(read.array()?)),
-                        generation: read.generation()?,
-                        loss: FactId(read.array()?),
-                    }),
-                    _ => return Err(invalid()),
-                };
-                Self::GovernanceHeader {
-                    transfer,
-                    total,
-                    facts,
-                    references,
-                    terminal,
-                }
-            }
-            7 => {
                 let transfer = read.transfer()?;
                 let offset = read.u32()?;
                 if read.0.is_empty() || read.0.len() > CHUNK_BYTES {
@@ -293,7 +241,7 @@ impl Frame {
                     bytes,
                 }
             }
-            8 => {
+            7 => {
                 let document = DocumentId::from_uuid(uuid::Uuid::from_bytes(read.array()?));
                 let mode = read.byte()?;
                 let len = usize::from(read.u16()?);
@@ -305,7 +253,7 @@ impl Frame {
                 };
                 Self::ResourceHave { document, version }
             }
-            9 => {
+            8 => {
                 let kind = match read.byte()? {
                     1 => ResourceHeaderKind::Content,
                     2 => ResourceHeaderKind::ManagedManifest,
@@ -320,34 +268,21 @@ impl Frame {
                     frames: read.u16()?,
                 }
             }
-            10 => Self::Accepted {
-                kind: match read.byte()? {
-                    1 => AcceptedKind::Governance,
-                    2 => AcceptedKind::Resource,
-                    3 => AcceptedKind::Terminal,
-                    _ => return Err(invalid()),
-                },
+            9 => Self::Accepted {
                 transfer: read.transfer()?,
             },
-            11 => {
+            10 => {
                 let reason = match read.byte()? {
                     1 => UnavailableReason::Unsupported,
-                    2 => UnavailableReason::NoCurrentWitness,
-                    3 => UnavailableReason::GovernancePending,
-                    4 => UnavailableReason::MissingAncestors,
-                    5 => UnavailableReason::AuthorityChanged,
-                    6 => UnavailableReason::ResourceUnavailable,
-                    7 => UnavailableReason::PayloadRefused,
+                    2 => UnavailableReason::GovernancePending,
+                    3 => UnavailableReason::MissingAncestors,
+                    4 => UnavailableReason::ResourceUnavailable,
+                    5 => UnavailableReason::PayloadRefused,
                     _ => return Err(invalid()),
                 };
-                let transfer = read.array()?;
                 Self::Unavailable {
                     reason,
-                    transfer: if transfer == [0; 32] {
-                        None
-                    } else {
-                        Some(TransferId::from_bytes(transfer)?)
-                    },
+                    transfer: read.transfer()?,
                 }
             }
             _ => return Err(invalid()),
@@ -398,55 +333,9 @@ impl Frame {
                 out.extend_from_slice(signature);
             }
             Self::Ready => out.push(4),
-            Self::GovernanceHave { cut, facts } => {
-                if facts.len() > MAX_FACTS + MAX_MEMBER_PROFILES {
-                    return Err(oversized());
-                }
-                if facts.iter().any(|id| id.0 == [0; 32])
-                    || facts.windows(2).any(|ids| ids[0] >= ids[1])
-                {
-                    return Err(invalid());
-                }
+            Self::GovernanceHave { cut } => {
                 out.push(5);
                 out.extend_from_slice(&cut.bytes());
-                out.extend_from_slice(&(facts.len() as u16).to_be_bytes());
-                for fact in facts {
-                    out.extend_from_slice(&fact.0);
-                }
-            }
-            Self::GovernanceHeader {
-                transfer,
-                total,
-                facts,
-                references,
-                terminal,
-            } => {
-                if *total == 0
-                    || *total as usize > koru_store_core::collaboration::MAX_UNIT_BYTES
-                    || usize::from(*facts) > MAX_FACTS + MAX_MEMBER_PROFILES
-                    || *references == 0
-                    || usize::from(*references) > MAX_REFERENCES
-                {
-                    return Err(oversized());
-                }
-                out.push(6);
-                out.push(if terminal.is_some() { 2 } else { 1 });
-                out.extend_from_slice(&transfer.bytes());
-                out.extend_from_slice(&total.to_be_bytes());
-                out.extend_from_slice(&facts.to_be_bytes());
-                out.extend_from_slice(&references.to_be_bytes());
-                if let Some(terminal) = terminal {
-                    if terminal.profile.as_uuid().is_nil() || terminal.loss.0 == [0; 32] {
-                        return Err(invalid());
-                    }
-                    out.push(match terminal.mode {
-                        TerminalMode::RecipientRemoved => 1,
-                        TerminalMode::SenderLeaves => 2,
-                    });
-                    out.extend_from_slice(terminal.profile.as_uuid().as_bytes());
-                    generation(&mut out, terminal.generation)?;
-                    out.extend_from_slice(&terminal.loss.0);
-                }
             }
             Self::Chunk {
                 transfer,
@@ -456,7 +345,7 @@ impl Frame {
                 if bytes.is_empty() || bytes.len() > CHUNK_BYTES {
                     return Err(oversized());
                 }
-                out.push(7);
+                out.push(6);
                 out.extend_from_slice(&transfer.bytes());
                 out.extend_from_slice(&offset.to_be_bytes());
                 out.extend_from_slice(bytes);
@@ -466,7 +355,7 @@ impl Frame {
                 version: source,
             } => {
                 target(*document)?;
-                out.push(8);
+                out.push(7);
                 out.extend_from_slice(document.as_uuid().as_bytes());
                 match source {
                     Some(source) => {
@@ -501,7 +390,7 @@ impl Frame {
                     return Err(oversized());
                 }
                 out.extend_from_slice(&[
-                    9,
+                    8,
                     match kind {
                         ResourceHeaderKind::Content => 1,
                         ResourceHeaderKind::ManagedManifest => 2,
@@ -513,27 +402,20 @@ impl Frame {
                 out.extend_from_slice(&total.to_be_bytes());
                 out.extend_from_slice(&frames.to_be_bytes());
             }
-            Self::Accepted { kind, transfer } => {
-                out.push(10);
-                out.push(match kind {
-                    AcceptedKind::Governance => 1,
-                    AcceptedKind::Resource => 2,
-                    AcceptedKind::Terminal => 3,
-                });
+            Self::Accepted { transfer } => {
+                out.push(9);
                 out.extend_from_slice(&transfer.bytes());
             }
             Self::Unavailable { reason, transfer } => {
-                out.push(11);
+                out.push(10);
                 out.push(match reason {
                     UnavailableReason::Unsupported => 1,
-                    UnavailableReason::NoCurrentWitness => 2,
-                    UnavailableReason::GovernancePending => 3,
-                    UnavailableReason::MissingAncestors => 4,
-                    UnavailableReason::AuthorityChanged => 5,
-                    UnavailableReason::ResourceUnavailable => 6,
-                    UnavailableReason::PayloadRefused => 7,
+                    UnavailableReason::GovernancePending => 2,
+                    UnavailableReason::MissingAncestors => 3,
+                    UnavailableReason::ResourceUnavailable => 4,
+                    UnavailableReason::PayloadRefused => 5,
                 });
-                out.extend_from_slice(&transfer.map(TransferId::bytes).unwrap_or([0; 32]));
+                out.extend_from_slice(&transfer.bytes());
             }
         }
         if out.len() > MAX_FRAME {

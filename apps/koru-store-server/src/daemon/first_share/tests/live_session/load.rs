@@ -807,20 +807,11 @@ fn counters(node: &LiveNode) -> BTreeMap<&'static str, usize> {
         ("dial failed", read(&hooks.dial_failed)),
         ("Begins refused early", read(&hooks.refused_early)),
         ("ended for silence", read(&hooks.silenced)),
-        ("final notices received", read(&hooks.finals)),
-        ("final notices sent", read(&hooks.notices)),
         ("content sent", read(&hooks.content_sent)),
         ("content accepted", read(&hooks.content_accepted)),
         ("content refused", read(&hooks.content_refused)),
         ("content judged", read(&hooks.content_judgements)),
         ("content back-offs", read(&hooks.content_backoffs)),
-        ("content gave way", read(&hooks.content_gave_way)),
-        ("membership transfers sent", read(&hooks.transfers_sent)),
-        (
-            "membership transfers accepted",
-            read(&hooks.transfers_accepted),
-        ),
-        ("removal notices answered", read(&hooks.terminals_accepted)),
     ])
 }
 
@@ -2638,6 +2629,23 @@ async fn review_w18_a_removed_members_late_edit_taken_only_by_a_viewer_never_con
     b.host.live().cancel_all();
     wait_held(&a, 0).await;
     wait_held(&b, 0).await;
+    // Every membership fact has crossed on auth's sessions (each member's
+    // own from its author), so no cut moves under the next handshake.
+    eventually_within(
+        Duration::from_secs(30),
+        || {
+            let (in_a, in_b, in_v) = (
+                ids_of(&a, workspace),
+                ids_of(&b, workspace),
+                ids_of(&v, workspace),
+            );
+            in_a == in_b && in_b == in_v
+        },
+        "the three copies of the membership never converged",
+    )
+    .await;
+    b.settle(2).await;
+    v.settle(2).await;
     // The Editor and the Viewer, connected to each other only.
     b.host
         .start_live(workspace, v.profile(), v.address().await)
@@ -2645,7 +2653,9 @@ async fn review_w18_a_removed_members_late_edit_taken_only_by_a_viewer_never_con
     wait_held(&b, 1).await;
     wait_held(&v, 1).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // The Owner removes the Editor; nobody else knows yet. The Editor types.
+    // The Owner removes the Editor; nobody else knows yet (the Owner's
+    // membership sessions are held apart). The Editor types.
+    a.membership_apart(true);
     remove(&a, b.profile()).await;
     let late = type_on(&b, workspace, document, "typed after the removal");
     eventually_within(
@@ -2658,6 +2668,7 @@ async fn review_w18_a_removed_members_late_edit_taken_only_by_a_viewer_never_con
     v.host
         .start_live(workspace, a.profile(), a.address().await)
         .unwrap();
+    a.membership_apart(false);
     eventually_within(
         Duration::from_secs(30),
         || !v.host.live().has_roster(workspace, b.profile()),

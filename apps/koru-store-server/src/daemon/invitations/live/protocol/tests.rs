@@ -14,7 +14,7 @@ fn roundtrip(frame: Frame) -> Vec<u8> {
     assert_eq!(Frame::decode(&bytes).unwrap().encode().unwrap(), bytes);
     // Chunks have no inner length: a shorter nonempty body is another valid
     // fragment, so truncation is validated by the transfer assembler later.
-    let mandatory = if bytes[3] == 7 { 41 } else { bytes.len() };
+    let mandatory = if bytes[3] == 6 { 41 } else { bytes.len() };
     for len in 0..mandatory {
         assert!(Frame::decode(&bytes[..len]).is_err());
     }
@@ -22,7 +22,7 @@ fn roundtrip(frame: Frame) -> Vec<u8> {
     trailing.push(0);
     // Chunk body intentionally consumes the whole remainder; other frames
     // are closed exact-length structures.
-    if bytes[3] != 7 {
+    if bytes[3] != 6 {
         assert!(Frame::decode(&trailing).is_err());
     }
     bytes
@@ -32,20 +32,26 @@ fn roundtrip(frame: Frame) -> Vec<u8> {
 fn live_family_is_closed_and_has_frozen_small_vectors() {
     assert_eq!(roundtrip(Frame::Ready), [1, 18, 1, 4]);
     let accepted = roundtrip(Frame::Accepted {
-        kind: AcceptedKind::Terminal,
         transfer: transfer(),
     });
-    assert_eq!(&accepted[..5], &[1, 18, 1, 10, 3]);
-    assert_eq!(accepted.len(), 37);
+    assert_eq!(&accepted[..4], &[1, 18, 1, 9]);
+    assert_eq!(accepted.len(), 36);
     let unavailable = roundtrip(Frame::Unavailable {
-        reason: UnavailableReason::NoCurrentWitness,
-        transfer: None,
+        reason: UnavailableReason::PayloadRefused,
+        transfer: transfer(),
     });
-    assert_eq!(&unavailable[..5], &[1, 18, 1, 11, 2]);
-    assert_eq!(&unavailable[5..], &[0; 32]);
+    assert_eq!(&unavailable[..5], &[1, 18, 1, 10, 5]);
+    assert_eq!(&unavailable[5..], &transfer().bytes());
+    // A transfer is always named: the zero id is not one.
+    let mut unnamed = unavailable.clone();
+    unnamed[5..].fill(0);
+    assert!(Frame::decode(&unnamed).is_err());
     roundtrip(Frame::Proof([3; 64])); // Shape only; not cryptographic acceptance.
+    // Kind 11 is presence's own envelope, never a frame of this codec; and
+    // nothing past it exists.
     for header in [
         [1, 18, 1, 0],
+        [1, 18, 1, 11],
         [1, 18, 1, 12],
         [1, 18, 2, 4],
         [2, 18, 1, 4],
@@ -57,57 +63,16 @@ fn live_family_is_closed_and_has_frozen_small_vectors() {
 }
 
 #[test]
-fn governance_and_terminal_headers_have_exact_shape_and_existing_limits() {
-    roundtrip(Frame::GovernanceHave {
-        cut: cut(),
-        facts: vec![FactId([1; 32]), FactId([2; 32])],
-    });
-    assert!(
-        Frame::GovernanceHave {
-            cut: cut(),
-            facts: vec![FactId([1; 32]); 2]
-        }
-        .encode()
-        .is_err()
-    );
-    let plain = roundtrip(Frame::GovernanceHeader {
-        transfer: transfer(),
-        total: 1,
-        facts: 1,
-        references: 1,
-        terminal: None,
-    });
-    assert_eq!(plain.len(), 45);
-    for mode in [TerminalMode::RecipientRemoved, TerminalMode::SenderLeaves] {
-        let bytes = roundtrip(Frame::GovernanceHeader {
-            transfer: transfer(),
-            total: 4096,
-            facts: 1,
-            references: 1,
-            terminal: Some(Terminal {
-                mode,
-                profile: ProfileId::new(),
-                generation: Generation::Granted(FactId([4; 32])),
-                loss: FactId([5; 32]),
-            }),
-        });
-        assert_eq!(bytes.len(), 127);
-    }
-    assert!(
-        Frame::GovernanceHeader {
-            transfer: transfer(),
-            total: 1,
-            facts: 0,
-            references: (MAX_REFERENCES + 1) as u16,
-            terminal: None
-        }
-        .encode()
-        .is_err()
-    );
-    let mut count_bomb = vec![1, 18, 1, 5];
-    count_bomb.extend_from_slice(&cut().bytes());
-    count_bomb.extend_from_slice(&u16::MAX.to_be_bytes());
-    assert!(Frame::decode(&count_bomb).is_err());
+fn a_governance_have_is_exactly_a_cut() {
+    let have = roundtrip(Frame::GovernanceHave { cut: cut() });
+    assert_eq!(&have[..4], &[1, 18, 1, 5]);
+    assert_eq!(&have[4..], &cut().bytes());
+    // A fact list after the cut, as membership's own Have carries, is not
+    // part of Live's.
+    let mut listed = have.clone();
+    listed.extend_from_slice(&1u16.to_be_bytes());
+    listed.extend_from_slice(&[1; 32]);
+    assert!(Frame::decode(&listed).is_err());
 }
 
 #[test]
@@ -151,7 +116,7 @@ fn resource_requests_preserve_semantic_clocks_and_snapshot_is_explicit() {
     let mut unknown = header;
     unknown[4] = 3;
     assert!(Frame::decode(&unknown).is_err());
-    let mut hostile = vec![1, 18, 1, 8];
+    let mut hostile = vec![1, 18, 1, 7];
     hostile.extend_from_slice(document.as_uuid().as_bytes());
     hostile.extend_from_slice(&[1, 0, 10, 255]);
     assert!(Frame::decode(&hostile).is_err());
@@ -190,6 +155,7 @@ fn chunks_obey_outer_frame_budget_without_empty_payloads() {
 
 #[test]
 fn maximum_reference_fits_mutual_challenge_and_bootstrap_cannot_cross_scope() {
+    use koru_store_core::ProfileId;
     use koru_store_core::collaboration::Actor;
     use koru_store_core::profile_units::binding::{
         DeviceIdentity, EdgeReference, GrantKind, MAX_PATH_EDGES,

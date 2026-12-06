@@ -14,9 +14,9 @@
 //! window ──%EPH Join/OwnRequest──► Hub ──ServerObservation──► other windows
 //!                                   │ ▲
 //!               LocalEvent (bcast)  ▼ │ RemotePresence::receive
-//!                         LivePublisher   (kind 12 from the peer)
+//!                         LivePublisher   (kind 11 from the peer)
 //!                               │
-//!                               ▼ kind 12 to the peer (paced, coalesced)
+//!                               ▼ kind 11 to the peer (paced, coalesced)
 //! ```
 //!
 //! **Sources and watchers.** A *source* is one window's presence in one
@@ -1278,7 +1278,7 @@ impl RemotePresence {
         }
     }
 
-    /// One kind-12 frame from the peer. `holds` answers whether this side
+    /// One kind-11 frame from the peer. `holds` answers whether this side
     /// holds a document of the session's workspace that presence may name.
     pub fn receive(
         &mut self,

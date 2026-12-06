@@ -257,72 +257,31 @@ fn only_a_strict_begin_opens_a_live_session() {
 }
 
 #[test]
-fn only_a_well_formed_have_is_taken() {
-    assert!(well_formed_have(&[]));
-    assert!(well_formed_have(&[FactId([1; 32]), FactId([2; 32])]));
-    // The decoder takes any order; liveness and the exchange do not.
-    for ids in [[1u8, 1], [2, 1], [0, 1]] {
-        assert!(
-            !well_formed_have(&[FactId([ids[0]; 32]), FactId([ids[1]; 32])]),
-            "{ids:?}"
-        );
-    }
-}
-
-#[test]
-fn after_ready_only_the_exchanges_frames_are_understood_and_anything_else_ends_the_session() {
+fn after_ready_only_contents_frames_are_understood_and_anything_else_ends_the_session() {
     let cut = GovernanceCut::from_bytes([3; 32]).unwrap();
     let transfer = TransferId::from_bytes([4; 32]).unwrap();
-    let have = Frame::GovernanceHave {
-        cut,
-        facts: vec![FactId([1; 32]), FactId([2; 32])],
-    }
-    .encode()
-    .unwrap();
+    let have = Frame::GovernanceHave { cut }.encode().unwrap();
     assert!(matches!(
         after_ready(&have),
         Some(Frame::GovernanceHave { .. })
     ));
-    let empty = Frame::GovernanceHave {
-        cut,
-        facts: Vec::new(),
-    }
-    .encode()
-    .unwrap();
-    assert!(matches!(
-        after_ready(&empty),
-        Some(Frame::GovernanceHave { .. })
-    ));
-    // The decoder takes any order; a held session does not: repeated,
-    // descending or zero ids end it.
-    for ids in [[1u8, 1], [2, 1], [0, 1]] {
-        let mut bytes = vec![1, 18, 1, 5];
-        bytes.extend_from_slice(&[3; 32]);
-        bytes.extend_from_slice(&2u16.to_be_bytes());
-        for id in ids {
-            bytes.extend_from_slice(&[id; 32]);
-        }
-        assert!(after_ready(&bytes).is_none(), "{ids:?}");
-    }
     let understood = [
         Frame::Unavailable {
-            reason: UnavailableReason::AuthorityChanged,
-            transfer: None,
-        },
-        Frame::Unavailable {
             reason: UnavailableReason::GovernancePending,
-            transfer: Some(transfer),
-        },
-        Frame::Accepted {
-            kind: AcceptedKind::Governance,
             transfer,
         },
-        Frame::GovernanceHeader {
+        Frame::Accepted { transfer },
+        Frame::ResourceHave {
+            document: koru_store_core::DocumentId::new(),
+            version: None,
+        },
+        Frame::ResourceHeader {
+            kind: super::super::protocol::ResourceHeaderKind::Content,
             transfer,
+            cut,
+            document: koru_store_core::DocumentId::new(),
             total: 10,
-            facts: 1,
-            references: 1,
-            terminal: None,
+            frames: 1,
         },
         Frame::Chunk {
             transfer,
@@ -344,9 +303,12 @@ fn after_ready_only_the_exchanges_frames_are_understood_and_anything_else_ends_t
     for frame in [Frame::Ready, Frame::Proof([8; 64])] {
         assert!(after_ready(&frame.encode().unwrap()).is_none());
     }
-    let mut trailing = have;
-    trailing.push(0);
-    assert!(after_ready(&trailing).is_none());
+    // A Have with a fact list after its cut, as Live's carried before
+    // membership moved to auth's session, is not one any more.
+    let mut listed = have;
+    listed.extend_from_slice(&1u16.to_be_bytes());
+    listed.extend_from_slice(&[1; 32]);
+    assert!(after_ready(&listed).is_none());
     assert!(after_ready(&[]).is_none());
     assert!(after_ready(&[1, 18, 1, 99]).is_none());
 }
@@ -362,16 +324,16 @@ fn back_offs_grow_to_their_most_and_bar_a_misbehaving_pair() {
     assert_eq!(steps, [1, 2, 4, 8, 16, 30, 30]);
     let shared = Shared::default();
     let key = (WorkspaceId::new(), ProfileId::new());
-    assert!(!shared.judge_waiting(&key));
-    shared.judge_refused(&key);
-    assert!(shared.judge_waiting(&key));
-    shared.judge_accepted(&key);
-    assert!(!shared.judge_waiting(&key));
+    assert!(shared.content_backing_off(&key).is_none());
+    shared.content_back_off(&key, false);
+    assert_eq!(shared.content_backing_off(&key), Some(false));
+    shared.content_judged_well(&key);
+    assert!(shared.content_backing_off(&key).is_none());
     assert!(!shared.barred(&key));
     shared.misbehaved(&key);
     assert!(shared.barred(&key));
     // Accepting a transfer resets the judgement back-off, never the bar.
-    shared.judge_accepted(&key);
+    shared.content_judged_well(&key);
     assert!(shared.barred(&key));
     assert!(!shared.barred(&(key.0, ProfileId::new())));
 }

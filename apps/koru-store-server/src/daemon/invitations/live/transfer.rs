@@ -2,19 +2,20 @@
 
 //! One bounded in-memory transfer, not an accepted or durable resource.
 //! Session ownership, header target and current authority remain consumer gates.
-//! Every Live1 transfer, including governance, has the existing 512-frame
-//! chunk budget. Senders use full-sized chunks except the final remainder.
+//! Every Live1 transfer is a resource's, and its header promises exactly how
+//! many chunks follow, within the 512-frame chunk budget. Senders use
+//! full-sized chunks except the final remainder.
 
 use super::protocol::{CHUNK_BYTES, Frame};
 use koru_store_core::collaborator_live::TransferId;
-use koru_store_core::scoped_content::{MAX_BATCH_BYTES, MAX_BATCH_FRAMES};
+use koru_store_core::scoped_content::MAX_BATCH_BYTES;
 use koru_store_core::{Code, Error, Result};
 
 pub(super) struct Transfer {
     id: TransferId,
     total: usize,
     frames: usize,
-    exact_frames: Option<usize>,
+    exact_frames: usize,
     bytes: Vec<u8>,
     failed: bool,
 }
@@ -27,24 +28,21 @@ impl Transfer {
     pub(super) fn from_header(header: &Frame) -> Result<Self> {
         // Validate all header limits before reserving any payload memory.
         header.encode()?;
-        let (id, total, exact_frames) = match header {
-            Frame::GovernanceHeader {
-                transfer, total, ..
-            } => (*transfer, *total, None),
-            Frame::ResourceHeader {
-                transfer,
-                total,
-                frames,
-                ..
-            } => (*transfer, *total, Some(usize::from(*frames))),
-            _ => return Err(invalid()),
-        };
-        let total = usize::try_from(total).map_err(|_| invalid())?;
-        if total == 0 || total > MAX_BATCH_BYTES {
+        let Frame::ResourceHeader {
+            transfer: id,
+            total,
+            frames,
+            ..
+        } = header
+        else {
             return Err(invalid());
-        }
-        if let Some(frames) = exact_frames
-            && (frames > total || frames < total.div_ceil(CHUNK_BYTES))
+        };
+        let (id, exact_frames) = (*id, usize::from(*frames));
+        let total = usize::try_from(*total).map_err(|_| invalid())?;
+        if total == 0
+            || total > MAX_BATCH_BYTES
+            || exact_frames > total
+            || exact_frames < total.div_ceil(CHUNK_BYTES)
         {
             return Err(invalid());
         }
@@ -95,10 +93,7 @@ impl Transfer {
             || bytes.is_empty()
             || bytes.len() > CHUNK_BYTES
             || next > self.total
-            || self.frames >= MAX_BATCH_FRAMES
-            || self
-                .exact_frames
-                .is_some_and(|frames| self.frames >= frames)
+            || self.frames >= self.exact_frames
         {
             return Err(invalid());
         }
@@ -106,16 +101,12 @@ impl Transfer {
         self.bytes.extend_from_slice(&bytes);
         if next < self.total {
             // A promised final frame cannot leave the payload incomplete.
-            if self.exact_frames == Some(self.frames) {
+            if self.exact_frames == self.frames {
                 return Err(invalid());
             }
             return Ok(None);
         }
-        if self
-            .exact_frames
-            .is_some_and(|frames| frames != self.frames)
-            || TransferId::of_payload(&self.bytes) != self.id
-        {
+        if self.exact_frames != self.frames || TransferId::of_payload(&self.bytes) != self.id {
             return Err(invalid());
         }
         self.failed = true; // Completed transfer cannot accept another chunk.

@@ -22,7 +22,7 @@ fn the_capability_statement_is_a_have_an_older_build_ignores() {
     .encode()
     .unwrap();
     assert_eq!(bytes, encoded);
-    let mut golden = vec![0x01, 0x12, 0x01, 0x08];
+    let mut golden = vec![0x01, 0x12, 0x01, 0x07];
     golden.extend_from_slice(&[0; 14]);
     golden.extend_from_slice(&[0x0c, 0x01, 0x02, 0x00, 0x00]);
     assert_eq!(bytes, golden);
@@ -41,7 +41,7 @@ fn the_capability_statement_is_a_have_an_older_build_ignores() {
 #[test]
 fn the_view_statement_is_a_have_an_older_build_ignores() {
     let bytes = view_capability();
-    let mut golden = vec![0x01, 0x12, 0x01, 0x08];
+    let mut golden = vec![0x01, 0x12, 0x01, 0x07];
     golden.extend_from_slice(&[0; 14]);
     golden.extend_from_slice(&[0x0c, 0x02, 0x02, 0x00, 0x00]);
     assert_eq!(bytes, golden);
@@ -145,10 +145,10 @@ async fn the_view_statement_goes_first_and_only_it_extends_the_queue() {
     assert!(fresh.queue.is_extended());
 }
 
-/// Kind 12, exactly: what a build that predates presence refuses (and so
+/// Kind 11, exactly: what a build that predates presence refuses (and so
 /// why nothing of it goes to a peer that has not said it understands).
 #[test]
-fn a_kind_12_frame_has_its_frozen_bytes_and_an_older_build_refuses_it() {
+fn a_kind_11_frame_has_its_frozen_bytes_and_an_older_build_refuses_it() {
     let frame = LiveObservation {
         document: koru_store_core::DocumentId::from_uuid(PresenceId::from_bytes([4; 16])),
         window: PresenceId::from_bytes([5; 16]),
@@ -157,7 +157,7 @@ fn a_kind_12_frame_has_its_frozen_bytes_and_an_older_build_refuses_it() {
     }
     .encode()
     .unwrap();
-    let mut golden = vec![0x01, 0x12, 0x01, 0x0c];
+    let mut golden = vec![0x01, 0x12, 0x01, 0x0b];
     golden.extend_from_slice(&[4; 16]);
     golden.extend_from_slice(&[5; 16]);
     golden.extend_from_slice(&1u128.to_be_bytes());
@@ -173,7 +173,7 @@ fn a_kind_12_frame_has_its_frozen_bytes_and_an_older_build_refuses_it() {
 #[test]
 fn the_canvas_statement_is_a_have_an_older_build_ignores() {
     let bytes = canvas_capability();
-    let mut golden = vec![0x01, 0x12, 0x01, 0x08];
+    let mut golden = vec![0x01, 0x12, 0x01, 0x07];
     golden.extend_from_slice(&[0; 14]);
     golden.extend_from_slice(&[0x0c, 0x03, 0x02, 0x00, 0x00]);
     assert_eq!(bytes, golden);

@@ -144,35 +144,4 @@ impl Governance {
             expected: self.version(),
         }))
     }
-
-    /// What a terminal transfer for `loss` carries: the loss fact, its whole
-    /// dependency closure, and exactly the references the closure's Grants
-    /// pin (with the genesis pin's), nothing else.
-    pub fn loss_closure(&self, loss: FactId) -> Result<(Vec<SignedFact>, Vec<BindingReference>)> {
-        let facts = self.facts()?;
-        let mut closure = BTreeMap::new();
-        let mut pending = vec![loss];
-        while let Some(id) = pending.pop() {
-            if closure.contains_key(&id) {
-                continue;
-            }
-            let fact = facts.get(&id).ok_or_else(refusal)?;
-            pending.extend(fact.body.dependencies.iter().copied());
-            closure.insert(id, fact.clone());
-        }
-        let references = self.references()?;
-        let mut pins: BTreeSet<BindingEvidenceId> = closure
-            .values()
-            .filter_map(|fact| match &fact.body.action {
-                Action::Grant { pin: Some(pin), .. } => Some(*pin),
-                _ => None,
-            })
-            .collect();
-        pins.insert(self.genesis()?.body.basis.actor.binding);
-        let needed = pins
-            .into_iter()
-            .map(|pin| references.get(&pin).cloned().ok_or_else(refusal))
-            .collect::<Result<Vec<_>>>()?;
-        Ok((closure.into_values().collect(), needed))
-    }
 }

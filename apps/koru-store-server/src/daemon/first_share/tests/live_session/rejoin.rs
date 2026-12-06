@@ -4,8 +4,9 @@
 //! Stores as the rest of this file. A Join recognised as a rejoin merges only
 //! the membership record into the copy, rebuilt from the incoming one; the
 //! document list, edits made apart and new documents then reconcile through
-//! the live sessions. Explicit like its neighbours: disposable roots on disk
-//! and loopback sockets.
+//! the live sessions, and membership through auth's own sessions beside
+//! them. Explicit like its neighbours: disposable roots on disk and loopback
+//! sockets.
 
 use super::*;
 
@@ -373,10 +374,6 @@ async fn live_rejoin_refusals_leave_a_trashed_copy_trashed_and_the_rejoin_restor
         pair_with_document(root_a.path(), root_b.path(), MemberRole::Editor).await;
     let workspace = a.fixture.workspace;
     remove(&a, b.profile()).await;
-    a.settle(2).await;
-    b.host
-        .start_live(workspace, a.profile(), a.address().await)
-        .unwrap();
     eventually_within(
         Duration::from_secs(15),
         || role_in(&b, workspace, b.profile()).is_none(),
@@ -577,21 +574,16 @@ async fn live_rejoin_stopped_after_the_merge_is_finished_on_retry() {
     a.stop().await;
 }
 
-/// `b` is removed by `a` and told on reconnect (the remover's notice).
+/// `b` is removed by `a` and told, on auth's membership session.
 async fn removed_and_told(a: &LiveNode, b: &LiveNode, what: &str) {
     let workspace = a.fixture.workspace;
     remove(a, b.profile()).await;
-    a.settle(2).await;
-    b.host
-        .start_live(workspace, a.profile(), a.address().await)
-        .unwrap();
     eventually_within(
         Duration::from_secs(15),
         || role_in(b, workspace, b.profile()).is_none(),
         what,
     )
     .await;
-    b.host.live().cancel_all();
 }
 
 /// B rejoins with a one-off code, through the real Join; answers the code.
@@ -608,9 +600,10 @@ async fn rejoined_with(a: &LiveNode, b: &LiveNode) -> admission::code::Invitatio
 }
 
 /// **Review (2026-11-16), a finding: a member removed again after a rejoin
-/// is never told on reconnect.** The remover remembers, per workspace and
-/// Profile and for as long as its Store runs, that it told this Profile of a
-/// removal; the new membership's removal is never answered.
+/// was never told.** The remover remembered, per workspace and Profile and
+/// for as long as its Store ran, that it told this Profile of a removal; the
+/// new membership's removal was never answered. Both removals are told on
+/// auth's membership session now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live rejoin gate"]
 async fn live_rejoin_review_a_member_removed_again_after_a_rejoin_is_told() {
@@ -626,8 +619,9 @@ async fn live_rejoin_review_a_member_removed_again_after_a_rejoin_is_told() {
 
 /// **Review (2026-11-16): a replayed invitation cannot make a copy writable
 /// again or change it.** B rejoins with a one-off code and is removed again
-/// (told or not: the copy is compared before and after); the same code,
-/// presented again, changes nothing in the copy.
+/// and told (on auth's session, before the copy is read, so nothing changes
+/// it but the replay); the same code, presented again, changes nothing in
+/// the copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit disposable two-native-Store Live rejoin gate"]
 async fn live_rejoin_review_a_replayed_code_leaves_the_copy_untouched() {
@@ -637,8 +631,7 @@ async fn live_rejoin_review_a_replayed_code_leaves_the_copy_untouched() {
     let workspace = a.fixture.workspace;
     removed_and_told(&a, &b, "B was not told of its first removal").await;
     let code = rejoined_with(&a, &b).await;
-    remove(&a, b.profile()).await;
-    a.settle(2).await;
+    removed_and_told(&a, &b, "B was not told of its second removal").await;
     let role_before = role_in(&b, workspace, b.profile());
     let copy = copy_state(&b, root_b.path(), workspace);
 
@@ -678,8 +671,8 @@ async fn live_rejoin_review_a_replayed_code_leaves_the_copy_untouched() {
 
 /// **A Leave this device held and the sharer had not heard of survives the
 /// rejoin** (Q66 review). Owner A, Admin C, Editor B. B is removed without
-/// being told; C then leaves, and C's Leave reaches B (through a session
-/// between them) but not A. B rejoins from A, whose record lacks C's Leave:
+/// being told; C then leaves, and C's Leave reaches B (on auth's session
+/// between them) but not A, whose sessions with C are held apart. B rejoins from A, whose record lacks C's Leave:
 /// B's copy still counts C as gone, where rebuilding from A's record alone
 /// would have made C an Admin again on B's device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -694,27 +687,22 @@ async fn live_rejoin_keeps_a_leave_the_sharer_had_not_heard_of() {
     let b = LiveNode::create(root_b.path(), 83).await;
     join(&a, &b, MemberRole::Editor).await;
     let workspace = a.fixture.workspace;
-    // C learns of B from A.
-    c.host
-        .start_live(workspace, a.profile(), a.address().await)
-        .unwrap();
+    // C learns of B from A, and B of C.
     eventually_within(
         Duration::from_secs(30),
-        || role_in(&c, workspace, b.profile()) == Some(Role::Editor),
-        "the Admin did not learn of the Editor",
+        || {
+            role_in(&c, workspace, b.profile()) == Some(Role::Editor)
+                && role_in(&b, workspace, c.profile()) == Some(Role::Admin)
+        },
+        "the Admin and the Editor did not learn of each other",
     )
     .await;
-    a.host.live().cancel_all();
-    c.host.live().cancel_all();
-    wait_held(&a, 0).await;
-    wait_held(&c, 0).await;
+    // From here A and C never meet: C hears nothing of B's removal, and A
+    // nothing of C's Leave.
+    a.membership_apart_from(&c, true);
 
     removed_untold(&a, &b).await;
     // C's Leave reaches B, and not A.
-    b.host
-        .start_live(workspace, c.profile(), c.address().await)
-        .unwrap();
-    wait_held(&b, 1).await;
     let body = body_by(
         &c,
         &c.persona,
@@ -738,7 +726,6 @@ async fn live_rejoin_keeps_a_leave_the_sharer_had_not_heard_of() {
     )
     .await;
     assert_eq!(role_in(&b, workspace, c.profile()), None);
-    b.host.live().cancel_all();
     assert!(!ids_of(&a, workspace).contains(&leave));
 
     rejoin(&a, &b, MemberRole::Editor).await;
@@ -752,6 +739,7 @@ async fn live_rejoin_keeps_a_leave_the_sharer_had_not_heard_of() {
         None,
         "the rejoin made the Admin who left a member again on B's device"
     );
+    a.membership_apart_from(&c, false);
     c.stop().await;
     b.stop().await;
     a.stop().await;

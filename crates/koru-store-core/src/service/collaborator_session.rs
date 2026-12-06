@@ -120,19 +120,12 @@ impl CollaboratorIdentity {
         &self.governance
     }
 
-    fn genesis_governance(&self) -> Result<DocumentId> {
-        Ok(self.governance.genesis()?.body.governance)
-    }
-
     /// What this cut's `GovernanceHave` names: the cut over its full signed
-    /// material and the id of every fact it holds, in order. For the caller
-    /// to compute once per capture, off the Store mutex; it grants nothing,
-    /// and it reaches the network only through the read fence.
-    pub fn have(&self) -> Result<(crate::collaborator_live::GovernanceCut, Vec<FactId>)> {
-        Ok((
-            crate::collaborator_live::governance::cut_of(&self.governance)?,
-            self.governance.facts()?.into_keys().collect(),
-        ))
+    /// material. For the caller to compute once per capture, off the Store
+    /// mutex; it grants nothing, and it reaches the network only through the
+    /// read fence.
+    pub fn cut(&self) -> Result<crate::collaborator_live::GovernanceCut> {
+        crate::collaborator_live::governance::cut_of(&self.governance)
     }
 }
 
@@ -162,51 +155,6 @@ impl CollaboratorRead {
     /// Worker-only derivation; no network publication is authorized here.
     pub fn governance(&self) -> &Governance {
         &self.identity.governance
-    }
-
-    /// What the peer of this read sent, judged by the conservative live rule
-    /// against this read's own cut (`Governance::foreign_candidate`): the
-    /// peer's Actor and generation as the proofs established them. Pure; call
-    /// it outside the Store mutex. `authority` only feeds the projection.
-    pub fn foreign_candidate(
-        &self,
-        material: &crate::collaborator_live::governance::Material,
-        authority: &dyn Authority,
-    ) -> std::result::Result<
-        Option<crate::collaboration::ForeignCandidate>,
-        crate::collaboration::ForeignRefusal,
-    > {
-        self.identity.governance.foreign_candidate(
-            &material.genesis,
-            &material.references,
-            &material.facts,
-            &self.actor,
-            self.generation,
-            authority,
-        )
-    }
-
-    /// [`Self::foreign_candidate`] for a terminal transfer whose loss fact is
-    /// `loss`: the loss judged as the peer's own, the rest of its closure as
-    /// history (`Governance::foreign_terminal_candidate`).
-    pub fn foreign_terminal_candidate(
-        &self,
-        material: &crate::collaborator_live::governance::Material,
-        loss: FactId,
-        authority: &dyn Authority,
-    ) -> std::result::Result<
-        Option<crate::collaboration::ForeignCandidate>,
-        crate::collaboration::ForeignRefusal,
-    > {
-        self.identity.governance.foreign_terminal_candidate(
-            &material.genesis,
-            &material.references,
-            &material.facts,
-            &self.actor,
-            self.generation,
-            loss,
-            authority,
-        )
     }
 }
 
@@ -322,56 +270,6 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     pub fn shared_if_open(&self, workspace: WorkspaceId) -> Option<bool> {
         let open = self.open.get(&workspace)?;
         Some(open.shared.is_some() || matches!(open.repo.shared_activation(), Ok(Some(_))))
-    }
-
-    /// Persist what the peer of `read` sent, as `candidate` built on `read`'s
-    /// own cut (`CollaboratorRead::foreign_candidate`, computed outside the
-    /// Store mutex and every fence). One write: a compare-and-swap of the
-    /// stored governance position from exactly that cut to the candidate,
-    /// inside the session's peer authority and the original placed local
-    /// reader's fence, so a cut that moved meanwhile, a session that ended or
-    /// a local reader that lost its standing refuses with nothing written.
-    pub fn commit_collaborator_governance(
-        &mut self,
-        read: &CollaboratorRead,
-        candidate: &crate::collaboration::ForeignCandidate,
-        authority: &dyn Authority,
-        at: Timestamp,
-    ) -> Result<()> {
-        if candidate.expected != read.identity.version() {
-            return Err(Error::bare(Code::IdempotencyConflict));
-        }
-        let batch = super::collaboration::authority_batch(
-            read.identity.genesis_governance()?,
-            candidate.unit.updates_since(&candidate.expected)?,
-            candidate.unit.version().encode(),
-            candidate.unit.frontiers(),
-            at,
-        );
-        self.refresh_local_read_publication(&read.identity.manifest)?;
-        let manifest = read.identity.manifest.clone();
-        let decision = crate::collaboration::Decision::of(
-            self.ledger.as_ref(),
-            &candidate.unit,
-            crate::collaboration::DecisionKind::Addition,
-        )?;
-        let committed = authority.with_current(read.identity.workspace, &read.actor, &mut || {
-            authority.check_current(read.identity.workspace, &read.actor)?;
-            self.with_original_local_read(&manifest, |repo, _, _, _| {
-                repo.commit_governance(&batch, &candidate.expected, &mut || decision.run())
-                    .map(|_| ())
-            })
-        });
-        if committed.is_err() && decision.accepted() {
-            // The ledger holds the facts and the copy does not: nothing
-            // cached of the copy may stand; the next load reconciles them.
-            self.open.remove(&read.identity.workspace);
-        }
-        committed?;
-        // What the local apply path does after its commit: the catalog's
-        // name, icon and colour follow the governance appearance.
-        self.shared_governance_projection(read.identity.workspace, authority)
-            .map(|_| ())
     }
 
     /// Whether an identity captured earlier can still publish: its original

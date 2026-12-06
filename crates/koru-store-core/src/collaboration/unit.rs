@@ -448,7 +448,13 @@ impl Governance {
     }
 }
 
+// Membership from other devices arrives through auth's own session now, and
+// auth judges it (`koru_auth_core::governance::foreign`). The Store's
+// candidate builder over that judgement is kept for the Store's membership
+// rule tests only, until they move to auth-core.
+#[cfg(test)]
 mod foreign;
+#[cfg(test)]
 pub use foreign::{ForeignCandidate, ForeignRefusal};
 mod rejoin;
 pub use rejoin::RejoinRefusal as RejoinRecordRefusal;

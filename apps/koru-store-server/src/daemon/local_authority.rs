@@ -118,16 +118,17 @@ use koru_store_core::collaboration::{
     ActivationBasis, ActivationEvidence, Actor, BindingEvidenceId,
 };
 use koru_store_core::model::Timestamp;
-use koru_store_core::profile_units::binding::{BindingReference, DeviceIdentity};
+use koru_store_core::profile_units::binding::BindingReference;
+#[cfg(any(test, feature = "test-support"))]
+use koru_store_core::profile_units::binding::DeviceIdentity;
 use koru_store_core::{Code, Error, ProfileId, Result, WorkspaceId};
 use koru_sync_control::ControlSessionId;
 #[cfg(any(test, feature = "test-support"))]
 use koru_sync_control::{AuthorizationSnapshot, LocalBindingsSnapshot};
 
-/// What one admitted effect was admitted under, the Agent's list of the
-/// Profiles this device speaks for, and one decoded entry of it: auth's
-/// values ([`koru_auth_server::identity`]).
-pub use koru_auth_server::identity::{Bindings, Inputs, PublishedBinding};
+/// What one admitted effect was admitted under: auth's value
+/// ([`koru_auth_server::identity`]).
+pub use koru_auth_server::identity::Inputs;
 
 /// Which device may act for which Profile, and which activation is uniquely
 /// authorized. **Pure**: no lock, no I/O, no wait — it runs inside the fence,
@@ -215,6 +216,7 @@ impl LocalAuthority {
     }
 
     /// Auth's identity state this adapter reads.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn auth(&self) -> &Arc<Identity> {
         &self.feed.state
     }

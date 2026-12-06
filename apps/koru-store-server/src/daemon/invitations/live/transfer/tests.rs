@@ -65,35 +65,6 @@ fn corrupt_wrong_source_reordered_and_truncated_transfer_never_complete() {
     assert!(Transfer::from_header(&header(&huge, 1)).is_err());
 }
 
-#[test]
-fn governance_tiny_chunks_cannot_exhaust_an_unbounded_frame_budget() {
-    let payload = vec![3; MAX_BATCH_FRAMES + 1];
-    let header = Frame::GovernanceHeader {
-        transfer: TransferId::of_payload(&payload),
-        total: payload.len() as u32,
-        facts: 1,
-        references: 1,
-        terminal: None,
-    };
-    let mut transfer = Transfer::from_header(&header).unwrap();
-    for offset in 0..MAX_BATCH_FRAMES {
-        assert!(
-            transfer
-                .push(chunk(&payload, offset as u32, &[3]))
-                .unwrap()
-                .is_none()
-        );
-    }
-    assert!(
-        transfer
-            .push(chunk(&payload, MAX_BATCH_FRAMES as u32, &[3]))
-            .is_err()
-    );
-    assert!(transfer.failed);
-    assert!(transfer.bytes.is_empty());
-    assert!(transfer.push(chunk(&payload, 0, &payload)).is_err());
-}
-
 fn content(
     doc: &loro::LoroDoc,
     updates: Vec<Vec<u8>>,

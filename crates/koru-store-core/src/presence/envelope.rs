@@ -14,7 +14,7 @@ pub const MAX_ALLOCATION_BYTES: usize = 5112 + 2 + 4096;
 pub const MAX_OBSERVATION_BYTES: usize = 52 + MAX_PAYLOAD_BYTES;
 pub const MAX_OWN_REQUEST_BYTES: usize = 36 + MAX_PAYLOAD_BYTES;
 pub const MAX_LIVE_BYTES: usize = 71 + MAX_PAYLOAD_BYTES;
-pub const LIVE_PREFIX: [u8; 4] = [1, 18, 1, 12];
+pub const LIVE_PREFIX: [u8; 4] = [1, 18, 1, 11];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceMeta {

@@ -136,7 +136,7 @@ fn frozen_retirement_is_not_a_sender_counter_exception() {
 #[test]
 fn frozen_live_admission_and_all_operation_roundtrips() {
     let golden = hex(concat!(
-        "0112010c",
+        "0112010b",
         "04040404040404040404040404040404",
         "05050505050505050505050505050505",
         "02020202020202020202020202020202",
@@ -211,7 +211,7 @@ fn frozen_live_admission_and_all_operation_roundtrips() {
     }
 }
 
-/// Kind 12 carries a view payload in the same frame: only the payload's own
+/// Kind 11 carries a view payload in the same frame: only the payload's own
 /// first byte says version 2; the frame's prefix and fields do not move.
 #[test]
 fn a_view_payload_rides_the_unchanged_live_frame() {

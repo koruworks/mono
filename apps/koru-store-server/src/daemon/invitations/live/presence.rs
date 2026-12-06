@@ -4,8 +4,8 @@
 //! and selections to the peer, and the peer's to this device's windows,
 //! through the Store's presence hub (`koru_store_api::presence`).
 //!
-//! **The wire.** One frame kind, Live1 kind 12, exactly the frozen
-//! `LiveObservation`: `01 12 01 0C | document 16 | window 16 | subscription 16
+//! **The wire.** One frame kind, Live1 kind 11, exactly the frozen
+//! `LiveObservation`: `01 12 01 0B | document 16 | window 16 | subscription 16
 //! | op 1 | sequence u64 | privacy u64 | length u16 | payload`, big-endian,
 //! at most 71 + 16,384 bytes. Op 1 Admit (sequence, privacy and length 0),
 //! 2 Update (a `Presence` payload), 3 Clear (a newer privacy, no payload),
@@ -13,12 +13,12 @@
 //! and name from the session and its own governance; the frame names none of
 //! them, so it cannot speak for another member.
 //!
-//! **Older peers.** A build without presence decodes kind 12 as malformed,
-//! ends the session and bars the pair. So nothing of kind 12 is sent until
+//! **Older peers.** A build without presence decodes kind 11 as malformed,
+//! ends the session and bars the pair. So nothing of kind 11 is sent until
 //! the peer has shown it understands presence: by sending [`capability`]
 //! (a `ResourceHave` naming the reserved document id `00..00 0C 01`, version
 //! nibble 0 so no generated id is ever it, which an older build ignores as a
-//! Have for a document it does not hold) or a kind-12 frame of its own.
+//! Have for a document it does not hold) or a kind-11 frame of its own.
 //!
 //! **Peers without following (W16).** The payload's version 2 adds where a
 //! window looks, its mouse pointer and whom it follows. A build before it
@@ -41,9 +41,9 @@
 //!
 //! **Its own place.** Presence has its own sending slot, paced at
 //! `SEND_SPACING`, its own flood limit on receipt, and no Store turn on
-//! receipt. It never takes membership's or content's slot, back-off, budget
-//! or judging place, and a frame it refuses never ends the session: an
-//! ephemeral caret is not worth a membership notice.
+//! receipt. It never takes content's slot, back-off, budget or judging
+//! place, and a frame it refuses never ends the session: an ephemeral caret
+//! is not worth ending one.
 
 use koru_store_api::presence::{LivePublisher, LiveQueue, RemotePresence, SEND_SPACING};
 use koru_store_core::collaboration::{Actor, Authority, Generation, MemberProfile};
@@ -70,23 +70,24 @@ const REFUSED_RETRY: Duration = Duration::from_secs(1);
 /// not come back ends the session through the other slots meanwhile.
 const REFUSED_RETRIES: usize = 20;
 
-/// "This side understands presence v1": `ResourceHave` (kind 8) for
-/// the reserved id `00..00 0C 01` (frame kind 12, presence version 1),
-/// asking for a whole snapshot (mode 2, no clock). 23 bytes:
-/// `01 12 01 08 | 00 x14 0C 01 | 02 | 00 00`.
+/// "This side understands presence v1": `ResourceHave` (kind 7) for
+/// the reserved id `00..00 0C 01` (presence version 1; the id is a name,
+/// fixed when presence was frame kind 12, and no frame kind), asking for a
+/// whole snapshot (mode 2, no clock). 23 bytes:
+/// `01 12 01 07 | 00 x14 0C 01 | 02 | 00 00`.
 pub(in crate::daemon) fn capability() -> Vec<u8> {
     STATEMENT.to_vec()
 }
 
 /// [`capability`]'s bytes; its test checks they are the Have's encoding.
 const STATEMENT: [u8; 23] = [
-    0x01, 0x12, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x01, 0x02, 0x00, 0x00,
+    0x01, 0x12, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x01, 0x02, 0x00, 0x00,
 ];
 
 /// "This side reads the presence payload's version 2" (where a window is
 /// looking, its pointer, whom it follows: package W16). The same Have for
 /// the reserved id `00..00 0C 02`. 23 bytes:
-/// `01 12 01 08 | 00 x14 0C 02 | 02 | 00 00`.
+/// `01 12 01 07 | 00 x14 0C 02 | 02 | 00 00`.
 ///
 /// Sent **before** [`STATEMENT`], so a peer that reads it knows before it
 /// enables presence and its catch-up already goes out whole. A build without
@@ -99,7 +100,7 @@ pub(in crate::daemon) fn view_capability() -> Vec<u8> {
 
 /// "This side reads the presence payload's version 3" (a canvas's camera
 /// and a pointer over it: package W17). The same Have for the reserved id
-/// `00..00 0C 03`. 23 bytes: `01 12 01 08 | 00 x14 0C 03 | 02 | 00 00`.
+/// `00..00 0C 03`. 23 bytes: `01 12 01 07 | 00 x14 0C 03 | 02 | 00 00`.
 ///
 /// Sent **before** [`VIEW_STATEMENT`], for the reason that one goes before
 /// [`STATEMENT`]. A build without it (W16 and before) takes it for a Have of
@@ -109,7 +110,7 @@ pub(in crate::daemon) fn canvas_capability() -> Vec<u8> {
 }
 
 const CANVAS_STATEMENT: [u8; 23] = [
-    0x01, 0x12, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x03, 0x02, 0x00, 0x00,
+    0x01, 0x12, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x03, 0x02, 0x00, 0x00,
 ];
 
 /// The statements a session sends first, as a stack: the canvas statement
@@ -119,7 +120,7 @@ fn statements() -> Vec<Vec<u8>> {
 }
 
 const VIEW_STATEMENT: [u8; 23] = [
-    0x01, 0x12, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x02, 0x02, 0x00, 0x00,
+    0x01, 0x12, 0x01, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0c, 0x02, 0x02, 0x00, 0x00,
 ];
 
 /// One session's presence, beside its publisher (kept apart so the loop can
@@ -291,7 +292,7 @@ impl Session {
     /// session's life (W18). A refused statement is sent again, a refused
     /// presence frame is followed by a resync the peer accepts (`resync`),
     /// each once the fence may pass and at most [`REFUSED_RETRIES`] times. A
-    /// frame of kind 12 still goes only to a peer that stated it understands.
+    /// frame of kind 11 still goes only to a peer that stated it understands.
     pub(super) fn sent(&mut self, ok: bool, publisher: Option<&mut LivePublisher>) {
         let Some(in_flight) = self.in_flight.take() else {
             return;

@@ -24,7 +24,9 @@ pub use ledger::{GovernanceLedger, Held, Missing};
 pub use members::{APPEARANCE_LIMIT, AppearanceChange, MemberChange, MemberPlan, MemberRefusal};
 pub use pins::{PinError, PinKind, check_actor_reference, check_pin_reference};
 pub use projection::{GovernanceProjection, InvitationState, IssuedInvitation, MemberView};
-pub use unit::{ForeignCandidate, ForeignRefusal, Governance, RejoinRecordRefusal};
+#[cfg(test)]
+pub use unit::{ForeignCandidate, ForeignRefusal};
+pub use unit::{Governance, RejoinRecordRefusal};
 
 // The signed-fact representation, its canonical bytes and the role rules are
 // the neutral auth core's; these are the same nominal types at their
