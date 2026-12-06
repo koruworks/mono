@@ -174,7 +174,7 @@ impl CloudPlanPolicy {
             result.mcp_allowed = Some(true);
             return result;
         }
-        let (Ok(subscription), Ok(grant), Ok(place)) = (
+        let (Ok(subscription), Ok(grant), Ok(_place)) = (
             &input.subscription,
             input.complimentary_until_millis,
             input.free_place,
@@ -217,7 +217,9 @@ impl CloudPlanPolicy {
                 CloudAccessReason::PlusActive
             };
             result.mcp_allowed = Some(true);
-        } else if place == Some(FreePlace::Active) {
+        } else {
+            // Every active Koru account includes 1 GB of Cloud file storage and
+            // Hosted MCP access automatically (no separate waitlist or place cap).
             result.tier = CloudTier::Free;
             result.allowance = CloudAllowance::Finite {
                 base_bytes: FREE_BYTES,
@@ -225,26 +227,7 @@ impl CloudPlanPolicy {
             };
             result.access = CloudAccessState::ReadWrite;
             result.reason = CloudAccessReason::FreeActive;
-            // CTO decision 2026-11-15: a Free account with a place has Cloud MCP.
             result.mcp_allowed = Some(true);
-        } else if place == Some(FreePlace::HeldPlus) {
-            // Plus ended and the held place has not been returned yet. A read
-            // never moves a place, so this stays unavailable until the writer
-            // that owns the transition has run; it is not Local.
-            return result;
-        } else {
-            result.tier = CloudTier::Local;
-            result.allowance = CloudAllowance::Finite {
-                base_bytes: 0,
-                effective_bytes: 0,
-            };
-            result.access = CloudAccessState::None;
-            result.reason = if subscription.is_some() {
-                CloudAccessReason::EntitlementInactive
-            } else {
-                CloudAccessReason::CloudNotEnabled
-            };
-            result.mcp_allowed = Some(false);
         }
         result
     }

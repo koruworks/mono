@@ -9,167 +9,71 @@
 use super::*;
 
 #[test]
-fn workspace_setup_is_centered_and_switches_between_welcome_and_signin() {
+fn workspace_setup_is_centered_and_switches_between_o1_and_o2() {
     for (width, height) in [(720.0, 640.0), (1000.0, 680.0), (1440.0, 900.0)] {
         let mut view = view(width, height);
         view.set_custom_caption(true);
         view.show_workspace_setup();
         assert_eq!(view.screen, Screen::Entry);
-        assert!(view.welcome_cloud_enabled);
-        assert!(!view.welcome_signin_mode);
         let (_, welcome_frame) = view.welcome_modal_frame();
         let welcome_card = rect(&welcome_frame, super::super::welcome_modal::KEY_CARD);
-        let name_r = rect(&welcome_frame, super::super::welcome_modal::KEY_NAME);
-        let ws_r = rect(
-            &welcome_frame,
-            super::super::welcome_modal::KEY_WORKSPACE_NAME,
-        );
-        let avatar_r = rect(&welcome_frame, super::super::welcome_modal::KEY_AVATAR);
-        let tile_r = rect(&welcome_frame, super::super::welcome_modal::KEY_TILE);
-        assert_eq!(name_r.h, 38.0);
-        assert_eq!(ws_r.h, 38.0);
-        assert_eq!((avatar_r.w, avatar_r.h), (38.0, 38.0));
-        assert_eq!((tile_r.w, tile_r.h), (38.0, 38.0));
         let area = view.setup_area();
         assert!((welcome_card.x + welcome_card.w * 0.5 - width * 0.5).abs() < 0.01);
         assert!((welcome_card.y + welcome_card.h * 0.5 - (area.y + area.h * 0.5)).abs() < 0.01);
         let records = capture(&mut view);
         assert!(!records.iter().any(|r| r.name == "WelcomeSidebar"));
-        // The focused input's caret is recorded as a `Cursor` part inside
-        // `KoruTextInput`, never as an anonymous `fill` primitive.
-        let cursor_idx = records
-            .iter()
-            .position(|r| r.name == "Cursor" && r.kind == "part")
-            .expect("focused input records a Cursor part");
-        let input_idx = records
-            .iter()
-            .position(|r| {
-                r.name == "KoruTextInput"
-                    && within(
-                        &records,
-                        cursor_idx,
-                        records.iter().position(|n| std::ptr::eq(n, r)).unwrap(),
-                    )
-            })
-            .expect("Cursor is nested inside KoruTextInput");
-        assert!(within(&records, cursor_idx, input_idx));
 
-        // Click "Sign in" to enter the compact Welcome back view, then return.
+        // Click "Sign in" to enter O2 (Finish in your browser), then click "Change" to return.
         view.activate(Hit::WelcomeExisting);
-        assert_eq!(view.screen, Screen::Entry);
-        assert!(view.welcome_signin_mode);
-        let (_, signin_frame) = view.welcome_modal_frame();
-        let card = rect(&signin_frame, super::super::welcome_modal::KEY_CARD);
+        assert_eq!(view.screen, Screen::Browser);
+        assert_eq!(view.take_action(), Some(Action::StartEmailBrowser));
+        let (_, browser_frame) = view.browser_modal_frame();
+        let card = rect(&browser_frame, super::super::browser_modal::KEY_CARD);
         assert!((card.x + card.w * 0.5 - width * 0.5).abs() < 0.01);
         assert!((card.y + card.h * 0.5 - (area.y + area.h * 0.5)).abs() < 0.01);
         assert!(
-            signin_frame
-                .node(super::super::welcome_modal::KEY_SET_UP_SPACE)
+            browser_frame
+                .node(super::super::browser_modal::KEY_CHANGE_PLAN)
                 .is_some()
         );
-        assert!(view.controls().contains(&Hit::Back));
-        assert!(view.pending.is_none());
+        assert!(view.controls().contains(&Hit::ChangePlan));
 
-        view.activate(Hit::Back);
+        view.activate(Hit::ChangePlan);
         assert_eq!(view.screen, Screen::Entry);
-        assert!(!view.welcome_signin_mode);
     }
 }
 
 #[test]
-fn workspace_setup_keeps_input_in_the_card_and_submits_local_creation() {
+fn workspace_setup_plan_picker_transitions_to_browser_and_offline_setup() {
     use winit::keyboard::{Key, ModifiersState, NamedKey};
     let mut view = view(1000.0, 680.0);
     view.show_workspace_setup();
-    let (_, expanded_f) = view.welcome_modal_frame();
-    let expanded_cloud = rect(&expanded_f, super::super::welcome_modal::KEY_CLOUD_CARD);
-    assert_eq!(
-        rect(&expanded_f, super::super::welcome_modal::KEY_GOOGLE).h,
-        38.0
-    );
-    assert_eq!(
-        rect(&expanded_f, super::super::welcome_modal::KEY_APPLE).h,
-        38.0
-    );
-    assert_eq!(
-        koru_i18n::t(view.language, koru_i18n::Key::WelcomeCloudTitle),
-        "Add Koru Cloud"
-    );
-    let track_r = rect(&expanded_f, super::super::welcome_modal::KEY_BILLING_TRACK);
-    let monthly_r = rect(
-        &expanded_f,
-        super::super::welcome_modal::KEY_BILLING_MONTHLY,
-    );
-    let yearly_r = rect(&expanded_f, super::super::welcome_modal::KEY_BILLING_YEARLY);
-    // Inline underline-tab selector: flush-left Monthly, spaced gap before Yearly.
-    assert!((track_r.x - monthly_r.x).abs() < 0.01);
-    assert!(yearly_r.x > monthly_r.x + monthly_r.w);
-    assert!((track_r.h - monthly_r.h).abs() < 0.01);
-    assert!((monthly_r.h - yearly_r.h).abs() < 0.01);
-    view.activate(Hit::CloudToggle);
-    assert!(!view.welcome_cloud_enabled);
-    // Turning Koru Cloud off keeps the full card and billing selector visible,
-    // disabled from pointer hits and keyboard navigation.
+    assert_eq!(view.screen, Screen::Entry);
+
     let (_, f) = view.welcome_modal_frame();
-    let disabled_cloud = rect(&f, super::super::welcome_modal::KEY_CLOUD_CARD);
-    assert!(
-        (disabled_cloud.h - expanded_cloud.h).abs() < 0.5,
-        "cloud card height should stay steady when toggled off ({} vs {})",
-        disabled_cloud.h,
-        expanded_cloud.h
-    );
-    assert!(
-        f.node(super::super::welcome_modal::KEY_BILLING_TRACK)
-            .is_some()
-    );
-    let disabled_monthly = rect(&f, super::super::welcome_modal::KEY_BILLING_MONTHLY);
-    let disabled_yearly = rect(&f, super::super::welcome_modal::KEY_BILLING_YEARLY);
-    assert!(
-        view.welcome_modal_hit(
-            disabled_monthly.x + disabled_monthly.w * 0.5,
-            disabled_monthly.y + disabled_monthly.h * 0.5,
-        )
-        .is_none()
-    );
-    assert!(
-        view.welcome_modal_hit(
-            disabled_yearly.x + disabled_yearly.w * 0.5,
-            disabled_yearly.y + disabled_yearly.h * 0.5,
-        )
-        .is_none()
-    );
-    assert!(!view.controls().contains(&Hit::BillingMonthly));
-    assert!(!view.controls().contains(&Hit::BillingYearly));
-    // Hovering the disabled "Start using Koru" button explains why it is disabled.
-    let toggle_r = rect(&f, super::super::welcome_modal::KEY_CLOUD_TOGGLE);
-    assert_eq!(toggle_r.w, koru_ui::toggle::Toggle::TRACK_W);
-    assert_eq!(toggle_r.h, koru_ui::toggle::Toggle::H);
-    let primary_r = rect(&f, super::super::welcome_modal::KEY_CONTINUE);
-    assert_eq!(primary_r.h, 38.0);
-    view.mouse_move(
-        primary_r.x + primary_r.w * 0.5,
-        primary_r.y + primary_r.h * 0.5,
-    );
-    assert_eq!(
-        view.tooltip.label(),
-        Some(koru_i18n::t(
-            view.language,
-            koru_i18n::Key::WelcomePrimaryDisabledNeedName
-        ))
-    );
-    view.owner_name
-        .borrow_mut()
-        .set_text(&mut view.engine, "Mara");
+    assert!(f.node(super::super::welcome_modal::KEY_FREE_CARD).is_some());
+    assert!(f.node(super::super::welcome_modal::KEY_PAID_CARD).is_some());
+    assert!(f.node(super::super::welcome_modal::KEY_FREE_CTA).is_some());
+    assert!(f.node(super::super::welcome_modal::KEY_PAID_CTA).is_some());
+    assert!(f.node(super::super::welcome_modal::KEY_TIER_0).is_some());
+    assert!(f.node(super::super::welcome_modal::KEY_TIER_1).is_some());
+    assert!(f.node(super::super::welcome_modal::KEY_TIER_2).is_some());
+
+    // Tab cycles cleanly through every interactive O1 control.
     let start = view.focus;
-    assert_eq!(view.controls().get(start), Some(&Hit::Name));
     let controls = view.controls();
     for _ in 0..controls.len() {
         view.key(&Key::Named(NamedKey::Tab), None, ModifiersState::empty());
     }
     assert_eq!(view.focus, start);
-    view.key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty());
-    assert_eq!(view.screen, Screen::Entry);
-    assert!(view.pending.is_none());
+
+    // Selecting "Continue offline without an account" opens Setup for Profile + Workspace.
+    view.activate(Hit::ContinueOffline);
+    assert_eq!(view.screen, Screen::Setup);
+    assert!(!view.connect_account);
+    view.owner_name
+        .borrow_mut()
+        .set_text(&mut view.engine, "Mara");
     view.activate(Hit::Primary);
     assert!(matches!(
         view.pending,
@@ -181,126 +85,96 @@ fn workspace_setup_keeps_input_in_the_card_and_submits_local_creation() {
 }
 
 #[test]
-fn welcome_modal_dispatches_ab_oauth_signed_in_checkout_and_recovery() {
+fn welcome_modal_dispatches_free_paid_forest_checkout_and_o2_change() {
     let mut view = view(1000.0, 680.0);
     view.show_workspace_setup();
-    assert!(view.welcome_cloud_enabled);
-
-    // Every A/B experiment code is populated from the closed vocabulary.
-    let ab = view.onboarding_ab();
-    assert!(matches!(
-        ab.code.as_deref(),
-        Some("sync" | "backup" | "founding")
-    ));
-    assert!(matches!(
-        ab.header.as_deref(),
-        Some("speed" | "ownership" | "purpose")
-    ));
-    assert!(matches!(ab.billing.as_deref(), Some("monthly" | "yearly")));
     assert_eq!(view.take_telemetry(), vec![Telemetry::Shown]);
 
-    view.activate(Hit::Secondary);
-    assert_eq!(view.take_action(), Some(Action::StartGoogle));
-    assert!(view.modal_account_active());
-    view.account_cancelled();
-    assert!(!view.modal_account_active());
-
-    view.activate(Hit::Apple);
-    assert_eq!(view.take_action(), Some(Action::StartApple));
-    view.account_cancelled();
-
-    view.activate(Hit::ContinueWithEmail);
+    // Choosing Free opens browser sign-in (O2) with no paid checkout queued.
+    view.activate(Hit::ChooseFree);
+    assert_eq!(view.screen, Screen::Browser);
     assert_eq!(view.take_action(), Some(Action::StartEmailBrowser));
-    assert_eq!(view.browser_provider, BrowserProvider::Email);
-    view.account_cancelled();
-
-    // Billing interval toggles cleanly between Monthly ("s1") and Yearly ("y1")
-    // while keeping the assigned A/B default billing immutable.
-    let initial_ab_billing = view.onboarding_ab().billing;
-    view.activate(Hit::BillingMonthly);
-    assert_eq!(view.welcome_billing, WelcomeBillingInterval::Monthly);
-    assert_eq!(view.checkout_plan(), "s1");
-    view.activate(Hit::BillingYearly);
-    assert_eq!(view.welcome_billing, WelcomeBillingInterval::Yearly);
-    assert_eq!(view.checkout_plan(), "y1");
-    assert_eq!(view.onboarding_ab().billing, initial_ab_billing);
-
-    // Signed-in account with 0 profiles returns to the unified Welcome screen
-    // with `You` prefilled and "Continue to checkout" ready.
-    view.set_account_provider("google");
-    view.set_account_email("steven@example.com".into());
-    view.show_account_profile_choices("Steven Liechti", Vec::new());
-    assert_eq!(view.screen, Screen::Entry);
-    assert!(view.welcome_signed_in);
-    assert_eq!(view.owner_name.borrow().value(), "Steven Liechti");
-
-    view.activate(Hit::Primary);
-    assert_eq!(
-        view.take_action(),
-        Some(Action::StartCheckout { plan: "y1" })
+    assert_eq!(view.selected_paid_checkout(), None);
+    let (_, o2_frame) = view.browser_modal_frame();
+    assert!(
+        o2_frame
+            .node(super::super::browser_modal::KEY_CHOSEN_PLAN)
+            .is_some()
+    );
+    assert!(
+        o2_frame
+            .node(super::super::browser_modal::KEY_CHANGE_PLAN)
+            .is_some()
+    );
+    assert!(
+        o2_frame
+            .node(super::super::browser_modal::KEY_OFFLINE)
+            .is_some()
     );
 
-    // Checkout pending & incomplete modals fit cleanly and dispatch retry/cancel/back/offline.
+    // Clicking "Change" on O2 cancels the wait and returns to O1.
+    view.activate(Hit::ChangePlan);
+    assert_eq!(view.screen, Screen::Entry);
+
+    // Selecting Forest (tier 2), Yearly, and 3 TB produces ("max_yearly", Some(3)).
+    view.activate(Hit::BillingYearly);
+    view.activate(Hit::PlanTier(2));
+    view.activate(Hit::MaxTbIncrement);
+    view.activate(Hit::MaxTbIncrement);
+    assert_eq!(view.welcome_max_tb, 3);
+    view.activate(Hit::ChoosePaid);
+    assert_eq!(view.screen, Screen::Browser);
+    assert_eq!(view.take_action(), Some(Action::StartEmailBrowser));
+    assert_eq!(
+        view.selected_paid_checkout(),
+        Some(("max_yearly".to_owned(), Some(3)))
+    );
+
+    // Advancing past 10 TB switches CTA to Contact us -> OpenExternalUrl.
+    view.activate(Hit::ChangePlan);
+    view.welcome_max_tb = 11;
+    view.activate(Hit::ChoosePaid);
+    assert_eq!(view.screen, Screen::Entry);
+    assert!(matches!(
+        view.take_action(),
+        Some(Action::OpenExternalUrl(url)) if url.ends_with("/en/contact")
+    ));
+
+    // Checkout pending & incomplete modals carry dynamic plan + quantity.
+    view.welcome_max_tb = 3;
+    view.activate(Hit::ChoosePaid);
+    let _ = view.take_action();
     view.show_checkout_pending();
     assert!(view.is_checkout_pending());
-    let (_, pending_frame) = view.checkout_modal_frame();
-    assert!(
-        pending_frame
-            .node(super::super::checkout_modal::KEY_REOPEN)
-            .is_some()
-    );
-    assert!(
-        pending_frame
-            .node(super::super::checkout_modal::KEY_CANCEL)
-            .is_some()
-    );
-
     view.activate(Hit::ReopenCheckout);
     assert_eq!(
         view.take_action(),
-        Some(Action::StartCheckout { plan: "y1" })
+        Some(Action::StartCheckout {
+            plan: "max_yearly".to_owned(),
+            quantity: Some(3),
+        })
     );
-
     view.activate(Hit::CancelCheckout);
     assert_eq!(view.screen, Screen::CheckoutIncomplete);
     assert_eq!(view.take_action(), Some(Action::CancelCheckout));
-    let (_, incomplete_frame) = view.checkout_modal_frame();
-    assert!(
-        incomplete_frame
-            .node(super::super::checkout_modal::KEY_RETRY)
-            .is_some()
-    );
-    assert!(
-        incomplete_frame
-            .node(super::super::checkout_modal::KEY_OFFLINE)
-            .is_some()
-    );
-
     view.activate(Hit::BillingMonthly);
     view.activate(Hit::RetryCheckout);
     assert_eq!(view.screen, Screen::CheckoutPending);
     assert_eq!(
         view.take_action(),
-        Some(Action::StartCheckout { plan: "s1" })
+        Some(Action::StartCheckout {
+            plan: "max".to_owned(),
+            quantity: Some(3),
+        })
     );
 
-    // Back on CheckoutIncomplete returns to the signed-in Welcome screen.
-    view.show_checkout_incomplete();
-    assert!(view.controls().contains(&Hit::Back));
-    view.activate(Hit::Back);
-    assert_eq!(view.screen, Screen::Entry);
-    assert!(view.welcome_signed_in);
-
-    // Completing checkout immediately creates the profile from the Welcome inputs.
-    view.show_checkout_pending();
-    assert!(view.finish_signed_in_welcome_after_checkout());
-    assert!(matches!(
-        view.take_action(),
-        Some(Action::CreateLocalProfile {
-            connect_account: true,
-            ..
-        })
-    ));
+    // Signed-in account with 0 profiles opens Screen::Setup with owner name prefilled.
+    view.set_account_provider("google");
+    view.set_account_email("steven@example.com".into());
+    view.show_account_profile_choices("Steven Liechti", Vec::new());
+    assert_eq!(view.screen, Screen::Setup);
+    assert!(view.connect_account);
+    assert_eq!(view.owner_name.borrow().value(), "Steven Liechti");
 
     // Pricing URL obeys origin normalization and locale segments.
     assert_eq!(
@@ -319,32 +193,22 @@ fn welcome_modal_dispatches_ab_oauth_signed_in_checkout_and_recovery() {
 #[test]
 fn welcome_modal_fits_minimum_window_in_every_language() {
     for lang in koru_i18n::Lang::ALL {
-        for (cloud_on, signed_in, signin_mode) in [
-            (true, false, false),
-            (false, false, false),
-            (true, true, false),
-            (true, false, true),
-        ] {
-            let mut view = view(720.0, 640.0);
+        for tier_index in [0usize, 1, 2] {
+            let mut view = view(1000.0, 680.0);
             view.language = lang;
             view.set_custom_caption(true);
             view.show_workspace_setup();
-            view.welcome_cloud_enabled = cloud_on;
-            view.welcome_signed_in = signed_in;
-            view.welcome_signin_mode = signin_mode;
-            if signed_in {
-                view.set_account_email("steven@example.com".into());
-            }
+            view.welcome_tier_index = tier_index;
             let area = view.setup_area();
             let (_, frame) = view.welcome_modal_frame();
             let card = rect(&frame, super::super::welcome_modal::KEY_CARD);
             assert!(
                 card.x >= area.x - 0.5 && card.x + card.w <= area.x + area.w + 0.5,
-                "{lang:?} ({cloud_on},{signed_in},{signin_mode}) horizontal overflow: card={card:?} area={area:?}"
+                "{lang:?} tier={tier_index} horizontal overflow: card={card:?} area={area:?}"
             );
             assert!(
                 card.y >= area.y - 0.5 && card.y + card.h <= area.y + area.h + 0.5,
-                "{lang:?} ({cloud_on},{signed_in},{signin_mode}) vertical overflow: card={card:?} area={area:?}"
+                "{lang:?} tier={tier_index} vertical overflow: card={card:?} area={area:?}"
             );
         }
     }

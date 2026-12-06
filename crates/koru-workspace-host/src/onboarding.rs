@@ -23,6 +23,7 @@ mod checkout_modal;
 #[cfg(test)]
 mod creation_tests;
 mod email;
+pub(crate) mod pricing;
 mod profile_selection;
 mod profiles_modal;
 mod recovery;
@@ -84,10 +85,13 @@ pub enum Action {
     StartEmailBrowser,
     /// Open the localized Koru pricing page in the system browser.
     OpenPricing,
+    /// Open a dynamic external URL (such as the localized contact page on 10+ TB).
+    OpenExternalUrl(String),
     /// Open Koru's Stripe Embedded Checkout page in the system browser for the
-    /// chosen billing plan (`"s1"` monthly or `"y1"` yearly).
+    /// chosen billing plan and optional TB quantity.
     StartCheckout {
-        plan: &'static str,
+        plan: String,
+        quantity: Option<u32>,
     },
     /// Cancel an in-flight browser checkout wait.
     CancelCheckout,
@@ -254,6 +258,15 @@ enum Hit {
     StartWithoutCloud,
     BillingMonthly,
     BillingYearly,
+    /// O1 plan picker controls.
+    ChooseFree,
+    ChoosePaid,
+    PlanTier(usize),
+    MaxTbDecrement,
+    MaxTbIncrement,
+    /// O2 browser waiting controls.
+    ChangePlan,
+    BrowserOffline,
     ReopenCheckout,
     CancelCheckout,
     RetryCheckout,
@@ -272,6 +285,17 @@ pub(super) enum WelcomePath {
     Offline,
     CreateAccount,
     ExistingAccount,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WelcomePlanChoice {
+    Free,
+    Paid {
+        tier_index: usize,
+        interval: WelcomeBillingInterval,
+        max_tb: u32,
+    },
+    ExistingSignIn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,6 +459,14 @@ pub struct OnboardingView {
     welcome_default_billing: WelcomeBillingInterval,
     /// Billing interval selected on Screen 1 or CheckoutIncomplete.
     welcome_billing: WelcomeBillingInterval,
+    /// Dynamic pricing catalog loaded from `koru.do/v1/app/pricing`.
+    pricing: pricing::PricingCatalog,
+    /// Selected paid tier index on O1 (`0` = Sprout, `1` = Grove, `2` = Forest).
+    welcome_tier_index: usize,
+    /// Selected Forest storage TB count (`1..=10`, or `11` for `10+ TB` custom).
+    welcome_max_tb: u32,
+    /// Which plan/intent the person selected on O1 before opening the browser.
+    welcome_chosen_plan: Option<WelcomePlanChoice>,
     /// Signed-in account email for Screen 2 / checkout cards, once resolved.
     account_email: Option<String>,
     /// Signed-in account owner display name for *Welcome back, Name*.
@@ -581,8 +613,12 @@ impl Default for OnboardingView {
             welcome_signin_mode: false,
             welcome_header_variant: WelcomeHeaderVariant::Purpose,
             welcome_cloud_variant: WelcomeCloudVariant::Sync,
-            welcome_default_billing: WelcomeBillingInterval::Yearly,
-            welcome_billing: WelcomeBillingInterval::Yearly,
+            welcome_default_billing: WelcomeBillingInterval::Monthly,
+            welcome_billing: WelcomeBillingInterval::Monthly,
+            pricing: pricing::PricingCatalog::fallback(language),
+            welcome_tier_index: 0,
+            welcome_max_tb: 1,
+            welcome_chosen_plan: None,
             account_email: None,
             account_owner_name: None,
             modal_account_flow: false,
@@ -735,6 +771,10 @@ impl OnboardingView {
         next.welcome_cloud_variant = self.welcome_cloud_variant;
         next.welcome_default_billing = self.welcome_default_billing;
         next.welcome_billing = self.welcome_billing;
+        next.pricing = self.pricing.clone();
+        next.welcome_tier_index = self.welcome_tier_index;
+        next.welcome_max_tb = self.welcome_max_tb;
+        next.welcome_chosen_plan = self.welcome_chosen_plan;
         next.modal_account_flow = self.modal_account_flow;
         next.owner_label = self.owner_label;
         next.embedded_visible_area = self.embedded_visible_area;
@@ -775,22 +815,13 @@ impl OnboardingView {
         if koru_features::cloud_sync() && self.accounts_offered() {
             self.welcome_path = WelcomePath::CreateAccount;
             self.welcome_cloud_enabled = true;
-            self.welcome_header_variant = match random_ab_u64() % 3 {
-                0 => WelcomeHeaderVariant::Speed,
-                1 => WelcomeHeaderVariant::Ownership,
-                _ => WelcomeHeaderVariant::Purpose,
-            };
-            self.welcome_cloud_variant = match random_ab_u64() % 3 {
-                0 => WelcomeCloudVariant::Sync,
-                1 => WelcomeCloudVariant::Backup,
-                _ => WelcomeCloudVariant::Founding,
-            };
-            self.welcome_default_billing = if random_ab_u64() & 1 == 0 {
-                WelcomeBillingInterval::Monthly
-            } else {
-                WelcomeBillingInterval::Yearly
-            };
-            self.welcome_billing = self.welcome_default_billing;
+            self.welcome_tier_index = 0;
+            self.welcome_max_tb = 1;
+            self.welcome_chosen_plan = None;
+            self.welcome_header_variant = WelcomeHeaderVariant::Purpose;
+            self.welcome_cloud_variant = WelcomeCloudVariant::Sync;
+            self.welcome_default_billing = WelcomeBillingInterval::Monthly;
+            self.welcome_billing = WelcomeBillingInterval::Monthly;
             self.telemetry.push(Telemetry::Shown);
             self.show_entry();
         } else {
@@ -828,6 +859,16 @@ impl OnboardingView {
         self.modal_account_flow
     }
 
+    /// Update the live pricing catalog fetched from `koru.do/v1/app/pricing`.
+    pub(crate) fn set_pricing_catalog(&mut self, catalog: pricing::PricingCatalog) {
+        if !catalog.is_valid() {
+            return;
+        }
+        let max_idx = catalog.paid.tiers.len().saturating_sub(1);
+        self.welcome_tier_index = self.welcome_tier_index.min(max_idx);
+        self.pricing = catalog;
+    }
+
     /// Record the signed-in account's verified email for Screen 2's eyebrow
     /// and checkout cards.
     pub(crate) fn set_account_email(&mut self, email: String) {
@@ -849,32 +890,6 @@ impl OnboardingView {
 
     pub(crate) fn clear_account_email(&mut self) {
         self.account_email = None;
-    }
-
-    /// Transition to the unified Welcome screen in its signed-in state (inputs
-    /// prefilled from OAuth, Koru Cloud card showing the signed-in identity,
-    /// primary CTA ready for checkout or immediate start).
-    pub(super) fn show_welcome_signed_in(&mut self) {
-        self.welcome_signed_in = true;
-        self.welcome_signin_mode = false;
-        self.connect_account = true;
-        self.setup_finishing = false;
-        self.screen = Screen::Entry;
-        self.keyboard_focus = false;
-        self.focus = self.welcome_modal_initial_focus();
-        self.error = None;
-    }
-
-    /// Complete onboarding immediately after Stripe checkout activates Cloud
-    /// access, using the inputs already entered on the Welcome screen. Returns
-    /// `true` when creation was queued.
-    pub(crate) fn finish_signed_in_welcome_after_checkout(&mut self) -> bool {
-        if !self.workspace_modal || !self.welcome_signed_in || !self.setup_complete() {
-            return false;
-        }
-        self.welcome_cloud_access = true;
-        self.finish_welcome_profile_creation(true);
-        true
     }
 
     /// Localized pricing destination (`{origin}/{lang}/pricing`), sharing the
@@ -1350,11 +1365,7 @@ impl OnboardingView {
     }
 
     fn show_connected_profile(&mut self) {
-        if self.workspace_modal {
-            self.show_welcome_signed_in();
-        } else {
-            self.begin_connected_profile_creation();
-        }
+        self.begin_connected_profile_creation();
     }
 
     /// A Store refusal before Profile acknowledgement is safe to retry from
@@ -1362,14 +1373,8 @@ impl OnboardingView {
     /// intact and the same creation id.
     pub fn creation_failed(&mut self, message: impl Into<String>) {
         self.setup_finishing = false;
-        if self.workspace_modal && koru_features::cloud_sync() && self.accounts_offered() {
-            self.screen = Screen::Entry;
-            self.welcome_signin_mode = false;
-            self.focus = self.welcome_modal_initial_focus();
-        } else {
-            self.screen = Screen::Setup;
-            self.focus = self.setup_initial_focus();
-        }
+        self.screen = Screen::Setup;
+        self.focus = self.setup_initial_focus();
         self.error = Some(message.into());
     }
 
@@ -1447,10 +1452,6 @@ impl OnboardingView {
             return None;
         }
         let rect = match self.screen {
-            Screen::Entry if self.workspace_modal && self.welcome_modal_shows_primary() => {
-                let (_, frame) = self.welcome_modal_frame();
-                frame.node(welcome_modal::KEY_CONTINUE).map(|n| n.rect)
-            }
             Screen::Setup => {
                 let (_, frame) = self.setup_frame();
                 frame.node(setup::KEY_PRIMARY).map(|n| n.rect)
@@ -1960,12 +1961,8 @@ impl OnboardingView {
                 true
             }
             Key::Named(NamedKey::Escape) if self.screen == Screen::CheckoutIncomplete => {
-                if self.workspace_modal && self.welcome_signed_in {
-                    self.show_welcome_signed_in();
-                } else {
-                    self.modal_account_flow = false;
-                    self.show_entry();
-                }
+                self.modal_account_flow = false;
+                self.show_entry();
                 true
             }
             Key::Named(NamedKey::Escape) if self.screen == Screen::Recovery => {

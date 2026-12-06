@@ -3052,6 +3052,8 @@ enum OnboardingCreation {
     RecoveryFailed {
         message: String,
     },
+    /// Live pricing catalog fetched from `koru.do/v1/app/pricing`.
+    PricingCatalog(crate::onboarding::pricing::PricingCatalog),
 }
 
 struct EmbeddedProfileRestore {
@@ -3394,6 +3396,12 @@ impl<H: Host> ApplicationHandler<Wake> for ContentState<H> {
             OnboardingCreation::RecoveryFailed { message } => {
                 if let Self::Onboarding(app) = self {
                     app.view.recovery_failed(message);
+                    app.request_redraw();
+                }
+            }
+            OnboardingCreation::PricingCatalog(catalog) => {
+                if let Self::Onboarding(app) = self {
+                    app.view.set_pricing_catalog(catalog);
                     app.request_redraw();
                 }
             }
@@ -3961,7 +3969,7 @@ impl<H: Host> OnboardingApp<H> {
                 self.view.account_scope(),
                 koru_agent_wire::AccountCommand::InspectAccountSession,
             );
-            if self.view.workspace_modal {
+            if self.view.workspace_modal && self.view.selected_paid_checkout().is_some() {
                 self.request_cloud_access_check();
             } else {
                 self.host.account_command_owned(
@@ -3978,11 +3986,11 @@ impl<H: Host> OnboardingApp<H> {
         self.pending_cloud_access_request = Some(request_id);
         self.host.account_command_owned(
             self.view.account_scope(),
-            koru_agent_wire::AccountCommand::InspectCloudAccess { request_id },
+            koru_agent_wire::AccountCommand::InspectCloudSubscription { request_id },
         );
     }
 
-    fn begin_onboarding_checkout(&mut self, plan: &'static str) {
+    fn begin_onboarding_checkout(&mut self, plan: String, quantity: Option<u32>) {
         if let Some(generation) = self.checkout_generation.take() {
             self.host.account_command_owned(
                 self.view.account_scope(),
@@ -3999,7 +4007,8 @@ impl<H: Host> OnboardingApp<H> {
             submission,
             self.view.account_scope(),
             koru_agent_wire::AccountCommand::StartCheckout {
-                plan: plan.to_owned(),
+                plan,
+                quantity,
                 locale,
                 ab: Some(self.view.onboarding_ab()),
             },
@@ -4341,8 +4350,11 @@ impl<H: Host> OnboardingApp<H> {
                     let url = self.view.pricing_url();
                     self.host.open_uri(&url);
                 }
-                crate::onboarding::Action::StartCheckout { plan } => {
-                    self.begin_onboarding_checkout(plan);
+                crate::onboarding::Action::OpenExternalUrl(url) => {
+                    self.host.open_uri(&url);
+                }
+                crate::onboarding::Action::StartCheckout { plan, quantity } => {
+                    self.begin_onboarding_checkout(plan, quantity);
                 }
                 crate::onboarding::Action::CancelCheckout => {
                     self.cancel_onboarding_checkout();
@@ -4803,35 +4815,41 @@ impl<H: Host> OnboardingApp<H> {
                     self.view.set_account_provider(&provider);
                     self.view.set_account_email(verified_email);
                 }
-                koru_agent_wire::AccountOperationResult::CloudAccess { request_id, active } => {
+                koru_agent_wire::AccountOperationResult::CloudSubscription {
+                    request_id,
+                    current,
+                    ..
+                } => {
                     if self.pending_cloud_access_request == Some(request_id) {
                         self.pending_cloud_access_request = None;
                         if self.view.is_checkout_pending() {
-                            match active {
+                            match current {
                                 Some(true) => {
                                     self.cancel_onboarding_checkout();
                                     self.view.set_cloud_access(true);
                                     self.bring_to_front();
-                                    if !self.view.finish_signed_in_welcome_after_checkout() {
-                                        self.host.account_command_owned(
-                                            self.view.account_scope(),
-                                            koru_agent_wire::AccountCommand::ListProfileChoices,
-                                        );
-                                    }
+                                    self.host.account_command_owned(
+                                        self.view.account_scope(),
+                                        koru_agent_wire::AccountCommand::ListProfileChoices,
+                                    );
                                 }
                                 Some(false) | None => {
                                     self.checkout_poll_at =
                                         Some(Instant::now() + Duration::from_secs(4));
                                 }
                             }
+                        } else if current == Some(true) {
+                            // Already has an active paid subscription: skip checkout.
+                            self.view.set_cloud_access(true);
+                            self.bring_to_front();
+                            self.host.account_command_owned(
+                                self.view.account_scope(),
+                                koru_agent_wire::AccountCommand::ListProfileChoices,
+                            );
+                        } else if let Some((plan, quantity)) = self.view.selected_paid_checkout() {
+                            self.bring_to_front();
+                            self.begin_onboarding_checkout(plan, quantity);
                         } else {
-                            // Post-sign-in inspection: record whether the account
-                            // already has Cloud access and list its profiles. Existing
-                            // profiles go straight to the profile chooser; accounts
-                            // with no profiles return to the signed-in Welcome screen
-                            // with inputs prefilled and ready for checkout (or direct
-                            // start when Cloud is already active).
-                            self.view.set_cloud_access(active.unwrap_or(false));
                             self.bring_to_front();
                             self.host.account_command_owned(
                                 self.view.account_scope(),
@@ -4840,18 +4858,27 @@ impl<H: Host> OnboardingApp<H> {
                         }
                     }
                 }
+                koru_agent_wire::AccountOperationResult::CloudAccess { request_id, active } => {
+                    if self.pending_cloud_access_request == Some(request_id) {
+                        self.pending_cloud_access_request = None;
+                        self.view.set_cloud_access(active.unwrap_or(false));
+                        self.bring_to_front();
+                        self.host.account_command_owned(
+                            self.view.account_scope(),
+                            koru_agent_wire::AccountCommand::ListProfileChoices,
+                        );
+                    }
+                }
                 koru_agent_wire::AccountOperationResult::CheckoutFinished { active, .. } => {
                     self.checkout_submission = None;
                     self.checkout_generation = None;
                     self.checkout_poll_at = None;
                     if active {
                         self.view.set_cloud_access(true);
-                        if !self.view.finish_signed_in_welcome_after_checkout() {
-                            self.host.account_command_owned(
-                                self.view.account_scope(),
-                                koru_agent_wire::AccountCommand::ListProfileChoices,
-                            );
-                        }
+                        self.host.account_command_owned(
+                            self.view.account_scope(),
+                            koru_agent_wire::AccountCommand::ListProfileChoices,
+                        );
                     } else if self.view.is_checkout_pending() {
                         self.view.show_checkout_incomplete();
                     }
@@ -4876,7 +4903,6 @@ impl<H: Host> OnboardingApp<H> {
                 | koru_agent_wire::AccountOperationResult::GoogleAuthorizationAdded { .. }
                 | koru_agent_wire::AccountOperationResult::AddGoogleCancelled { .. }
                 | koru_agent_wire::AccountOperationResult::AccountSelected { .. }
-                | koru_agent_wire::AccountOperationResult::CloudSubscription { .. }
                 | koru_agent_wire::AccountOperationResult::CloudPlan { .. }
                 | koru_agent_wire::AccountOperationResult::CloudUsageWorkspaces { .. }
                 | koru_agent_wire::AccountOperationResult::CloudUsageDocuments { .. }
@@ -6082,6 +6108,28 @@ impl<H: Host> App<H> {
                     let mut view = crate::onboarding::OnboardingView::default();
                     view.observe_account_projection(&host.account_state());
                     view.show_workspace_setup();
+                    // Fetch live pricing from koru.do/v1/app/pricing off the UI
+                    // thread so O1 stays synchronized with /pricing without
+                    // delaying first paint.
+                    {
+                        let tx = creation_tx.clone();
+                        let proxy = proxy.clone();
+                        let lang = view.language();
+                        let support_url = koru_env::value(koru_env::name::KORU_SUPPORT_URL);
+                        let _ = std::thread::Builder::new()
+                            .name("koru-onboarding-pricing".into())
+                            .spawn(move || {
+                                if let Some(catalog) =
+                                    crate::onboarding::pricing::fetch_pricing_catalog(
+                                        support_url.as_deref(),
+                                        lang,
+                                    )
+                                {
+                                    let _ = tx.send(OnboardingCreation::PricingCatalog(catalog));
+                                    let _ = proxy.send_event(Wake::Onboarding);
+                                }
+                            });
+                    }
                     return Some(ContentState::Onboarding(Box::new(OnboardingApp {
                         host,
                         name: name.to_owned(),
@@ -15200,9 +15248,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         pane.window.request_redraw();
                     }
                 }
-                // The first-run window's recovery lists; an embedded restore
-                // never produces them.
-                OnboardingCreation::Recovery { .. } => {}
+                // The first-run window's recovery lists and pricing catalog;
+                // an embedded restore never produces them.
+                OnboardingCreation::Recovery { .. } | OnboardingCreation::PricingCatalog(_) => {}
             }
         }
     }
@@ -15292,10 +15340,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     event_loop.exit();
                     return;
                 }
-                // The first-run window's recovery outcomes; a connected
-                // creation never produces them.
-                OnboardingCreation::Recovery { .. } | OnboardingCreation::RecoveryFailed { .. } => {
-                }
+                // The first-run window's recovery outcomes and pricing catalog;
+                // a connected creation never produces them.
+                OnboardingCreation::Recovery { .. }
+                | OnboardingCreation::RecoveryFailed { .. }
+                | OnboardingCreation::PricingCatalog(_) => {}
             }
         }
     }

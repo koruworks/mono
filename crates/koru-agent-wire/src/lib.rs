@@ -1330,6 +1330,8 @@ pub enum AccountCommand {
     /// Cloud access afterward.
     StartCheckout {
         plan: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<u32>,
         locale: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ab: Option<OnboardingAb>,

@@ -439,7 +439,8 @@ fn public_dto_debug_redacts_identifiers_pii_and_secrets() {
                 version: Version1,
                 return_target: SymbolicReturnTarget::Account,
                 locale: "locale-sentinel".into(),
-                client_state: OAuthState("state-sentinel".into())
+                client_state: OAuthState("state-sentinel".into()),
+                native_flow_id: None,
             }
         ),
         format!(

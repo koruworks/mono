@@ -341,6 +341,7 @@ fn browser_operations_emit_exact_origin_and_never_accept_a_url_return() {
             return_target: SymbolicReturnTarget::DownloadWindows,
             locale: "en-US".into(),
             client_state: OAuthState("bff-state".into()),
+            native_flow_id: None,
         })
         .unwrap();
     let requests = transport.requests.lock().unwrap();
