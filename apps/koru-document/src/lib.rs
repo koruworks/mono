@@ -210,8 +210,11 @@ pub struct BuiltInDocument {
     /// meanwhile cannot change the picture under the person looking at it.
     /// The shared `koru_ui::media_viewer` (ADR-482), offering copy and save.
     viewer: Option<MediaViewer>,
-    /// The block the viewer's drawing belongs to, for its *Save as…*.
+    /// The block the viewer's drawing or picture belongs to, for its *Save as*.
     viewer_node: Option<NodeId>,
+    /// Blob hash and title when `viewer` is showing an inline document picture,
+    /// so *Save as* in the viewer knows which bytes to write.
+    viewer_image: Option<(String, String)>,
     /// Where the viewer lives when a container lifts it over its own chrome:
     /// the whole window, not this view's pane. `None` in a window of the
     /// document's own, where the pane is the window.
@@ -221,6 +224,8 @@ pub struct BuiltInDocument {
     /// only hands the drawing over — drained by `View::take_wants_copy_diagram`
     /// on the next maintenance pass, the way *Save as…* is.
     wants_copy_diagram: Option<std::sync::Arc<koru_draw::diagram::PreparedDiagram>>,
+    /// *Save as* asked inside the viewer on an inline document picture.
+    wants_save_image_as: Option<koru_workspace_host::SaveDocumentImage>,
     /// *Save reading to file…* asked on a picture (`KORU_READ_DEBUG` only):
     /// its blob address, drained by `View::take_wants_save_reading`. The shell
     /// fetches the reading, asks where it goes and writes it.
@@ -464,8 +469,10 @@ impl BuiltInDocument {
                     confirm: None,
                     viewer: None,
                     viewer_node: None,
+                    viewer_image: None,
                     viewer_lift: None,
                     wants_copy_diagram: None,
+                    wants_save_image_as: None,
                     wants_save_reading: None,
                     reading_offers: std::collections::HashMap::new(),
                     wants_reading_offers: None,
@@ -552,8 +559,10 @@ impl BuiltInDocument {
             confirm: None,
             viewer: None,
             viewer_node: None,
+            viewer_image: None,
             viewer_lift: None,
             wants_copy_diagram: None,
+            wants_save_image_as: None,
             wants_save_reading: None,
             reading_offers: std::collections::HashMap::new(),
             wants_reading_offers: None,
@@ -609,8 +618,10 @@ impl BuiltInDocument {
             confirm: None,
             viewer: None,
             viewer_node: None,
+            viewer_image: None,
             viewer_lift: None,
             wants_copy_diagram: None,
+            wants_save_image_as: None,
             wants_save_reading: None,
             reading_offers: std::collections::HashMap::new(),
             wants_reading_offers: None,
@@ -941,12 +952,22 @@ impl BuiltInDocument {
     }
 
     /// The focused row's picture, by its blob address — what *Save reading
-    /// to file…* names, as *Copy* on an image does.
+    /// to file* names, as *Copy* on an image does.
     fn focused_picture_hash(&self) -> Option<String> {
         self.editor
             .body
             .focused()
             .and_then(|row| row.image.as_ref().map(|image| image.hash.0.clone()))
+    }
+
+    /// The focused row's node id when it is an image row — what right-click
+    /// *Rename* targets.
+    fn focused_picture_node(&self) -> Option<NodeId> {
+        self.editor
+            .body
+            .focused()
+            .filter(|row| row.image.is_some())
+            .map(|row| row.id)
     }
 
     // ------------------------------------------------------------- diagrams
@@ -1288,7 +1309,68 @@ impl BuiltInDocument {
             viewport,
         ));
         self.viewer_node = Some(node);
+        self.viewer_image = None;
         true
+    }
+
+    /// Show an inline document image in the shared modal media viewer. `false`
+    /// when `node` is no longer an image row in this document.
+    pub fn open_image_viewer(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        let Some(hash) = self
+            .editor
+            .body
+            .row(node)
+            .and_then(|row| row.image.as_ref().map(|img| img.hash.0.clone()))
+        else {
+            return false;
+        };
+        self.menu = None;
+        self.bubble = None;
+        self.bubble_pinned = None;
+        let viewport = self.viewer_viewport();
+        self.viewer = Some(MediaViewer::open(
+            Stage::Bitmap { image },
+            ViewerOptions {
+                actions: ActionSet::DIAGRAM,
+                title: title.clone(),
+            },
+            viewport,
+        ));
+        self.viewer_node = Some(node);
+        self.viewer_image = Some((hash, title));
+        true
+    }
+
+    /// Drain a double-click image-open request from the editor and pair it with
+    /// the image's blob hash and display title for the shell to decode off the
+    /// event loop.
+    pub fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        let node = self.editor.view.wants_open_image.take()?;
+        let index = self.editor.body.index_of(node)?;
+        let hash = self.editor.body.rows[index].image.as_ref()?.hash.0.clone();
+        let image_no = self.editor.body.rows[..=index]
+            .iter()
+            .filter(|row| row.image.is_some())
+            .count();
+        let title = ws
+            .read(node)
+            .ok()
+            .and_then(|n| n.meta.name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("Image {image_no}"));
+        Some(koru_workspace_host::OpenDocumentImage { node, hash, title })
+    }
+
+    pub fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        self.wants_save_image_as.take()
     }
 
     /// Whether the viewer is up.
@@ -1401,17 +1483,31 @@ impl BuiltInDocument {
                 if let Some(prepared) = self.viewer.as_ref().and_then(MediaViewer::diagram) {
                     self.wants_copy_diagram = Some(prepared.clone());
                     self.editor.view.wants_toast = Some(koru_ui::CopyAffordance::TOAST.to_string());
+                } else if let Some(image) = self.viewer.as_ref().and_then(MediaViewer::picture) {
+                    koru_ui::media_viewer::ViewerImage::copy_to_clipboard(image.clone());
+                    self.editor.view.wants_toast = Some(koru_ui::CopyAffordance::TOAST.to_string());
                 }
             }
             Outcome::SaveAs => {
-                if let Some(node) = self.diagram_viewer_node() {
-                    self.editor.view.wants_save_diagram_as =
-                        Some(koru_editor::SaveDiagramAs { node });
+                if self
+                    .viewer
+                    .as_ref()
+                    .and_then(MediaViewer::diagram)
+                    .is_some()
+                {
+                    if let Some(node) = self.diagram_viewer_node() {
+                        self.editor.view.wants_save_diagram_as =
+                            Some(koru_editor::SaveDiagramAs { node });
+                    }
+                } else if let Some((hash, title)) = self.viewer_image.clone() {
+                    self.wants_save_image_as =
+                        Some(koru_workspace_host::SaveDocumentImage { hash, title });
                 }
             }
             Outcome::Close => {
                 self.viewer = None;
                 self.viewer_node = None;
+                self.viewer_image = None;
             }
         }
         true
@@ -3058,6 +3154,12 @@ impl BuiltInDocument {
                         if let Some(diagram) = self.focused_diagram_context().filter(|d| d.drawn) {
                             self.editor.view.wants_save_diagram_as =
                                 Some(koru_editor::SaveDiagramAs { node: diagram.node });
+                        }
+                        None
+                    }
+                    Some(context_menu::Choice::RenameImage) => {
+                        if let Some(node) = self.focused_picture_node() {
+                            self.editor.start_image_rename(ws, node);
                         }
                         None
                     }

@@ -559,6 +559,26 @@ impl View for DocumentPane {
         View::take_wants_copy_image(&mut self.doc)
     }
 
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        View::take_wants_open_image(&mut self.doc, ws)
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        View::show_document_image(&mut self.doc, node, title, image)
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        View::take_wants_save_image_as(&mut self.doc)
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         View::take_wants_save_reading(&mut self.doc)
     }
@@ -2404,6 +2424,35 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.take_wants_copy_image(),
             Self::Document(v) => v.take_wants_copy_image(),
+        }
+    }
+
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        match self {
+            Self::Container(v) => v.take_wants_open_image(ws),
+            Self::Document(v) => v.take_wants_open_image(ws),
+        }
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        match self {
+            Self::Container(v) => v.show_document_image(node, title, image),
+            Self::Document(v) => v.show_document_image(node, title, image),
+        }
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        match self {
+            Self::Container(v) => v.take_wants_save_image_as(),
+            Self::Document(v) => v.take_wants_save_image_as(),
         }
     }
 

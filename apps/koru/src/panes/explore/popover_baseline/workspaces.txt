@@ -37,7 +37,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -177,7 +177,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -891,7 +891,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -1031,7 +1031,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -1745,7 +1745,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -1885,7 +1885,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -2599,7 +2599,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -2739,7 +2739,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -3453,7 +3453,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -3598,7 +3598,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -3744,7 +3744,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage workspace" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -4139,7 +4139,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#root "Workspace 39"
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage workspace" 258.000 1495.000 20.000 30.000 position=119 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 1495.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 558.000 250.000 30.000 position=121 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 500.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 540.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 500.000 color=#FFFFFF@1.000
@@ -4645,7 +4645,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#root "Workspace 39"
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage workspace" 258.000 1495.000 20.000 30.000 position=119 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 1495.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 558.000 250.000 30.000 position=121 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 500.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 540.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 500.000 color=#1E1E1E@1.000
@@ -5151,7 +5151,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#root "Workspace 39"
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage workspace" 258.000 524.000 20.000 30.000 position=119 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 524.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 558.000 250.000 30.000 position=121 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 500.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 540.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 500.000 color=#FFFFFF@1.000
@@ -5654,7 +5654,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#root "Workspace 39"
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage workspace" 258.000 524.000 20.000 30.000 position=119 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 524.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 558.000 250.000 30.000 position=121 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=122 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 500.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 540.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 500.000 color=#1E1E1E@1.000

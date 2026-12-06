@@ -191,9 +191,27 @@ pub use app::{run, run_with_args};
 /// Exposed for the *What's new* tab, which is a document built from a release's
 /// own notes. See the note on the function.
 pub use clipboard_markdown::parse as parse_markdown;
-/// What a view hands the shell when *Save as…* or *Copy image* is asked on
+/// What a view hands the shell when *Save as* or *Copy image* is asked on
 /// a drawn diagram.
 pub use diagram::{CopyDiagram, SaveDiagram};
+
+/// An inline document image the person asked to inspect in the shared media
+/// viewer (by double-clicking it). The shell reads and decodes the blob off
+/// the event loop and hands the ready [`koru_ui::media_viewer::ViewerImage`]
+/// back through [`View::show_document_image`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenDocumentImage {
+    pub node: NodeId,
+    pub hash: String,
+    pub title: String,
+}
+
+/// An inline document image the person asked to save via the viewer's *Save as*.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveDocumentImage {
+    pub hash: String,
+    pub title: String,
+}
 pub use settings::{
     DocViewPrefs, MAX_RECENTS, PinnedTabRef, PopoutClose, SessionRecovery, Settings, TabRef,
     TasksTabRef, TerminalLook,
@@ -1974,6 +1992,29 @@ pub trait View {
     /// Blob hash of an image the user copied or cut. The shell owns the decoded
     /// bytes and the system clipboard, so it performs the copy.
     fn take_wants_copy_image(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Inline document image the person double-clicked to inspect in the media
+    /// viewer. The shell reads and decodes the blob on a worker and delivers
+    /// the decoded image back via [`View::show_document_image`].
+    fn take_wants_open_image(&mut self, _ws: &WorkspaceDoc) -> Option<OpenDocumentImage> {
+        None
+    }
+
+    /// Deliver a decoded inline document image to the requesting view so its
+    /// modal media viewer opens over it.
+    fn show_document_image(
+        &mut self,
+        _node: NodeId,
+        _title: String,
+        _image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        false
+    }
+
+    /// Inline document image the person asked to save from the media viewer.
+    fn take_wants_save_image_as(&mut self) -> Option<SaveDocumentImage> {
         None
     }
 

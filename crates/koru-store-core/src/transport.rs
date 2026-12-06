@@ -284,9 +284,14 @@ impl DeviceLinkage {
 ///
 /// Two rules meet here and the order matters:
 ///
-/// - A Profile somebody has actually spoken about hands its choice down, as it
-///   has since the `COALESCE` in the catalog's workspace insert: a Workspace
-///   created after the Profile prompt was answered must not sit closed.
+/// - A Profile somebody has actually spoken about — or one already opened to
+///   Koru Cloud (`open_to_cloud` / verified Cloud initialization) — hands its
+///   mode down to new children. On a new device connecting to an existing
+///   Cloud Profile, `open_to_cloud` initializes the Profile row to
+///   `(Cloud, explicit_choice = false)` *before* its Workspaces sync down;
+///   capping those arriving Workspaces back to `P2p` would let documents
+///   arrive under the Profile while blob sync refuses every image with
+///   `mode_refuses_transport`.
 /// - Otherwise the linkage default applies — **capped at the Profile's own
 ///   row**. The cap is not politeness: a child stored above its Profile is a
 ///   `ceiling_mismatch`, which stops the affected transport and is reported
@@ -296,7 +301,7 @@ impl DeviceLinkage {
 ///   is because it was created before the choice, and the Workspace is capped
 ///   at it.
 pub fn seeded_child_mode(profile: &TransportModeState, linkage: DeviceLinkage) -> TransportMode {
-    if profile.explicit_choice {
+    if profile.explicit_choice || profile.mode == TransportMode::Cloud {
         profile.mode
     } else {
         profile.mode.min(linkage.seeded_mode())

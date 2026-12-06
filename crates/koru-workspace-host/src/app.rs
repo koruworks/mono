@@ -1293,6 +1293,12 @@ enum ImportMessage {
         name: String,
         image: Arc<koru_ui::media_viewer::ViewerImage>,
     },
+    DocumentImageOpened {
+        source: WindowId,
+        node: NodeId,
+        title: String,
+        image: Arc<koru_ui::media_viewer::ViewerImage>,
+    },
     FilesSaved {
         count: usize,
         destination: PathBuf,
@@ -7699,6 +7705,29 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for (id, request) in diagram_copies {
             self.copy_diagram(id, &request);
         }
+        // Double-clicking an inline image opens it in the shared media viewer;
+        // blob reading and decoding stay off the event loop.
+        let image_opens: Vec<(WindowId, crate::OpenDocumentImage)> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(id, pane)| {
+                pane.view
+                    .take_wants_open_image(&self.runtime.workspace.ws)
+                    .map(|request| (*id, request))
+            })
+            .collect();
+        for (id, request) in image_opens {
+            self.open_document_image(id, request);
+        }
+        // *Save as* from the document image viewer writes the blob off-thread.
+        let image_saves: Vec<crate::SaveDocumentImage> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(_, pane)| pane.view.take_wants_save_image_as())
+            .collect();
+        for request in image_saves {
+            self.save_document_image(request);
+        }
         // *Save reading to file…* on a picture (`KORU_READ_DEBUG` only), the
         // same way: the view names the bytes, the shell does the rest.
         let reading_saves: Vec<String> = self
@@ -11915,6 +11944,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pane.window.request_redraw();
                 }
             }
+            ImportMessage::DocumentImageOpened {
+                source,
+                node,
+                title,
+                image,
+            } => {
+                if let Some(pane) = self.panes.get_mut(&source)
+                    && pane.view.show_document_image(node, title, image)
+                {
+                    pane.needs_frame.set(true);
+                    pane.window.request_redraw();
+                }
+            }
             ImportMessage::FileOpened { name, result } => match result {
                 Ok(()) => self.notice(format!("Opened \u{201c}{name}\u{201d}.")),
                 Err(error) if blob_is_waiting_for_a_device(&error) => match waiting_device_names(&error) {
@@ -12386,6 +12428,96 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 if let Err(error) = &result {
                     eprintln!("[Koru][diagram] save failed: {error}");
                 }
+                let _ = tx.send(ImportMessage::FileSaved {
+                    name,
+                    destination: worker_destination,
+                    result,
+                });
+                let _ = proxy.send_event(Wake::Import);
+            })
+        {
+            self.report(
+                ErrorReport::new("Couldn't start saving the file", "Nothing was written.")
+                    .with_details(error),
+            );
+        }
+    }
+
+    /// Decode an inline document image off the event loop and open it in the
+    /// requesting pane's shared media viewer.
+    fn open_document_image(&mut self, source: WindowId, request: crate::OpenDocumentImage) {
+        let blobs = self.runtime.workspace.active_blobs();
+        let fallback_rgba = self.images.get(&request.hash).map(|brush| {
+            (
+                brush.image.width,
+                brush.image.height,
+                brush.image.data.data().to_vec(),
+            )
+        });
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-open-image".into())
+            .spawn(move || {
+                let decoded = blobs
+                    .as_ref()
+                    .and_then(|blobs| blobs.get(&BlobHash(request.hash.clone())).ok())
+                    .and_then(|bytes| image_file::decode(&bytes).ok().flatten())
+                    .or_else(|| {
+                        let (w, h, bytes) = fallback_rgba?;
+                        let rgba = image::RgbaImage::from_raw(w, h, bytes)?;
+                        koru_ui::media_viewer::ViewerImage::from_rgba(rgba, (w, h))
+                    });
+                if let Some(image) = decoded {
+                    let _ = tx.send(ImportMessage::DocumentImageOpened {
+                        source,
+                        node: request.node,
+                        title: request.title,
+                        image: Arc::new(image),
+                    });
+                    let _ = proxy.send_event(Wake::Import);
+                }
+            })
+        {
+            self.report(
+                ErrorReport::new("Couldn't open the image", "Nothing was changed.")
+                    .with_details(error),
+            );
+        }
+    }
+
+    /// Save an inline document image's blob bytes to a path chosen by the user.
+    fn save_document_image(&mut self, request: crate::SaveDocumentImage) {
+        let Some(blobs) = self.runtime.workspace.active_blobs() else {
+            return;
+        };
+        let default_name = crate::diagram::default_file_name(&request.title);
+        let Some(destination) = crate::dialogs::pick_save_file(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::MenuSaveAs),
+            &default_name,
+            &[],
+            self.runtime.settings.last_export_dir.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        if let Some(dir) = destination.parent() {
+            self.remember_export_dir(dir.to_path_buf());
+        }
+        let name = crate::diagram::file_name(&destination);
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        let worker_destination = destination.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-save-image".into())
+            .spawn(move || {
+                let result = blobs
+                    .get(&BlobHash(request.hash))
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| {
+                        koru_export_markdown::write_bytes_atomic(&worker_destination, &bytes)
+                            .map_err(|error| error.to_string())
+                    });
                 let _ = tx.send(ImportMessage::FileSaved {
                     name,
                     destination: worker_destination,

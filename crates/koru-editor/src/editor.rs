@@ -2284,8 +2284,9 @@ pub trait Editing {
 
     /// Reveal an image and put its display name into the shared name prompt.
     ///
-    /// Both the Explore click and a canvas double-click enter through here, so
-    /// they use the same fallback label, selection, commit, and focus rules.
+    /// Both the Explore click and the picture right-click *Rename* enter
+    /// through here, so they use the same fallback label, selection, commit,
+    /// and focus rules.
     fn start_image_rename(&mut self, ws: &WorkspaceDoc, id: NodeId) -> bool {
         let Some(i) = self.body().index_of(id) else {
             return false;
@@ -2930,6 +2931,25 @@ pub trait Editing {
         self.place_caret(at);
         self.reflow();
         self.scroll_to_caret();
+        true
+    }
+
+    /// Ask the document app to show `node`'s image in its viewer — a double
+    /// click on the image comes here. Selects the image row first and clears
+    /// any armed reorder drag so the viewer closes back onto the picture it
+    /// opened from.
+    fn ask_open_image(&mut self, node: NodeId) -> bool {
+        if !self.body().row(node).is_some_and(|row| row.image.is_some()) {
+            return false;
+        }
+        self.body_mut().clear_selection();
+        self.body_mut().focus_on(node);
+        let view = self.view_mut();
+        view.active = true;
+        view.overlay = Overlay::None;
+        view.drag_row = None;
+        view.dragging = false;
+        view.wants_open_image = Some(node);
         true
     }
 
@@ -9625,7 +9645,7 @@ pub trait Editing {
 
     /// Whether a document-space y is past the bottom of the last row, rather
     /// than in a gap between two of them.
-    fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+    fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
         // Rows and the overlay sit in the centred content column, so the
         // pointer is mapped into it once here.
         //
@@ -9668,7 +9688,7 @@ pub trait Editing {
             );
             if Rect::new(ix, row.y - self.view().scroll, iw, ih).contains(cx, y) {
                 let id = row.id;
-                return self.start_image_rename(ws, id);
+                return self.ask_open_image(id);
             }
             return false;
         }
@@ -11619,10 +11639,12 @@ mod tests {
         assert!(e.view.active);
     }
 
-    /// Double-clicking the picture itself opens the image-name prompt and its
-    /// commit writes metadata without replacing the blob.
+    /// Double-clicking the picture itself asks the host to open it in the
+    /// shared image viewer, while `start_image_rename` (triggered from
+    /// right-click *Rename* or Explore) opens the image-name prompt and writes
+    /// metadata without replacing the blob.
     #[test]
-    fn double_clicking_an_image_renames_it() {
+    fn double_clicking_an_image_opens_viewer_and_start_image_rename_renames_it() {
         let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
         let img = ws
             .insert(
@@ -11648,6 +11670,10 @@ mod tests {
         );
         let y = row.y - e.view.scroll;
         assert!(e.mouse_double_click(&ws, x + w / 2.0, y + h / 2.0));
+        assert_eq!(e.view.wants_open_image.take(), Some(img));
+        assert!(matches!(e.view.overlay, Overlay::None));
+
+        assert!(e.start_image_rename(&ws, img));
         let Overlay::Name(prompt) = &e.view.overlay else {
             panic!("the image-name prompt did not open");
         };

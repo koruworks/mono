@@ -778,7 +778,7 @@ fn a_hovered_button_names_itself_in_a_tooltip() {
     // Straight to the next button: the tooltip follows, warm.
     let save = v.buttons().buttons()[4].rect();
     assert!(v.mouse_move(save.x + save.w * 0.5, save.y + save.h * 0.5));
-    assert_eq!(v.tooltip_label(), Some("Save as…"));
+    assert_eq!(v.tooltip_label(), Some("Save as"));
 
     // Every button has words in every language.
     for lang in Lang::ALL {

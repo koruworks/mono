@@ -63,6 +63,39 @@ const MAX_PASSWORD_BYTES: usize = 512;
 const COMMAND_CAPACITY: usize = 8;
 const DURABILITY_RETRY: Duration = Duration::from_secs(1);
 const HOSTED_RETRY_MIN: Duration = Duration::from_secs(60);
+
+/// The server stores `"Koru user"` as the unset-name sentinel (D17) so a
+/// later provider link can adopt a real name over it. When onboarding asks
+/// for a suggested name before the person has chosen one, prefer the prefix
+/// before `@` of their verified email address rather than pre-filling the
+/// sentinel.
+const UNSET_DISPLAY_NAME: &str = "Koru user";
+
+fn suggested_owner_display_name(account: &koru_account_wire::AccountSummaryV1) -> String {
+    let trimmed = account.display_name.trim();
+    if !trimmed.is_empty() && trimmed != UNSET_DISPLAY_NAME {
+        return trimmed.to_owned();
+    }
+    let email = account
+        .auth_identities
+        .iter()
+        .filter(|id| id.provider == koru_account_core::AuthProvider::Email)
+        .chain(account.auth_identities.iter())
+        .find_map(|id| id.verified_email_snapshot.as_deref());
+    email
+        .and_then(email_local_prefix)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn email_local_prefix(email: &str) -> Option<&str> {
+    let (local, domain) = email.trim().split_once('@')?;
+    let local = local.trim();
+    if local.is_empty() || domain.trim().is_empty() {
+        return None;
+    }
+    Some(local)
+}
 const HOSTED_RETRY_MAX: Duration = Duration::from_secs(4 * 60);
 const HOSTED_RECOVERY_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -1654,7 +1687,7 @@ impl ProductionAccountService {
                 }
             })
             .collect();
-        Ok((account.display_name, choices))
+        Ok((suggested_owner_display_name(&account), choices))
     }
     fn inspect_signed_in_identity(&self) -> Result<(String, String), ServiceError> {
         let session = self

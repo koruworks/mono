@@ -16199,7 +16199,7 @@ fn add_existing_opens_the_link_picker_on_the_page_in_front() {
     let items = context_menu::page_plus_items(false);
     assert_eq!(items.len(), 3);
     assert_eq!(items[2], MenuAction::PageAddExisting);
-    assert_eq!(items[2].label(), "Add existing document or file\u{2026}");
+    assert_eq!(items[2].label(), "Add existing document or file");
 
     let list = koru_core::ids::ListId::new();
     let page = PageKey::List(list);

@@ -1096,7 +1096,7 @@ fn the_media_viewer_publishes_its_buttons_and_answers_a_press() {
             "Zoom in",
             "Fit to window",
             "Copy",
-            "Save as…",
+            "Save as",
             "Close"
         ]
     );

@@ -3588,3 +3588,40 @@ fn map_callback_error(error: koru_oauth_loopback::Error) -> ServiceError {
         _ => ServiceError::terminal("callback_invalid"),
     }
 }
+
+#[test]
+fn suggested_owner_display_name_uses_email_prefix_over_unset_sentinel() {
+    let summary = |display_name: &str, email: Option<&str>| koru_account_wire::AccountSummaryV1 {
+        version: Version1,
+        koru_identity_id: KoruIdentityId::mint(),
+        display_name: display_name.to_owned(),
+        auth_identities: email
+            .map(|addr| koru_account_wire::AuthIdentitySummaryV1 {
+                version: Version1,
+                auth_identity_id: AuthIdentityId::mint(),
+                provider: koru_account_core::AuthProvider::Email,
+                verified_email_snapshot: Some(addr.to_owned()),
+            })
+            .into_iter()
+            .collect(),
+        terms_version_at_creation: "v1".to_owned(),
+        created_at_millis: 1,
+    };
+
+    assert_eq!(
+        suggested_owner_display_name(&summary("Koru user", Some("steven@koru.do"))),
+        "steven"
+    );
+    assert_eq!(
+        suggested_owner_display_name(&summary("", Some("ada.lovelace@example.com"))),
+        "ada.lovelace"
+    );
+    assert_eq!(
+        suggested_owner_display_name(&summary("Steven Liechti", Some("steven@koru.do"))),
+        "Steven Liechti"
+    );
+    assert_eq!(
+        suggested_owner_display_name(&summary("Koru user", None)),
+        ""
+    );
+}

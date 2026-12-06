@@ -652,13 +652,14 @@ fn an_unspoken_profile_hands_down_the_linkage_default_capped_at_its_own_row() {
         ),
         TransportMode::LocalOnly,
     );
-    // A default the withdrawn evidence path had raised is still only a
-    // default, so the linkage seed caps the child rather than copying it.
+    // A Profile initialized to Cloud (e.g. `open_to_cloud` on a fresh device
+    // before its Workspaces arrive from Cloud) hands Cloud down to children so
+    // blob sync is admitted alongside document sync.
     assert_eq!(
         seeded_child_mode(
             &profile_row(TransportMode::Cloud, false, 2),
             DeviceLinkage::Linked
         ),
-        TransportMode::P2p,
+        TransportMode::Cloud,
     );
 }

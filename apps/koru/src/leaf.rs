@@ -1034,6 +1034,32 @@ impl View for Leaf {
         }
     }
 
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        match self {
+            Self::Document(d) => View::take_wants_open_image(d, ws),
+        }
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => View::show_document_image(d, node, title, image),
+        }
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        match self {
+            Self::Document(d) => View::take_wants_save_image_as(d),
+        }
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         match self {
             Self::Document(d) => View::take_wants_save_reading(d),

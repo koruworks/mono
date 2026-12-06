@@ -1193,7 +1193,7 @@ fn the_unassigned_group_leads_the_menu_and_is_absent_without_anything_unassigned
         "a heading, like this Profile's own"
     );
     assert_eq!(labels[at + 1], "Orphan, Unassigned (from deleted Profile)");
-    assert_eq!(labels[at + 2], "Move to…: Orphan");
+    assert_eq!(labels[at + 2], "Move to: Orphan");
     assert_eq!(labels[at + 3], "Restore Profile: Orphan");
     for child in &menu.children[at + 1..at + 4] {
         assert_eq!(child.role, AkRole::MenuItem);

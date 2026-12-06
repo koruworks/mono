@@ -120,7 +120,7 @@ pub(super) fn label(action: Action, _mode: NavigatorMode) -> &'static str {
     match action {
         // One word in every mode: the row opens the one Import list
         // (`context_menu::import_menu_items`), files and content both.
-        Action::Import => "Import…",
+        Action::Import => "Import",
         Action::CollapseAll => "Collapse all",
         Action::ExpandAll => "Expand all",
     }

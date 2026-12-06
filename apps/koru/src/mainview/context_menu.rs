@@ -1554,8 +1554,8 @@ impl MenuAction {
                 ));
             }
             MenuAction::ClearRecents => "Clear recents",
-            MenuAction::ImportAs => "Import\u{2026}",
-            MenuAction::ImportFiles => "Import files\u{2026}",
+            MenuAction::ImportAs => "Import",
+            MenuAction::ImportFiles => "Import files",
             MenuAction::OcrSettings(enabled) => koru_i18n::t(
                 crate::format::lang(),
                 match enabled {
@@ -1622,7 +1622,7 @@ impl MenuAction {
                     koru_i18n::Key::ScheduleDelete,
                 ));
             }
-            MenuAction::ChangeIconAndColor => "Change Icon & Color…",
+            MenuAction::ChangeIconAndColor => "Change Icon & Color",
             MenuAction::Pin => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1635,30 +1635,30 @@ impl MenuAction {
                     koru_i18n::Key::UnpinFromRail,
                 ));
             }
-            MenuAction::Export => "Export Backup…",
+            MenuAction::Export => "Export Backup",
             MenuAction::Archive => "Archive Workspace",
             MenuAction::Unarchive => "Unarchive Workspace",
             MenuAction::RestoreWorkspace => "Restore Workspace",
-            MenuAction::Delete => "Delete Workspace…",
+            MenuAction::Delete => "Delete Workspace",
             MenuAction::MoveWorkspaceUp => "Move Up",
             MenuAction::MoveWorkspaceDown => "Move Down",
             MenuAction::MoveToProfile => "Move to Profile",
             MenuAction::CopyWorkspaceId => "Copy ID",
             MenuAction::CopyUrl => "Copy URL",
             MenuAction::Attributes => "Attributes",
-            MenuAction::AttributeTags => "Tags\u{2026}",
-            MenuAction::AttributeColor => "Color\u{2026}",
-            MenuAction::AttributeDue => "Due\u{2026}",
-            MenuAction::AttributePriority => "Priority\u{2026}",
-            MenuAction::MoveTo => "Move to\u{2026}",
-            MenuAction::MoveNodesTo(_) => "Move to\u{2026}",
+            MenuAction::AttributeTags => "Tags",
+            MenuAction::AttributeColor => "Color",
+            MenuAction::AttributeDue => "Due",
+            MenuAction::AttributePriority => "Priority",
+            MenuAction::MoveTo => "Move to",
+            MenuAction::MoveNodesTo(_) => "Move to",
             MenuAction::MoveToTrash => "Move to trash",
             MenuAction::ExportAs => "Export",
             MenuAction::ExportFormat(id) => koru_workspace_host::formats::export_descriptor(id)
                 .map(|descriptor| descriptor.name)
                 .unwrap_or(id),
             MenuAction::OpenFileInApp => "Open in app",
-            MenuAction::SaveFileAs => "Save as\u{2026}",
+            MenuAction::SaveFileAs => "Save as",
             MenuAction::AddNote => "Add note",
             MenuAction::ForceOcr => koru_workspace_host::reading_requests::label(
                 koru_workspace_host::reading_requests::ReadRequestKind::ForceOcr,
@@ -1695,7 +1695,7 @@ impl MenuAction {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::TaskListMoveToTop)
             }
             MenuAction::ListColor => "Color",
-            MenuAction::ListDelete => "Delete list\u{2026}",
+            MenuAction::ListDelete => "Delete list",
             MenuAction::PageDescription { shown: false } => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::PageShowInline)
             }

@@ -21,7 +21,7 @@
 use koru_api_client::ReadingAnswer;
 
 /// The menu row's label, wherever the row appears.
-pub const LABEL: &str = "Save reading to file\u{2026}";
+pub const LABEL: &str = "Save reading to file";
 
 /// What the entry saves: a file under Files, or a picture in the page the
 /// person right-clicked it in.

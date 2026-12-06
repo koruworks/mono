@@ -773,6 +773,26 @@ impl View for BuiltInDocument {
         self.editor.view.wants_copy_image.take()
     }
 
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        BuiltInDocument::take_wants_open_image(self, ws)
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        self.open_image_viewer(node, title, image)
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        BuiltInDocument::take_wants_save_image_as(self)
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         self.wants_save_reading.take()
     }

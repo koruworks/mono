@@ -360,7 +360,7 @@ fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
         submenu(MenuAction::Chats),
         Some(vec![MenuAction::NewAiChat])
     );
-    assert_eq!(MenuAction::ImportAs.label(), "Import\u{2026}");
+    assert_eq!(MenuAction::ImportAs.label(), "Import");
     // Files first, a rule, then the formats — the one Import list.
     assert_eq!(submenu(MenuAction::ImportAs), Some(import_menu_items()));
     assert_eq!(
@@ -888,7 +888,7 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
     );
     assert_eq!(node_items(4)[0].label(), "4 Documents");
     assert!(!node_items(4)[0].selectable());
-    assert_eq!(node_items(4)[2].label(), "Move to\u{2026}");
+    assert_eq!(node_items(4)[2].label(), "Move to");
     assert_eq!(node_items(4)[3].label(), "Open in new tabs");
     assert_eq!(node_items(4)[4].label(), "Open in a new window");
     assert_eq!(node_items(4)[5].label(), "Copy URL");
@@ -912,10 +912,10 @@ fn a_multi_node_menu_names_the_number_in_the_header() {
     );
     assert_eq!(node_items(1)[0].label(), "Open in new tabs");
     assert_eq!(node_items(1)[1].label(), "Open in a new window");
-    assert_eq!(node_items(1)[2].label(), "Rename\u{2026}");
+    assert_eq!(node_items(1)[2].label(), "Rename");
     assert!(node_items(1)[2].shortcut().is_some());
     assert_eq!(node_items(1)[3].label(), "Attributes");
-    assert_eq!(node_items(1)[4].label(), "Move to\u{2026}");
+    assert_eq!(node_items(1)[4].label(), "Move to");
     assert!(node_items(1)[4].shortcut().is_some());
     assert_eq!(node_items(1)[5].label(), "Copy URL");
     assert_eq!(node_items(1)[5].icon(), Some(koru_draw::icons::LINK));
@@ -946,9 +946,9 @@ fn a_file_menu_opens_or_copies_the_opaque_file() {
         ]
     );
     assert_eq!(MenuAction::OpenFileInApp.label(), "Open in app");
-    assert_eq!(file_items(1, None)[1].label(), "Rename\u{2026}");
+    assert_eq!(file_items(1, None)[1].label(), "Rename");
     assert!(file_items(1, None)[1].shortcut().is_some());
-    assert_eq!(MenuAction::SaveFileAs.label(), "Save as\u{2026}");
+    assert_eq!(MenuAction::SaveFileAs.label(), "Save as");
     assert_eq!(file_items(3, None)[3].label(), "Move 3 to trash");
     assert_eq!(file_items(1, None)[4].label(), "Move to trash");
 }
@@ -965,7 +965,7 @@ fn rename_is_localized_like_a_schedules() {
         });
     }
     koru_i18n::with_current(koru_i18n::Lang::De, || {
-        assert_eq!(MenuAction::Rename.label(), "Umbenennen\u{2026}");
+        assert_eq!(MenuAction::Rename.label(), "Umbenennen");
     });
 }
 

@@ -4090,7 +4090,7 @@ fn right_clicking_a_chip_offers_that_chip_and_not_the_paragraph() {
         vec![
             "Go to task".to_owned(),
             "Complete".to_owned(),
-            "Edit due date\u{2026}".to_owned(),
+            "Edit due date".to_owned(),
             "Clear due date".to_owned(),
             "-".to_owned(),
             "Remove from Tasks".to_owned(),
@@ -4099,7 +4099,7 @@ fn right_clicking_a_chip_offers_that_chip_and_not_the_paragraph() {
         "the chip's own rows, and nothing about the paragraph"
     );
     assert!(
-        !labels.iter().any(|l| l == "Paste" || l == "Color\u{2026}"),
+        !labels.iter().any(|l| l == "Paste" || l == "Color"),
         "no clipboard rows and no block attribute rows: {labels:?}"
     );
 

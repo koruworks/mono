@@ -17044,6 +17044,31 @@ impl View for MainView {
             .and_then(|leaf| View::take_wants_copy_image(leaf))
     }
 
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        self.active_editing_leaf()
+            .and_then(|leaf| View::take_wants_open_image(leaf, ws))
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        let Some(leaf) = self.active_editing_leaf() else {
+            return false;
+        };
+        View::show_document_image(leaf, node, title, image)
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        self.active_editing_leaf()
+            .and_then(|leaf| View::take_wants_save_image_as(leaf))
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         self.active_editing_leaf()
             .and_then(|leaf| View::take_wants_save_reading(leaf))
