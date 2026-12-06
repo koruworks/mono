@@ -4821,7 +4821,30 @@ impl ExploreView {
     /// between the tab row and the nodes content — the same gap the header and
     /// the tab row have, owned by the shell's stack and visible in the
     /// inspector as a `Gap`.
+    /// Whether the pane is currently in Bots compact avatar-rail mode (narrower
+    /// than the normal sidebar floor while showing Bots).
+    pub(crate) fn showing_bots_rail(&self, area: Rect) -> bool {
+        self.mode == NavigatorMode::Bots && area.w > 0.0 && area.w < koru_draw::theme::SIDEBAR_MIN_W
+    }
+
+    /// Tooltip target for a hovered Bot avatar in compact Bots rail mode.
+    pub(crate) fn bots_rail_tooltip(
+        &self,
+        area: Rect,
+        x: f32,
+        y: f32,
+    ) -> Option<(u64, Rect, String)> {
+        if !self.showing_bots_rail(area) {
+            return None;
+        }
+        self.bots
+            .rail_tooltip(self.above_footer(area), self.rows_top(area), x, y)
+    }
+
     fn rows_top(&self, area: Rect) -> f32 {
+        if self.showing_bots_rail(area) {
+            return area.y + self.lane_height() + HEADER_PAD;
+        }
         self.heading_band(area).y + HEADER_H + theme::NAV_PAD + self.quick_band()
     }
 
@@ -5289,9 +5312,11 @@ impl ExploreView {
     /// the workspace menu then dropped its row as being at the column's
     /// foot — which left the Trash with no door at all: a document, a run
     /// or a Bot in it could not be restored (the first window run of Bots,
-    /// finding 5). Not in Socials, which has no bin, as before E63.
+    /// finding 5). Not in Socials (which has no bin, as before E63), and not
+    /// in Bots (whose header `…` menu carries *Trash* so the roster uses the
+    /// full column height).
     fn footer_rows(&self) -> &'static [FooterRow] {
-        if self.showing_socials() {
+        if self.showing_socials() || self.showing_bots() {
             &[]
         } else {
             &[FooterRow::Trash]
@@ -5554,6 +5579,7 @@ impl ExploreView {
         }
 
         if self.mode == NavigatorMode::Bots
+            && !self.showing_bots_rail(area)
             && self
                 .heading_part_rect(area, heading_elements::BOTS_MORE)
                 .contains(x, y)
@@ -5561,7 +5587,7 @@ impl ExploreView {
             self.bots.request_menu((x, y));
             return Outcome::Consumed;
         }
-        if self.actions_at(area, x, y) {
+        if !self.showing_bots_rail(area) && self.actions_at(area, x, y) {
             // The Chats heading's button is *New chat* (the review's note), not
             // a menu: the row that was at the list's head moved up here.
             if self.mode == NavigatorMode::Chats {
@@ -6384,9 +6410,11 @@ impl ExploreView {
         let on_popover = self.popover_part_at(area, viewport, x, y);
         let popover = on_popover.map(|(i, _, _)| i);
         let popover_part = on_popover.map(|(_, _, part)| part);
-        let actions = popover.is_none() && self.actions_at(area, x, y);
+        let actions =
+            popover.is_none() && !self.showing_bots_rail(area) && self.actions_at(area, x, y);
         let bots_more = popover.is_none()
             && self.mode == NavigatorMode::Bots
+            && !self.showing_bots_rail(area)
             && self
                 .heading_part_rect(area, heading_elements::BOTS_MORE)
                 .contains(x, y);
@@ -7650,30 +7678,32 @@ impl ExploreView {
                 },
             );
         }
-        {
-            let band = self.heading_band(area);
-            let _section = koru_draw::inspect::scope(
-                "ExploreTabs",
-                "container",
-                root,
-                scene::rect(band.x, band.y, band.w, band.h),
-                |_| {},
-            );
-            self.paint_heading_elements(scene, root, engine, area);
-        }
-        self.draw_quick_filter(scene, root, engine, area);
-        if area.w > 0.0 {
-            let top = self.rows_top(area);
-            let _gap = koru_draw::inspect::scope(
-                "Gap",
-                "part",
-                root,
-                scene::rect(area.x, top - theme::NAV_PAD, area.w, theme::NAV_PAD),
-                |r| {
-                    r.property("height", theme::NAV_PAD, "shell section gap");
-                    r.property("separates", "ExploreTabs / ExploreNodes", "shell stack");
-                },
-            );
+        if !self.showing_bots_rail(area) {
+            {
+                let band = self.heading_band(area);
+                let _section = koru_draw::inspect::scope(
+                    "ExploreTabs",
+                    "container",
+                    root,
+                    scene::rect(band.x, band.y, band.w, band.h),
+                    |_| {},
+                );
+                self.paint_heading_elements(scene, root, engine, area);
+            }
+            self.draw_quick_filter(scene, root, engine, area);
+            if area.w > 0.0 {
+                let top = self.rows_top(area);
+                let _gap = koru_draw::inspect::scope(
+                    "Gap",
+                    "part",
+                    root,
+                    scene::rect(area.x, top - theme::NAV_PAD, area.w, theme::NAV_PAD),
+                    |r| {
+                        r.property("height", theme::NAV_PAD, "shell section gap");
+                        r.property("separates", "ExploreTabs / ExploreNodes", "shell stack");
+                    },
+                );
+            }
         }
 
         self.draw_nodes(scene, root, engine, area, p);

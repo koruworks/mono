@@ -14,6 +14,7 @@ impl MainView {
             return match action {
                 MenuAction::BotTeamPause(_) => self.explore.bots_mut().press_team(),
                 MenuAction::BotArchived(_) => self.explore.bots_mut().toggle_archived(),
+                MenuAction::OpenTrash => self.open_trash_tab(),
                 _ => false,
             };
         };
@@ -132,6 +133,7 @@ impl MainView {
                     items.push(MenuAction::BotTeamPause(control.words));
                 }
                 items.push(MenuAction::BotArchived(self.explore.bots().archived_open()));
+                items.push(MenuAction::OpenTrash);
                 items
             };
             let at = at.unwrap_or_else(|| self.explore.bots_menu_anchor(self.explore_area(), bot));

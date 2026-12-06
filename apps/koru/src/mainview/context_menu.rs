@@ -399,6 +399,8 @@ pub enum MenuAction {
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
     BotArchived(bool),
+    /// Open the Trash tab from a navigator header menu (e.g. Bots `…`).
+    OpenTrash,
     /// **Move a Bot to Trash** (S14): asks first; its conversations go with
     /// it and nothing else moves.
     TrashBot,
@@ -1444,6 +1446,12 @@ impl MenuAction {
                     } else {
                         koru_i18n::Key::BotsArchivedOff
                     },
+                ));
+            }
+            MenuAction::OpenTrash => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::WorkspacesTrash,
                 ));
             }
             MenuAction::ArchiveBot => {

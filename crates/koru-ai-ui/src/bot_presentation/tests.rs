@@ -166,12 +166,7 @@ fn live_status_is_quiet_and_the_separate_anchor_opens_by_pointer_and_keyboard() 
     surface.rebuild_messages(area.w);
     assert!(surface.work_layouts[0].live && !surface.work_layouts[0].open);
     let work = &surface.work_layouts[0];
-    let rect = status_rect(
-        work,
-        area.x + PROSE_PAD,
-        area.y + work.top,
-        area.w - PROSE_PAD * 2.0,
-    );
+    let rect = status_rect(work, area.x, area.y + work.top, area.w);
     surface.mouse_move(rect.x + 1.0, rect.y + 1.0);
     assert!(
         !surface.opened_work.contains(&reply),

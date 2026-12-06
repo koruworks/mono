@@ -464,18 +464,25 @@ impl ChatSurface {
                 );
             }
         }
-        // **One card a page, where cards meet** (Steven, 2026-11-25: "Scout
-        // keeps storing these artifacts"): a run that saved its notes page
-        // five times stacked five identical cards between the same two
-        // messages. The page's card shows once there.
-        let mut documents_shown = std::collections::HashSet::new();
-        // The newest card naming each document: a later save of the page
-        // asks for its preview again.
+        // **Show each document once, at the time it was created** (2026-12-06):
+        // pick the earliest output card per document so later edits refresh the
+        // tile's preview revision (and stay in the Bot's Artifacts pane) without
+        // re-surfacing duplicate cards at the bottom of the chat timeline.
         let mut revisions: HashMap<DocumentId, u64> = HashMap::new();
+        let mut earliest_doc_card: HashMap<DocumentId, (u64, Uuid)> = HashMap::new();
         for card in &state.navigation.items {
+            if !card.dispatches.is_empty() || card.routine.is_some() {
+                continue;
+            }
             if let Some(document) = card.document {
                 let revision = revisions.entry(document).or_default();
                 *revision = (*revision).max(card.sequence);
+                let entry = earliest_doc_card
+                    .entry(document)
+                    .or_insert((card.sequence, card.id));
+                if (card.sequence, card.id) < *entry {
+                    *entry = (card.sequence, card.id);
+                }
             }
         }
         // When older history has not been loaded yet (`state.before.is_some()`),
@@ -485,6 +492,18 @@ impl ChatSurface {
         let oldest_loaded = state
             .before
             .and_then(|_| state.messages.keys().next().copied());
+        let visible_by_id: std::collections::HashSet<Uuid> = state
+            .messages
+            .values()
+            .filter(|m| crate::managed::is_visible_message(m))
+            .map(|m| m.id)
+            .collect();
+        let last_published_visible_seq = state
+            .messages
+            .values()
+            .rev()
+            .find(|m| crate::managed::is_visible_message(m))
+            .map(|m| m.sequence);
         let next_visible_after = |sequence: u64| {
             state
                 .messages
@@ -492,6 +511,20 @@ impl ChatSurface {
                 .find(|m| m.sequence > sequence && crate::managed::is_visible_message(m))
                 .map(|m| MessageId::from_uuid(m.id))
         };
+        let visible_at_or_before = |sequence: u64| {
+            state
+                .messages
+                .values()
+                .rev()
+                .find(|m| m.sequence <= sequence && crate::managed::is_visible_message(m))
+                .map(|m| MessageId::from_uuid(m.id))
+        };
+        let live_reply_id = self
+            .message_layouts
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::Assistant && m.state == MessageState::Pending)
+            .and_then(|m| m.id);
         let mut tiles = Vec::new();
         for card in &state.navigation.items {
             if !card.dispatches.is_empty() || card.routine.is_some() {
@@ -500,8 +533,8 @@ impl ChatSurface {
             if oldest_loaded.is_some_and(|oldest| card.sequence < oldest) {
                 continue;
             }
-            let before = next_visible_after(card.sequence);
             if let (Some(bot), Some(thread)) = (card.bot, card.thread) {
+                let before = next_visible_after(card.sequence);
                 let body = koru_i18n::fill(
                     t(lang, Words::BotsEngineThreadSummary),
                     &[&card.messages.to_string(), &card.outputs.to_string()],
@@ -515,9 +548,22 @@ impl ChatSurface {
                     before,
                 );
             } else if let Some(document) = card.document {
-                if !documents_shown.insert((document, before)) {
+                if earliest_doc_card.get(&document) != Some(&(card.sequence, card.id)) {
                     continue;
                 }
+                let (before, after) = if visible_by_id.contains(&card.message) {
+                    (None, Some(MessageId::from_uuid(card.message)))
+                } else if let Some(next) = next_visible_after(card.sequence) {
+                    (Some(next), None)
+                } else if let Some(live) = live_reply_id
+                    .filter(|_| last_published_visible_seq.is_none_or(|last| card.sequence > last))
+                {
+                    (None, Some(live))
+                } else if let Some(prev) = visible_at_or_before(card.sequence) {
+                    (None, Some(prev))
+                } else {
+                    (None, None)
+                };
                 let title = self
                     .document_titles
                     .get(&document)
@@ -532,7 +578,7 @@ impl ChatSurface {
                     label: t(lang, Words::AiOpenStoredDocument).into(),
                     action: Some(Action::Document(document)),
                     before,
-                    after: None,
+                    after,
                     top: f32::NAN,
                     height: 0.0,
                     targets: Vec::new(),
@@ -653,9 +699,11 @@ impl ChatSurface {
         }
         rows.sort_by_key(|row| {
             (
-                row.before
+                row.after
+                    .or(row.before)
                     .and_then(|id| positions.get(&id).copied())
                     .unwrap_or(usize::MAX),
+                u8::from(row.after.is_some()),
                 match row.action {
                     Some(Action::Join) => 0,
                     Some(
@@ -672,17 +720,17 @@ impl ChatSurface {
         // Tiles side by side where the chat is wide enough: each line's
         // second place goes to the next tile under the same message.
         let two_up = width >= tile::TWO_UP_MIN;
-        let mut line: Option<(Option<MessageId>, u8)> = None;
+        let mut line: Option<((Option<MessageId>, Option<MessageId>), u8)> = None;
         for row in &mut rows {
-            let before = row.before;
+            let anchor = (row.before, row.after);
             match &mut row.tile {
                 Some(tile) => {
                     tile.two_up = two_up;
                     tile.col = match line {
-                        Some((at, 0)) if two_up && at == before => 1,
+                        Some((at, 0)) if two_up && at == anchor => 1,
                         _ => 0,
                     };
-                    line = Some((before, tile.col));
+                    line = Some((anchor, tile.col));
                     // The preview the host already drew, else ask for it.
                     match self.document_previews.get(&tile.document) {
                         Some((revision, preview)) if *revision >= tile.revision => {
@@ -781,9 +829,24 @@ impl ChatSurface {
         message: MessageId,
         mut top: f32,
     ) -> f32 {
+        let mut line: Option<f32> = None;
         for row in &mut self.navigation_mut().rows {
             if row.top.is_nan() && row.after == Some(message) {
+                // A line's second tile sits beside its first.
+                if let Some(tile) = &row.tile
+                    && tile.two_up
+                    && tile.col == 1
+                    && let Some(line_top) = line.take()
+                {
+                    row.top = line_top;
+                    continue;
+                }
                 row.top = top;
+                line = row
+                    .tile
+                    .as_ref()
+                    .filter(|tile| tile.two_up && tile.col == 0)
+                    .map(|_| top);
                 top += row.height + CARD_GAP;
             }
         }

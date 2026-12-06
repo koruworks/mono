@@ -25,10 +25,8 @@ pub(crate) const COLUMN_FRACTION: f32 = 0.8;
 pub(crate) const BUBBLE_FRACTION: f32 = 0.8;
 const FACE: f32 = Space::S5.px(Profile::Desktop);
 const GAP: f32 = Space::S2.px(Profile::Desktop);
-/// **Air inside the status's box**, at each side (2026-11-26: "That active
-/// box is not wrapping well"): the focus ring hugged the face at one end
-/// and left a caret's room empty at the other.
-const INSET: f32 = Space::S2.px(Profile::Desktop);
+/// Status row starts flush with the message bubble and composer left edge.
+const INSET: f32 = 0.0;
 
 pub(crate) fn wrap_width(role: ChatRole, width: f32, bot: bool) -> f32 {
     if bot {
@@ -93,7 +91,6 @@ fn status_tree(work: &WorkLayout, bot: Option<&WorkingBot>, width: f32, sweep: O
     let mut tree = row("Bot activity status")
         .h(Space::S8)
         .w(Length::Runtime(rect.w, "measured status and disclosure"))
-        .pad_x(Space::S2)
         .items_center()
         .gap(Space::S2)
         .id(status_key(work))
@@ -326,7 +323,7 @@ impl ChatSurface {
             self.work_layouts.push(work_view::build(
                 &mut self.engine,
                 self.lang,
-                (width - PROSE_PAD * 2.0).max(1.0),
+                width.max(1.0),
                 WorkInput {
                     message: id,
                     live: true,

@@ -1507,7 +1507,7 @@ impl MainView {
         if self.sidebar_drag.is_none() {
             return;
         }
-        let w = self.sidebar.full();
+        let w = self.sidebar_full_width();
         // Monospace: the digits hold still while the number changes under them.
         let badge =
             koru_ui::KoruMeasurementBadge::measure(&mut self.engine, &format!("{w:.0}px"), 1.0);

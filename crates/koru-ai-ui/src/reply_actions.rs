@@ -120,9 +120,9 @@ impl ChatSurface {
             return Rect::new(x, card.y + card.h - ACTION_H, ACTION_H, ACTION_H);
         }
         if self.bot_chat_flow() {
+            let icon_inset = (ACTION_H - theme::CAPTION_ICON) * 0.5;
             Rect::new(
-                card.x
-                    + message.padding_x()
+                card.x + message.padding_x() - icon_inset
                     + index as f32 * (ACTION_H + Space::S0_5.px(Profile::Desktop)),
                 if message.folded_empty_answer() {
                     card.y

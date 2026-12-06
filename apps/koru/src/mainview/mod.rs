@@ -1080,6 +1080,18 @@ pub struct MainView {
     /// the pane's edge when it was grabbed, so the edge does not jump to the
     /// pointer on the first move.
     sidebar_drag: Option<f32>,
+    /// Whether the current sidebar resize drag began from Bots avatar-rail mode
+    /// (changes the expand hysteresis threshold so expanding jumps cleanly back
+    /// to full width without oscillating).
+    sidebar_drag_from_bots_rail: bool,
+    /// Whether the Bots pane is snapped to compact avatar-rail mode (live).
+    bots_rail: bool,
+    /// Committed Bots avatar-rail state (updates on mouse-up so dragging does
+    /// not reflow tabs on every mouse-move).
+    bots_rail_committed: bool,
+    /// Last sidebar layout width passed to `regions::solve`, used to reflow
+    /// once when switching between Bots (in rail mode) and full-width modes.
+    sidebar_layout_w: f32,
     /// Pointer-to-right-edge offset while the AI pane is being resized.
     ai_drag: Option<f32>,
     /// The context column's grip, held: where in the column it was taken.
@@ -2201,6 +2213,10 @@ impl MainView {
             app_menu_changes: Vec::new(),
             workspace_rename: None,
             sidebar_drag: None,
+            sidebar_drag_from_bots_rail: false,
+            bots_rail: false,
+            bots_rail_committed: false,
+            sidebar_layout_w: 0.0,
             ai_drag: None,
             context_drag: None,
             divider_drag: None,
@@ -5085,7 +5101,7 @@ impl MainView {
                     .team()
                     .control()
                     .is_some_and(|control| control.enabled),
-                (None, MenuAction::BotArchived(_)) => true,
+                (None, MenuAction::BotArchived(_) | MenuAction::OpenTrash) => true,
                 (
                     Some(bot),
                     MenuAction::ArchiveBot
@@ -9972,6 +9988,7 @@ impl MainView {
     /// sidebar still tracks that the tree is stale — it just does not pay to
     /// build rows nobody can see, and builds them when it opens.
     fn refresh_explore(&mut self, ws: &WorkspaceDoc, visible: bool) {
+        self.sync_sidebar_mode_width();
         if self
             .document_appearances
             .set_workspace(self.current_workspace())
@@ -11887,7 +11904,8 @@ impl MainView {
             && !self.popover_hit(x, y)
             && self.sidebar_grip().contains(x, y)
         {
-            self.sidebar_drag = Some(x - self.sidebar.full());
+            self.sidebar_drag = Some(x - self.sidebar_full_width());
+            self.sidebar_drag_from_bots_rail = self.bots_rail_active();
             return true;
         }
         if self.workspace_rename.is_none()
@@ -12062,7 +12080,9 @@ impl MainView {
             );
             let shut = !door && self.explore.close_popover();
             let out = self.explore.apps_rail_mouse_down(self.rail_area(), x, y);
-            return self.apply(ws, out) || shut;
+            let applied = self.apply(ws, out);
+            let resized = self.sync_sidebar_mode_width();
+            return applied || shut || resized;
         }
         if hit == Hit::Sidebar {
             // Reached only by a press that landed in the column, so it is on
@@ -12281,6 +12301,7 @@ impl MainView {
             return true;
         }
         if self.sidebar_drag.take().is_some() {
+            self.sidebar_drag_from_bots_rail = false;
             // One reflow for the whole drag, here.
             // The width reaches disk on its own: `capture_geometry` runs in
             // `about_to_wait` and goes through `capture_session`, which records
@@ -12804,6 +12825,7 @@ impl View for MainView {
         self.workspace_icon = None;
         self.link_device = None;
         self.sidebar_drag = None;
+        self.sidebar_drag_from_bots_rail = false;
         self.mini_app_artifacts.invalidate_scope();
         self.invalidate_mini_app_pin_scope();
         self.pane_context = None;
@@ -21058,6 +21080,7 @@ impl MainView {
         }
         self.retain_rail_focus(rail_focus);
         self.explore_stale = true;
+        self.sync_sidebar_mode_width();
         if self.explore_preview {
             self.explore.focus_tree(self.explore_area());
             self.preview_keyboard_activity(Instant::now());
@@ -21563,7 +21586,11 @@ impl MainView {
                 )
                 .map(|hint| TooltipContent::new(10, rail.profile, hint))
             } else {
-                self.navigator_mode_tooltip(x, y)
+                self.navigator_mode_tooltip(x, y).or_else(|| {
+                    self.explore
+                        .bots_rail_tooltip(self.explore_area(), x, y)
+                        .map(|(id, rect, name)| TooltipContent::new(id, rect, name))
+                })
             }
         } else {
             self.caption_tooltip(hit)

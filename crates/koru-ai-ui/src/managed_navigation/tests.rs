@@ -1301,3 +1301,157 @@ fn cards_older_than_loaded_history_wait_until_their_history_is_loaded() {
         Some(old_msg_id)
     );
 }
+
+#[test]
+fn document_artifact_stays_at_creation_point_never_duplicated_or_stuck_at_bottom() {
+    let (mut surface, _, _) = surface();
+    let bot = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .conversation
+        .label
+        .bot_id
+        .as_uuid();
+    let doc = DocumentId::new();
+
+    // Turn 1: user asks, Bot replies and creates `doc`.
+    let mut u1 = crate::managed::tests::message(1, Uuid::new_v4());
+    u1.sender = "person:owner".into();
+    u1.content.body = "Create the FAQ".into();
+    let mut b1 = crate::managed::tests::message(2, Uuid::new_v4());
+    b1.sender = bot.to_string();
+    b1.content.body = "Created the FAQ.".into();
+    let b1_id = MessageId::from_uuid(b1.id);
+
+    // Turn 2: user sends a follow-up, Bot edits the SAME `doc` at seq 4.
+    let mut u2 = crate::managed::tests::message(3, Uuid::new_v4());
+    u2.sender = "person:owner".into();
+    u2.content.body = "Update the FAQ".into();
+    let u2_id = MessageId::from_uuid(u2.id);
+    let mut b2 = crate::managed::tests::message(4, Uuid::new_v4());
+    b2.sender = bot.to_string();
+    b2.content.body = "Updated the FAQ.".into();
+
+    let mut created = output_card(doc, 2);
+    created.message = b1.id;
+    let mut edited = output_card(doc, 4);
+    edited.message = b2.id;
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(u1);
+        state.ingest(b1);
+        state.ingest(u2);
+        state.ingest(b2);
+        // Deliberately pass the newer edit first (matching SQLite `ORDER BY id`).
+        state.navigation.ingest(Page {
+            items: vec![edited.clone(), created.clone()],
+            ..Default::default()
+        });
+    }
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    let rows: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(rows.len(), 1, "document shows once in the chat timeline");
+    let tile_row = rows[0];
+    assert_eq!(tile_row.id, created.id, "kept at the creation card");
+    assert_eq!(tile_row.after, Some(b1_id), "anchored to creating reply");
+    assert_eq!(
+        tile_row.tile.as_ref().unwrap().revision,
+        4,
+        "preview revision still reflects the latest edit"
+    );
+    let b1_top = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(b1_id))
+        .unwrap()
+        .top;
+    let u2_top = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(u2_id))
+        .unwrap()
+        .top;
+    assert!(
+        tile_row.top > b1_top && tile_row.top < u2_top,
+        "artifact sits between creating reply ({b1_top}) and follow-up ({u2_top}), got {}",
+        tile_row.top
+    );
+}
+
+#[test]
+fn mid_turn_document_sits_above_live_work_indicator() {
+    let (mut surface, _, _) = surface();
+    let doc = DocumentId::new();
+
+    let mut u1 = crate::managed::tests::message(10, Uuid::new_v4());
+    u1.sender = "person:owner".into();
+    u1.content.body = "Create five docs".into();
+    let live_reply = MessageId::new();
+
+    let mut created = output_card(doc, 11);
+    created.message = Uuid::new_v4(); // setup_note, not a visible message
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(u1);
+        state.navigation.ingest(Page {
+            items: vec![created.clone()],
+            ..Default::default()
+        });
+    }
+    let mut transcript = surface.managed.as_ref().unwrap().transcript();
+    transcript.messages.push(koru_ai_core::Message {
+        id: live_reply,
+        chat_id: transcript.chat.id,
+        ordinal: 1,
+        role: ChatRole::Assistant,
+        state: MessageState::Pending,
+        markdown: "The FAQ saved, creating the rest.".into(),
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: koru_ai_core::Timestamp::from_millis(11),
+        completed_at: None,
+    });
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(420.0);
+
+    let tile_row = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .find(|r| r.id == created.id)
+        .expect("mid-turn output tile");
+    assert_eq!(tile_row.after, Some(live_reply));
+    let work = surface
+        .work_layouts
+        .iter()
+        .find(|w| w.message == live_reply)
+        .expect("live work status");
+    assert!(
+        tile_row.top < work.top,
+        "created artifact ({}) sits above live status ({})",
+        tile_row.top,
+        work.top
+    );
+}

@@ -40,6 +40,11 @@ fn bot_details_shares_the_bottom_action_row_and_its_tooltip_hit_target() {
         .map(|(slot, _)| surface.reply_action_rect(message, card, slot))
         .collect();
     assert!(rects[0].y >= card.y + message.padding_y() + message_content_height(message));
+    assert_eq!(
+        rects[0].x + (ACTION_H - theme::CAPTION_ICON) * 0.5,
+        card.x + message.padding_x(),
+        "copy glyph aligns optically with the prose above"
+    );
     for (slot, action) in actions.iter().enumerate() {
         let at = rects[slot];
         assert_eq!(at.y, rects[0].y);

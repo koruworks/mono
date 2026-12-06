@@ -20,6 +20,7 @@
 use koru_draw::el::{ElState, FrameCx, Leaf};
 use koru_draw::face::{Face, FacePose};
 use koru_draw::geometry::Rect;
+use koru_draw::scene;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::Metric;
 use vello::Scene;
@@ -34,6 +35,9 @@ pub(crate) const LIST_FACE: Metric = Metric::new("BOT_FACE_LIST", 40.0);
 /// A Bot's row in the Bots panel: the least it is high, the face and its
 /// breathing room.
 pub(crate) const ROW_MIN: Metric = Metric::new("BOT_ROW_MIN", 56.0);
+/// A Bot's square tile in compact Bots avatar-rail mode (`40px` face + `6px`
+/// inset on each side).
+pub(crate) const RAIL_TILE: Metric = Metric::new("BOT_RAIL_TILE", 52.0);
 /// A Bot tab's header: the face beside the name.
 pub(crate) const HEADER_FACE: Metric = Metric::new("BOT_FACE_HEADER", 28.0);
 /// The empty view's three overlapping faces.
@@ -104,6 +108,50 @@ impl Leaf for FaceLeaf {
             centred(at, self.size.value),
             cx.palette(),
         );
+    }
+}
+
+/// **A Bot face for the compact avatar rail**: draws the face at `size` and,
+/// when `badge` is set (unread, pending routine, or waiting on the user),
+/// stamps a crisp accent dot with a background ring on its bottom-right corner.
+pub(crate) struct RailFaceLeaf {
+    pub(crate) face: u8,
+    pub(crate) name: String,
+    pub(crate) pose: FacePose,
+    pub(crate) size: Metric,
+    pub(crate) badge: bool,
+}
+
+impl Leaf for RailFaceLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.size.value, self.size.value)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let palette = cx.palette();
+        let rect = centred(at, self.size.value);
+        Face::new(self.face, &self.name)
+            .posed(self.pose)
+            .draw_in(scene, root, engine, rect, palette);
+        if self.badge {
+            let cx_dot = rect.x + rect.w - 3.0;
+            let cy_dot = rect.y + rect.h - 3.0;
+            scene::fill(scene, root, palette.bg, &scene::circle(cx_dot, cy_dot, 6.5));
+            scene::fill(
+                scene,
+                root,
+                palette.accent,
+                &scene::circle(cx_dot, cy_dot, 4.5),
+            );
+        }
     }
 }
 

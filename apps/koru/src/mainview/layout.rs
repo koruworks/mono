@@ -40,6 +40,17 @@ const CHIP_GAP: f32 = 6.0;
 /// these the column's, and the clamp is applied here alone.
 pub(crate) const SIDEBAR_MIN_W: f32 = koru_draw::theme::SIDEBAR_MIN_W + koru_draw::theme::RAIL_W;
 pub(crate) const SIDEBAR_MAX_W: f32 = koru_draw::theme::SIDEBAR_MAX_W + koru_draw::theme::RAIL_W;
+/// Width of the Bots compact avatar-rail pane alone (`52px` tile + `8px` side
+/// padding on each side). Only available when `NavigatorMode::Bots` is active.
+pub(crate) const BOTS_RAIL_PANE_W: f32 = 68.0;
+/// Total sidebar column width (app rail + Bots avatar rail) in rail mode.
+pub(crate) const BOTS_RAIL_W: f32 = BOTS_RAIL_PANE_W + koru_draw::theme::RAIL_W;
+/// Dragging the Bots pane narrower than this snaps it into avatar-rail mode.
+pub(crate) const BOTS_RAIL_SNAP_W: f32 = 300.0;
+/// Dragging out of the Bots avatar rail past this threshold jumps back to full
+/// sidebar width (`SIDEBAR_MIN_W`), avoiding dead drag distance while preventing
+/// oscillation during a single drag.
+pub(crate) const BOTS_RAIL_EXPAND_W: f32 = BOTS_RAIL_W + 48.0;
 pub(super) const AI_MIN_W: f32 = 400.0;
 pub(super) const AI_MAX_W: f32 = 900.0;
 
@@ -96,13 +107,52 @@ impl ColumnPlace {
 }
 
 impl MainView {
+    /// Whether the sidebar is currently snapped into Bots compact avatar-rail
+    /// mode (live — reflects an in-progress drag as well as settled state).
+    pub(super) fn bots_rail_active(&self) -> bool {
+        self.bots_rail && self.explore.showing_bots()
+    }
+
+    /// Live drawn width of the open sidebar column (Bots avatar rail when
+    /// active, otherwise the user's full sidebar width).
+    pub(super) fn sidebar_full_width(&self) -> f32 {
+        if self.bots_rail_active() {
+            BOTS_RAIL_W
+        } else {
+            self.sidebar.full()
+        }
+    }
+
+    /// Committed layout width of the sidebar column (0 when shut).
+    fn sidebar_layout_width(&self) -> f32 {
+        if !self.sidebar.is_open() {
+            0.0
+        } else if self.bots_rail_committed && self.explore.showing_bots() {
+            BOTS_RAIL_W
+        } else {
+            self.sidebar.layout_width()
+        }
+    }
+
+    /// Reflow once if switching between Bots and another navigator mode changed
+    /// the effective sidebar width (Bots avatar rail vs full sidebar).
+    pub(super) fn sync_sidebar_mode_width(&mut self) -> bool {
+        let want = self.sidebar_layout_width();
+        if (self.sidebar_layout_w - want).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.relayout();
+        true
+    }
+
     /// Re-cut the window.
     ///
     /// Uses the panels' **layout** widths, which are final the instant a column
     /// is toggled — so the content reflows once per toggle rather than once per
     /// animation frame. The sliding is entirely in where a column is *drawn*.
     pub(super) fn resolve_regions(&mut self) {
-        let sidebar_w = self.sidebar.layout_width();
+        let sidebar_w = self.sidebar_layout_width();
+        self.sidebar_layout_w = sidebar_w;
         self.explore.set_floating(!self.sidebar.is_open());
         let ai_w = self.ai_panel.layout_width();
         self.regions = regions::solve(
@@ -319,7 +369,34 @@ impl MainView {
     /// **Chrome geometry only.** The content keeps the width it was laid out
     /// against until [`commit_sidebar_width`](Self::commit_sidebar_width), which
     /// is what stops a drag paying `reflow` per mouse-move.
+    ///
+    /// In **Bots** mode only, dragging below [`BOTS_RAIL_SNAP_W`] (300 px)
+    /// snaps to the compact avatar rail ([`BOTS_RAIL_W`]), and dragging back
+    /// out jumps straight to [`SIDEBAR_MIN_W`] without disturbing the saved
+    /// full sidebar width used by other views.
     pub(super) fn set_sidebar_width(&mut self, w: f32) -> bool {
+        if self.explore.showing_bots() {
+            let threshold = if self.sidebar_drag.is_some() && self.sidebar_drag_from_bots_rail {
+                BOTS_RAIL_EXPAND_W
+            } else {
+                BOTS_RAIL_SNAP_W
+            };
+            if w < threshold {
+                let moved = !self.bots_rail;
+                self.bots_rail = true;
+                if moved {
+                    self.resolve_regions();
+                }
+                return moved;
+            }
+            let rail_changed = std::mem::replace(&mut self.bots_rail, false);
+            let width_moved = self.sidebar.set_full(w.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W));
+            if rail_changed || width_moved {
+                self.resolve_regions();
+                return true;
+            }
+            return false;
+        }
         let moved = self.sidebar.set_full(w.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W));
         if moved {
             self.resolve_regions();
@@ -329,7 +406,10 @@ impl MainView {
 
     /// Let the content catch up, on release. One reflow for the whole drag.
     pub(super) fn commit_sidebar_width(&mut self) -> bool {
-        if !self.sidebar.commit_width() {
+        let width_moved = self.sidebar.commit_width();
+        let rail_moved = self.bots_rail_committed != self.bots_rail;
+        self.bots_rail_committed = self.bots_rail;
+        if !width_moved && !rail_moved {
             return false;
         }
         self.relayout();
@@ -351,12 +431,13 @@ impl MainView {
         if self.sidebar_drag.is_none() && !self.sidebar.animating() {
             return r;
         }
-        Rect::new(
-            0.0,
-            r.y,
-            (self.sidebar.drawn_width() - self.sidebar.slide_offset()).max(0.0),
-            r.h,
-        )
+        let drawn = if self.sidebar.drawn_width() > 0.0 {
+            self.sidebar_full_width()
+        } else {
+            0.0
+        };
+        let slide = (1.0 - self.sidebar.progress()) * drawn;
+        Rect::new(0.0, r.y, (drawn - slide).max(0.0), r.h)
     }
 
     /// The AI pane occupies the same right-hand slot as Context. The two are
@@ -428,7 +509,7 @@ impl MainView {
         Rect::new(
             x,
             y,
-            (self.sidebar.full() - theme::RAIL_W).min((self.viewport.0 - x - gap).max(0.0)),
+            (self.sidebar_full_width() - theme::RAIL_W).min((self.viewport.0 - x - gap).max(0.0)),
             (self.viewport.1 - y - gap).max(0.0),
         )
     }

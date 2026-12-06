@@ -8814,11 +8814,7 @@ impl ChatSurface {
         let unnamed = koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind);
         let lang = self.lang;
         let now_ms = koru_ai_core::Timestamp::now().millis();
-        let work_pad = if bot {
-            bot_presentation::PROSE_PAD
-        } else {
-            PAD
-        };
+        let work_pad = if bot { 0.0 } else { PAD };
         let progress = self.bot_reply_progress();
         let work_width = (width - work_pad * 2.0).max(1.0);
         self.rebuild_managed_notices(work_width);
@@ -9570,12 +9566,13 @@ impl ChatSurface {
                 top += height + CARD_GAP;
             }
             if let Some(message_id) = self.message_layouts[message_index].id {
+                top = self.place_managed_navigation_after(message_id, top);
                 if self.bot_chat_flow() {
                     top = self.place_turn(message_id, top, &mut placed_work, &mut placed_cards);
                 }
-                top = self.place_managed_navigation_after(message_id, top);
             }
         }
+        let mut top = self.place_managed_navigation(None, top);
         // Work whose reply is not (yet) a message in the list — an attempt's
         // first call before its assistant card lands — follows the messages.
         for index in 0..self.work_layouts.len() {
@@ -9597,8 +9594,7 @@ impl ChatSurface {
             }
         }
         let top = self.place_managed_cards(None, top);
-        let top = self.place_managed_attention(top);
-        self.place_managed_navigation(None, top)
+        self.place_managed_attention(top)
     }
 
     /// A reply's work view, then its cards, from `top`; where they end.
@@ -10440,11 +10436,7 @@ impl ChatSurface {
             return None;
         }
         self.work_layouts.iter().find_map(|work| {
-            let pad = if work.bot {
-                bot_presentation::PROSE_PAD
-            } else {
-                PAD
-            };
+            let pad = if work.bot { 0.0 } else { PAD };
             work_view::hit(
                 work,
                 area.x + pad,
@@ -13003,8 +12995,9 @@ fn open_web_link(url: &str) -> bool {
 fn action_rect(card: Rect, index: usize) -> Rect {
     use koru_draw::theme::{Profile, Space};
     let gap = Space::S0_5.px(Profile::Desktop);
+    let icon_inset = (ACTION_H - theme::CAPTION_ICON) * 0.5;
     Rect::new(
-        card.x + Space::S3_5.px(Profile::Desktop) + index as f32 * (ACTION_H + gap),
+        card.x + Space::S3_5.px(Profile::Desktop) - icon_inset + index as f32 * (ACTION_H + gap),
         card.y + card.h - ACTION_H - Space::S1_5.px(Profile::Desktop),
         ACTION_H,
         ACTION_H,
