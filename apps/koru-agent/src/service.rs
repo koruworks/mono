@@ -366,6 +366,7 @@ pub fn start_sync_control(
             // What the last session ended with, so a reason reaches the log
             // once rather than every two seconds while it holds.
             let mut last_error: Option<String> = None;
+            let mut store_lists = StoreLists::default();
             loop {
                 if let Err(error) = run_sync_control(
                     &paths,
@@ -378,6 +379,7 @@ pub fn start_sync_control(
                     &session,
                     &waker,
                     &published,
+                    &mut store_lists,
                 ) {
                     koru_ipc::ipc_debug!("sync control: {error}");
                     // To the Agent's log too, not only stderr: a session that
@@ -432,6 +434,70 @@ pub(crate) fn publish_local_bindings(
 pub(crate) const STALE_SIGNER_SESSION: &str = "a new gateway bridge Link registered after this control session began; \
      its binding lists cannot reach the membership-record signer, so it ends and the next session begins with that Link";
 
+/// The Store's workspace and Profile lists, as an authorization pass last
+/// read them.
+///
+/// Every pass reads both through the gateway. The gateway serves this control
+/// session with the Store worker stopped too, because auth needs to know which
+/// device this is and which Profiles it speaks for to run its membership
+/// session (identity-access P17). So a pass that cannot read the lists uses
+/// the ones last read in this Agent's life rather than ending the session:
+/// the Store cannot change either list while it is stopped. With nothing read
+/// yet, the pass publishes nothing and is tried again two seconds later; it
+/// never invents a list.
+#[derive(Default)]
+struct StoreLists {
+    last: Option<(
+        Vec<koru_store_core::model::Workspace>,
+        Vec<koru_store_core::model::Profile>,
+    )>,
+    /// What the last failed read said, so the log has it once per change
+    /// rather than every two seconds.
+    reported: Option<String>,
+}
+
+impl StoreLists {
+    /// The lists for this pass, or `None` with `next` moved two seconds out.
+    fn read(
+        &mut self,
+        client: &koru_api_client::Client,
+        next: &mut std::time::Instant,
+    ) -> Option<(
+        &[koru_store_core::model::Workspace],
+        &[koru_store_core::model::Profile],
+    )> {
+        let read = client
+            .store()
+            .workspaces()
+            .and_then(|workspaces| Ok((workspaces, client.store().profiles()?)));
+        match read {
+            Ok(lists) => {
+                self.last = Some(lists);
+                self.reported = None;
+            }
+            Err(error) => {
+                let error = error.to_string();
+                if self.reported.as_deref() != Some(error.as_str()) {
+                    sync_log(format_args!(
+                        "the Store's workspace and Profile lists are unreadable ({error}); {}",
+                        if self.last.is_some() {
+                            "publishing from the lists last read"
+                        } else {
+                            "nothing is published until they read"
+                        }
+                    ));
+                    self.reported = Some(error);
+                }
+            }
+        }
+        let lists = self.last.as_ref();
+        if lists.is_none() {
+            *next = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        }
+        lists.map(|(workspaces, profiles)| (workspaces.as_slice(), profiles.as_slice()))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sync_control(
     paths: &Paths,
@@ -444,6 +510,7 @@ fn run_sync_control(
     live_session: &std::sync::Arc<std::sync::Mutex<Option<koru_sync_control::ControlSessionId>>>,
     waker: &crate::event::Waker,
     published: &crate::network::signer::Published,
+    store_lists: &mut StoreLists,
 ) -> Result<(), String> {
     use koru_device::TrustRepository as _;
     use koru_sync_control::{
@@ -548,19 +615,14 @@ fn run_sync_control(
                 next_authorization = std::time::Instant::now();
             }
         }
-        if std::time::Instant::now() >= next_authorization {
-            let workspace_rows = client
-                .store()
-                .workspaces()
-                .map_err(|error| error.to_string())?;
+        if std::time::Instant::now() >= next_authorization
+            && let Some((workspace_rows, profile_rows)) =
+                store_lists.read(&client, &mut next_authorization)
+        {
             let exportable: BTreeMap<_, _> = workspace_rows
                 .iter()
                 .map(|workspace| (workspace.id, workspace.owner))
                 .collect();
-            let profile_rows = client
-                .store()
-                .profiles()
-                .map_err(|error| error.to_string())?;
             let local_profiles: BTreeSet<_> =
                 profile_rows.iter().map(|profile| profile.id).collect();
             let repository = crate::identity::SqliteTrustRepository::open(&paths.identity_db())
