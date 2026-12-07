@@ -1410,3 +1410,111 @@ fn cancellation_while_resource_chunks_are_decoded_commits_nothing() {
     assert!(blobs.puts.lock().unwrap().is_empty());
     assert_eq!(tags.publish_count(), 0);
 }
+
+/// The report this exists for: a 13.7 GB export was refused after 2,036 notes
+/// with "a tag is longer than the import limit". One note held a picture
+/// inline, as a single tag of more than a mebibyte, and the pass that skips
+/// note bodies judged the length of markup it was only passing over.
+#[test]
+fn a_note_holding_a_multi_megabyte_inline_tag_imports_with_its_siblings() {
+    let mut export = Vec::new();
+    export.extend_from_slice(
+        b"<en-export><note><title>Inline</title><content><![CDATA[<en-note><div>kept text</div><img src=\"data:image/png;base64,",
+    );
+    export.extend(std::iter::repeat_n(b'A', 3 * 1024 * 1024));
+    export.extend_from_slice(
+        b"\"/></en-note>]]></content></note><note><title>Sibling</title><content><![CDATA[<en-note><div>kept</div></en-note>]]></content></note></en-export>",
+    );
+    let prepared = planned(&[("Inline.enex", &export)]);
+    let (documents, warnings) = build_planned_body(&prepared, &[&export]);
+
+    assert_eq!(
+        documents
+            .iter()
+            .map(|document| document.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Inline", "Inline", "Sibling"]
+    );
+    assert!(!warnings.iter().any(|warning| matches!(
+        warning.code,
+        Some(ImportWarningCode::EnexSecurityRejected | ImportWarningCode::EvernoteNoteOmitted)
+    )));
+}
+
+/// A picture held in the note's own markup is stored and shown where it sat,
+/// between the text before it and the text after, whatever its size. It used
+/// to be dropped, and over a mebibyte it took the whole export with it.
+#[test]
+fn a_multi_megabyte_inline_picture_is_stored_and_placed_in_its_note() {
+    use base64::Engine as _;
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(std::iter::repeat_n(7_u8, 3 * 1024 * 1024));
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+    let source = build_resource_enex(
+        "Inline picture",
+        &format!(
+            "<en-note><div>before<img src=\"data:image/jpeg;base64,{encoded}\"/>after</div></en-note>"
+        ),
+        &[],
+    );
+    let blobs = RecordingBlobs::returning("inline-store-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty());
+    // The bytes say PNG; the markup said JPEG. The bytes decide.
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].0, png);
+    assert_eq!(puts[0].1, "image/png");
+    assert_eq!(puts[0].2.as_deref(), Some("picture-1-1.png"));
+
+    let note = documents
+        .iter()
+        .find(|document| document.title == "Inline picture")
+        .unwrap();
+    let snapshot = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
+    let title = snapshot.children(Parent::Root).unwrap()[0];
+    let rows: Vec<_> = snapshot
+        .children(Parent::Node(title))
+        .unwrap()
+        .into_iter()
+        .map(|id| snapshot.read(id).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].content.as_text(), Some("before"));
+    assert_eq!(rows[1].kind, koru_core::Kind::Image);
+    let koru_core::node::Content::Blob { hash, .. } = &rows[1].content else {
+        panic!("image has blob content")
+    };
+    assert_eq!(hash.0, "inline-store-hash");
+    assert_eq!(rows[2].content.as_text(), Some("after"));
+}
+
+/// What is not a picture is not stored as one, and a picture at an address is
+/// not fetched: the note keeps its text and says a picture was left out.
+#[test]
+fn an_inline_address_that_is_not_a_readable_picture_stores_nothing() {
+    let source = build_resource_enex(
+        "Not pictures",
+        "<en-note><div>kept<img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><img src=\"data:text/html,&lt;b&gt;\"/><img src=\"https://example.com/a.png\"/></div></en-note>",
+        &[],
+    );
+    let blobs = RecordingBlobs::returning("must-not-store");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(blobs.puts.lock().unwrap().is_empty());
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.code == Some(ImportWarningCode::EvernoteUnknownElement))
+    );
+    assert!(!warnings.is_empty());
+    assert!(
+        documents
+            .iter()
+            .any(|document| document.title == "Not pictures")
+    );
+}

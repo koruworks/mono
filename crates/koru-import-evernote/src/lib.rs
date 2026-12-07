@@ -474,6 +474,21 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                             binding.filename,
                         );
                     }
+                    for picture in converted.inline_pictures {
+                        let spool = stage.spools_mut().store(&picture.bytes).map_err(|error| {
+                            ImportError::new(format!(
+                                "could not spool a picture from {}: {error}",
+                                plan.path.display()
+                            ))
+                        })?;
+                        stage.bind_resource(
+                            note.id,
+                            picture.node,
+                            spool,
+                            picture.mime.to_owned(),
+                            Some(picture.filename),
+                        );
+                    }
                     for warning in resource_warnings {
                         stage.push_warning(warning);
                     }

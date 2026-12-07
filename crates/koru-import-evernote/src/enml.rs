@@ -15,7 +15,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::GuidIndex;
-use crate::enex::{NoExternalEntityFetcher, XmlSecurityError, validate_xml};
+use crate::enex::{NoExternalEntityFetcher, XmlSecurityError, validate_note_xml};
 
 const MAX_ENML_DEPTH: usize = 128;
 const ENCRYPTED_PLACEHOLDER: &str = "Imported encrypted content";
@@ -31,6 +31,18 @@ pub(crate) struct ConvertedNote {
     pub warnings: Vec<ImportWarning>,
     pub files: Vec<ImportedDocument>,
     pub bindings: Vec<PendingResourceBinding>,
+    pub inline_pictures: Vec<InlinePicture>,
+}
+
+/// A picture a note carries inside its own markup (`<img src="data:...">`)
+/// instead of as an attached resource. The note was read whole, so its bytes
+/// are here; the caller spools them beside the attached resources and binds
+/// `node` to that spool, and from there it is stored like any other picture.
+pub(crate) struct InlinePicture {
+    pub node: NodeId,
+    pub mime: &'static str,
+    pub filename: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -285,6 +297,7 @@ pub(crate) fn convert_note_with_resources(
         files: Vec::new(),
         file_by_resource: BTreeMap::new(),
         bindings: Vec::new(),
+        inline_pictures: Vec::new(),
         links,
     };
     if contains_modern_task_payload(&root) {
@@ -303,6 +316,7 @@ pub(crate) fn convert_note_with_resources(
         warnings: converter.warnings,
         files: converter.files,
         bindings: converter.bindings,
+        inline_pictures: converter.inline_pictures,
     })
 }
 
@@ -311,7 +325,7 @@ fn build_error(error: impl std::fmt::Display) -> EnmlError {
 }
 
 fn parse_enml(enml: &str) -> Result<EnmlElement, EnmlError> {
-    validate_xml(Cursor::new(enml.as_bytes()), &NoExternalEntityFetcher).map_err(|error| {
+    validate_note_xml(Cursor::new(enml.as_bytes()), &NoExternalEntityFetcher).map_err(|error| {
         match error {
             XmlSecurityError::Malformed(message) => EnmlError::Malformed(message),
             unsafe_xml @ (XmlSecurityError::ForbiddenDoctype
@@ -464,6 +478,7 @@ struct Converter<'a> {
     files: Vec<ImportedDocument>,
     file_by_resource: BTreeMap<usize, (StoreDocumentId, NodeId, String)>,
     bindings: Vec<PendingResourceBinding>,
+    inline_pictures: Vec<InlinePicture>,
     links: Option<LinkContext<'a>>,
 }
 
@@ -518,9 +533,11 @@ impl Converter<'_> {
                 Ok(true)
             }
             "en-media" => self.render_media(element, parent),
-            "p" if element.children.iter().any(
-                |child| matches!(child, EnmlNode::Element(child) if child.name == "en-media"),
-            ) =>
+            "img" if is_inline_picture(element) => self.render_inline_picture(element, parent),
+            "p" if element.children.iter().any(|child| {
+                matches!(child, EnmlNode::Element(child)
+                    if child.name == "en-media" || is_inline_picture(child))
+            }) =>
             {
                 self.render_flow(&element.children, parent, true)?;
                 Ok(true)
@@ -660,6 +677,52 @@ impl Converter<'_> {
             );
         }
         self.render_resource(&resource, parent)?;
+        Ok(true)
+    }
+
+    /// A picture held in the note's own markup becomes an image row, the
+    /// same row an attached picture makes. Only the kinds the importer can
+    /// recognize from their first bytes are taken: what the markup says the
+    /// data is does not decide what is stored as a picture.
+    fn render_inline_picture(
+        &mut self,
+        element: &EnmlElement,
+        parent: NodeId,
+    ) -> Result<bool, EnmlError> {
+        let Some((mime, bytes)) = element.attribute("src").and_then(decode_data_picture) else {
+            self.warn_once(
+                ImportWarningCode::EvernoteUnknownElement,
+                "an inline picture could not be read and was left out",
+            );
+            return Ok(false);
+        };
+        let ordinal = self.inline_pictures.len();
+        let node = self
+            .document
+            .insert(
+                Parent::Node(parent),
+                Node::image(
+                    BlobHash(format!("pending-evernote-inline-{ordinal}")),
+                    mime,
+                    None,
+                    None,
+                )
+                .map_err(build_error)?,
+            )
+            .map_err(build_error)?;
+        let filename = format!(
+            "picture-{}-{}.{}",
+            self.note_ordinal + 1,
+            ordinal + 1,
+            extension_for_mime(mime)
+        );
+        let _ = self.document.set_name(node, Some(&filename));
+        self.inline_pictures.push(InlinePicture {
+            node,
+            mime,
+            filename,
+            bytes,
+        });
         Ok(true)
     }
 
@@ -1189,6 +1252,7 @@ fn is_block(element: &EnmlElement) -> bool {
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" | "ul" | "ol"
         | "hr" | "en-media" | "table" | "en-crypt" => true,
         "code" => true,
+        "img" => is_inline_picture(element),
         "div" => !element.style_value("display").is_some_and(|value| {
             matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -1201,6 +1265,43 @@ fn is_block(element: &EnmlElement) -> bool {
             .any(|child| matches!(child, EnmlNode::Element(child) if is_block(child))),
         _ => false,
     }
+}
+
+/// An `<img>` whose picture is in the markup itself. One that points at an
+/// address is not this: the importer fetches nothing.
+fn is_inline_picture(element: &EnmlElement) -> bool {
+    element.name == "img"
+        && element.attribute("src").is_some_and(|source| {
+            source
+                .trim_start()
+                .get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        })
+}
+
+/// The picture a `data:` address holds, if it is Base64 and its first bytes
+/// are a picture's.
+fn decode_data_picture(source: &str) -> Option<(&'static str, Vec<u8>)> {
+    use base64::Engine as _;
+
+    let (header, payload) = source.trim().get(5..)?.split_once(',')?;
+    if !header
+        .rsplit(';')
+        .next()
+        .is_some_and(|encoding| encoding.trim().eq_ignore_ascii_case("base64"))
+    {
+        return None;
+    }
+    let compact: Vec<u8> = payload
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&compact)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact))
+        .ok()?;
+    let mime = crate::resources::sniff_mime(&bytes).filter(|mime| mime.starts_with("image/"))?;
+    Some((mime, bytes))
 }
 
 fn known_inline_or_block(name: &str) -> bool {
