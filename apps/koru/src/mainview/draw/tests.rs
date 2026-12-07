@@ -483,11 +483,16 @@ fn the_trash_row_is_drawn_clicked_and_published_alike_in_every_mode() {
     view.set_viewport(940.0, 620.0);
     let page = crate::mainview::harness::a_document(&mut workspace.ws, "In front");
     let trash = koru_i18n::t(crate::format::lang(), koru_i18n::Key::WorkspacesTrash);
+    // Bots moved Trash into the Bots header menu (3ce72f9cf), so only the
+    // non-Socials, non-Bots explorer modes keep a footer Trash row.
     let modes: Vec<NavigatorMode> = NavigatorMode::ALL
         .into_iter()
-        .filter(|mode| mode.shown_in_product() && *mode != NavigatorMode::Socials)
+        .filter(|mode| {
+            mode.shown_in_product()
+                && !matches!(*mode, NavigatorMode::Socials | NavigatorMode::Bots)
+        })
         .collect();
-    assert!(modes.contains(&NavigatorMode::Chats) && modes.contains(&NavigatorMode::Bots));
+    assert!(modes.contains(&NavigatorMode::Chats));
     for mode in modes {
         view.open_node(&workspace.ws, page);
         // Switching apps keeps a collapsed explorer collapsed (main,

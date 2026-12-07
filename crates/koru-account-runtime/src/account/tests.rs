@@ -3609,16 +3609,16 @@ fn suggested_owner_display_name_uses_email_prefix_over_unset_sentinel() {
     };
 
     assert_eq!(
-        suggested_owner_display_name(&summary("Koru user", Some("steven@koru.do"))),
-        "steven"
+        suggested_owner_display_name(&summary("Koru user", Some("alice@example.com"))),
+        "alice"
     );
     assert_eq!(
         suggested_owner_display_name(&summary("", Some("ada.lovelace@example.com"))),
         "ada.lovelace"
     );
     assert_eq!(
-        suggested_owner_display_name(&summary("Steven Liechti", Some("steven@koru.do"))),
-        "Steven Liechti"
+        suggested_owner_display_name(&summary("Alice Example", Some("alice@example.com"))),
+        "Alice Example"
     );
     assert_eq!(
         suggested_owner_display_name(&summary("Koru user", None)),

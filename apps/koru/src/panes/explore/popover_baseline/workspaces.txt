@@ -132,8 +132,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -272,8 +272,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -317,7 +317,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -412,8 +412,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -457,7 +457,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -552,8 +552,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -597,7 +597,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -699,7 +699,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -744,7 +743,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -846,7 +845,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -986,8 +984,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -1126,8 +1124,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -1171,7 +1169,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -1266,8 +1264,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -1311,7 +1309,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -1406,8 +1404,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -1451,7 +1449,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -1553,7 +1551,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -1598,7 +1595,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -1700,7 +1697,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -1840,8 +1836,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -1980,8 +1976,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -2025,7 +2021,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -2120,8 +2116,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -2165,7 +2161,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -2260,8 +2256,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -2305,7 +2301,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -2407,7 +2403,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -2452,7 +2447,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#FFFFFF@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#FFFFFF@1.000
@@ -2554,7 +2549,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#000000@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -2694,8 +2688,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -2834,8 +2828,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -2879,7 +2873,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -2974,8 +2968,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -3019,7 +3013,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbereich verwalten" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -3114,8 +3108,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 83.630 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 83.630 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 71.798 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 71.798 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -3159,7 +3153,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -3261,7 +3255,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -3306,7 +3299,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#root "Travel" 60.00
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة مساحة العمل" 258.000 271.000 20.000 30.000 position=11 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
 paint 0 FloatingPanel part 52.000 128.000 258.000 247.000 fill=#1E1E1E@1.000 elevation=Raised radius=8
 paint 1 Shadow part 32.000 111.000 298.000 287.000 rings=16 spread_/_dy=20_/_3
 paint 1 fill primitive 52.000 128.000 258.000 247.000 color=#1E1E1E@1.000
@@ -3408,7 +3401,6 @@ paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
 paint 7 label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
-paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 8 text_run primitive ~ ~ ~ ~ font_size=13 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#F5F5F5@1.000 rendered_family=~
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
@@ -3553,8 +3545,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -3699,8 +3691,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -3842,8 +3834,8 @@ paint 6 Icon element 60.000 341.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 341.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 345.271 52.482 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 346.406 52.482 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 345.271 40.650 18.000 line_height=18 baseline=359 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 346.406 40.650 15.729 font_size=13 font_weight=500 baseline=359 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 341.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 345.000 18.000 18.000 line_height=18 baseline=363 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 345.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -4347,8 +4339,8 @@ paint 6 Icon element 60.000 594.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 594.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 598.271 52.482 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 599.406 52.482 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 598.271 40.650 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 599.406 40.650 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 594.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -4853,8 +4845,8 @@ paint 6 Icon element 60.000 594.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 594.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 598.271 52.482 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 599.406 52.482 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 598.271 40.650 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 599.406 40.650 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 594.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000
@@ -5356,8 +5348,8 @@ paint 6 Icon element 60.000 594.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#6B6B6B@1.000
 paint 6 Text element 86.000 594.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=light appearance=light contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#000000@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 598.271 52.482 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 599.406 52.482 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 598.271 40.650 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 599.406 40.650 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#000000@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 594.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=light appearance=light contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#9E9E9E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#9E9E9E@1.000
@@ -5859,8 +5851,8 @@ paint 6 Icon element 60.000 594.000 18.000 26.000 element=icon within=surface_ex
 paint 7 text_line part 60.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 60.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=IMPORT icon_codepoint=U+E20C icon_variant=regular icon_size=18 foreground=#8A8A8A@1.000
 paint 6 Text element 86.000 594.000 190.000 26.000 element=text within=surface_explore-popover/workspace-import profile=desktop theme=dark appearance=dark contrast=standard fill=Fill(1) text_role=row ink=Ink::Primary_->_#F5F5F5@1.000 text_mode=single_line lines=1 semantics=none:_transparent_to_semantic_parenting input=neutral
-paint 7 label_line part 86.000 598.271 52.482 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
-paint 8 text_run primitive 86.000 599.406 52.482 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
+paint 7 label_line part 86.000 598.271 40.650 18.000 line_height=18 baseline=612 ink_bounds=Not_exposed
+paint 8 text_run primitive 86.000 599.406 40.650 15.729 font_size=13 font_weight=500 baseline=612 ascent_/_descent=12.59375_/_3.1357422 foreground=#F5F5F5@1.000 rendered_family=Inter
 paint 6 Icon element 284.000 594.000 18.000 26.000 element=icon within=surface_explore-popover/workspace-import occurrence=2_of_2_named_alike profile=desktop theme=dark appearance=dark contrast=standard icon_size=IconSize::L_->_18 ink=Ink::Hint_->_#7E7E7E@1.000 semantics=decorative input=neutral
 paint 7 text_line part 284.000 598.000 18.000 18.000 line_height=18 baseline=616 ink_bounds=Not_exposed
 paint 8 icon primitive 284.000 598.000 18.000 18.000 icon_pack=Tabler icon_source=Tabler icon_name=CARET_RIGHT icon_codepoint=U+E13A icon_variant=regular icon_size=18 foreground=#7E7E7E@1.000

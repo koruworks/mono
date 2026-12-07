@@ -1722,6 +1722,8 @@ pub(super) const CRATES: &[Crate] = &[
             ("restored_scroll", Module::Records(&["C-AI-CONVERSATION"])),
             ("skills", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("sources", Module::Records(&["C-AI-CONVERSATION"])),
+            ("stream_pacer", Module::Records(&["C-AI-CONVERSATION"])),
+            ("thinking_status", Module::Records(&["C-AI-CONVERSATION"])),
             ("tool_groups", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("tool_output", Module::Records(&["C-AI-TOOL-CALL-DETAIL"])),
             ("usage", Module::Records(&["C-AI-CONVERSATION"])),

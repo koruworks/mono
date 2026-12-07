@@ -68,6 +68,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         labelled("Host", Key::UiLabSettingsPagesName),
                         labelled("Appearance", Key::SettingsAppearance),
                         labelled("Editor", Key::SettingsEditor),
+                        labelled("Voice", Key::SettingsVoice),
                         labelled("Reminders", Key::ReminderTitle),
                         labelled("Terminal", Key::SettingsTerminal),
                         labelled("System", Key::SettingsSystem),
