@@ -1,0 +1,30 @@
+title = "Evernote notes with a picture inside them now import"
+
+summary = [
+  "An Evernote export is no longer refused because one note holds a large picture inside its own text.",
+  "A picture a note holds inside its text, instead of as an attachment, is now imported as an image, whatever its size.",
+  "This build is yesterday's nightly with this one fix; it changes nothing else.",
+]
+
+body = """
+## Importing from Evernote
+
+- **A large inline picture no longer stops the import.** Some notes hold a
+  picture inside their own text instead of as an attachment. When that picture
+  was larger than about 1 MB, the whole export was refused with "This Evernote
+  export was rejected because it contains unsafe XML", even though nothing in
+  it was unsafe. Such an export now imports.
+- **Inline pictures are kept.** A picture held inside a note's text is imported
+  as an image, in the place it sat in the note. PNG, JPEG, GIF and WebP
+  pictures are kept. Before, these pictures were dropped.
+- A picture that is only a web address is still left out, and the import's
+  **FAILED** page says so: import never goes online.
+
+## What this build is
+
+This is the nightly of 5 December with the fix above added. Work that has
+landed since then is not in it and will come in a later nightly.
+
+The fix was checked with tests, not yet with the large export that showed the
+problem.
+"""
