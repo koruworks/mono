@@ -1,0 +1,98 @@
+title = "Evernote imports keep more of each note, and replies stream smoothly"
+
+summary = [
+  "A very large Evernote export no longer stops with \"Too many open files\", and drawings, website icons, picture addresses, superscript and subscript are now kept.",
+  "When an import fails, the message names the file, says what went wrong and offers to send a report with the logs attached.",
+  "Replies in chats and Bots now appear smoothly as they are written, and Bots gain a compact rail, task tools and clearer sign-in prompts.",
+  "A Free account now pauses Cloud sync above 100 active notes, and every active account gets 1 GB of Cloud storage and hosted MCP.",
+]
+
+body = """
+The previous two nightlies carried only Evernote fixes. This one is a full
+build, so it also brings the other work that landed since 5 December.
+
+## Importing from Evernote
+
+- **Very large exports finish.** An export with tens of thousands of
+  attachments stopped while converting with "Too many open files". This is
+  fixed.
+- **Drawings are kept.** A drawing (SVG) held inside a note was dropped. It is
+  now kept as an attached file where it was in the note.
+- **Website icons show.** A web clip's small site icon was imported as a
+  picture that could not be displayed. It now shows as a picture.
+- **Pictures on the web keep their address.** A picture that is only a web
+  address is still not downloaded, because import never goes online. Its
+  address is now kept as a link where the picture was.
+- **A missing picture leaves a line.** When a picture could not be brought
+  over, the note now says "Picture not imported" at that place, so you can see
+  that something is missing.
+- **More formatting is kept.** Superscript and subscript are kept. Titles of
+  works and variables are italic, sample output and keyboard keys are shown as
+  code, and a list of terms and meanings keeps each term in bold.
+- **Fewer false warnings.** PowerPoint, Word and similar files are no longer
+  reported as having the wrong type.
+
+## When an import fails
+
+- The message names the file and says that nothing was added to your
+  workspace.
+- When the cause is in Koru, it says so, and says how many notes it had read
+  when it stopped, where it knows. It no longer says the file "contains unsafe
+  XML".
+- **Send report…** opens **Send feedback** with the failure already written
+  and **Include recent application logs** ticked. Add a few words if you want
+  and send.
+- If the computer ran out of disk space, the message says so and offers
+  **Try Again**.
+- The button that dismisses any error message is now **Close**, not
+  **Cancel**.
+
+## Chats and Bots
+
+- **Replies stream smoothly.** Text now appears word by word with its
+  formatting already applied, the view follows it without jumping, and a long
+  wait shows what the model is working on or a calm status line.
+- **Bots sidebar.** Drag the Bots pane narrow and it becomes a rail of Bot
+  faces. Trash moved into the Bots menu. Bot conversation tabs can be closed.
+- **Bots and tasks.** A Bot can now create and update tasks and task lists.
+- **Bots and documents.** A document a Bot creates stays where it was created
+  in the conversation, and a link to a document in a reply is a preview you
+  can click.
+- **Pictures in chat.** An attached picture shows as a thumbnail before you
+  send it and as a preview after.
+- **Switching account or provider** in a conversation that has begun now asks
+  you to confirm first.
+- **Sign-in problems are named.** A Bot whose account needs sign-in says so
+  and links to the setting, in place of a general "couldn't start".
+- A Bot created with a role now opens with that role as its first message.
+- Bots write routine instructions and their memory pages as formatted text,
+  which is easier to read and edit.
+- A Bot's model menu now shows how full its context is, and Claude usage no
+  longer flashes "Usage unavailable" during a short interruption.
+
+## Accounts and Cloud
+
+- **Free accounts and Cloud sync.** A Free account now pauses Cloud sync once
+  it holds more than 100 active notes, and Koru shows a notice when that
+  happens.
+- Every active Koru account now gets 1 GB of Cloud storage and hosted MCP
+  access without claiming a place.
+- The welcome screen shows the Free plan beside the paid plans, with prices
+  read from koru.do, and takes you to checkout for the plan you choose.
+- **Try again** on the welcome screen no longer stays stuck on "Unavailable"
+  after a browser sign-in timed out.
+- A new workspace starts with the same Cloud setting as the one you were in.
+
+## Other changes
+
+- Voice input has its own section in Settings, and a microphone plugged in
+  while Koru is open now appears in the list.
+- Menu items no longer end in "…".
+- Double-clicking an image opens it in the viewer.
+
+## Windows
+
+- The installer no longer fails when a Koru helper program is still running.
+- A window can no longer shrink to a sliver after a display change and stay
+  that way the next time Koru starts.
+"""
