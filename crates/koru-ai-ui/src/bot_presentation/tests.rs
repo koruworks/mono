@@ -357,7 +357,14 @@ fn status_parent_contains_its_avatar_and_label_without_a_disclosure_at_narrow_wi
     for width in [180.0, 420.0] {
         surface.rebuild_messages(width);
         let work = &surface.work_layouts[0];
-        let tree = status_tree(work, surface.working_bot.as_ref(), width - PAD * 2.0, None);
+        let tree = status_tree(
+            work,
+            &work.header,
+            &work.header_text,
+            surface.working_bot.as_ref(),
+            width - PAD * 2.0,
+            None,
+        );
         let at = Rect::new(0.0, 0.0, width - PAD * 2.0, STATUS_H);
         let frame = questions::elements::layout(&tree, at, FrameCx::root());
         let parent = frame.node(status_key(work)).unwrap();

@@ -11122,6 +11122,20 @@
       },
       "BotThreadSnapshot": {
         "properties": {
+          "context_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportedContextUsage"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Last reported context window occupancy for this thread, when the agent\nreported it."
+          },
           "conversation": {
             "$ref": "#/components/schemas/BotConversation"
           },

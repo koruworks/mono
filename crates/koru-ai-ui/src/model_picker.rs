@@ -177,6 +177,9 @@ pub enum AccountRequest {
     /// *Sign in to …* on an agent with no account, by its key: the host
     /// signs it in the way the agent does (2026-12-02).
     SignIn(String),
+    /// The refresh button (↻) was pressed for this agent key: force-refresh
+    /// account plan usage alongside the model list.
+    RefreshUsage(String),
 }
 
 /// What the chat works out before it lends the picker its fields: where the
@@ -562,6 +565,9 @@ impl crate::ChatSurface {
                 true
             }
             Outcome::Refresh(agent) => {
+                if let Some(key) = agent_key(&agent) {
+                    self.account_request = Some(AccountRequest::RefreshUsage(key.to_owned()));
+                }
                 let sent = self.reader.as_ref().is_some_and(|reader| {
                     reader
                         .send(crate::reader::Command::RefreshModels(agent.clone()))

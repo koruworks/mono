@@ -204,6 +204,10 @@ pub struct Snapshot {
     pub participants: Vec<Participant>,
     #[serde(default)]
     pub origin: Option<Origin>,
+    /// Last reported context window occupancy for this thread, when the agent
+    /// reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<crate::ReportedContextUsage>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

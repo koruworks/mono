@@ -516,6 +516,9 @@ fn observe(
         }
         match &event {
             AgentEvent::Usage { usage, .. } => stats.usage = Some(usage.clone()),
+            AgentEvent::ContextUsage { used, size } if *size > 0 => {
+                stats.context_usage = Some((*used, *size));
+            }
             AgentEvent::ToolStarted {
                 tool_call_id,
                 label,

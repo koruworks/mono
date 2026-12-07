@@ -84,6 +84,7 @@ pub(crate) fn opened() -> Opened {
             joined: true,
             participants: vec![],
             origin: None,
+            context_usage: None,
             conversation: BotConversation {
                 chat: Chat {
                     id: ChatId::new(),
@@ -381,4 +382,43 @@ fn saved_markdown_blocks_keep_layout_keys_when_other_history_arrives() {
     state.ingest(message(2, Uuid::new_v4()));
     let after = state.transcript().blocks;
     assert_eq!(&before, &after[..3]);
+}
+
+#[test]
+fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
+    let mut initial = opened();
+    initial.snapshot.context_usage = Some(koru_ai_wire::ReportedContextUsage {
+        used: 42_000,
+        size: 200_000,
+    });
+    let mut state = State::new(&mut initial, Instant::now());
+    assert_eq!(state.context_usage, Some((42_000, 200_000)));
+
+    let thread = state.thread().as_uuid();
+    let bot = state.snapshot.conversation.label.bot_id.as_uuid();
+    let turn = wire::Turn {
+        id: Uuid::new_v4(),
+        generation: 1,
+        worker: Uuid::new_v4(),
+        session: Uuid::new_v4(),
+    };
+    let boot = Uuid::new_v4();
+    assert!(state.observe(Feed {
+        boot,
+        cursor: 1,
+        gap: false,
+        entries: vec![wire::Event {
+            cursor: 1,
+            observation: wire::Observation {
+                thread,
+                bot,
+                turn,
+                event: wire::AgentEvent::ContextUsage {
+                    used: 68_500,
+                    size: 200_000,
+                },
+            },
+        }],
+    }));
+    assert_eq!(state.context_usage, Some((68_500, 200_000)));
 }

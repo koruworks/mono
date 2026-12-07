@@ -604,7 +604,7 @@ impl ChatSurface {
         self.open_searches.clear();
         self.live_reasoning.clear();
         self.pending_assistant_message_id = None;
-        self.draft.clear();
+        self.clear_draft();
         self.messages_dirty = true;
         let request = koru_ai_wire::SendTurnRequest {
             destination_workspace: self.owned_destination(),

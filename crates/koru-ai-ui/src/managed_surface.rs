@@ -879,7 +879,15 @@ impl ChatSurface {
             if live.bot != turn.bot {
                 continue;
             }
-            let mut blocks = live.markdown.blocks(live.reply, 0, &live.text);
+            let shown = if let Some(now) = self.last_maintain_at
+                && turn.state == "running"
+            {
+                live.pacer.sync(live.reply, 0, &live.text, now);
+                live.pacer.shown(live.reply, 0, &live.text)
+            } else {
+                &live.text
+            };
+            let mut blocks = live.markdown.blocks(live.reply, 0, shown);
             let tail = live.markdown.tail_id();
             for (block_id, markdown) in &mut blocks {
                 if *block_id != tail
@@ -910,7 +918,7 @@ impl ChatSurface {
                         MessageState::Interrupted
                     },
                     markdown: live.text.clone(),
-                    display: live.text.clone(),
+                    display: shown.to_owned(),
                     links: vec![],
                     wrap_width: bot_presentation::wrap_width(ChatRole::Assistant, width, true),
                     external_sender_text: None,
@@ -921,7 +929,7 @@ impl ChatSurface {
                 }],
                 |engine, block, markdown, width| {
                     if block == tail {
-                        live_markdown::plain_block(engine, block, markdown, width)
+                        live_markdown::tail_block(engine, block, markdown, width)
                     } else {
                         render_chat_block(engine, block, markdown, width)
                     }

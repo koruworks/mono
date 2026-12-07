@@ -36,6 +36,24 @@ pub(crate) fn wrap_width(role: ChatRole, width: f32, bot: bool) -> f32 {
     }
 }
 
+/// True when the Bot's live status row has no active tool call and is in the
+/// quiet `Thinking` fallback state (so paint may show a live reasoning
+/// headline or calmly rotate phrases as elapsed time advances).
+pub(crate) fn is_thinking_fallback(input: &WorkInput<'_>) -> bool {
+    if !input.live || !input.bot || input.progress != Progress::Thinking {
+        return false;
+    }
+    let has_current = input
+        .activity
+        .is_some_and(|call| activity::is_current(call))
+        || input
+            .groups
+            .iter()
+            .flat_map(|group| group.rows.iter().copied())
+            .any(|call| activity::is_current(call));
+    !has_current
+}
+
 pub(crate) fn status_text(lang: koru_i18n::Lang, input: &WorkInput<'_>) -> String {
     if !input.live {
         return koru_i18n::t(lang, koru_i18n::Key::InspectorDetails).into();
@@ -86,16 +104,24 @@ pub(crate) fn status_rect(work: &WorkLayout, x: f32, y: f32, width: f32) -> Rect
     )
 }
 
-fn status_tree(work: &WorkLayout, bot: Option<&WorkingBot>, width: f32, sweep: Option<f32>) -> El {
-    let rect = status_rect(work, 0.0, 0.0, width);
+fn status_tree(
+    work: &WorkLayout,
+    header: &Rc<Layout<Brush>>,
+    header_text: &str,
+    bot: Option<&WorkingBot>,
+    width: f32,
+    sweep: Option<f32>,
+) -> El {
+    let lead = if work.live { FACE + GAP } else { 0.0 };
+    let rect_w = (INSET + lead + header.width() + INSET).min(width);
     let mut tree = row("Bot activity status")
         .h(Space::S8)
-        .w(Length::Runtime(rect.w, "measured status and disclosure"))
+        .w(Length::Runtime(rect_w, "measured status and disclosure"))
         .items_center()
         .gap(Space::S2)
         .id(status_key(work))
         .semantics(Role::Group)
-        .name_text(&work.header_text);
+        .name_text(header_text);
     if work.live {
         tree = tree.child(
             leaf("Working bot avatar", Avatar(bot.cloned()))
@@ -105,27 +131,45 @@ fn status_tree(work: &WorkLayout, bot: Option<&WorkingBot>, width: f32, sweep: O
         );
     }
     tree.child(
-        leaf("Bot status label", Label(Rc::clone(&work.header), sweep))
+        leaf("Bot status label", Label(Rc::clone(header), sweep))
             .semantic()
             .fill(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_status(
     canvas: &mut Scene,
     root: Affine,
     engine: &mut TextEngine,
+    lang: koru_i18n::Lang,
     work: &WorkLayout,
     at: Rect,
     bot: Option<&WorkingBot>,
     hover: Option<WorkHit>,
     focused: Option<WorkHit>,
+    now_ms: i64,
+    reasoning: &str,
     sweep: Option<f32>,
 ) {
     if !work.live {
         return;
     }
-    let tree = status_tree(work, bot, at.w, sweep);
+    let dynamic_text;
+    let dynamic_header;
+    let (header, header_text) = if work.thinking {
+        dynamic_text = crate::thinking_status::label(
+            lang,
+            reasoning,
+            now_ms.saturating_sub(work.started_ms),
+            work.message.as_uuid().as_u128(),
+        );
+        dynamic_header = Rc::new(status_label(engine, at.w, true, &dynamic_text));
+        (&dynamic_header, dynamic_text.as_ref())
+    } else {
+        (&work.header, work.header_text.as_str())
+    };
+    let tree = status_tree(work, header, header_text, bot, at.w, sweep);
     let key = status_key(work);
     let hit = WorkHit::Header(work.message);
     let frame = questions::elements::layout(

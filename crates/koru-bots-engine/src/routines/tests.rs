@@ -1094,6 +1094,7 @@ fn a_runs_history_says_what_it_took_and_spent() {
             }],
             tools_more: 0,
             requested_model: Some("model-asked".into()),
+            context_usage: None,
         }),
     };
     f.db.publish_reply(&request, 65_000).unwrap();

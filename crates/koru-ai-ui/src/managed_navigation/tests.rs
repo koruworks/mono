@@ -335,6 +335,7 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
         top: 0.0,
         live: false,
         bot: false,
+        thinking: false,
         started_ms: 0,
         header: std::rc::Rc::new(view.engine.simple_layout("Worked for 1m", role::ui())),
         header_text: "Worked for 1m".into(),

@@ -49,8 +49,8 @@ use crate::profile_runtime::{
     ProfilePersistence, ProfileRuntime, StoreBlobSink, StoreBlobSource, StoreCatalogRefresh,
 };
 use crate::settings::{
-    PreIdentityPreferences, PreIdentitySettings, Settings, Written, restorable_position,
-    usable_window_position,
+    PreIdentityPreferences, PreIdentitySettings, Settings, Written, fit_window_size_to_monitor,
+    recover_window_size, restorable_position, usable_window_position, usable_window_size,
 };
 
 use crate::startup;
@@ -87,6 +87,16 @@ fn window_theme_for_pref() -> Option<Theme> {
         theme::ThemePreference::System => None,
         theme::ThemePreference::Light => Some(Theme::Light),
         theme::ThemePreference::Dark => Some(Theme::Dark),
+    }
+}
+
+fn pane_min_logical_size<V: View>(view: &V) -> (f32, f32) {
+    if view.is_global_search() {
+        (620.0, desktop_preferences::GLOBAL_SEARCH_MIN_HEIGHT as f32)
+    } else if let Some((_, min)) = view.preferred_window_size() {
+        min
+    } else {
+        crate::settings::MIN_WINDOW_SIZE
     }
 }
 
@@ -2253,6 +2263,10 @@ struct Pane<V> {
     /// `ShowWindow(SW_MAXIMIZE)`, which would put the blank window this hides
     /// straight back on screen. A `Cell` because reveal takes `&self` panes.
     maximize_on_reveal: std::cell::Cell<bool>,
+    /// One-shot throttle so recovering a collapsed window (e.g. Windows'
+    /// `160×28` stub after a DPI/display change) cannot enter a resize loop if
+    /// the OS refuses.
+    last_size_recovery: Option<Instant>,
     /// A window drag this shell is running itself — `None` when none is.
     ///
     /// **macOS delivers nothing at all during a drag on a borderless window:**
@@ -8258,12 +8272,35 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The title is still set: it is what the taskbar and Alt+Tab show.
         let global_search = view.is_global_search();
         let preferred = view.preferred_window_size();
+        let min_window_size = pane_min_logical_size(&view);
+        let monitors: Vec<(i32, i32, i32, i32)> = event_loop
+            .available_monitors()
+            .map(|monitor| {
+                let origin = monitor.position();
+                let size = monitor.size();
+                (
+                    origin.x,
+                    origin.y,
+                    origin.x.saturating_add(size.width as i32),
+                    origin.y.saturating_add(size.height as i32),
+                )
+            })
+            .collect();
+        let primary_monitor = event_loop.primary_monitor();
+        let scale = primary_monitor
+            .as_ref()
+            .map_or(1.0, |monitor| monitor.scale_factor());
+        let primary_logical = primary_monitor.as_ref().map(|monitor| {
+            let s = monitor.size();
+            let f = monitor.scale_factor().max(0.5);
+            ((s.width as f64 / f) as f32, (s.height as f64 / f) as f32)
+        });
         let window_size = if global_search {
             (620.0, search_window_height(&self.search_geometry))
         } else if let Some((size, _)) = preferred {
             size
         } else {
-            self.runtime.settings.size
+            fit_window_size_to_monitor(self.runtime.settings.size, min_window_size, primary_logical)
         };
         let mut attrs = Window::default_attributes()
             .with_title(title.to_string())
@@ -8276,15 +8313,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // `koru-window`'s search panel has always used.
             .with_visible(false)
             .with_inner_size(winit::dpi::LogicalSize::new(window_size.0, window_size.1));
-        if global_search {
-            attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(
-                620.0,
-                desktop_preferences::GLOBAL_SEARCH_MIN_HEIGHT as f32,
-            ));
-        } else {
-            let (min_w, min_h) = preferred.map_or(crate::settings::MIN_WINDOW_SIZE, |(_, min)| min);
-            attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h));
-        }
+        attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(
+            min_window_size.0,
+            min_window_size.1,
+        ));
         // **macOS keeps its titlebar; everywhere else we draw our own.**
         //
         // A borderless window on macOS is the wrong shape in four separate
@@ -8339,22 +8371,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // resolution since dropped, describes nothing, and restoring it opened
         // the window off-screen where only the taskbar could see it.
         let first = self.panes.is_empty();
-        let monitors: Vec<(i32, i32, i32, i32)> = event_loop
-            .available_monitors()
-            .map(|monitor| {
-                let origin = monitor.position();
-                let size = monitor.size();
-                (
-                    origin.x,
-                    origin.y,
-                    origin.x.saturating_add(size.width as i32),
-                    origin.y.saturating_add(size.height as i32),
-                )
-            })
-            .collect();
-        let scale = event_loop
-            .primary_monitor()
-            .map_or(1.0, |monitor| monitor.scale_factor());
         let remembered =
             restorable_position(self.runtime.settings.pos, window_size, scale, &monitors);
         if let (Some((x, y)), true, false) = (remembered, first, global_search) {
@@ -8581,6 +8597,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 // The first frame is always owed.
                 needs_frame: std::cell::Cell::new(true),
                 maximize_on_reveal: std::cell::Cell::new(maximize_on_reveal),
+                last_size_recovery: None,
                 focused_once: false,
                 native_input: native_input::State::default(),
                 focused: false,
@@ -16225,12 +16242,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     .is_some_and(|pos| !usable_window_position(pos.x, pos.y));
                 if !sentinel {
                     let size = pane.window.inner_size();
-                    if size.width > 0 && size.height > 0 {
-                        self.runtime.settings.size =
-                            (size.width as f32 / scale, size.height as f32 / scale);
-                    }
-                    if let Some(pos) = pos {
-                        self.runtime.settings.pos = Some((pos.x, pos.y));
+                    let logical_w = size.width as f32 / scale;
+                    let logical_h = size.height as f32 / scale;
+                    let min = pane_min_logical_size(&pane.view);
+                    // Windows can temporarily expose its 160×28 minimised stub
+                    // at a non-sentinel coordinate after a DPI/monitor change;
+                    // never overwrite the remembered size or position with it.
+                    if usable_window_size(logical_w, logical_h, min) {
+                        self.runtime.settings.size = (logical_w, logical_h);
+                        if let Some(pos) = pos {
+                            self.runtime.settings.pos = Some((pos.x, pos.y));
+                        }
                     }
                 }
             }
@@ -16367,11 +16389,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // Undo `hide_application`. Harmless when macOS already unhid us,
         // which is what a Dock click does by itself.
         hide_application(false);
-        for pane in self.panes.values_mut() {
+        let mut shown = Vec::new();
+        for (&id, pane) in self.panes.iter_mut() {
             if !pane.view.visible_after_restore() {
                 continue;
             }
             pane.view.adopt(&self.runtime.workspace.ws);
+            if pane.window.is_minimized() == Some(true) {
+                pane.window.set_minimized(false);
+            }
             pane.window.set_visible(true);
             pane.view.window_shown();
             if let Some(native) = pane.inspector_window.as_ref() {
@@ -16381,6 +16407,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // otherwise be whatever was on screen when it went — and after a
             // remote edit that is stale.
             pane.window.request_redraw();
+            shown.push(id);
+        }
+        for id in shown {
+            self.recover_collapsed_pane(id);
         }
     }
 
@@ -17801,6 +17831,67 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pane.window.set_maximized(true);
         }
         pane.window.set_visible(true);
+        self.recover_collapsed_pane(id);
+    }
+
+    /// Self-heal a visible, non-minimised, non-size-locked pane whose client
+    /// area Windows collapsed below its minimum size (for example, `160×28`
+    /// after `WM_DPICHANGED` or a display/resolution change bypassed
+    /// `WM_GETMINMAXINFO`).
+    fn recover_collapsed_pane(&mut self, id: WindowId) {
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return;
+        };
+        if pane.size_locked
+            || pane.window.is_visible() == Some(false)
+            || pane.window.is_minimized() == Some(true)
+            || pane.window.is_maximized()
+        {
+            return;
+        }
+        if pane
+            .window
+            .outer_position()
+            .ok()
+            .is_some_and(|pos| !usable_window_position(pos.x, pos.y))
+        {
+            return;
+        }
+        let scale = pane.window.scale_factor().max(0.5) as f32;
+        let size = pane.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let current = (size.width as f32 / scale, size.height as f32 / scale);
+        let min = pane_min_logical_size(&pane.view);
+        let Some(target) = recover_window_size(current, self.runtime.settings.size, min) else {
+            return;
+        };
+        let now = Instant::now();
+        if pane
+            .last_size_recovery
+            .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(250))
+        {
+            return;
+        }
+        pane.last_size_recovery = Some(now);
+        let monitor_logical = pane.window.current_monitor().map(|monitor| {
+            let s = monitor.size();
+            let f = monitor.scale_factor().max(0.5);
+            ((s.width as f64 / f) as f32, (s.height as f64 / f) as f32)
+        });
+        let (w, h) = fit_window_size_to_monitor(target, min, monitor_logical);
+        tracing::warn!(
+            target: "koru::window",
+            collapsed_w = current.0,
+            collapsed_h = current.1,
+            restored_w = w,
+            restored_h = h,
+            "recovered collapsed window size"
+        );
+        let _ = pane
+            .window
+            .request_inner_size(winit::dpi::LogicalSize::new(w, h));
     }
 
     /// Tell a pane's view that the window filled the screen, or stopped, and
@@ -19496,6 +19587,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                             remembered_search_height(size.height, pane.window.scale_factor());
                         self.search_geometry.resized(height as f32);
                     }
+                    self.recover_collapsed_pane(id);
                 }
                 self.sync_viewport(id);
                 // AppKit lays its titlebar out again on every resize and on
@@ -19531,7 +19623,37 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 }
             }
 
-            WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                // On Windows, `WM_DPICHANGED` scales whatever `GetClientRect`
+                // currently reports and hands it to `SetWindowPos`, which
+                // bypasses `WM_GETMINMAXINFO`. If the window was temporarily in
+                // Windows' 160×28 iconic stub, clamp the proposed physical size
+                // here before winit stamps it onto the desktop.
+                if let Some(pane) = self.panes.get(&id)
+                    && !pane.size_locked
+                    && pane.window.is_minimized() != Some(true)
+                    && !pane.window.is_maximized()
+                {
+                    let scale = scale_factor.max(0.5);
+                    let raw = pane.window.inner_size();
+                    let current = (
+                        (raw.width as f64 / scale) as f32,
+                        (raw.height as f64 / scale) as f32,
+                    );
+                    let min = pane_min_logical_size(&pane.view);
+                    if let Some(target) =
+                        recover_window_size(current, self.runtime.settings.size, min)
+                    {
+                        let physical = winit::dpi::PhysicalSize::new(
+                            (f64::from(target.0) * scale).round() as u32,
+                            (f64::from(target.1) * scale).round() as u32,
+                        );
+                        let _ = inner_size_writer.request_inner_size(physical);
+                    }
+                }
                 self.sync_viewport(id);
                 // Every published rectangle is logical times this scale.
                 self.invalidate_accessibility(id);

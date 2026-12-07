@@ -109,6 +109,7 @@ impl ChatSurface {
                 self.work_hover,
                 focused,
                 now_ms,
+                &self.live_reasoning,
                 sweep,
                 bot.as_ref(),
                 &mut picture,

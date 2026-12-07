@@ -148,6 +148,10 @@ impl Gateway {
                         joined: view.joined,
                         participants: convert(view.participants)?,
                         origin: convert(view.origin)?,
+                        context_usage: view
+                            .context_usage
+                            .filter(|&(_, size)| size > 0)
+                            .map(|(used, size)| koru_ai_wire::ReportedContextUsage { used, size }),
                     },
                 }
             }

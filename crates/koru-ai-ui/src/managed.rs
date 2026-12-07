@@ -60,6 +60,7 @@ pub(crate) struct Live {
     /// that subsequent deltas include the beginning of this reply.
     pub complete_prefix: bool,
     pub markdown: crate::live_markdown::LiveAnswer,
+    pub pacer: crate::stream_pacer::StreamPacer,
 }
 
 pub(crate) struct State {
@@ -96,6 +97,9 @@ pub(crate) struct State {
     /// **A switch to another agent on its way** (2026-12-01): sent again
     /// while the conversation works or its agent writes its note.
     pub handoff: Option<Handoff>,
+    /// Most recent reported context window occupancy `(used, size)` for this
+    /// managed Bot thread (from live `ContextUsage` events or the snapshot).
+    pub context_usage: Option<(u64, u64)>,
 }
 
 /// A switch to another agent on its way ([`State::handoff`]).
@@ -148,6 +152,12 @@ impl State {
             notice: None,
             save: None,
             handoff: None,
+            context_usage: opened
+                .snapshot
+                .context_usage
+                .as_ref()
+                .filter(|usage| usage.size > 0)
+                .map(|usage| (usage.used, usage.size)),
             navigation: crate::managed_navigation::State::new(std::mem::take(
                 &mut opened.navigation,
             )),
@@ -258,6 +268,7 @@ impl State {
             || old.joined != new.joined
             || old.participants != new.participants
             || old.origin != new.origin
+            || old.context_usage != new.context_usage
             || old.waiting_messages != new.waiting_messages
             || old.paused != new.paused
             || old.team_paused != new.team_paused
@@ -271,6 +282,27 @@ impl State {
                     || a.reply_message != b.reply_message
                     || a.details != b.details
             });
+        let model_changed = old.conversation.chat.current_model.provider
+            != new.conversation.chat.current_model.provider
+            || old.conversation.chat.current_model.requested_model
+                != new.conversation.chat.current_model.requested_model;
+        if model_changed {
+            self.context_usage = None;
+        }
+        if let Some(usage) = update
+            .snapshot
+            .context_usage
+            .as_ref()
+            .filter(|usage| usage.size > 0)
+        {
+            if !model_changed || self.context_usage.is_none() {
+                let next = Some((usage.used, usage.size));
+                if self.context_usage != next {
+                    self.context_usage = next;
+                    changed = true;
+                }
+            }
+        }
         self.snapshot = update.snapshot;
         changed |= self.navigation.ingest(update.navigation);
         changed |= self.attention.ingest(update.attention);
@@ -338,6 +370,7 @@ impl State {
                 progress: Default::default(),
                 complete_prefix: false,
                 markdown: Default::default(),
+                pacer: Default::default(),
             });
         }
         changed |= previous_count != self.live.len();
@@ -348,6 +381,16 @@ impl State {
             self.cursor = event.cursor;
             let observation = event.observation;
             if observation.thread != self.thread().as_uuid() {
+                continue;
+            }
+            if let wire::AgentEvent::ContextUsage { used, size } = observation.event {
+                if size > 0 {
+                    let next = Some((used, size));
+                    if self.context_usage != next {
+                        self.context_usage = next;
+                        changed = true;
+                    }
+                }
                 continue;
             }
             let turn = observation.turn;
@@ -381,6 +424,7 @@ impl State {
                 progress: Default::default(),
                 complete_prefix: false,
                 markdown: Default::default(),
+                pacer: Default::default(),
             });
             match observation.event {
                 wire::AgentEvent::TurnStarted { .. } => {

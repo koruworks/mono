@@ -17,8 +17,8 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use crate::{CLAUDE, CODEX};
 
@@ -105,6 +105,21 @@ pub fn claude(home: &Path) -> Result<Reading, NoReading> {
     {
         return Err(NoReading::NotSignedIn);
     }
+    // Anthropic's OAuth usage endpoint rate-limits bursts when multiple
+    // accounts are polled concurrently; serialize requests with a small gap.
+    static CLAUDE_USAGE_PACER: Mutex<Option<Instant>> = Mutex::new(None);
+    let _pace_guard = {
+        let mut last = CLAUDE_USAGE_PACER
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        if let Some(prev) = *last {
+            let min_gap = Duration::from_millis(250);
+            if let Some(wait) = min_gap.checked_sub(prev.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+        *last = Some(Instant::now());
+    };
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
         .user_agent(concat!("Koru/", env!("CARGO_PKG_VERSION")))

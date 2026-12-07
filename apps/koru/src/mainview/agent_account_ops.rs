@@ -283,6 +283,10 @@ impl MainView {
                 }
                 koru_ai_ui::AccountRequest::Add(key) => self.add_agent_account(&key),
                 koru_ai_ui::AccountRequest::SignIn(_) => false,
+                koru_ai_ui::AccountRequest::RefreshUsage(key) => {
+                    agent_accounts::want_kind_usage(&key, true);
+                    true
+                }
             };
             switched |= applied;
             changed |= applied;
@@ -339,14 +343,8 @@ impl MainView {
 /// Ask for the usage of every account the window can show, at most once in
 /// five minutes each.
 fn want_every_usage() {
-    let registry = agent_accounts::registry();
     for kind in koru_agent_accounts::KINDS {
-        agent_accounts::want_usage(&(kind.to_owned(), None), false);
-        for account in registry.of_kind(kind) {
-            if account.state == State::Ready {
-                agent_accounts::want_usage(&(kind.to_owned(), Some(account.id.clone())), false);
-            }
-        }
+        agent_accounts::want_kind_usage(kind, false);
     }
 }
 

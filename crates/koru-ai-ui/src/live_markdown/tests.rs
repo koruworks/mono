@@ -108,32 +108,43 @@ fn a_streaming_answer_draws_its_closed_blocks_as_markdown_and_the_rest_plain() {
 }
 
 #[test]
-fn a_line_still_being_written_is_plain_until_it_ends() {
+fn a_line_still_being_written_renders_markdown_optimistically() {
     let (mut surface, reply) = streaming("Intro.\n\n**Bold** head");
-    assert_eq!(texts(&surface, reply), ["Intro.", "**Bold** head"]);
+    assert_eq!(texts(&surface, reply), ["Intro.", "Bold head"]);
     surface.draft.push_str("ing\n\n");
     rebuild(&mut surface);
     assert_eq!(texts(&surface, reply), ["Intro.", "Bold heading"]);
-}
 
-#[test]
-fn a_fence_in_progress_stays_plain_until_it_closes() {
-    let (mut surface, reply) = streaming("Run this:\n\n```rust\nfn main() {\n");
-    assert_eq!(
-        texts(&surface, reply),
-        ["Run this:", "```rust\nfn main() {"]
-    );
-    // Lines that would be Markdown outside a fence are the fence's.
-    surface.draft.push_str("# not a heading\n");
+    // Unclosed emphasis closes optimistically instead of flashing raw `**`.
+    surface.draft.push_str("Next is **in progress");
     rebuild(&mut surface);
     assert_eq!(
         texts(&surface, reply),
-        ["Run this:", "```rust\nfn main() {\n# not a heading"]
+        ["Intro.", "Bold heading", "Next is in progress"]
     );
+}
+
+#[test]
+fn a_fence_in_progress_renders_as_code_without_flashing_backticks() {
+    let (mut surface, reply) = streaming("Run this:\n\n```rust\nfn main() {\n");
+    let blocks = &reply_layout(&surface, reply).blocks;
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks[1].code, "open fence renders immediately as code");
+    assert!(!blocks[1].text.contains("```"));
+    assert!(blocks[1].text.contains("fn main() {"));
+
+    // Lines that would be Markdown outside a fence stay code inside it.
+    surface.draft.push_str("# not a heading\n");
+    rebuild(&mut surface);
+    let blocks = &reply_layout(&surface, reply).blocks;
+    assert!(blocks[1].code);
+    assert!(blocks[1].text.contains("# not a heading"));
+
     surface.draft.push_str("}\n```\n");
     rebuild(&mut surface);
     let blocks = &reply_layout(&surface, reply).blocks;
     assert_eq!(blocks.len(), 2);
+    assert!(blocks[1].code);
     assert!(!blocks[1].text.contains("```"), "drawn as code now");
     assert!(blocks[1].text.contains("# not a heading"));
 }
@@ -164,7 +175,7 @@ fn a_delta_lays_out_only_the_open_block() {
     assert_eq!(after[..2], before[..2]);
     assert_ne!(after[2], before[2]);
     assert_eq!(after[3], before[2]);
-    assert_eq!(texts(&surface, reply)[3], "More *soon*");
+    assert_eq!(texts(&surface, reply)[3], "More soon");
 }
 
 #[test]
@@ -259,4 +270,30 @@ fn an_answer_moved_by_a_new_call_starts_over() {
     let other = answer.blocks(reply, 6, "Four.\n\n");
     assert_eq!(other.len(), 1);
     assert_eq!(other[0].1, "Four.");
+}
+
+#[test]
+fn close_open_markdown_handles_inline_dangling_openers_and_partial_links() {
+    assert_eq!(close_open_markdown("Hello **world"), "Hello **world**");
+    assert_eq!(close_open_markdown("Hello **"), "Hello ");
+    assert_eq!(close_open_markdown("Run `cargo test"), "Run `cargo test`");
+    assert_eq!(close_open_markdown("Run `"), "Run ");
+    assert_eq!(
+        close_open_markdown("Use snake_case_name here"),
+        "Use snake_case_name here"
+    );
+    assert_eq!(close_open_markdown("* bullet item"), "* bullet item");
+    assert_eq!(
+        close_open_markdown("See [the guide](https://koru.do/doc"),
+        "See the guide"
+    );
+    assert_eq!(
+        close_open_markdown("Ready: [[koru://doc/30ada403"),
+        "Ready: "
+    );
+    assert_eq!(close_open_markdown("```rust"), "");
+    assert_eq!(
+        close_open_markdown("```mermaid\ngraph TD\nA --> B"),
+        "```\ngraph TD\nA --> B\n```"
+    );
 }

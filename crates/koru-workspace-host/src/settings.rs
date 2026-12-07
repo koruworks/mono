@@ -1450,6 +1450,76 @@ pub fn videos_dir() -> Option<std::path::PathBuf> {
         .or_else(|| Some(dirs.home_dir().to_path_buf()))
 }
 
+/// Whether a logical window size is real enough to save or restore.
+///
+/// Windows shrinks minimised/iconic windows to `160×28` (`SM_CXMINIMIZED` ×
+/// `SM_CYMINIMIZED`), and a DPI/resolution change while iconic can leave that
+/// stub on screen with a valid non-sentinel position. Rejecting anything below
+/// `min` keeps `windows.conf` from remembering a collapsed sliver.
+pub(crate) fn usable_window_size(w: f32, h: f32, min: (f32, f32)) -> bool {
+    w.is_finite()
+        && h.is_finite()
+        && (min.0..=20_000.0).contains(&w)
+        && (min.1..=20_000.0).contains(&h)
+}
+
+/// If `current` (logical pixels) collapsed below `min` — such as Windows'
+/// `160×28` minimised stub surviving a monitor or DPI change — return the
+/// healthy logical size to restore: `remembered` when usable, else
+/// `DEFAULT_WINDOW_SIZE` clamped up to `min`. Returns `None` when `current` is
+/// already valid.
+pub(crate) fn recover_window_size(
+    current: (f32, f32),
+    remembered: (f32, f32),
+    min: (f32, f32),
+) -> Option<(f32, f32)> {
+    const TOLERANCE: f32 = 1.0;
+    if current.0.is_finite()
+        && current.1.is_finite()
+        && current.0 + TOLERANCE >= min.0
+        && current.1 + TOLERANCE >= min.1
+    {
+        return None;
+    }
+    if usable_window_size(remembered.0, remembered.1, min) {
+        Some(remembered)
+    } else {
+        Some((
+            DEFAULT_WINDOW_SIZE.0.max(min.0),
+            DEFAULT_WINDOW_SIZE.1.max(min.1),
+        ))
+    }
+}
+
+/// Clamp a logical window size so it is at least `min` and never larger than
+/// `monitor_logical` (e.g. a window remembered on an ultrawide/4K monitor
+/// reopening on a smaller laptop display).
+pub(crate) fn fit_window_size_to_monitor(
+    size: (f32, f32),
+    min: (f32, f32),
+    monitor_logical: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let mut w = if size.0.is_finite() {
+        size.0
+    } else {
+        DEFAULT_WINDOW_SIZE.0
+    };
+    let mut h = if size.1.is_finite() {
+        size.1
+    } else {
+        DEFAULT_WINDOW_SIZE.1
+    };
+    if let Some((mw, mh)) = monitor_logical {
+        if mw.is_finite() && mw > 0.0 {
+            w = w.min(mw);
+        }
+        if mh.is_finite() && mh > 0.0 {
+            h = h.min(mh);
+        }
+    }
+    (w.max(min.0), h.max(min.1))
+}
+
 /// Whether an OS-reported window position can be remembered or restored.
 ///
 /// Windows uses a point around `(-32000, -32000)` while a window is minimised.
@@ -2652,10 +2722,13 @@ impl Settings {
     /// whether it moved without reading the file it would otherwise rewrite.
     fn window_row(&self) -> String {
         let (x, y) = self.pos.unwrap_or((0, 0));
+        let (w, h) = if usable_window_size(self.size.0, self.size.1, MIN_WINDOW_SIZE) {
+            self.size
+        } else {
+            DEFAULT_WINDOW_SIZE
+        };
         let mut row = format!(
-            "x={x};y={y};w={:.0};h={:.0};maximized={};pinned={}",
-            self.size.0,
-            self.size.1,
+            "x={x};y={y};w={w:.0};h={h:.0};maximized={};pinned={}",
             u8::from(self.maximized),
             u8::from(self.pinned),
         );
@@ -3026,6 +3099,55 @@ mod tests {
             restorable_position(Some((-900, 0)), (940.0, 620.0), 1.0, &[screen]),
             None,
             "at 100% only 40px of width reaches the screen — not a grip"
+        );
+    }
+
+    #[test]
+    fn collapsed_windows_minimized_stub_is_rejected_and_recovered() {
+        // Windows' SM_CXMINIMIZED x SM_CYMINIMIZED stub (160x28) must never be
+        // treated as a valid window size or written to windows.conf.
+        assert!(!usable_window_size(160.0, 28.0, MIN_WINDOW_SIZE));
+        assert!(!usable_window_size(0.0, 0.0, MIN_WINDOW_SIZE));
+        assert!(!usable_window_size(f32::NAN, 700.0, MIN_WINDOW_SIZE));
+        assert!(usable_window_size(
+            MIN_WINDOW_SIZE.0,
+            MIN_WINDOW_SIZE.1,
+            MIN_WINDOW_SIZE
+        ));
+
+        // Healthy sizes are left untouched; collapsed stubs recover to the
+        // remembered size (or DEFAULT_WINDOW_SIZE if remembered is bad too).
+        assert_eq!(
+            recover_window_size((940.0, 620.0), (1100.0, 760.0), MIN_WINDOW_SIZE),
+            None
+        );
+        assert_eq!(
+            recover_window_size((160.0, 28.0), (1100.0, 760.0), MIN_WINDOW_SIZE),
+            Some((1100.0, 760.0))
+        );
+        assert_eq!(
+            recover_window_size((160.0, 28.0), (160.0, 28.0), MIN_WINDOW_SIZE),
+            Some(DEFAULT_WINDOW_SIZE)
+        );
+
+        // Persisting windows.conf clamps a corrupted in-memory size back to default.
+        let mut s = Settings::default();
+        s.size = (160.0, 28.0);
+        let row = s.window_row();
+        assert!(
+            row.contains("w=940;h=620"),
+            "window_row must not write collapsed stub: {row}"
+        );
+
+        // Oversized remembered dimensions clamp to a smaller monitor while
+        // preserving the minimum floor.
+        assert_eq!(
+            fit_window_size_to_monitor((2200.0, 1400.0), MIN_WINDOW_SIZE, Some((1366.0, 768.0))),
+            (1366.0, 768.0)
+        );
+        assert_eq!(
+            fit_window_size_to_monitor((160.0, 28.0), MIN_WINDOW_SIZE, Some((1920.0, 1080.0))),
+            MIN_WINDOW_SIZE
         );
     }
 

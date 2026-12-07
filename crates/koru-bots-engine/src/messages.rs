@@ -204,6 +204,10 @@ pub struct RunStats {
     /// `None` when it asked for none and took the agent's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_model: Option<String>,
+    /// Reported context window occupancy `(used, size)` from the agent, when
+    /// it emitted `AgentEvent::ContextUsage` during the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<(u64, u64)>,
 }
 
 fn is_zero(value: &u32) -> bool {

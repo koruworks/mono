@@ -166,6 +166,8 @@ mod reconciliation;
 mod restored_scroll;
 mod skills;
 mod sources;
+mod stream_pacer;
+mod thinking_status;
 mod tool_groups;
 mod tool_output;
 mod usage;
@@ -809,6 +811,15 @@ pub struct ChatSurface {
     /// The running answer's closed blocks, drawn as Markdown while it
     /// streams.
     live_answer: live_markdown::LiveAnswer,
+    /// Smoothly paces bursty streaming deltas onto the screen for the active
+    /// direct reply.
+    draft_pacer: stream_pacer::StreamPacer,
+    /// Byte offset where the displayed live answer starts inside `draft`
+    /// (0 before any tool call, after the last tool prefix once tools run).
+    draft_answer_start: usize,
+    /// Most recent `maintain(now)` timestamp; `None` in headless tests that
+    /// lay out a surface without driving a frame loop.
+    last_maintain_at: Option<Instant>,
     /// When the running reply was accepted, for *Working for 6s*.
     live_turn_started_ms: Option<i64>,
     /// When a live work header last ticked.
@@ -1442,6 +1453,9 @@ impl ChatSurface {
             work_hover: None,
             live_offsets: HashMap::new(),
             live_answer: live_markdown::LiveAnswer::default(),
+            draft_pacer: stream_pacer::StreamPacer::default(),
+            draft_answer_start: 0,
+            last_maintain_at: None,
             live_turn_started_ms: None,
             work_ticked_at: None,
             selection_scroll: None,
@@ -1733,7 +1747,7 @@ impl ChatSurface {
         self.open_searches.clear();
         self.live_reasoning.clear();
         self.reasoning_expanded = false;
-        self.draft.clear();
+        self.clear_draft();
         self.live_turn_started_ms = None;
         self.stop_armed_at = None;
         self.messages_dirty = true;
@@ -2053,6 +2067,8 @@ impl ChatSurface {
         [
             poll,
             preview,
+            self.stream_pacing_active()
+                .then(|| Instant::now() + stream_pacer::FRAME),
             self.managed
                 .as_ref()
                 .filter(|_| self.reader.is_some())
@@ -2095,11 +2111,13 @@ impl ChatSurface {
     }
 
     pub fn maintain(&mut self, _now: Instant) -> bool {
+        self.last_maintain_at = Some(_now);
         // A staged embedded send needs another host frame so the Store has an
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
         changed |= self.drain_updates();
         self.maintain_managed(_now);
+        changed |= self.maintain_stream_pacing(_now);
         changed |= self.maintain_observation(_now);
         self.follow_agent_checks(_now);
         self.follow_agent_modes(_now);
@@ -2179,8 +2197,68 @@ impl ChatSurface {
         true
     }
 
+    pub(crate) fn clear_draft(&mut self) {
+        self.draft.clear();
+        self.draft_pacer.reset();
+        self.draft_answer_start = 0;
+    }
+
+    fn maintain_stream_pacing(&mut self, now: Instant) -> bool {
+        let mut moved = false;
+        if let Some(id) = self.pending_assistant_message_id
+            && !self.draft.is_empty()
+        {
+            let mut start = self.draft_answer_start.min(self.draft.len());
+            while start > 0 && !self.draft.is_char_boundary(start) {
+                start -= 1;
+            }
+            let answer = &self.draft[start..];
+            if self.draft_pacer.sync(id, start, answer, now) {
+                self.messages_dirty = true;
+                moved = true;
+            }
+        } else if self.draft.is_empty() {
+            self.draft_pacer.reset();
+            self.draft_answer_start = 0;
+        }
+        if let Some(state) = self.managed.as_mut() {
+            for turn in &state.snapshot.turns {
+                let Some(live) = state.live.get_mut(&turn.id) else {
+                    continue;
+                };
+                if live.bot != turn.bot {
+                    continue;
+                }
+                if turn.state == "running" {
+                    if live.pacer.sync(live.reply, 0, &live.text, now) {
+                        self.messages_dirty = true;
+                        moved = true;
+                    }
+                } else if live.pacer.is_pending() {
+                    live.pacer.flush(live.reply, 0, &live.text);
+                    self.messages_dirty = true;
+                    moved = true;
+                }
+            }
+        }
+        moved
+    }
+
+    fn stream_pacing_active(&self) -> bool {
+        if self.last_maintain_at.is_none() {
+            return false;
+        }
+        let direct = self.pending_assistant_message_id.is_some() && self.draft_pacer.is_pending();
+        let managed = self
+            .managed
+            .as_ref()
+            .is_some_and(|state| state.live.values().any(|live| live.pacer.is_pending()));
+        direct || managed
+    }
+
     pub fn animating(&self) -> bool {
         self.copy_feedback.animating(Instant::now())
+            || self.stream_pacing_active()
             || self.model_chevron.animating()
             || self.microphone_chevron.animating()
             || self.review_chevron.animating()
@@ -4592,7 +4670,7 @@ impl ChatSurface {
                     self.live_usage = None;
                     self.live_sources.clear();
                     self.open_searches.clear();
-                    self.draft.clear();
+                    self.clear_draft();
                     self.pending_question_anchor = None;
                     self.scroll_to_pending_question = false;
                 }
@@ -4683,7 +4761,7 @@ impl ChatSurface {
                 self.open_searches.clear();
                 self.live_reasoning.clear();
                 self.reasoning_expanded = false;
-                self.draft.clear();
+                self.clear_draft();
                 let changed_chat = self
                     .transcript
                     .as_ref()
@@ -5022,7 +5100,7 @@ impl ChatSurface {
                 self.live_usage = None;
                 self.live_sources.clear();
                 self.open_searches.clear();
-                self.draft.clear();
+                self.clear_draft();
                 if self.transcript.as_ref().map(|t| t.chat.id)
                     != transcript.as_ref().map(|t| t.chat.id)
                 {
@@ -5319,7 +5397,7 @@ impl ChatSurface {
                 self.live_usage = None;
                 self.live_sources.clear();
                 self.open_searches.clear();
-                self.draft.clear();
+                self.clear_draft();
                 self.pending_question_anchor = None;
                 self.scroll_to_pending_question = false;
                 self.messages_dirty = true;
@@ -6453,7 +6531,7 @@ impl ChatSurface {
             self.follow_tail = true;
         }
         self.pending_question_anchor = None;
-        self.draft.clear();
+        self.clear_draft();
         // Set aside whole rather than cleared: a send that does not go puts
         // the message back as it was, chips and undo included.
         let recalled_from = self.history_cursor.zip(self.history_entries.clone());
@@ -7680,10 +7758,20 @@ impl ChatSurface {
         }
         let p = theme::p();
         let content = self.content_rect();
-        let title = if self.attempt.is_some() && self.draft.is_empty() {
-            koru_i18n::t(self.lang, koru_i18n::Key::AiThinking)
+        let title: std::borrow::Cow<'_, str> = if self.attempt.is_some() && self.draft.is_empty() {
+            let now_ms = koru_ai_core::Timestamp::now().millis();
+            let started_ms = self.live_turn_started_ms.unwrap_or(now_ms);
+            let seed = self
+                .pending_assistant_message_id
+                .map_or(0, |id| id.as_uuid().as_u128());
+            thinking_status::label(
+                self.lang,
+                &self.live_reasoning,
+                now_ms.saturating_sub(started_ms),
+                seed,
+            )
         } else {
-            koru_i18n::t(self.lang, koru_i18n::Key::AiReasoning)
+            std::borrow::Cow::Borrowed(koru_i18n::t(self.lang, koru_i18n::Key::AiReasoning))
         };
         let label = self.engine.simple_layout(&title, role::meta());
         let y = composer.y - COMPOSER_GAP - label.height();
@@ -9383,16 +9471,23 @@ impl ChatSurface {
             // Once the agent has called a tool, what it said before the
             // call is in the work view above; the card shows what follows.
             let start = pending_answer.unwrap_or(0);
+            self.draft_answer_start = start;
             let answer = &self.draft[start..];
+            let shown_answer = if let (Some(id), Some(now)) = (running, self.last_maintain_at) {
+                self.draft_pacer.sync(id, start, answer, now);
+                self.draft_pacer.shown(id, start, answer)
+            } else {
+                answer
+            };
             let display = if self.draft.is_empty() && !self.open_searches.is_empty() {
                 "Searching the web…".to_owned()
             } else {
-                answer.to_owned()
+                shown_answer.to_owned()
             };
             // Its closed blocks as Markdown, laid out once each; only the
             // open block at the end is laid out again, as plain text.
             let live = running.and_then(|id| {
-                let blocks = self.live_answer.blocks(id, start, answer);
+                let blocks = self.live_answer.blocks(id, start, shown_answer);
                 let tail = self.live_answer.tail_id();
                 let (mut laid, live_stats) = layout_cache::reconcile(
                     &mut self.engine,
@@ -9413,7 +9508,7 @@ impl ChatSurface {
                     }],
                     |engine, block, markdown, width| {
                         if block == tail {
-                            live_markdown::plain_block(engine, block, markdown, width)
+                            live_markdown::tail_block(engine, block, markdown, width)
                         } else {
                             render_chat_block(engine, block, markdown, width)
                         }
@@ -9941,6 +10036,11 @@ impl ChatSurface {
                 }
                 if message.blocks.is_empty() {
                     if message.state == MessageState::Pending && message.display.is_empty() {
+                        let now_ms = koru_ai_core::Timestamp::now().millis();
+                        let started_ms = self.live_turn_started_ms.unwrap_or(now_ms);
+                        let seed = message.id.map_or(0, |id| id.as_uuid().as_u128());
+                        let sweep =
+                            (!self.reduced_motion).then(|| chat_status::sweep_phase(now_ms));
                         if let Some(bot) = &self.working_bot {
                             // A tool reply already has a live work header. Do not
                             // show a second working face in its empty answer.
@@ -9960,17 +10060,25 @@ impl ChatSurface {
                                         20.0,
                                     ),
                                 );
-                                let label = self.engine.simple_layout(
-                                    koru_i18n::t(self.lang, koru_i18n::Key::AiThinking),
-                                    role::ui(),
+                                let status = thinking_status::label(
+                                    self.lang,
+                                    &self.live_reasoning,
+                                    now_ms.saturating_sub(started_ms),
+                                    seed,
                                 );
+                                let label = self.engine.simple_layout(&status, role::ui());
+                                let label_x = card.x + message.padding_x() + 26.0;
+                                let label_y = card.y + message.padding_y();
                                 scene::draw_layout(
                                     canvas,
                                     root,
                                     &label,
-                                    card.x + message.padding_x() + 26.0,
-                                    card.y + message.padding_y(),
+                                    label_x,
+                                    label_y,
                                     Some(p.text_dim),
+                                );
+                                work_view::draw_sweep(
+                                    canvas, root, &label, label_x, label_y, sweep,
                                 );
                             }
                         } else if let Some(pulse) = &self.pulse {
@@ -9986,6 +10094,24 @@ impl ChatSurface {
                                 now,
                                 p.text_dim,
                             );
+                            let status = thinking_status::label(
+                                self.lang,
+                                &self.live_reasoning,
+                                now_ms.saturating_sub(started_ms),
+                                seed,
+                            );
+                            let label = self.engine.simple_layout(&status, role::ui());
+                            let label_x = card.x + message.padding_x() + 26.0;
+                            let label_y = card.y + message.padding_y();
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &label,
+                                label_x,
+                                label_y,
+                                Some(p.text_dim),
+                            );
+                            work_view::draw_sweep(canvas, root, &label, label_x, label_y, sweep);
                         }
                     } else {
                         let text_y = message.text_top(card.y);
@@ -10588,13 +10714,21 @@ impl ChatSurface {
         } else {
             koru_chats_ui::status::FRAME
         };
-        self.work_layouts
+        let live_work = self
+            .work_layouts
             .iter()
-            .any(|work| work.live && (!work.bot || !self.reduced_motion))
-            .then(|| {
-                self.work_ticked_at
-                    .map_or_else(Instant::now, |at| at + step)
-            })
+            .any(|work| work.live && (!work.bot || !self.reduced_motion));
+        let pending_bot_thinking = !self.reduced_motion
+            && self.working_bot.is_some()
+            && self.message_layouts.iter().any(|message| {
+                message.state == MessageState::Pending
+                    && message.blocks.is_empty()
+                    && message.display.is_empty()
+            });
+        (live_work || pending_bot_thinking).then(|| {
+            self.work_ticked_at
+                .map_or_else(Instant::now, |at| at + step)
+        })
     }
 
     /// Part 0 is the card, 1 is Approve, 2 is Deny, and an agent's choices
@@ -12633,11 +12767,30 @@ fn format_result_bytes(bytes: u64) -> String {
     format!("{:.1} MB", kib / 1_024.0)
 }
 
+pub(crate) fn render_chat_block_live(
+    engine: &mut TextEngine,
+    id: MessageBlockId,
+    markdown: &str,
+    max_w: f32,
+) -> BlockLayout {
+    render_chat_block_inner(engine, id, markdown, max_w, false)
+}
+
 fn render_chat_block(
     engine: &mut TextEngine,
     id: MessageBlockId,
     markdown: &str,
     max_w: f32,
+) -> BlockLayout {
+    render_chat_block_inner(engine, id, markdown, max_w, true)
+}
+
+fn render_chat_block_inner(
+    engine: &mut TextEngine,
+    id: MessageBlockId,
+    markdown: &str,
+    max_w: f32,
+    allow_diagram: bool,
 ) -> BlockLayout {
     let projected = file_citations::project(markdown, false);
     let shown_markdown = projected.as_ref();
@@ -12678,11 +12831,15 @@ fn render_chat_block(
             .sum::<u16>();
         list.depth = list.depth.max((spaces / 2).min(8));
     }
-    let diagram = match &parsed {
-        Some(koru_import_markdown::Block::Text(block)) if matches!(&block.kind, koru_import_markdown::TextKind::Code { language: Some(language) } if language == koru_editor::diagram::LANGUAGE) => {
-            Some(diagrams::Diagram::new(&block.text))
+    let diagram = if allow_diagram {
+        match &parsed {
+            Some(koru_import_markdown::Block::Text(block)) if matches!(&block.kind, koru_import_markdown::TextKind::Code { language: Some(language) } if language == koru_editor::diagram::LANGUAGE) => {
+                Some(diagrams::Diagram::new(&block.text))
+            }
+            _ => None,
         }
-        _ => None,
+    } else {
+        None
     };
     let is_code_panel = diagram.is_none()
         && matches!(

@@ -64,7 +64,10 @@ impl Usage {
 
 #[derive(Default)]
 struct Shared {
-    usage: HashMap<Who, (Usage, Instant)>,
+    /// Cached usage reading, when it was recorded, and the account's
+    /// credentials mtime at that moment (so a refreshed token immediately
+    /// invalidates an earlier failure).
+    usage: HashMap<Who, (Usage, Instant, Option<std::time::SystemTime>)>,
     /// Accounts whose sign-in check is running.
     checking: HashSet<String>,
     /// Sign-ins running in the background, by account.
@@ -130,7 +133,7 @@ pub(crate) fn deadline() -> Option<Instant> {
         || shared
             .usage
             .values()
-            .any(|(usage, _)| matches!(usage, Usage::Reading(_)));
+            .any(|(usage, _, _)| matches!(usage, Usage::Reading(_)));
     pending.then(|| Instant::now() + Duration::from_millis(250))
 }
 
@@ -173,33 +176,66 @@ fn home_of(who: &Who) -> Option<PathBuf> {
     }
 }
 
+/// Modification time of the account's local credentials file, when present.
+/// Used to notice when the CLI refreshed an expired OAuth token during a live
+/// turn so a previously failed usage lookup retries right away.
+fn credentials_stamp(who: &Who) -> Option<std::time::SystemTime> {
+    let home = home_of(who)?;
+    let file = match who.0.as_str() {
+        koru_agent_accounts::CLAUDE => home.join(".credentials.json"),
+        koru_agent_accounts::CODEX => home.join("auth.json"),
+        _ => return None,
+    };
+    std::fs::metadata(file)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
 /// The usage of `who` as held now, if any was asked for.
 pub(crate) fn usage(who: &Who) -> Option<Usage> {
-    shared().usage.get(who).map(|(usage, _)| usage.clone())
+    shared().usage.get(who).map(|(usage, _, _)| usage.clone())
+}
+
+/// Ask for the usage of every active (non-hidden, ready) account of `kind`.
+pub(crate) fn want_kind_usage(kind: &str, again: bool) {
+    let reg = registry();
+    if !reg.own_hidden(kind) {
+        want_usage(&(kind.to_owned(), None), again);
+    }
+    for account in reg.of_kind(kind) {
+        if account.state == State::Ready {
+            want_usage(&(kind.to_owned(), Some(account.id.clone())), again);
+        }
+    }
 }
 
 /// **Ask for `who`'s usage**, unless it was read in the last five minutes
-/// (or failed in the last minute) and `again` is not set. Returns at once;
-/// the reading lands on a thread of its own.
+/// (or failed in the last minute without newer credentials) and `again` is not
+/// set. Returns at once; the reading lands on a thread of its own.
 pub(crate) fn want_usage(who: &Who, again: bool) {
     let now = Instant::now();
-    {
+    let stamp = credentials_stamp(who);
+    let previous = {
         let mut shared = shared();
         let last = shared.usage.get(who).cloned();
         let fresh = match &last {
-            Some((Usage::Reading(_), _)) => true,
-            Some((Usage::Read(_), at)) => !again && now.duration_since(*at) < USAGE_FLOOR,
-            Some((Usage::Failed, at)) => !again && now.duration_since(*at) < FAILURE_BACKOFF,
+            Some((Usage::Reading(_), _, _)) => true,
+            Some((Usage::Read(_), at, _)) => !again && now.duration_since(*at) < USAGE_FLOOR,
+            Some((Usage::Failed, at, failed_stamp)) => {
+                let creds_refreshed = stamp.is_some() && stamp != *failed_stamp;
+                !again && !creds_refreshed && now.duration_since(*at) < FAILURE_BACKOFF
+            }
             None => false,
         };
         if fresh {
             return;
         }
-        let previous = last.and_then(|(usage, _)| usage.reading().cloned());
+        let previous = last.and_then(|(usage, _, _)| usage.reading().cloned());
         shared
             .usage
-            .insert(who.clone(), (Usage::Reading(previous), now));
-    }
+            .insert(who.clone(), (Usage::Reading(previous.clone()), now, stamp));
+        previous
+    };
     let who = who.clone();
     let _ = std::thread::Builder::new()
         .name("koru-account-usage".into())
@@ -220,10 +256,19 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
                     {
                         let _ = accounts.mark_needs_sign_in(id);
                     }
-                    Usage::Failed
+                    // Keep a previous valid reading on transient failures (such
+                    // as HTTP 429 rate limits) rather than flashing "Usage
+                    // unavailable" while the user is actively chatting.
+                    match (&why, previous) {
+                        (NoReading::Unavailable(_), Some(last_good)) => Usage::Read(last_good),
+                        _ => Usage::Failed,
+                    }
                 }
             };
-            shared().usage.insert(who, (usage, Instant::now()));
+            let after_stamp = credentials_stamp(&who).or(stamp);
+            shared()
+                .usage
+                .insert(who, (usage, Instant::now(), after_stamp));
             bump();
         });
 }
