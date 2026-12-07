@@ -7,12 +7,30 @@ use std::sync::Arc;
 /// The same reviewed provider registrations for every process that directly
 /// owns managed providers. Constructing the table performs no discovery or I/O.
 pub fn builtin_providers(paths: Arc<dyn AttachmentPathResolver>) -> ManagedProviderRegistry {
+    builtin_providers_inner(paths, None)
+}
+
+/// [`builtin_providers`] wired to managed accounts so readiness probes and
+/// model/command discovery authenticate with the device's signed-in managed
+/// accounts rather than only the OS default home.
+pub fn builtin_providers_with_accounts(
+    paths: Arc<dyn AttachmentPathResolver>,
+    accounts: koru_agent_accounts::Accounts,
+) -> ManagedProviderRegistry {
+    builtin_providers_inner(paths, Some(accounts))
+}
+
+fn builtin_providers_inner(
+    paths: Arc<dyn AttachmentPathResolver>,
+    accounts: Option<koru_agent_accounts::Accounts>,
+) -> ManagedProviderRegistry {
     let mut registry = ManagedProviderRegistry::default();
+    let mut codex = CodexFactory::new(paths.clone());
+    if let Some(accounts) = accounts.clone() {
+        codex = codex.with_accounts(accounts);
+    }
     registry
-        .register(
-            koru_session_profiles::CODEX_REGISTRATION,
-            Arc::new(CodexFactory::new(paths.clone())),
-        )
+        .register(koru_session_profiles::CODEX_REGISTRATION, Arc::new(codex))
         .expect("built-in provider registrations are valid and unique");
     for (registration, route) in [
         (
@@ -31,11 +49,12 @@ pub fn builtin_providers(paths: Arc<dyn AttachmentPathResolver>) -> ManagedProvi
         ),
         (koru_session_profiles::DEVIN_REGISTRATION, AcpRoute::devin()),
     ] {
+        let mut factory = AcpFactory::new(route, paths.clone());
+        if let Some(accounts) = accounts.clone() {
+            factory = factory.with_accounts(accounts);
+        }
         registry
-            .register(
-                registration,
-                Arc::new(AcpFactory::new(route, paths.clone())),
-            )
+            .register(registration, Arc::new(factory))
             .expect("built-in provider registrations are valid and unique");
     }
     registry

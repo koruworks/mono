@@ -687,6 +687,37 @@ fn bots_pane_snaps_to_avatar_rail_below_300_and_expands_back() {
         .expect("hovering an avatar in rail mode produces a tooltip");
     assert_eq!(tip.2, "Scout");
 
+    // The `+` button sits at the bottom of the rail, shows a tooltip, and
+    // triggers bot creation on click.
+    let add_rect = v
+        .explore
+        .bots()
+        .with_input_frame(
+            v.explore.above_footer(area),
+            area.y + koru_draw::theme::CAPTION_H + crate::panes::sidebar::apps_rail::PAD_TOP,
+            |_, frame| frame.node(crate::bots::roster::CREATE).map(|n| n.rect),
+        )
+        .expect("add-bot `+` button is laid out at the bottom of the rail");
+    assert!(
+        add_rect.y > tile.y + tile.h,
+        "add button sits below the avatar list: {add_rect:?} vs {tile:?}"
+    );
+    let (ax, ay) = (add_rect.x + add_rect.w * 0.5, add_rect.y + add_rect.h * 0.5);
+    let add_tip = v
+        .explore
+        .bots_rail_tooltip(area, ax, ay)
+        .expect("hovering the rail `+` button produces a tooltip");
+    assert_eq!(
+        add_tip.2,
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::BotsCreate)
+    );
+    assert!(
+        v.explore
+            .bots_mut()
+            .press_unfinished(crate::bots::roster::CREATE)
+    );
+    assert!(v.explore.bots_mut().take_wants_create());
+
     // Switching to Documents restores the full sidebar width; returning to Bots
     // restores the rail width.
     v.show_navigator(crate::panes::explore::NavigatorMode::Documents);

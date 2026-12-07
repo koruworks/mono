@@ -68,6 +68,7 @@ pub enum Error {
     FileExceedsPlanAllowance,
     UsageUnknown,
     AccountOverQuota,
+    AccountNoteLimit,
     Authority(Refusal),
 }
 impl Error {
@@ -92,6 +93,7 @@ impl Error {
             Self::FileExceedsPlanAllowance => "file_exceeds_plan_allowance",
             Self::UsageUnknown => "usage_unknown",
             Self::AccountOverQuota => "account_over_quota",
+            Self::AccountNoteLimit => "account_note_limit",
             Self::Authority(e) => e.code(),
         }
     }
@@ -115,6 +117,7 @@ impl Error {
             "file_exceeds_plan_allowance" => Self::FileExceedsPlanAllowance,
             "usage_unknown" => Self::UsageUnknown,
             "account_over_quota" => Self::AccountOverQuota,
+            "account_note_limit" => Self::AccountNoteLimit,
             _ => return None,
         })
     }

@@ -256,6 +256,39 @@ fn grok_call(call: &ToolActivity) -> Option<(String, Option<Value>)> {
     args.is_object().then_some((tool, Some(args)))
 }
 
+/// Human-readable label for a Koru MCP tool identifier (`mcp__koru_run__*`,
+/// `mcp__koru__*`, or `koru_run__*`) in approval summaries. Returns `None` for
+/// non-Koru strings so arbitrary agent wording passes through untouched.
+pub(crate) fn koru_approval_summary(lang: Lang, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("mcp__koru_run__")
+        .or_else(|| trimmed.strip_prefix("mcp__koru__"))
+        .or_else(|| trimmed.strip_prefix("koru_run__"))
+        .or_else(|| trimmed.strip_prefix("koru_run_"))?;
+    if stripped.is_empty() {
+        return None;
+    }
+    if stripped == "message_bot" {
+        return Some(t(lang, Key::AiAgentAsksMessageBot).to_owned());
+    }
+    if let Some(key) = operation(stripped) {
+        return Some(t(lang, key).trim_end_matches('…').to_owned());
+    }
+    let words: Vec<&str> = stripped
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    let mut text = words.join(" ");
+    if let Some(first) = text.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(text)
+}
+
 /// The native Bot MCP server is named `koru_run`. Its Claude
 /// namespace and observed flattened alias are accepted only for known actions;
 /// a similar-looking unknown token never becomes descriptive UI text.

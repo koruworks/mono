@@ -10,7 +10,7 @@ use crate::{
     messages::{Delivery, Resume, Turn},
     sessions, workspace,
 };
-use koru_session_protocol::{AgentEvent, DelegationLaunch, LaunchSelection};
+use koru_session_protocol::{AgentEvent, DelegationLaunch};
 use serde_json::Value;
 use std::{
     sync::{Arc, Mutex},
@@ -26,7 +26,6 @@ pub(super) struct Port {
     paths: Arc<super::paths::Paths>,
     pub client: Client,
     pub reservation: Reservation,
-    pub selection: LaunchSelection,
     pub workspace: koru_ipc::Endpoint,
     pub endpoint: koru_session_protocol::McpEndpoint,
     pub registry: Arc<door::http::Registry>,
@@ -42,7 +41,6 @@ impl Port {
     pub fn new(
         client: Client,
         reservation: Reservation,
-        selection: LaunchSelection,
         workspace: koru_ipc::Endpoint,
         endpoint: koru_session_protocol::McpEndpoint,
         registry: Arc<door::http::Registry>,
@@ -54,7 +52,6 @@ impl Port {
             paths,
             client,
             reservation,
-            selection,
             workspace,
             endpoint,
             registry,

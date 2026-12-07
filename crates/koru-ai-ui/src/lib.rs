@@ -68,6 +68,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 pub use managed_failure::MemoryTrashAction;
+pub use managed_surface::ManagedTabTitle;
 
 /// One line of the composer's text: the app's text line at the current
 /// density ([`theme::DocMetrics::chat`]), as the messages above it are.
@@ -2498,7 +2499,7 @@ impl ChatSurface {
             return handled;
         }
         if self.observing_bot_thread() {
-            return self.observer_key(key, mods);
+            return self.observer_key(key, text, mods);
         }
         if let Some(handled) = self.review_key(key, text, mods) {
             return handled;
@@ -6678,8 +6679,18 @@ impl ChatSurface {
         let wanted: Vec<DocumentId> = transcript
             .messages
             .iter()
-            .filter(|message| message.role == ChatRole::User)
-            .flat_map(|message| doc_links::documents(&message.markdown))
+            .flat_map(|message| match message.role {
+                ChatRole::User => doc_links::documents(&message.markdown),
+                ChatRole::Assistant => doc_links::assistant_documents(&message.markdown)
+                    .into_iter()
+                    .map(|reference| reference.document)
+                    .collect(),
+            })
+            .chain(
+                self.managed
+                    .iter()
+                    .flat_map(|state| state.navigation.documents()),
+            )
             .chain(
                 self.managed
                     .iter()
@@ -7159,9 +7170,16 @@ impl ChatSurface {
         let width = content.w.max(MIN_COMPOSER_W);
         let available = (width - COMPOSER_PAD_X * 2.0).max(1.0);
         let max_chip_w = available.min(composer_band::MAX_CHIP_W);
-        let mut chip_widths = Vec::new();
+        let chip_height = ContextChip {
+            label: "",
+            secondary: "",
+            icon: icons::DOCUMENT,
+            state: ContextState::Ready,
+        }
+        .height();
+        let mut chip_sizes: Vec<(f32, f32)> = Vec::new();
         if let Some((_, title)) = &self.context_document {
-            chip_widths.push(
+            chip_sizes.push((
                 ContextChip {
                     label: title,
                     secondary: "",
@@ -7169,33 +7187,32 @@ impl ChatSurface {
                     state: ContextState::Ready,
                 }
                 .width(&mut self.engine, max_chip_w),
-            );
+                chip_height,
+            ));
         }
         let drafts = self.strip().to_vec();
         for draft in &drafts {
-            let label = draft.chip_label();
-            chip_widths.push(
-                ContextChip {
-                    label: &label,
-                    secondary: "",
-                    icon: self.attachment_chip_icon(draft),
-                    state: self.attachment_chip_state(draft),
-                }
-                .width(&mut self.engine, max_chip_w),
-            );
-        }
-        self.chip_band = composer_band::ChipBand::layout(
-            &chip_widths,
-            available,
-            ContextChip {
-                label: "",
-                secondary: "",
-                icon: icons::DOCUMENT,
-                state: ContextState::Ready,
+            if draft.is_image_thumb() {
+                chip_sizes.push((
+                    attachments::COMPOSER_IMAGE_SIZE,
+                    attachments::COMPOSER_IMAGE_SIZE,
+                ));
+            } else {
+                let label = draft.chip_label();
+                chip_sizes.push((
+                    ContextChip {
+                        label: &label,
+                        secondary: "",
+                        icon: self.attachment_chip_icon(draft),
+                        state: self.attachment_chip_state(draft),
+                    }
+                    .width(&mut self.engine, max_chip_w),
+                    chip_height,
+                ));
             }
-            .height(),
-            self.chip_scroll,
-        );
+        }
+        self.chip_band =
+            composer_band::ChipBand::layout_sizes(&chip_sizes, available, self.chip_scroll);
         self.chip_scroll = self.chip_band.scroll;
         let mode_name = (self.send_mode() != queue::SendMode::Stop)
             .then(|| self.approval_presentation())
@@ -9258,6 +9275,42 @@ impl ChatSurface {
                 })
             })
             .map(|index| old.swap_remove(index));
+        // **Koru document links in replies** (2026-12-06): rewrite `[[koru://doc/…]]`
+        // and bare `koru://doc/…` into clickable titled Markdown links before the
+        // layout cache compares blocks; in Bot conversations, standalone link-only
+        // blocks are omitted because an artifact preview tile renders underneath.
+        let untitled_doc = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
+        let strip_standalone_doc_links = self.managed.is_some();
+        for input in &mut inputs {
+            if input.role != ChatRole::Assistant {
+                continue;
+            }
+            let mut stripped_any = false;
+            input.blocks.retain_mut(|(_, markdown)| {
+                let had_text = !markdown.trim().is_empty();
+                if let std::borrow::Cow::Owned(rewritten) = doc_links::rewrite_assistant_doc_links(
+                    markdown,
+                    &self.document_titles,
+                    untitled_doc,
+                    strip_standalone_doc_links,
+                ) {
+                    *markdown = rewritten;
+                    if strip_standalone_doc_links && had_text && markdown.trim().is_empty() {
+                        stripped_any = true;
+                        return false;
+                    }
+                }
+                true
+            });
+            if let std::borrow::Cow::Owned(rewritten) = doc_links::rewrite_assistant_doc_links(
+                &input.display,
+                &self.document_titles,
+                untitled_doc,
+                strip_standalone_doc_links && (input.blocks.is_empty() || stripped_any),
+            ) {
+                input.display = rewritten;
+            }
+        }
         // **Web links read as their pages** (2026-11-27): a finished reply's
         // blocks are rewritten before the cache compares them, so a block
         // is laid out again only when one of its titles has arrived.
@@ -9815,46 +9868,74 @@ impl ChatSurface {
                     bot_presentation::draw_bubble(canvas, root, card, message);
                 }
                 if message.role == ChatRole::User {
-                    let bubble = scene::rrect(card.x, card.y, card.w, card.h, 8.0);
-                    if message.is_external_sender() {
-                        // Outside MCP clients render as a left-aligned neutral
-                        // bordered card with a quiet sender label, distinct
-                        // from both the user's dark bubble and Bot replies.
-                        scene::fill(canvas, root, p.panel_bg, &bubble);
-                        scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &bubble);
-                        if let Some(header) = &message.external_sender {
-                            scene::draw_layout(
-                                canvas,
-                                root,
-                                header,
-                                card.x + message.padding_x(),
-                                card.y + message.padding_y(),
-                                Some(p.text_dim),
-                            );
-                        }
-                    } else {
-                        scene::fill(canvas, root, theme::chat_user_colors().0, &bubble);
-                    }
-                    // Its attachment pills under its words, drawn once the cards are.
+                    // Image attachments draw as clean rounded previews above the
+                    // user's message bubble, flush-right with the bubble (or
+                    // flush-left for an external sender).
                     if !message.attachments.is_empty() {
-                        let text_y = message.text_top(card.y);
-                        let top = if message.display.trim().is_empty() {
-                            text_y
+                        let align_right = !message.is_external_sender();
+                        let (image_rects, _) = attachments::sent_image_tiles(
+                            &message.attachments,
+                            message.wrap_width,
+                            align_right,
+                        );
+                        if !image_rects.is_empty() {
+                            let origin_x = if align_right {
+                                area.x + area.w - message.wrap_width
+                            } else {
+                                area.x
+                            };
+                            for (rect, idx) in image_rects {
+                                card_tiles.push((
+                                    Rect::new(origin_x + rect.x, y + rect.y, rect.w, rect.h),
+                                    message.attachments[idx].clone(),
+                                ));
+                            }
+                        }
+                    }
+                    if message.has_user_bubble() {
+                        let bubble = scene::rrect(card.x, card.y, card.w, card.h, 8.0);
+                        if message.is_external_sender() {
+                            // Outside MCP clients render as a left-aligned neutral
+                            // bordered card with a quiet sender label, distinct
+                            // from both the user's dark bubble and Bot replies.
+                            scene::fill(canvas, root, p.panel_bg, &bubble);
+                            scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &bubble);
+                            if let Some(header) = &message.external_sender {
+                                scene::draw_layout(
+                                    canvas,
+                                    root,
+                                    header,
+                                    card.x + message.padding_x(),
+                                    card.y + message.padding_y(),
+                                    Some(p.text_dim),
+                                );
+                            }
                         } else {
-                            text_y + message.layout.height() + attachments::TILE_GAP
-                        };
-                        let (rects, _) =
-                            attachments::card_tiles(&message.attachments, message.wrap_width);
-                        for (rect, tile) in rects.iter().zip(&message.attachments) {
-                            card_tiles.push((
-                                Rect::new(
-                                    card.x + message.padding_x() + rect.x,
-                                    top + rect.y,
-                                    rect.w,
-                                    rect.h,
-                                ),
-                                tile.clone(),
-                            ));
+                            scene::fill(canvas, root, theme::chat_user_colors().0, &bubble);
+                        }
+                        // Non-image attachment pills sit under the message's words.
+                        if !message.attachments.is_empty() {
+                            let text_y = message.text_top(card.y);
+                            let top = if message.display.trim().is_empty() {
+                                text_y
+                            } else {
+                                text_y + message.layout.height() + attachments::TILE_GAP
+                            };
+                            let (pills, _) = attachments::non_image_tiles(
+                                &message.attachments,
+                                message.wrap_width,
+                            );
+                            for (rect, idx) in pills {
+                                card_tiles.push((
+                                    Rect::new(
+                                        card.x + message.padding_x() + rect.x,
+                                        top + rect.y,
+                                        rect.w,
+                                        rect.h,
+                                    ),
+                                    message.attachments[idx].clone(),
+                                ));
+                            }
                         }
                     }
                 }
@@ -12086,7 +12167,28 @@ fn message_content_width(message: &MessageLayout) -> f32 {
         .external_sender
         .as_ref()
         .map_or(0.0, |layout| layout.width());
-    let body = if !message.attachments.is_empty() {
+    let body = if message.role == ChatRole::User && !message.attachments.is_empty() {
+        if !message.has_user_bubble() {
+            let (rects, _) =
+                attachments::sent_image_tiles(&message.attachments, message.wrap_width, false);
+            rects
+                .iter()
+                .map(|(rect, _)| rect.x + rect.w)
+                .fold(0.0, f32::max)
+        } else {
+            let (rects, _) = attachments::non_image_tiles(&message.attachments, message.wrap_width);
+            let pills = rects
+                .iter()
+                .map(|(rect, _)| rect.x + rect.w)
+                .fold(0.0, f32::max);
+            let text = if message.display.trim().is_empty() {
+                0.0
+            } else {
+                message.layout.width()
+            };
+            pills.max(text)
+        }
+    } else if !message.attachments.is_empty() {
         let (rects, _) = attachments::card_tiles(&message.attachments, message.wrap_width);
         let tiles = rects.iter().map(|rect| rect.x + rect.w).fold(0.0, f32::max);
         let text = if message.display.trim().is_empty() {
@@ -12108,6 +12210,9 @@ fn message_content_width(message: &MessageLayout) -> f32 {
 }
 
 fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
+    let bubble_offset = message.user_bubble_offset();
+    let y = y + bubble_offset;
+    let h = (h - bubble_offset).max(0.0);
     if message.bot_prose {
         let max_width = (area.w * bot_presentation::BUBBLE_FRACTION).max(1.0);
         let content = message_content_width(message)
@@ -12118,7 +12223,12 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
                     .map_or(0.0, |sources| sources.layout.width()),
             )
             .max(message.usage.as_ref().map_or(0.0, |usage| usage.width()));
-        let width = (content + message.padding_x() * 2.0).clamp(1.0, max_width);
+        let pad_x = if message.role == ChatRole::User && !message.has_user_bubble() {
+            0.0
+        } else {
+            message.padding_x() * 2.0
+        };
+        let width = (content + pad_x).clamp(1.0, max_width);
         let x = if message.role == ChatRole::User && !message.is_external_sender() {
             area.x + area.w - width
         } else {
@@ -12130,8 +12240,12 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
         return Rect::new(area.x, y, area.w, h);
     }
     let max_width = (area.w * USER_MESSAGE_MAX_FRACTION).max(1.0);
-    let width = (message_content_width(message) + message.padding_x() * 2.0)
-        .clamp(72.0_f32.min(max_width), max_width);
+    let pad_x = if message.has_user_bubble() {
+        message.padding_x() * 2.0
+    } else {
+        0.0
+    };
+    let width = (message_content_width(message) + pad_x).clamp(72.0_f32.min(max_width), max_width);
     let x = if message.is_external_sender() {
         area.x
     } else {
@@ -12842,11 +12956,12 @@ pub struct DocumentPreview {
     pub page_width: f32,
 }
 
-/// **A document whose preview a chat wants**: which page, where it lives,
+/// **A document whose preview a chat wants**: which page, where it is expected
+/// to live (if known; `None` or a miss falls back to locating it in the Store),
 /// and the card revision it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentPreviewRequest {
-    pub workspace: koru_ai_core::WorkspaceId,
+    pub workspace: Option<koru_ai_core::WorkspaceId>,
     pub document: DocumentId,
     pub revision: u64,
 }

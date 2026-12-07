@@ -30,7 +30,18 @@ pub(crate) fn message_height(message: &MessageLayout) -> f32 {
         .sources
         .as_ref()
         .map_or(0.0, |sources| sources.layout.height() + USAGE_GAP);
-    message_content_height(message) + usage + sources + message.padding_y() * 2.0 + actions
+    if message.role == koru_ai_core::ChatRole::User
+        && !message.has_user_bubble()
+        && message.user_images_height() > 0.0
+    {
+        return message.user_images_height() + usage + sources + actions;
+    }
+    message.user_bubble_offset()
+        + message_content_height(message)
+        + usage
+        + sources
+        + message.padding_y() * 2.0
+        + actions
 }
 
 pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
@@ -38,7 +49,22 @@ pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
         return 0.0;
     }
     let header = message.external_header_height();
-    let body = if !message.attachments.is_empty() {
+    let body = if message.role == koru_ai_core::ChatRole::User && !message.attachments.is_empty() {
+        if !message.has_user_bubble() {
+            message.user_images_height()
+        } else {
+            // Sent images sit above the bubble; only non-image pills live inside it.
+            let (_, pills) =
+                crate::attachments::non_image_tiles(&message.attachments, message.wrap_width);
+            if message.display.trim().is_empty() {
+                pills
+            } else if pills > 0.0 {
+                message.layout.height() + crate::attachments::TILE_GAP + pills
+            } else {
+                message.layout.height()
+            }
+        }
+    } else if !message.attachments.is_empty() {
         // The person's own words, then their attachment pills; a message
         // of attachments only is its pill row alone.
         let (_, tiles) = crate::attachments::card_tiles(&message.attachments, message.wrap_width);

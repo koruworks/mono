@@ -1421,9 +1421,10 @@ impl Tab {
         }
     }
 
-    /// **A Bot tab's label follows its Bot's name**, which the Bot service
-    /// may say after the tab was made. `true` when it moved; a comparison
-    /// and nothing more otherwise.
+    /// **A Bot tab's label follows its Bot's name** (or its conversation
+    /// participants/title for a non-main conversation tab), which the Bot
+    /// service may say after the tab was made. `true` when it moved; a
+    /// comparison and nothing more otherwise.
     pub fn refresh_bot_label(&mut self) -> bool {
         let TabView::Bot(view) = &self.view else {
             return false;
@@ -1434,6 +1435,14 @@ impl Tab {
         }
         self.label = label;
         true
+    }
+
+    /// Full title shown in the tab's hover tooltip.
+    pub fn tooltip(&self) -> String {
+        match &self.view {
+            TabView::Bot(view) => view.tab_tooltip(),
+            _ => self.label.clone(),
+        }
     }
 
     /// **An AI chat tab's label follows its chat** (D22): it starts, takes

@@ -490,6 +490,8 @@ pub(crate) struct BotView {
     here: Option<koru_ai_core::bots::DeviceId>,
     /// Recovery state when the Bot stopped because its Memory page is in Trash.
     memory_recovery: Option<Box<MemoryRecovery>>,
+    /// A non-main conversation the tab's list asked to open in its own tab.
+    pending_conversation_open: Option<ConversationTarget>,
 }
 
 #[derive(Default)]
@@ -534,6 +536,7 @@ impl BotView {
             listed_face: None,
             pending_block: None,
             pending_routine_result: None,
+            pending_conversation_open: None,
             chat,
             facts: None,
             home_name: None,
@@ -982,12 +985,8 @@ impl BotView {
             && live
     }
 
-    /// What the tab strip calls it: the Bot's name, or *Bot* until the Bot
-    /// service has said.
-    pub(crate) fn label(&self) -> String {
-        if let Some(label) = self.create_label() {
-            return label;
-        }
+    /// The Bot's full display name, or its placeholder before the service answers.
+    fn bot_display_name(&self) -> String {
         match (&self.facts, &self.label_name) {
             (Some(facts), _) if !facts.name.trim().is_empty() => facts.name.trim().to_owned(),
             (None, Some(name)) => name.trim().to_owned(),
@@ -996,6 +995,79 @@ impl BotView {
             _ if self.bot.is_none() => t(self.lang, Words::ChatsTabNew).to_owned(),
             _ => t(self.lang, Words::BotsTabUnnamed).to_owned(),
         }
+    }
+
+    /// Whether this tab shows a non-main conversation of its Bot.
+    pub(crate) fn is_non_main_conversation(&self) -> bool {
+        if self.create.is_some() {
+            return false;
+        }
+        if let Some(info) = self
+            .conversation
+            .as_ref()
+            .and_then(|view| view.managed_tab_title())
+        {
+            return !info.is_main;
+        }
+        self.facts
+            .as_ref()
+            .is_some_and(|facts| facts.main_chat != self.chat)
+    }
+
+    /// What the tab strip calls it: the Bot's name for its main chat, or a
+    /// short participant / conversation label for a non-main conversation tab
+    /// (e.g. `"CTO, Mina"`, `"CTO, Mina, you"`).
+    pub(crate) fn label(&self) -> String {
+        if let Some(label) = self.create_label() {
+            return label;
+        }
+        let base = self.bot_display_name();
+        if !self.is_non_main_conversation() {
+            return base;
+        }
+        if let Some(info) = self
+            .conversation
+            .as_ref()
+            .and_then(|view| view.managed_tab_title())
+        {
+            return short_conversation_tab_label(&info, self.lang, &base);
+        }
+        // Before the conversation snapshot loads, reuse any non-placeholder
+        // title already listed for this chat by the Bot's conversation list.
+        if let Some(listed) = self
+            .conversations
+            .listed()
+            .iter()
+            .find(|chat| chat.id == self.chat)
+        {
+            let title = listed.title.trim();
+            if !title.is_empty()
+                && title != koru_ai_core::NEW_CHAT_TITLE
+                && !title.eq_ignore_ascii_case(&base)
+            {
+                return title.to_owned();
+            }
+        }
+        base
+    }
+
+    /// Full title shown in the tab's hover tooltip (wrapped at max 400 px).
+    pub(crate) fn tab_tooltip(&self) -> String {
+        if let Some(label) = self.create_label() {
+            return label;
+        }
+        let base = self.bot_display_name();
+        if !self.is_non_main_conversation() {
+            return base;
+        }
+        if let Some(info) = self
+            .conversation
+            .as_ref()
+            .and_then(|view| view.managed_tab_title())
+        {
+            return full_conversation_tab_tooltip(&info, self.lang, &base);
+        }
+        self.label()
     }
 
     /// The home workspace's name as the window's catalog last gave it.
@@ -1271,6 +1343,9 @@ impl BotView {
     }
 
     pub(crate) fn take_open_request(&mut self) -> Option<OpenRequest> {
+        if let Some(request) = self.pending_conversation_open.take() {
+            return Some(OpenRequest::Conversation(request));
+        }
         if let Some(request) = self.routine_result_target() {
             return Some(OpenRequest::Conversation(request));
         }
@@ -2777,6 +2852,118 @@ impl BotView {
             changed = true;
         }
         changed
+    }
+}
+
+/// Strip a trailing parenthetical role from a Bot name for compact tab labels:
+/// `"Mina (Bookkeeper)"` -> `"Mina"`, `"CTO"` -> `"CTO"`.
+fn short_bot_name(name: &str) -> &str {
+    let trimmed = name.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(" (")
+        && tail.ends_with(')')
+        && !head.trim().is_empty()
+    {
+        return head.trim();
+    }
+    trimmed
+}
+
+fn has_meaningful_thread_title(title: &str, bot_name: &str) -> bool {
+    let trimmed = title.trim();
+    !trimmed.is_empty()
+        && trimmed != koru_ai_core::NEW_CHAT_TITLE
+        && !trimmed.eq_ignore_ascii_case(bot_name.trim())
+}
+
+/// Short tab label for a non-main Bot conversation tab.
+///
+/// - Bot-to-Bot: comma-separated short participant names, plus localized *"you"*
+///   when the person joined (e.g. `"CTO, Mina"` or `"CTO, Mina, you"`).
+/// - Private / branched conversation: its thread title when it has one, else
+///   `"<short Bot>, you"`.
+fn short_conversation_tab_label(
+    info: &koru_ai_ui::ManagedTabTitle,
+    lang: Lang,
+    fallback_bot: &str,
+) -> String {
+    let you = t(lang, Words::BotsTabYou);
+    let bot = if info.bot_name.is_empty() {
+        fallback_bot
+    } else {
+        info.bot_name.as_str()
+    };
+    if info.participants.len() >= 2 {
+        let mut names: Vec<&str> = info
+            .participants
+            .iter()
+            .map(|p| short_bot_name(p))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if info.joined {
+            names.push(you);
+        }
+        if !names.is_empty() {
+            return names.join(", ");
+        }
+    }
+    if has_meaningful_thread_title(&info.thread_title, bot) {
+        return info.thread_title.clone();
+    }
+    let short = short_bot_name(bot);
+    if short.is_empty() {
+        t(lang, Words::BotsOtherConversation).to_owned()
+    } else {
+        format!("{short}, {you}")
+    }
+}
+
+/// Full tooltip shown when hovering a non-main Bot conversation tab.
+fn full_conversation_tab_tooltip(
+    info: &koru_ai_ui::ManagedTabTitle,
+    lang: Lang,
+    fallback_bot: &str,
+) -> String {
+    let you = t(lang, Words::BotsTabYou);
+    let bot = if info.bot_name.is_empty() {
+        fallback_bot
+    } else {
+        info.bot_name.as_str()
+    };
+    if info.participants.len() >= 2 {
+        let mut names: Vec<&str> = info
+            .participants
+            .iter()
+            .map(|p| p.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if info.joined {
+            names.push(you);
+        }
+        let header = names.join(", ");
+        let detail = if has_meaningful_thread_title(&info.thread_title, bot) {
+            Some(info.thread_title.clone())
+        } else {
+            info.origin_title
+                .as_deref()
+                .map(|origin| format!("{}: {}", t(lang, Words::BotsEngineOrigin), origin))
+        };
+        return match detail {
+            Some(detail) if !header.is_empty() => format!("{header}\n{detail}"),
+            Some(detail) => detail,
+            None => header,
+        };
+    }
+    if has_meaningful_thread_title(&info.thread_title, bot) {
+        return if bot.is_empty() {
+            info.thread_title.clone()
+        } else {
+            format!("{bot} · {}", info.thread_title)
+        };
+    }
+    if bot.is_empty() {
+        t(lang, Words::BotsOtherConversation).to_owned()
+    } else {
+        format!("{bot}, {you}")
     }
 }
 

@@ -409,7 +409,7 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     // Common tools between Bot and Koru AI share identical names and schemas except
     // the 2 deliberately narrowed native write tools (`create_document`, `edit_document`).
     let common_bot_ai: BTreeSet<&str> = bot_names.intersection(&koru_ai_names).copied().collect();
-    assert_eq!(common_bot_ai.len(), 15);
+    assert_eq!(common_bot_ai.len(), 21);
     for name in &common_bot_ai {
         let b = bot_catalog.iter().find(|t| t.name == *name).unwrap();
         let a = koru_ai_catalog.iter().find(|t| t.name == *name).unwrap();
@@ -441,9 +441,9 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     assert_eq!(bot_only_vs_ext, expected_bot_only);
 
     // Every external-only tool vs Bot is explicitly accounted for:
-    // Rung-4 writes (6) + Versions (4) + MiniApps (3) + Views (3) = 16 tools.
+    // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) = 15 tools.
     let ext_only_vs_bot: BTreeSet<&str> = external_names.difference(&bot_names).copied().collect();
-    assert_eq!(ext_only_vs_bot.len(), 16);
+    assert_eq!(ext_only_vs_bot.len(), 15);
     for name in &ext_only_vs_bot {
         let entry = registry::spec(name).unwrap();
         assert!(

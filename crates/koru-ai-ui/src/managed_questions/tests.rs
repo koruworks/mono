@@ -392,3 +392,98 @@ fn settle(surface: &mut ChatSurface, id: Uuid) {
     );
     surface.rebuild_messages(600.0);
 }
+
+#[test]
+fn approval_buttons_work_by_click_and_keyboard_in_observed_bot_threads() {
+    let allow = Uuid::new_v4();
+    let allow_always = Uuid::new_v4();
+    let reject = Uuid::new_v4();
+    let prompt: wire::Prompt = serde_json::from_value(serde_json::json!({
+        "kind": "approval",
+        "summary": "mcp__koru_run__message_bot",
+        "choices": [
+            {"id": allow, "intent": "allow", "label": "Yes"},
+            {"id": allow_always, "intent": "allow_remembered", "label": "Yes, and don't ask again for Message Bot commands"},
+            {"id": reject, "intent": "reject", "label": "No"},
+        ],
+    }))
+    .unwrap();
+
+    // 1. Clicking the "Yes" button in an observed (between-bots) thread sends Answer.
+    let (mut surface, commands, _updates, id) = surface(prompt.clone(), true);
+    surface.managed.as_mut().unwrap().snapshot.origin = Some(wire::Origin {
+        thread: ChatId::new(),
+        bot: Uuid::new_v4(),
+        name: "Oli".into(),
+        title: "Main".into(),
+        main: true,
+    });
+    assert!(surface.observing_bot_thread());
+    surface.set_viewport(Rect::new(0.0, 0.0, 640.0, 640.0));
+    surface.conversation_hit_rect = Rect::new(20.0, 20.0, 600.0, 600.0);
+    surface.rebuild_messages(600.0);
+
+    let card = &surface.managed_cards[&id];
+    let row = Rect::new(
+        surface.conversation_hit_rect.x,
+        surface.conversation_hit_rect.y - surface.conversation_scroll + card.top,
+        surface.conversation_hit_rect.w,
+        card.height,
+    );
+    let mut hit = false;
+    let mut y = row.y + 40.0;
+    while y < row.y + row.h {
+        if surface.mouse_down(row.x + row.w * 0.5, y)
+            && surface.managed_cards[&id].pending.is_some()
+        {
+            hit = true;
+            break;
+        }
+        y += 8.0;
+    }
+    assert!(
+        hit,
+        "clicking an approval button in an observed thread must send the answer"
+    );
+    assert!(matches!(
+        commands.try_recv().ok(),
+        Some(Command::Engine {
+            command: wire::Command::Answer {
+                question,
+                answer: wire::Answer::Approval {
+                    decision: wire::ApprovalDecision::Approve,
+                    ..
+                },
+                ..
+            },
+            ..
+        }) if question == id
+    ));
+
+    // 2. Pressing Enter while focused on an approval card in an observed thread also answers.
+    let (mut surface, commands, _updates, id) = self::surface(prompt, true);
+    surface.managed.as_mut().unwrap().snapshot.origin = Some(wire::Origin {
+        thread: ChatId::new(),
+        bot: Uuid::new_v4(),
+        name: "Oli".into(),
+        title: "Main".into(),
+        main: true,
+    });
+    assert!(surface.observing_bot_thread());
+    assert_eq!(surface.focus, Focus::ManagedQuestion(id));
+    assert!(surface.key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty(),));
+    assert!(matches!(
+        commands.try_recv().ok(),
+        Some(Command::Engine {
+            command: wire::Command::Answer {
+                question,
+                answer: wire::Answer::Approval {
+                    decision: wire::ApprovalDecision::Approve,
+                    choice: Some(choice),
+                },
+                ..
+            },
+            ..
+        }) if question == id && choice.as_uuid() == allow
+    ));
+}

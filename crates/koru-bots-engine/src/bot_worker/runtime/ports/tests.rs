@@ -23,7 +23,6 @@ fn fixture() -> (Port, mpsc::Receiver<Request>, Turn) {
         Port::new(
             Client(sender),
             reservation,
-            Default::default(),
             koru_ipc::Endpoint::for_service(koru_ipc::BOT_WORKSPACE, "internal-debug").unwrap(),
             "http://127.0.0.1:1/mcp".parse().unwrap(),
             Arc::new(door::http::Registry::default()),

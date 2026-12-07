@@ -171,7 +171,7 @@ pub(crate) fn unarchive_key(bot: BotId) -> Key {
 pub(crate) fn activity_status(state: BotActivityState) -> ChatStatus {
     match state {
         BotActivityState::Running => ChatStatus::Working,
-        BotActivityState::NeedsYou => ChatStatus::NeedsYou,
+        BotActivityState::NeedsYou | BotActivityState::CouldNotStart => ChatStatus::NeedsYou,
     }
 }
 
@@ -1823,7 +1823,7 @@ impl BotsRoster {
         area.w > 0.0 && area.w < 180.0
     }
 
-    /// Tooltip target for the hovered avatar in compact Bots rail mode.
+    /// Tooltip target for the hovered avatar or `+` add button in compact Bots rail mode.
     pub(crate) fn rail_tooltip(
         &self,
         area: Rect,
@@ -1831,16 +1831,45 @@ impl BotsRoster {
         x: f32,
         y: f32,
     ) -> Option<(u64, Rect, String)> {
-        if !Self::is_rail(area) || self.bots.is_empty() {
+        if !Self::is_rail(area) {
             return None;
         }
         self.with_input_frame(area, top, |_, frame| {
             let key = frame.hit_at(x, y)?;
+            if key == CREATE {
+                let rect = frame.node(key)?.rect;
+                return Some((1u64 << 61, rect, t(self.lang, Words::BotsCreate).to_owned()));
+            }
             let bot = self.bots.iter().find(|bot| row_key(bot.id) == key)?;
             let rect = frame.node(key)?.rect;
             let tip_id = (bot.id.as_uuid().as_u128() as u64) | (1u64 << 62);
             Some((tip_id, rect, bot.name.clone()))
         })
+    }
+
+    fn bot_rail_add_row(&self) -> El {
+        row("Bot rail add slot")
+            .pad_y(Space::S2)
+            .child(koru_draw::el::spacer())
+            .child(
+                koru_draw::el::boxed("Bot rail add")
+                    .id(CREATE)
+                    .w(super::faces::RAIL_TILE)
+                    .h(super::faces::RAIL_TILE)
+                    .items_center()
+                    .radius(Radius::L)
+                    .states(&BOT_ROW_STATES)
+                    .hit()
+                    .focusable()
+                    .action(Action::Click)
+                    .action(Action::Focus)
+                    .semantics(Role::Button)
+                    .name(Words::BotsCreate)
+                    .child(koru_draw::el::spacer())
+                    .child(icon(icons::PLUS, IconSize::M).decorative())
+                    .child(koru_draw::el::spacer()),
+            )
+            .child(koru_draw::el::spacer())
     }
 
     fn bot_rail_row(&self, bot: &RosterBot) -> El {
@@ -1896,7 +1925,8 @@ impl BotsRoster {
                         .semantics(Role::List)
                         .name(Words::BotsTitle)
                         .children(self.bots.iter().map(|bot| self.bot_rail_row(bot))),
-                );
+                )
+                .child(self.bot_rail_add_row());
         }
         let mut root = col("Bots roster")
             .id(Key::surface(SURFACE, "roster"))

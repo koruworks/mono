@@ -124,6 +124,8 @@ pub(crate) fn work_now(scope: Scope, facts: Facts<'_>) -> WorkNow {
                 // it made (contract 6.4) — so it asks as running work does.
                 BotActivityState::Running => running = true,
                 BotActivityState::NeedsYou => needs_you = true,
+                // A turn that could not start is stalled with no live run.
+                BotActivityState::CouldNotStart => {}
             }
         }
         // A read that stopped before the end cannot say what it left out.

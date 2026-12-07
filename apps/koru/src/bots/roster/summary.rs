@@ -7,7 +7,7 @@ pub(super) fn needs_attention(bot: &RosterBot, main_unread: bool) -> bool {
         || bot
             .summary
             .as_ref()
-            .is_some_and(|s| s.pending_results > 0 || s.open_requests > 0)
+            .is_some_and(|s| s.pending_results > 0 || s.open_requests > 0 || s.failed_starts > 0)
 }
 
 pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
@@ -16,6 +16,9 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
     };
     if summary.open_requests > 0 {
         return ChatStatus::NeedsYou.spoken(lang).unwrap_or_default().into();
+    }
+    if summary.failed_starts > 0 {
+        return koru_i18n::t(lang, koru_i18n::Key::BotsExchangeCouldNotStart).into();
     }
     summary
         .latest

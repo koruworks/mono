@@ -31,6 +31,7 @@ fn admission_errors_round_trip_without_ack_or_new_frame_fields() {
         "file_exceeds_plan_allowance",
         "usage_unknown",
         "account_over_quota",
+        "account_note_limit",
     ] {
         let error = transfer::Error::from_admission_code(code).unwrap();
         assert_eq!(error.code(), code);

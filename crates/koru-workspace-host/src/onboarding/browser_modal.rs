@@ -180,12 +180,7 @@ impl OnboardingView {
                             .emphasis(true)
                             .ink(if is_paid { Ink::Accent } else { Ink::Primary }),
                     )
-                    .child(
-                        text(plan_note)
-                            .role(roles::META)
-                            .ink(Ink::Secondary)
-                            .wrap(),
-                    ),
+                    .child(text(plan_note).role(roles::META).ink(Ink::Secondary).wrap()),
             )
             .child(
                 leaf("Change plan", change_link)
@@ -219,11 +214,8 @@ impl OnboardingView {
             );
 
         let angle = self.blink_origin.elapsed().as_secs_f64() * 5.0;
-        let waiting = InlineWaitingLeaf::new(
-            &mut self.engine,
-            t(lang, T::BrowserFinishWaiting),
-            angle,
-        );
+        let waiting =
+            InlineWaitingLeaf::new(&mut self.engine, t(lang, T::BrowserFinishWaiting), angle);
 
         let copy_label = t(
             lang,
@@ -514,7 +506,10 @@ impl OnboardingView {
         });
         let p = theme::p();
         if let Some(plan_rect) = frame.node(KEY_CHOSEN_PLAN).map(|node| node.rect) {
-            let is_paid = matches!(self.welcome_chosen_plan, Some(WelcomePlanChoice::Paid { .. }));
+            let is_paid = matches!(
+                self.welcome_chosen_plan,
+                Some(WelcomePlanChoice::Paid { .. })
+            );
             let shape = scene::rrect(
                 plan_rect.x,
                 plan_rect.y,

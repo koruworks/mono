@@ -800,6 +800,62 @@ impl ChatSurface {
             },
         })
     }
+}
+
+/// Metadata a Bot conversation tab uses to form a short tab label and a full
+/// hover tooltip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedTabTitle {
+    pub is_main: bool,
+    pub bot_name: String,
+    pub participants: Vec<String>,
+    pub joined: bool,
+    pub thread_title: String,
+    pub origin_title: Option<String>,
+}
+
+impl ChatSurface {
+    /// Tab title metadata from the loaded engine conversation snapshot.
+    pub fn managed_tab_title(&self) -> Option<ManagedTabTitle> {
+        let state = self.managed.as_ref()?;
+        let snap = &state.snapshot;
+        let is_main = snap.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main;
+        let bot_id = snap.conversation.label.bot_id.as_uuid();
+        let mut participants = Vec::new();
+        // Keep the tab's owning Bot first when it is among the participants.
+        if let Some(own) = snap.participants.iter().find(|p| p.bot == bot_id) {
+            let name = crate::bot_presentation::participant_name(own, self.lang)
+                .trim()
+                .to_owned();
+            if !name.is_empty() {
+                participants.push(name);
+            }
+        }
+        for p in &snap.participants {
+            if p.bot == bot_id {
+                continue;
+            }
+            let name = crate::bot_presentation::participant_name(p, self.lang)
+                .trim()
+                .to_owned();
+            if !name.is_empty() && !participants.contains(&name) {
+                participants.push(name);
+            }
+        }
+        let origin_title = snap
+            .origin
+            .as_ref()
+            .map(|origin| origin.title.trim().to_owned())
+            .filter(|title| !title.is_empty());
+        Some(ManagedTabTitle {
+            is_main,
+            bot_name: snap.conversation.label.bot_name.trim().to_owned(),
+            participants,
+            joined: snap.joined,
+            thread_title: snap.conversation.chat.title.trim().to_owned(),
+            origin_title,
+        })
+    }
 
     pub(crate) fn append_managed_live(
         &mut self,
@@ -813,6 +869,7 @@ impl ChatSurface {
         if let Some(markdown) = self.pending_user.clone() {
             messages.push(self.user_card(&markdown, self.pending_user_tiles.clone(), width));
         }
+        let untitled_doc = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
         let state = self.managed.as_mut().expect("checked above");
         let mut old = old;
         for turn in &state.snapshot.turns {
@@ -822,8 +879,21 @@ impl ChatSurface {
             if live.bot != turn.bot {
                 continue;
             }
-            let blocks = live.markdown.blocks(live.reply, 0, &live.text);
+            let mut blocks = live.markdown.blocks(live.reply, 0, &live.text);
             let tail = live.markdown.tail_id();
+            for (block_id, markdown) in &mut blocks {
+                if *block_id != tail
+                    && let std::borrow::Cow::Owned(rewritten) =
+                        doc_links::rewrite_assistant_doc_links(
+                            markdown,
+                            &self.document_titles,
+                            untitled_doc,
+                            false,
+                        )
+                {
+                    *markdown = rewritten;
+                }
+            }
             let cached = old
                 .iter()
                 .position(|m| m.id == Some(live.reply))

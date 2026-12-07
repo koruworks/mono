@@ -17,6 +17,7 @@ pub(super) fn page(
         (SELECT count(*) FROM routine_occurrences o JOIN routines r ON r.id=o.routine
          WHERE r.bot=b.id AND o.review='pending'),
         (SELECT count(*) FROM eligible e WHERE e.bot=b.id AND e.needs_you),
+        (SELECT count(*) FROM eligible e WHERE e.bot=b.id AND e.failed_start),
         (SELECT COALESCE(MAX(t.updated_at_ms),0) FROM threads t WHERE t.bot=b.id AND t.lifecycle<>'trashed')
         FROM bots b JOIN threads main ON main.bot=b.id AND main.kind='main'
         LEFT JOIN messages m ON m.id=(SELECT id FROM messages
@@ -42,12 +43,22 @@ pub(super) fn page(
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, u64>(4)?,
                     r.get::<_, u64>(5)?,
-                    r.get::<_, i64>(6)?,
+                    r.get::<_, u64>(6)?,
+                    r.get::<_, i64>(7)?,
                 ))
             },
         )?
         .map(|row| {
-            let (bot, message, at, text, pending_results, open_requests, active_at_ms) = row?;
+            let (
+                bot,
+                message,
+                at,
+                text,
+                pending_results,
+                open_requests,
+                failed_starts,
+                active_at_ms,
+            ) = row?;
             Ok((
                 id(bot)?,
                 BotSummary {
@@ -61,6 +72,7 @@ pub(super) fn page(
                     },
                     pending_results,
                     open_requests,
+                    failed_starts,
                     active_at_ms,
                 },
             ))

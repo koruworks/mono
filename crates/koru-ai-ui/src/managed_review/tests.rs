@@ -16,6 +16,7 @@ fn item() -> wire::ReviewItem {
         revision: 3,
         shown_card: None,
         question: None,
+        failed_start: None,
     }
 }
 
@@ -1311,6 +1312,8 @@ fn waiting(options: &[&str], available: bool) -> wire::ReviewItem {
         }))
         .unwrap(),
         provider_available: available,
+        peer: None,
+        thread_kind: Some("routine".into()),
     });
     question
 }
@@ -1412,6 +1415,174 @@ fn a_question_the_card_cannot_answer_opens_its_conversation() {
         view.take_open_bot_conversation().map(|(_, _, chat)| chat),
         Some(asked.question.unwrap().thread)
     );
+}
+
+#[test]
+fn between_bots_approval_card_humanizes_koru_tool_and_offers_open_conversation() {
+    use koru_ai_wire::bot_threads::{Answer, ApprovalDecision, Command as C};
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let thread = ChatId::new();
+    let qid = Uuid::new_v4();
+    let once_id = Uuid::new_v4().to_string();
+    let always_id = Uuid::new_v4().to_string();
+    let no_id = Uuid::new_v4().to_string();
+    let approval = wire::ReviewItem {
+        occurrence: qid,
+        routine: Uuid::nil(),
+        name: "Chief of Staff".into(),
+        card: Uuid::nil(),
+        reply: Uuid::nil(),
+        published_at_ms: 1,
+        review: Some("question".into()),
+        preview: "mcp__koru_run__message_bot".into(),
+        truncated: false,
+        revision: 0,
+        shown_card: None,
+        question: Some(wire::WaitingQuestion {
+            id: qid,
+            thread,
+            prompt: serde_json::from_value(serde_json::json!({
+                "kind": "approval",
+                "summary": "mcp__koru_run__message_bot",
+                "choices": [
+                    { "id": once_id, "label": "Yes", "intent": "allow" },
+                    { "id": always_id, "label": "Yes, and don't ask again", "intent": "allow_remembered" },
+                    { "id": no_id, "label": "No", "intent": "reject" }
+                ]
+            }))
+            .unwrap(),
+            provider_available: true,
+            peer: Some("Chief of Staff".into()),
+            thread_kind: Some("between_bots".into()),
+        }),
+        failed_start: None,
+    };
+    view.review.pending = None;
+    view.review.items = vec![approval];
+    view.review.count = 1;
+    assert!(view.open_routine_result(bot, qid));
+    let words = view.review_words().1;
+    assert!(
+        words.contains("Waiting for you in its conversation with Chief of Staff."),
+        "body explains which conversation waits: {words}"
+    );
+    assert!(
+        words.contains("Message another Bot"),
+        "raw mcp__koru_run__message_bot is humanized: {words}"
+    );
+    assert!(!words.contains("mcp__koru_run__message_bot"));
+    assert_eq!(
+        review_item_title(view.lang, &view.review_displayed().unwrap().item),
+        "Conversation with Chief of Staff"
+    );
+    assert!(
+        view.review_edit().is_none(),
+        "not a Routine: no Edit routine"
+    );
+    let actions = view.review_actions();
+    assert_eq!(
+        actions
+            .iter()
+            .map(|(p, l, primary)| (*p, l.as_str(), *primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (Part::Action(0), "Yes", true),
+            (Part::Action(1), "Yes, and don't ask again", false),
+            (Part::Action(2), "No", false),
+            (Part::OpenConversation, "Open conversation", false),
+        ]
+    );
+    assert!(view.review_action(Part::OpenConversation));
+    assert_eq!(
+        view.take_open_bot_conversation().map(|(_, _, chat)| chat),
+        Some(thread)
+    );
+    assert!(view.review_action(Part::Action(0)));
+    let Command::Engine {
+        thread: sent_thread,
+        command:
+            C::Answer {
+                question,
+                answer:
+                    Answer::Approval {
+                        decision: ApprovalDecision::Approve,
+                        choice: Some(choice),
+                    },
+                ..
+            },
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("approval answer sent to waiting conversation")
+    };
+    assert_eq!(
+        (sent_thread, question, choice.to_string()),
+        (thread, qid, once_id)
+    );
+    assert_eq!(view.review.count, 0);
+}
+
+#[test]
+fn failed_start_card_offers_retry_open_conversation_and_stop() {
+    use koru_ai_wire::bot_threads::Command as C;
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let thread = ChatId::new();
+    let turn = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    let stalled = wire::ReviewItem {
+        occurrence: turn,
+        routine: Uuid::nil(),
+        name: "Chief of Staff".into(),
+        card: Uuid::nil(),
+        reply: Uuid::nil(),
+        published_at_ms: 1,
+        review: Some("failed_start".into()),
+        preview: String::new(),
+        truncated: false,
+        revision: 0,
+        shown_card: None,
+        question: None,
+        failed_start: Some(wire::FailedStart {
+            turn,
+            generation: 1,
+            worker: Some(worker),
+            session: None,
+            thread,
+            reason: "provider".into(),
+            peer: Some("Chief of Staff".into()),
+            thread_kind: Some("between_bots".into()),
+        }),
+    };
+    view.review.pending = None;
+    view.review.items = vec![stalled];
+    view.review.count = 1;
+    assert!(view.open_routine_result(bot, turn));
+    assert_eq!(
+        view.review_words().1,
+        "This Bot couldn't start in its conversation with Chief of Staff."
+    );
+    assert_eq!(
+        view.review_actions()
+            .iter()
+            .map(|(p, _, primary)| (*p, *primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (Part::Retry, true),
+            (Part::OpenConversation, false),
+            (Part::StopWaiting, false),
+        ]
+    );
+    assert!(view.review_action(Part::Retry));
+    let Command::Engine {
+        thread: sent_thread,
+        command: C::Retry { turn: retried, .. },
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("Retry sent to stalled conversation")
+    };
+    assert_eq!((sent_thread, retried), (thread, turn));
+    assert_eq!(view.review.count, 0);
 }
 
 fn share(

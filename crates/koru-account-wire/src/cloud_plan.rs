@@ -8,6 +8,7 @@ use koru_account_core::cloud_plan::{
     CloudAccessReason, CloudAccessState, CloudAllowance, CloudPlanPolicy, CloudPurchase, CloudTier,
     PurchaseInterval,
 };
+pub use koru_account_core::cloud_plan::{FREE_NOTES, note_limit_for_tier};
 use koru_account_core::subscription::SubscriptionStatus;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 

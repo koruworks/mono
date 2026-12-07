@@ -20,6 +20,7 @@ pub struct AcpCompatibilityProbe {
     executable: OsString,
     working_directory: PathBuf,
     attachment_paths: Arc<dyn AttachmentPathResolver>,
+    probe_accounts: Vec<Option<koru_agent_accounts::AccountEnv>>,
 }
 
 impl AcpCompatibilityProbe {
@@ -35,7 +36,36 @@ impl AcpCompatibilityProbe {
             executable: executable.into(),
             working_directory: working_directory.into(),
             attachment_paths,
+            probe_accounts: vec![None],
         }
+    }
+
+    /// The account environments this probe tries in order when authenticating
+    /// a session (managed accounts before/instead of System default).
+    pub fn with_accounts(mut self, accounts: Vec<Option<koru_agent_accounts::AccountEnv>>) -> Self {
+        self.probe_accounts = if accounts.is_empty() {
+            vec![None]
+        } else {
+            accounts
+        };
+        self
+    }
+
+    pub(super) fn try_accounts<T>(
+        &self,
+        mut run: impl FnMut(Option<koru_agent_accounts::AccountEnv>) -> Result<T, ProviderFailure>,
+    ) -> Result<T, ProviderFailure> {
+        let mut last_auth_error = None;
+        for account in &self.probe_accounts {
+            match run(account.clone()) {
+                Ok(value) => return Ok(value),
+                Err(error) if error.diagnostic == ProviderDiagnostic::AuthenticationRequired => {
+                    last_auth_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_auth_error.expect("probe_accounts is never empty"))
     }
 
     fn version_command(&self) -> Result<ProbeCommand, ProviderFailure> {
@@ -75,6 +105,7 @@ impl AcpCompatibilityProbe {
 pub struct AcpFactory {
     route: AcpRoute,
     attachment_paths: Arc<dyn AttachmentPathResolver>,
+    accounts: Option<koru_agent_accounts::Accounts>,
 }
 
 impl AcpFactory {
@@ -82,7 +113,24 @@ impl AcpFactory {
         Self {
             route,
             attachment_paths,
+            accounts: None,
         }
+    }
+
+    /// Managed accounts for probing readiness, models, levels and commands on
+    /// routes that support them (Claude).
+    pub fn with_accounts(mut self, accounts: koru_agent_accounts::Accounts) -> Self {
+        self.accounts = Some(accounts);
+        self
+    }
+
+    pub(super) fn probe_accounts(&self) -> Vec<Option<koru_agent_accounts::AccountEnv>> {
+        if self.route.is_claude()
+            && let Some(accounts) = &self.accounts
+        {
+            return accounts.probe_candidates(koru_agent_accounts::CLAUDE);
+        }
+        vec![None]
     }
 
     /// **The installed copy this route runs.** `executable` as resolved,
@@ -145,6 +193,7 @@ impl ManagedProviderFactory for AcpFactory {
             executable,
             working_directory,
             self.attachment_paths.clone(),
+            self.probe_accounts(),
         )
     }
 
@@ -162,6 +211,7 @@ impl ManagedProviderFactory for AcpFactory {
             working_directory,
             Arc::clone(&self.attachment_paths),
         )
+        .with_accounts(self.probe_accounts())
         .session_commands()
     }
 
@@ -187,7 +237,8 @@ impl ManagedProviderFactory for AcpFactory {
             executable,
             working_directory,
             Arc::clone(&self.attachment_paths),
-        );
+        )
+        .with_accounts(self.probe_accounts());
         let models = probe.walk_levels(ProbeLimits {
             timeout: WALK_TIMEOUT,
             ..ProbeLimits::default()
@@ -208,12 +259,15 @@ impl ManagedProviderFactory for AcpFactory {
     ) -> Result<Box<dyn CompatibilityProbe>, ProviderFailure> {
         let executable =
             self.choose_executable(crate::providers::resolve_probe_executable(&executable)?);
-        Ok(Box::new(AcpCompatibilityProbe::new(
-            self.route.clone(),
-            executable,
-            working_directory,
-            Arc::clone(&self.attachment_paths),
-        )))
+        Ok(Box::new(
+            AcpCompatibilityProbe::new(
+                self.route.clone(),
+                executable,
+                working_directory,
+                Arc::clone(&self.attachment_paths),
+            )
+            .with_accounts(self.probe_accounts()),
+        ))
     }
 
     fn create(&self, request: ManagedProviderRequest) -> Result<ManagedProvider, ProviderFailure> {
@@ -292,26 +346,33 @@ impl AcpCompatibilityProbe {
         if remaining.is_zero() {
             return Ok(Vec::new());
         }
-        let mut config = AcpConfig::new(
-            self.route.clone(),
-            self.executable.clone(),
-            self.working_directory.clone(),
-            version,
-            self.attachment_paths.clone(),
-        )?
-        .with_limits(ProbeLimits {
-            timeout: remaining,
-            ..ProbeLimits::default()
-        })?;
-        // A probe owns no conversation. Closing it kills the process tree at
-        // once, including a child that ignores EOF, instead of spending the
-        // whole discovery budget a second time in graceful shutdown.
-        config.shutdown_timeout = Duration::ZERO;
-        let mut control = AcpControl::new(config);
-        control.probe_deadline = Some(deadline);
-        let result = control.commands_until(deadline);
-        let _ = control.shutdown();
-        result
+        self.try_accounts(|account| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(Vec::new());
+            }
+            let mut config = AcpConfig::new(
+                self.route.clone(),
+                self.executable.clone(),
+                self.working_directory.clone(),
+                version.clone(),
+                self.attachment_paths.clone(),
+            )?
+            .with_account(account)
+            .with_limits(ProbeLimits {
+                timeout: remaining,
+                ..ProbeLimits::default()
+            })?;
+            // A probe owns no conversation. Closing it kills the process tree at
+            // once, including a child that ignores EOF, instead of spending the
+            // whole discovery budget a second time in graceful shutdown.
+            config.shutdown_timeout = Duration::ZERO;
+            let mut control = AcpControl::new(config);
+            control.probe_deadline = Some(deadline);
+            let result = control.commands_until(deadline);
+            let _ = control.shutdown();
+            result
+        })
     }
 }
 
@@ -356,20 +417,23 @@ impl AcpCompatibilityProbe {
         limits: ProbeLimits,
     ) -> Result<Vec<koru_session_protocol::ProviderModel>, ProviderFailure> {
         let version = self.version(limits)?;
-        let config = AcpConfig::new(
-            self.route.clone(),
-            self.executable.clone(),
-            self.working_directory.clone(),
-            version,
-            self.attachment_paths.clone(),
-        )?
-        .with_limits(limits)?;
-        let mut control = AcpControl::new(config);
-        let result = control.start(AgentStart::fresh(SessionId::mint(), None));
-        let models = result.as_ref().ok().map(|_| control.walk_levels());
-        let _ = control.shutdown();
-        result?;
-        Ok(models.unwrap_or_default())
+        self.try_accounts(|account| {
+            let config = AcpConfig::new(
+                self.route.clone(),
+                self.executable.clone(),
+                self.working_directory.clone(),
+                version.clone(),
+                self.attachment_paths.clone(),
+            )?
+            .with_account(account)
+            .with_limits(limits)?;
+            let mut control = AcpControl::new(config);
+            let result = control.start(AgentStart::fresh(SessionId::mint(), None));
+            let models = result.as_ref().ok().map(|_| control.walk_levels());
+            let _ = control.shutdown();
+            result?;
+            Ok(models.unwrap_or_default())
+        })
     }
 
     /// A discovery session: the same start as a chat's, kept only for what
@@ -379,21 +443,24 @@ impl AcpCompatibilityProbe {
         limits: ProbeLimits,
     ) -> Result<Vec<koru_session_protocol::ProviderModel>, ProviderFailure> {
         let version = self.version(limits)?;
-        let config = AcpConfig::new(
-            self.route.clone(),
-            self.executable.clone(),
-            self.working_directory.clone(),
-            version,
-            self.attachment_paths.clone(),
-        )?
-        .with_limits(limits)?;
-        let mut control = AcpControl::new(config);
-        let result = control.start(AgentStart::fresh(SessionId::mint(), None));
-        let models = control.model_options().to_vec();
-        let shutdown = control.shutdown();
-        result?;
-        shutdown?;
-        Ok(models)
+        self.try_accounts(|account| {
+            let config = AcpConfig::new(
+                self.route.clone(),
+                self.executable.clone(),
+                self.working_directory.clone(),
+                version.clone(),
+                self.attachment_paths.clone(),
+            )?
+            .with_account(account)
+            .with_limits(limits)?;
+            let mut control = AcpControl::new(config);
+            let result = control.start(AgentStart::fresh(SessionId::mint(), None));
+            let models = control.model_options().to_vec();
+            let shutdown = control.shutdown();
+            result?;
+            shutdown?;
+            Ok(models)
+        })
     }
 }
 
@@ -449,29 +516,34 @@ impl CompatibilityProbe for AcpCompatibilityProbe {
         limits: ProbeLimits,
     ) -> Result<(AgentCapabilities, ProbeCapture), ProviderFailure> {
         let version = self.version(limits)?;
-        let config = AcpConfig::new(
-            self.route.clone(),
-            self.executable.clone(),
-            self.working_directory.clone(),
-            version,
-            self.attachment_paths.clone(),
-        )?
-        .with_limits(limits)?;
-        let mut control = AcpControl::new(config);
-        let result = control.start(AgentStart::fresh(SessionId::mint(), None));
-        let models = (self.route.dialect.catalog_source() == CatalogSource::Probe)
-            .then(|| {
-                koru_session_protocol::ProviderModels::try_from(control.model_options().to_vec())
+        self.try_accounts(|account| {
+            let config = AcpConfig::new(
+                self.route.clone(),
+                self.executable.clone(),
+                self.working_directory.clone(),
+                version.clone(),
+                self.attachment_paths.clone(),
+            )?
+            .with_account(account)
+            .with_limits(limits)?;
+            let mut control = AcpControl::new(config);
+            let result = control.start(AgentStart::fresh(SessionId::mint(), None));
+            let models = (self.route.dialect.catalog_source() == CatalogSource::Probe)
+                .then(|| {
+                    koru_session_protocol::ProviderModels::try_from(
+                        control.model_options().to_vec(),
+                    )
                     .ok()
-            })
-            .flatten();
-        let modes = control.modes().cloned();
-        // Devin signed out starts a session with no models (routes.rs).
-        let signed_in = self.route.signed_in_by_models(control.model_options());
-        let shutdown = control.shutdown();
-        let capabilities = result?;
-        shutdown?;
-        signed_in?;
-        Ok((capabilities, ProbeCapture { models, modes }))
+                })
+                .flatten();
+            let modes = control.modes().cloned();
+            // Devin signed out starts a session with no models (routes.rs).
+            let signed_in = self.route.signed_in_by_models(control.model_options());
+            let shutdown = control.shutdown();
+            let capabilities = result?;
+            shutdown?;
+            signed_in?;
+            Ok((capabilities, ProbeCapture { models, modes }))
+        })
     }
 }

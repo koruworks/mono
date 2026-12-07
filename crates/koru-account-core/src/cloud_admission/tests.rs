@@ -186,3 +186,31 @@ fn policy_time_boundary_can_wake_without_revision_bump() {
     ));
     assert!(Reason::from_code("feedback_due").is_none());
 }
+
+#[test]
+fn note_limit_hold_retries_on_policy_or_usage_change_and_not_on_timer() {
+    let first = observed();
+    let mut hold = Hold::new(Reason::NoteLimit, first.binding, Some(first), None, 1_000);
+    assert!(!Reason::NoteLimit.resource());
+    assert_eq!(
+        Reason::from_code("account_note_limit"),
+        Some(Reason::NoteLimit)
+    );
+    assert_eq!(Reason::NoteLimit.code(), "account_note_limit");
+    assert!(!hold.retry(Some(first), 120_000));
+    assert!(hold.retry(
+        Some(Observation {
+            policy_revision: first.policy_revision + 1,
+            ..first
+        }),
+        2_000
+    ));
+    assert!(hold.retry(
+        Some(Observation {
+            policy_revision: first.policy_revision + 1,
+            usage_revision: first.usage_revision + 1,
+            ..first
+        }),
+        3_000
+    ));
+}

@@ -599,6 +599,7 @@ pub const NATIVE_READ_TOOLS: &[&str] = &[
     "search_documents",
     "read_document",
     "list_tasks",
+    "list_task_lists",
     "list_files",
     "search_files",
     "get_file",
@@ -613,6 +614,17 @@ pub const NATIVE_CHAT_READ_TOOLS: &[&str] = &["list_chats", "search_chats", "rea
 
 /// Write tools executable through the Bot native effect lease/fence path.
 pub const NATIVE_WRITE_TOOLS: &[&str] = &["create_document", "edit_document"];
+
+/// Task and task-list write tools executable through the Bot scoped native
+/// task store adapter (standalone `task-list` docs, `koru-system` lists, and
+/// tasks on pages the Bot's policy allows editing).
+pub const NATIVE_TASK_WRITE_TOOLS: &[&str] = &[
+    "create_task",
+    "update_task",
+    "delete_task",
+    "create_task_list",
+    "update_task_list",
+];
 
 /// The complete Bot tool catalog (native workspace/chat reads & narrowed writes
 /// plus eligible Bot-domain tools), derived from the shared registry under

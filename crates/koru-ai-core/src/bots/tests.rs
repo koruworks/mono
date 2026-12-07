@@ -129,8 +129,27 @@ fn the_activity_read_names_only_a_workspace_and_two_states() {
     json["bot_id"] = serde_json::json!(BotId::mint());
     assert!(serde_json::from_value::<BotCommand>(json).is_err());
     assert_eq!(
-        serde_json::to_value([BotActivityState::Running, BotActivityState::NeedsYou]).unwrap(),
-        serde_json::json!(["running", "needs_you"])
+        serde_json::to_value([
+            BotActivityState::Running,
+            BotActivityState::NeedsYou,
+            BotActivityState::CouldNotStart,
+        ])
+        .unwrap(),
+        serde_json::json!(["running", "needs_you", "could_not_start"])
+    );
+    let summary: BotSummary = serde_json::from_value(serde_json::json!({
+        "latest": null,
+        "pending_results": 0,
+        "open_requests": 1,
+    }))
+    .unwrap();
+    assert_eq!(summary.failed_starts, 0);
+    assert!(
+        serde_json::to_value(&summary)
+            .unwrap()
+            .get("failed_starts")
+            .is_none(),
+        "zero failed_starts is omitted from serialized BotSummary"
     );
 }
 

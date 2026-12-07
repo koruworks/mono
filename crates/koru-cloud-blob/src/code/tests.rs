@@ -55,6 +55,7 @@ fn the_registry_is_exactly_the_contracts_codes() {
         "file_exceeds_plan_allowance",
         "usage_unknown",
         "account_over_quota",
+        "account_note_limit",
     ];
     let actual: Vec<_> = BlobCode::ALL.iter().map(|code| code.as_str()).collect();
     assert_eq!(actual, expected);

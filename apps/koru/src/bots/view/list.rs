@@ -278,18 +278,37 @@ impl BotView {
             self.conversations.owe_read();
             changed = true;
         }
-        // **What *New conversation* made is shown**, at any width: compact,
-        // the list gives the conversation its place back, as choosing a row
-        // does (the third window run: the list stayed up over it).
+        // **What *New conversation* made opens in its own tab**, keeping the
+        // Bot's main tab on its main chat. Compact, the list closes back to the
+        // conversation as before.
         if let Some(made) = self.conversations.take_made() {
             self.conversation_roster_dirty = true;
             changed |= self.close_compact_list();
-            changed |= self.show_conversation(made);
+            if let Some(bot) = self.bot {
+                self.pending_conversation_open = Some(super::ConversationTarget {
+                    bot,
+                    name: self.bot_display_name(),
+                    chat: made,
+                    result: None,
+                });
+                changed = true;
+            }
         }
         if let Some(chat) = self.conversations.surface.take_wants_open() {
-            // A row chosen from the compact list: the conversation is back.
+            // A row chosen from the list: open in its own tab (or focus the tab
+            // already showing it), leaving the Bot's main tab on its main chat.
             changed |= self.close_compact_list();
-            changed |= self.show_conversation(chat);
+            if chat != self.chat
+                && let Some(bot) = self.bot
+            {
+                self.pending_conversation_open = Some(super::ConversationTarget {
+                    bot,
+                    name: self.bot_display_name(),
+                    chat,
+                    result: None,
+                });
+                changed = true;
+            }
         }
         // **A rename the owner refused says why under the list** (the
         // fourth window run: refused in silence, the reason only in a

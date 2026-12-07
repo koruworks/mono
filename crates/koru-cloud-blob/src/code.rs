@@ -127,6 +127,8 @@ codes! {
         "Complete supported owner usage and holds cannot be proved.";
     AccountOverQuota => "account_over_quota", Unit, Some(422),
         "Prospective owner usage plus other live holds exceeds the allowance.";
+    AccountNoteLimit => "account_note_limit", Unit, Some(422),
+        "Prospective active account notes exceed the plan's note limit.";
 }
 
 impl BlobCode {
@@ -160,7 +162,8 @@ impl BlobCode {
             | Self::CloudRemovalCapacityLimit
             | Self::FileExceedsPlanAllowance
             | Self::UsageUnknown
-            | Self::AccountOverQuota => "Cloud admission refused",
+            | Self::AccountOverQuota
+            | Self::AccountNoteLimit => "Cloud admission refused",
         }
     }
 }

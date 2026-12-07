@@ -159,6 +159,11 @@ impl MainView {
         }
         self.sync_agent_accounts();
         self.sync_chat_accounts();
+        for kind in agent_accounts::take_provider_refreshes() {
+            if let Ok(provider) = kind.parse() {
+                self.refresh_managed_provider(provider);
+            }
+        }
         true
     }
 

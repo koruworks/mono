@@ -491,6 +491,7 @@ async fn typed_upload_refusals_keep_the_framed_read_lane_and_never_ack() {
         Reason::FileAllowance,
         Reason::UsageUnknown,
         Reason::AccountQuota,
+        Reason::NoteLimit,
     ] {
         let (mut client, mut reader, mut writer, mut stream, scope, budget) = pair().await;
         let unit = Unit::Identity {

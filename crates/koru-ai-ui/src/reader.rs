@@ -1048,8 +1048,14 @@ fn run(
                 let client = client.clone();
                 let listing_updates = updates.clone();
                 off_thread("koru-ai-ui-agent-models", move || {
-                    let update = list_agent_models(&client, provider, true);
+                    let update = list_agent_models(&client, provider.clone(), true);
                     let _ = listing_updates.send(update);
+                    // A manual refresh re-probes the provider on the host;
+                    // re-read its validation so an agent that was SignedOut or
+                    // CheckFailed updates its status in the open picker too.
+                    if let Ok(validation) = client.ai().validate_provider(&provider) {
+                        let _ = listing_updates.send(Update::Validation(validation));
+                    }
                 });
             }
             Command::DiscoverCommands(provider, folder) => {

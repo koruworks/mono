@@ -10,7 +10,7 @@ use koru_draw::el::{
 use koru_draw::theme::{Profile, Radius, Space};
 use work_view::{WorkHit, WorkInput, WorkLayout, WorkingBot};
 
-mod activity;
+pub(crate) mod activity;
 mod progress;
 pub(crate) use activity::Names as ActivityNames;
 pub(crate) use activity::Progress;

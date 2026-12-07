@@ -524,6 +524,92 @@ impl Accounts {
         Ok(Some(env_for(kind, &account.id, &home)))
     }
 
+    /// **Which environments a readiness or model-catalog probe of `kind`
+    /// should try**, in order.
+    ///
+    /// Unlike [`Accounts::launch_env_for`] (which never falls back for a real
+    /// session), a readiness/model probe answers whether the agent can run at
+    /// all and what models it offers:
+    /// - When the active default is a ready managed account, probe it first
+    ///   (falling back to another ready managed account only if the active one
+    ///   reports signed out).
+    /// - When the active default is System default and it is hidden or its
+    ///   home is missing/expired, probe a ready managed account directly.
+    /// - When the active default is System default and present, try it first
+    ///   and fall back to a ready managed account if System default reports
+    ///   signed out (for example, a person who only signed into a managed
+    ///   account).
+    /// - When no managed account is ready, probe System default (`None`).
+    pub fn probe_candidates(&self, kind: &str) -> Vec<Option<AccountEnv>> {
+        if !supported(kind) {
+            return vec![None];
+        }
+        let registry = self.read();
+        let own_usable = !registry.own_hidden(kind)
+            && self
+                .person_home(kind)
+                .as_deref()
+                .is_some_and(|home| home.is_dir() && !credentials_need_sign_in(kind, home));
+        match self.launch_env(kind) {
+            Ok(Some(env)) => {
+                let mut candidates = vec![Some(env)];
+                let active_id = candidates[0]
+                    .as_ref()
+                    .map(|account| account.account.as_str());
+                if let Some(alt) = self.ready_managed_env(kind, &registry, active_id) {
+                    candidates.push(Some(alt));
+                }
+                candidates
+            }
+            Ok(None) => {
+                let managed = self.ready_managed_env(kind, &registry, None);
+                if own_usable {
+                    let mut candidates = vec![None];
+                    if let Some(env) = managed {
+                        candidates.push(Some(env));
+                    }
+                    candidates
+                } else {
+                    match managed {
+                        Some(env) => vec![Some(env)],
+                        None => vec![None],
+                    }
+                }
+            }
+            Err(_) => {
+                let mut candidates = Vec::new();
+                if let Some(env) = self.ready_managed_env(kind, &registry, None) {
+                    candidates.push(Some(env));
+                }
+                if own_usable {
+                    candidates.push(None);
+                }
+                if candidates.is_empty() {
+                    candidates.push(None);
+                }
+                candidates
+            }
+        }
+    }
+
+    fn ready_managed_env(
+        &self,
+        kind: &str,
+        registry: &Registry,
+        exclude_id: Option<&str>,
+    ) -> Option<AccountEnv> {
+        registry.of_kind(kind).find_map(|account| {
+            if !account.launchable() || exclude_id == Some(account.id.as_str()) {
+                return None;
+            }
+            let home = self.home(kind, &account.id);
+            if !home.is_dir() || credentials_need_sign_in(kind, &home) {
+                return None;
+            }
+            Some(env_for(kind, &account.id, &home))
+        })
+    }
+
     /// **Add an account**: its folder with `owner.json` first, its home
     /// set up from the person's own (D2), and a registry row `signing_in`.
     /// The sign-in itself runs in a terminal tab with

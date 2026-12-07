@@ -604,6 +604,10 @@ impl AiChatView {
         self.surface.take_open_bot_conversation()
     }
 
+    pub(crate) fn managed_tab_title(&self) -> Option<koru_ai_ui::ManagedTabTitle> {
+        self.surface.managed_tab_title()
+    }
+
     pub(crate) fn take_memory_trash_action(&mut self) -> Option<koru_ai_ui::MemoryTrashAction> {
         self.surface.take_memory_trash_action()
     }
@@ -656,6 +660,12 @@ impl AiChatView {
     /// Each agent's accounts, for the picker (agent-accounts).
     pub fn set_agent_accounts(&mut self, accounts: Vec<koru_ai_ui::AgentAccountsView>) -> bool {
         self.surface.set_agent_accounts(accounts)
+    }
+
+    /// Re-read cached agent readiness from the service (e.g. after a managed
+    /// provider re-probe finishes).
+    pub fn refresh_agent_status(&mut self) {
+        self.surface.refresh_agent_status();
     }
 
     /// An account chosen or *Add account…* pressed in the picker.

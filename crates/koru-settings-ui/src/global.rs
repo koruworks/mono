@@ -516,7 +516,6 @@ pub(crate) fn editor(b: &mut Builder<'_>, rows: &Rows<'_>) {
     documents(b, lang, rows.layout_applied);
     spelling(b, rows);
     links(b, rows);
-    voice(b, rows);
     // Beside the other downloads — the dictionaries and voice's model
     // (OCR EXPERIENCE §4).
     if let Some(reader) = rows.reader {
@@ -659,7 +658,7 @@ fn spelling(b: &mut Builder<'_>, rows: &Rows<'_>) {
 /// model cache, the microphones the worker last saw, the size out of a signed
 /// descriptor. A surface that took them itself would have to link the crates
 /// that own them.
-fn voice(b: &mut Builder<'_>, rows: &Rows<'_>) {
+pub(crate) fn voice(b: &mut Builder<'_>, rows: &Rows<'_>) {
     let lang = rows.lang;
     let voice = rows.voice;
     if voice.is_absent() {

@@ -540,11 +540,12 @@ fn a_restored_chat_tab_that_is_a_bots_comes_back_as_its_bot_tab() {
         }));
 }
 
-/// **Opened again from the roster, a Bot's tab on another of its
-/// conversations is brought forward** rather than a second tab opened on its
-/// main conversation.
+/// **Decision 1: non-main conversations stay in their own closable tabs** —
+/// opening a Bot from the roster opens its main tab alongside any side
+/// conversation tab, and opening a non-main conversation opens a separate tab
+/// without moving the Bot's main tab off `main_chat`.
 #[test]
-fn the_roster_brings_forward_the_bots_tab_on_another_conversation() {
+fn the_roster_opens_the_bots_main_tab_alongside_a_conversation_tab() {
     let (mut v, mut w) = container();
     let bot = scout();
     let other = ChatId::new();
@@ -554,8 +555,26 @@ fn the_roster_brings_forward_the_bots_tab_on_another_conversation() {
     let page = a_document(&mut w.ws, "Elsewhere");
     v.open_node(&w.ws, page);
     assert!(v.open_bot_tab(bot.clone()));
-    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(other));
-    assert!(on_chat(&v, bot.main_chat).is_empty(), "no second tab");
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(bot.main_chat));
+    assert_eq!(on_chat(&v, bot.main_chat), ["bot"]);
+    assert_eq!(on_chat(&v, other), ["bot"], "side tab stays open");
+
+    // Opening a brand-new non-main conversation leaves the main tab untouched.
+    let second = ChatId::new();
+    assert!(v.open_bot_conversation(bot.clone(), second));
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(second));
+    assert_eq!(
+        on_chat(&v, bot.main_chat),
+        ["bot"],
+        "main tab kept its chat"
+    );
+    assert_eq!(on_chat(&v, second), ["bot"]);
+
+    // Opening that conversation again focuses its tab instead of duplicating.
+    assert!(v.open_bot_tab(bot.clone()));
+    assert!(v.open_bot_conversation(bot.clone(), second));
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(second));
+    assert_eq!(on_chat(&v, second), ["bot"]);
 }
 
 /// **A Bot's conversation follows agents, not the Koru AI switch**

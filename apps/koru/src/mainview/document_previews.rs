@@ -178,16 +178,22 @@ impl MainView {
                 .spawn(move || {
                     use koru_workspace::explore::{store_document, store_workspace};
                     let bytes = client.and_then(|client| {
-                        client
-                            .snapshot(
-                                store_workspace(koru_core::WorkspaceId::from_uuid(
-                                    workspace.as_uuid(),
-                                )),
-                                store_document(koru_core::DocumentId::from_uuid(
-                                    document.as_uuid(),
-                                )),
-                            )
-                            .ok()
+                        let store_doc =
+                            store_document(koru_core::DocumentId::from_uuid(document.as_uuid()));
+                        let snapshot_in = |ws: koru_ai_core::WorkspaceId| {
+                            client
+                                .snapshot(
+                                    store_workspace(koru_core::WorkspaceId::from_uuid(
+                                        ws.as_uuid(),
+                                    )),
+                                    store_doc,
+                                )
+                                .ok()
+                        };
+                        workspace.and_then(snapshot_in).or_else(|| {
+                            let located = client.store().locate_document(document).ok()?;
+                            snapshot_in(located.workspace)
+                        })
                     });
                     if send.send(bytes).is_ok()
                         && let Some(proxy) = wake

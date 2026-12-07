@@ -421,3 +421,91 @@ fn claude_cleared_credentials_are_detected_and_refuse_launch_with_needs_sign_in(
         State::NeedsSignIn
     );
 }
+
+#[test]
+fn probe_candidates_prefer_active_ready_managed_account() {
+    let (_dir, accounts) = accounts();
+    let first = ready(&accounts, CLAUDE);
+    let second = ready(&accounts, CLAUDE);
+    assert!(accounts.set_active(CLAUDE, Some(&second.id)).unwrap());
+
+    let candidates = accounts.probe_candidates(CLAUDE);
+    let ids: Vec<Option<&str>> = candidates
+        .iter()
+        .map(|env| env.as_ref().map(|env| env.account.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![Some(second.id.as_str()), Some(first.id.as_str())],
+        "active managed account comes first, with another ready account as fallback"
+    );
+    // Unsupported agents always probe System default.
+    assert_eq!(accounts.probe_candidates("opencode"), vec![None]);
+}
+
+#[test]
+fn probe_candidates_skip_hidden_or_expired_system_default_when_managed_account_ready() {
+    let (dir, accounts) = accounts();
+    let account = ready(&accounts, CLAUDE);
+
+    // System default active and present: try System default first, then ready managed account.
+    let ids: Vec<Option<String>> = accounts
+        .probe_candidates(CLAUDE)
+        .into_iter()
+        .map(|env| env.map(|env| env.account))
+        .collect();
+    assert_eq!(ids, vec![None, Some(account.id.clone())]);
+
+    // When System default is hidden (even if no active id is set), probe the ready managed account directly.
+    accounts
+        .update(|registry| {
+            registry.hidden.insert(CLAUDE.to_owned());
+        })
+        .unwrap();
+    let ids: Vec<Option<String>> = accounts
+        .probe_candidates(CLAUDE)
+        .into_iter()
+        .map(|env| env.map(|env| env.account))
+        .collect();
+    assert_eq!(ids, vec![Some(account.id.clone())]);
+
+    // When System default is visible again but has expired credentials, skip straight to managed.
+    assert!(accounts.show_own(CLAUDE).unwrap());
+    fs::write(
+        dir.path()
+            .join("person")
+            .join(CLAUDE)
+            .join(".credentials.json"),
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "",
+                "refreshToken": "",
+                "expiresAt": 0,
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ids: Vec<Option<String>> = accounts
+        .probe_candidates(CLAUDE)
+        .into_iter()
+        .map(|env| env.map(|env| env.account))
+        .collect();
+    assert_eq!(ids, vec![Some(account.id.clone())]);
+}
+
+#[test]
+fn probe_candidates_fall_back_when_active_managed_account_needs_sign_in() {
+    let (_dir, accounts) = accounts();
+    let first = ready(&accounts, CLAUDE);
+    let second = ready(&accounts, CLAUDE);
+    assert!(accounts.set_active(CLAUDE, Some(&first.id)).unwrap());
+    assert!(accounts.mark_needs_sign_in(&first.id).unwrap());
+
+    let ids: Vec<Option<String>> = accounts
+        .probe_candidates(CLAUDE)
+        .into_iter()
+        .map(|env| env.map(|env| env.account))
+        .collect();
+    assert_eq!(ids, vec![Some(second.id), None]);
+}

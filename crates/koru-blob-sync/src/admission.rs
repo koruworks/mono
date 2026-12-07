@@ -10,13 +10,41 @@ use crate::{
 };
 use koru_account_core::{
     cloud_admission::{Binding, Observation},
-    cloud_plan::{CloudAccessState, CloudAllowance},
+    cloud_plan::{CloudAccessState, CloudAllowance, CloudTier},
 };
 use koru_account_wire::cloud_plan::{
     AllowanceV1, CloudPlanResponseV1, CloudUsageWorkspacesResponseV1, UsageState,
 };
 
 impl HttpControlPlane {
+    /// Read the account's current Cloud tier and freshness boundary from
+    /// `/v1/account/cloud-plan`. Returns `(tier, valid_until_millis)`.
+    pub async fn cloud_plan_tier(
+        &self,
+        access: &CloudAccessFacts,
+    ) -> Result<(CloudTier, i64), TransferError> {
+        let plan: CloudPlanResponseV1 = self.account_read(access, "/v1/account/cloud-plan").await?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+            .unwrap_or(0);
+        let observed = plan.evaluated_at_millis.get();
+        if observed > now
+            || now.saturating_sub(observed) >= 60_000
+            || plan
+                .valid_until_millis
+                .is_some_and(|until| until.get() <= now)
+        {
+            return Err(TransferError::Unreachable);
+        }
+        let valid_until = plan
+            .valid_until_millis
+            .map(|v| v.get())
+            .unwrap_or(i64::MAX)
+            .min(observed.saturating_add(60_000));
+        Ok((plan.policy.tier, valid_until))
+    }
+
     /// One owner read, shared by every held Workspace bound to that account.
     /// The host owns cancellation, current authority, coalescing and scheduling.
     pub async fn admission_observations(

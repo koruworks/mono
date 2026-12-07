@@ -215,9 +215,12 @@ impl OnboardingView {
             .fill()
             .gap(WELCOME_OPTION_TEXT_GAP)
             .child(
-                text(format!("{} · {}", selection.tier_name, selection.storage_label))
-                    .role(roles::ROW)
-                    .emphasis(true),
+                text(format!(
+                    "{} · {}",
+                    selection.tier_name, selection.storage_label
+                ))
+                .role(roles::ROW)
+                .emphasis(true),
             );
         if let Some(email) = self
             .account_email

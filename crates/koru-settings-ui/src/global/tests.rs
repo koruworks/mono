@@ -325,17 +325,17 @@ fn the_first_minutes_link_opens_the_voice_card() {
     surface.set_viewport(1000.0, 400.0);
     assert_eq!(surface.page(), PageId::Appearance);
     assert!(surface.scroll_to_voice());
-    assert_eq!(surface.page(), PageId::Editor);
-    assert!(surface.scroll > 0.0);
-    let anchor = surface
-        .laid
-        .anchors
-        .first()
-        .map(|(_, y)| *y)
-        .expect("the voice anchor");
-    // The card's title is at the top of the page area.
-    let title_top = anchor - crate::Card::TITLE_H - crate::Card::TITLE_GAP;
-    assert!((title_top - surface.scroll - crate::page::TOP).abs() < 0.01);
+    assert_eq!(surface.page(), PageId::Voice);
+    assert_eq!(surface.scroll, 0.0);
+    assert_eq!(surface.take_requests(), vec![Request::AskVoiceDevices]);
+    surface.relayout();
+    assert!(
+        surface
+            .laid
+            .anchors
+            .iter()
+            .any(|(anchor, _)| *anchor == crate::page::Anchor::Voice)
+    );
 }
 
 #[test]
@@ -953,23 +953,70 @@ fn every_voice_row_asks_the_host_to_perform_it() {
     for (label, expected) in [
         (
             "English",
-            Request::SetVoiceLanguage(DictationLanguage::parse("en")),
+            vec![Request::SetVoiceLanguage(DictationLanguage::parse("en"))],
         ),
         (
             "Yeti Nano",
-            Request::SetVoiceInput(DictationInput::parse("Yeti Nano")),
+            vec![
+                Request::AskVoiceDevices,
+                Request::SetVoiceInput(DictationInput::parse("Yeti Nano")),
+            ],
         ),
         (
             "High accuracy",
-            Request::SetVoiceTier(DictationTier::HighAccuracy),
+            vec![Request::SetVoiceTier(DictationTier::HighAccuracy)],
         ),
-        ("Toggle", Request::SetVoiceGesture(DictationGesture::Toggle)),
-        ("Remove", Request::RemoveVoiceModels),
-        ("Revoke", Request::RevokeVoiceConsent),
+        (
+            "Toggle",
+            vec![Request::SetVoiceGesture(DictationGesture::Toggle)],
+        ),
+        ("Remove", vec![Request::RemoveVoiceModels]),
+        ("Revoke", vec![Request::RevokeVoiceConsent]),
     ] {
         assert!(press(&mut surface, label), "{label}");
-        assert_eq!(surface.take_requests(), vec![expected], "{label}");
+        assert_eq!(surface.take_requests(), expected, "{label}");
     }
+}
+
+#[test]
+fn opening_microphone_dropdown_asks_for_devices_and_refreshes_in_place() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = koru();
+    let mut initial = crate::tests::voice_facts();
+    initial.inputs = vec![(DictationInput::SystemDefault, "System default".to_owned())];
+    surface.set_voice_facts(initial.clone());
+    surface.show_page(PageId::Voice);
+    assert_eq!(surface.take_requests(), vec![Request::AskVoiceDevices]);
+    surface.relayout();
+
+    // Opening the Microphone dropdown triggers a fresh device enumeration.
+    let mic_dropdown = surface
+        .laid
+        .dropdowns
+        .iter()
+        .position(|d| {
+            d.options
+                .iter()
+                .any(|(action, _)| matches!(action, crate::Action::VoiceInput(_)))
+        })
+        .expect("microphone dropdown");
+    let field = surface.laid.dropdowns[mic_dropdown].field;
+    let (x, y) = field.centre();
+    assert!(surface.mouse_down(x, y));
+    assert!(surface.menu_open());
+    assert_eq!(surface.take_requests(), vec![Request::AskVoiceDevices]);
+    assert_eq!(surface.open.as_ref().unwrap().actions.len(), 1);
+
+    // When a USB microphone arrives while the picker is open, the open menu
+    // updates in place rather than staying stale.
+    let mut updated = initial;
+    updated
+        .inputs
+        .push((DictationInput::parse("Yeti X"), "Yeti X".to_owned()));
+    surface.set_voice_facts(updated);
+    surface.relayout();
+    assert!(surface.menu_open());
+    assert_eq!(surface.open.as_ref().unwrap().actions.len(), 2);
 }
 
 /// The model button is derived from the host's reading, never from a stored
@@ -1151,7 +1198,7 @@ fn the_personal_dictionary_counts_its_words() {
 fn the_voice_shortcut_wears_its_chord_as_a_key_chip() {
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let mut surface = koru();
-    surface.show_page(PageId::Editor);
+    surface.show_page(PageId::Voice);
     surface.relayout();
     let chip = surface.laid.blocks.iter().find_map(|block| match block {
         Block::Card(card) => card

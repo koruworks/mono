@@ -266,6 +266,14 @@ impl ProfilesController {
                     &[&size(used)],
                 ));
             }
+            if let Some(limit) =
+                koru_account_wire::cloud_plan::note_limit_for_tier(plan.policy.tier)
+            {
+                lines.push(koru_i18n::fill(
+                    t(TextKey::CloudStorageFreeNoteLimit),
+                    &[&koru_i18n::number::decimal(lang, limit)],
+                ));
+            }
             match plan.usage.state {
                 UsageState::Building => lines.push(t(TextKey::CloudStorageCalculating).into()),
                 UsageState::Unknown => lines.push(
@@ -379,6 +387,17 @@ mod tests {
                             )));
                         }
                     }
+                }
+                if let Some(limit) =
+                    koru_account_wire::cloud_plan::note_limit_for_tier(plan.policy.tier)
+                {
+                    assert!(
+                        words.contains(&koru_i18n::fill(
+                            t(TextKey::CloudStorageFreeNoteLimit),
+                            &[&koru_i18n::number::decimal(lang, limit)],
+                        )),
+                        "{name}"
+                    );
                 }
                 match plan.usage.state {
                     UsageState::Building => {

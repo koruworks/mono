@@ -199,9 +199,10 @@ pub(crate) enum Part {
     Open(u8),
     /// Move the card's draft into the composer to edit it.
     EditDraft,
-    /// Open the Routine's conversation, for a question the card cannot
-    /// answer itself (2026-11-24).
+    /// Open the Routine's or waiting conversation, in its own tab.
     OpenConversation,
+    /// Stop waiting on a turn that could not start (`setup_failure`).
+    StopWaiting,
     /// The count, which opens the queue's menu (2026-11-24).
     Count,
     /// One of the menu's choices: `0` every Routine, then each listed one.
@@ -261,6 +262,7 @@ impl Part {
             .unwrap_or("review-open"),
             Self::EditDraft => "review-edit-draft",
             Self::OpenConversation => "review-open-conversation",
+            Self::StopWaiting => "review-stop-waiting",
             Self::Count => "review-count",
             Self::Show(i) => [
                 "review-show-0",
@@ -318,6 +320,7 @@ impl Part {
             Self::RunDetails => 22,
             Self::RunFailedOnly => 23,
             Self::RunShowAll => 24,
+            Self::StopWaiting => 25,
             Self::Action(i) => 0x100 | u64::from(i),
             Self::Open(i) => 0x200 | u64::from(i),
             Self::Show(i) => 0x300 | u64::from(i),
@@ -548,10 +551,19 @@ impl ChatSurface {
             .review
             .items
             .iter()
-            .find(|item| item.occurrence == occurrence && item.question.is_some())
+            .find(|item| {
+                item.occurrence == occurrence
+                    && (item.question.is_some() || item.failed_start.is_some())
+            })
             .cloned()
         {
-            let text = question_markdown(item.question.as_ref().expect("a question"));
+            let text = if let Some(question) = item.question.as_ref() {
+                review_question_markdown(self.lang, &item, question)
+            } else if let Some(failed) = item.failed_start.as_ref() {
+                review_failed_start_markdown(self.lang, &item, failed)
+            } else {
+                String::new()
+            };
             let detail = wire::ReviewDetail {
                 replied: None,
                 bot: bot.as_uuid(),
@@ -996,85 +1008,98 @@ impl ChatSurface {
             .position(|item| item.occurrence == selected.item.occurrence)
     }
     fn review_selected_pending(&self) -> bool {
-        self.review_displayed()
-            .is_some_and(|d| matches!(d.item.review.as_deref(), Some("pending" | "question")))
+        self.review_displayed().is_some_and(|d| {
+            matches!(
+                d.item.review.as_deref(),
+                Some("pending" | "question" | "failed_start")
+            )
+        })
     }
     /// The displayed item's waiting question, when it is one.
     fn review_question(&self) -> Option<&wire::WaitingQuestion> {
         self.review_displayed()?.item.question.as_ref()
     }
-    /// **The question's answers as buttons**: one question with options,
-    /// not secret, its Bot still listening. Anything else is answered in
-    /// the Routine's conversation.
-    fn question_options(&self) -> Option<Vec<String>> {
+    /// The displayed item's failed start, when it is one.
+    fn review_failed_start(&self) -> Option<&wire::FailedStart> {
+        self.review_displayed()?.item.failed_start.as_ref()
+    }
+    /// **The question's or approval's answers as buttons**: approval choices,
+    /// or one question with options (not secret), while its Bot still listens.
+    /// Anything else is answered in the conversation.
+    fn question_options(&self) -> Option<Vec<(String, bool)>> {
         let question = self.review_question()?;
         if !question.provider_available {
             return None;
         }
-        let koru_ai_wire::bot_threads::Prompt::Questions { questions, .. } = &question.prompt
-        else {
-            return None;
-        };
-        let [only] = questions.as_slice() else {
-            return None;
-        };
-        if only.secret || only.options.is_empty() {
-            return None;
-        }
-        Some(only.options.iter().map(|o| o.label.clone()).collect())
-    }
-    /// **Answer, or decline, the waiting question** (2026-11-24): the same
-    /// answer the question card in its conversation sends. The item leaves
-    /// the queue at once; the next refresh agrees.
-    fn answer_question(&mut self, choice: Option<usize>) -> bool {
-        let Some(question) = self.review_question().cloned() else {
-            return false;
-        };
-        let answers = match choice {
-            None => None,
-            Some(index) => {
-                let koru_ai_wire::bot_threads::Prompt::Questions { questions, .. } =
-                    &question.prompt
-                else {
-                    return false;
-                };
-                let Some((asked, option)) = questions
-                    .first()
-                    .and_then(|q| Some((q, q.options.get(index)?)))
-                else {
-                    return false;
-                };
-                Some(vec![koru_ai_wire::bot_threads::QuestionAnswer {
-                    question_id: asked.id.clone(),
-                    value: koru_ai_wire::bot_threads::QuestionAnswerValue::Option {
-                        label: option.label.clone(),
-                    },
-                }])
+        match &question.prompt {
+            koru_ai_wire::bot_threads::Prompt::Approval { choices, .. } => {
+                if choices.is_empty() {
+                    return Some(vec![
+                        (t(self.lang, Words::AiAgentAllow).into(), true),
+                        (t(self.lang, Words::AiAgentReject).into(), false),
+                    ]);
+                }
+                Some(
+                    choices
+                        .iter()
+                        .enumerate()
+                        .map(|(i, choice)| {
+                            let key = match choice.intent {
+                                koru_ai_wire::bot_threads::ApprovalIntent::Allow => {
+                                    Words::AiAgentAllowOnce
+                                }
+                                koru_ai_wire::bot_threads::ApprovalIntent::AllowRemembered => {
+                                    Words::AiAgentAllowAlways
+                                }
+                                koru_ai_wire::bot_threads::ApprovalIntent::Reject => {
+                                    Words::AiAgentReject
+                                }
+                                koru_ai_wire::bot_threads::ApprovalIntent::RejectRemembered => {
+                                    Words::AiAgentRejectAlways
+                                }
+                            };
+                            let label = if choice.label.trim().is_empty() {
+                                t(self.lang, key).into()
+                            } else {
+                                choice.label.clone()
+                            };
+                            (label, i == 0 && choice.intent.grants())
+                        })
+                        .collect(),
+                )
             }
-        };
-        let sent = self.queue_command(Command::Engine {
-            thread: question.thread,
-            command: koru_ai_wire::bot_threads::Command::Answer {
-                id: Uuid::new_v4(),
-                question: question.id,
-                answer: koru_ai_wire::bot_threads::Answer::Questions { answers },
-            },
-        });
-        if !sent {
-            return false;
+            koru_ai_wire::bot_threads::Prompt::Questions { questions, .. } => {
+                let [only] = questions.as_slice() else {
+                    return None;
+                };
+                if only.secret || only.options.is_empty() {
+                    return None;
+                }
+                Some(
+                    only.options
+                        .iter()
+                        .enumerate()
+                        .map(|(i, o)| (o.label.clone(), i == 0))
+                        .collect(),
+                )
+            }
         }
+    }
+    /// Remove a settled waiting item from the local review queue and step to
+    /// the next item (or close the card when none remain).
+    fn finish_waiting_item(&mut self, occurrence: Uuid, settled_status: &str) {
         let at = self.review_position().unwrap_or(0);
         if let Some(detail) = self.review.selected.clone() {
-            self.settled(detail, "answered");
+            self.settled(detail, settled_status);
         }
         self.review
             .items
-            .retain(|item| item.occurrence != question.id);
+            .retain(|item| item.occurrence != occurrence);
         self.review.count = self.review.count.saturating_sub(1);
         self.review.selected = None;
         self.review.shown = None;
         let Some((bot, _, _)) = self.review_subject() else {
-            return true;
+            return;
         };
         match self
             .review
@@ -1090,6 +1115,113 @@ impl ChatSurface {
             }
         }
         self.note_activity();
+    }
+    /// **Answer, or decline, the waiting question or approval**: the same
+    /// answer the question/approval card in its conversation sends. The item
+    /// leaves the queue at once; the next refresh agrees.
+    fn answer_question(&mut self, choice: Option<usize>) -> bool {
+        let Some(question) = self.review_question().cloned() else {
+            return false;
+        };
+        let answer = match (&question.prompt, choice) {
+            (koru_ai_wire::bot_threads::Prompt::Approval { choices, .. }, Some(index)) => {
+                if choices.is_empty() {
+                    let decision = if index == 0 {
+                        koru_ai_wire::bot_threads::ApprovalDecision::Approve
+                    } else {
+                        koru_ai_wire::bot_threads::ApprovalDecision::Reject
+                    };
+                    koru_ai_wire::bot_threads::Answer::Approval {
+                        decision,
+                        choice: None,
+                    }
+                } else {
+                    let Some(picked) = choices.get(index) else {
+                        return false;
+                    };
+                    let decision = if picked.intent.grants() {
+                        koru_ai_wire::bot_threads::ApprovalDecision::Approve
+                    } else {
+                        koru_ai_wire::bot_threads::ApprovalDecision::Reject
+                    };
+                    koru_ai_wire::bot_threads::Answer::Approval {
+                        decision,
+                        choice: Some(picked.id.clone()),
+                    }
+                }
+            }
+            (koru_ai_wire::bot_threads::Prompt::Approval { .. }, None) => {
+                // Never reject an approval on Skip; just advance to the next card.
+                return self.review_action(Part::Next);
+            }
+            (koru_ai_wire::bot_threads::Prompt::Questions { .. }, None) => {
+                koru_ai_wire::bot_threads::Answer::Questions { answers: None }
+            }
+            (koru_ai_wire::bot_threads::Prompt::Questions { questions, .. }, Some(index)) => {
+                let Some((asked, option)) = questions
+                    .first()
+                    .and_then(|q| Some((q, q.options.get(index)?)))
+                else {
+                    return false;
+                };
+                koru_ai_wire::bot_threads::Answer::Questions {
+                    answers: Some(vec![koru_ai_wire::bot_threads::QuestionAnswer {
+                        question_id: asked.id.clone(),
+                        value: koru_ai_wire::bot_threads::QuestionAnswerValue::Option {
+                            label: option.label.clone(),
+                        },
+                    }]),
+                }
+            }
+        };
+        let sent = self.queue_command(Command::Engine {
+            thread: question.thread,
+            command: koru_ai_wire::bot_threads::Command::Answer {
+                id: Uuid::new_v4(),
+                question: question.id,
+                answer,
+            },
+        });
+        if !sent {
+            return false;
+        }
+        self.finish_waiting_item(question.id, "answered");
+        true
+    }
+    /// Retry or stop a failed start from its review card.
+    fn act_failed_start(&mut self, stop: bool) -> bool {
+        let Some(failed) = self.review_failed_start().cloned() else {
+            return false;
+        };
+        let command = if stop {
+            let Some(worker) = failed.worker else {
+                return false;
+            };
+            koru_ai_wire::bot_threads::Command::Stop {
+                id: Uuid::new_v4(),
+                turn: koru_ai_wire::bot_threads::Turn {
+                    id: failed.turn,
+                    generation: failed.generation,
+                    worker,
+                    session: failed.session.unwrap_or_default(),
+                },
+            }
+        } else {
+            koru_ai_wire::bot_threads::Command::Retry {
+                id: Uuid::new_v4(),
+                thread: failed.thread,
+                turn: failed.turn,
+                fresh: false,
+            }
+        };
+        let sent = self.queue_command(Command::Engine {
+            thread: failed.thread,
+            command,
+        });
+        if !sent {
+            return false;
+        }
+        self.finish_waiting_item(failed.turn, if stop { "stopped" } else { "retried" });
         true
     }
     fn review_can_step(&self, forward: bool) -> bool {
@@ -1142,24 +1274,57 @@ impl ChatSurface {
             return actions;
         }
         if self.review_question().is_some() {
+            let is_conversation = self
+                .review_displayed()
+                .is_some_and(|d| d.item.routine.is_nil());
             match self.question_options() {
-                Some(options) => actions.extend(
-                    options
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, label)| (Part::Action(i as u8), label, i == 0)),
-                ),
+                Some(options) => {
+                    actions.extend(
+                        options
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (label, primary))| (Part::Action(i as u8), label, primary)),
+                    );
+                    if is_conversation {
+                        actions.push((
+                            Part::OpenConversation,
+                            t(self.lang, Words::BotsChildOpenConversation).into(),
+                            false,
+                        ));
+                    }
+                }
                 None => actions.push((
                     Part::OpenConversation,
                     t(self.lang, Words::BotsChildOpenConversation).into(),
                     true,
                 )),
             }
+            if !is_conversation || self.review_can_step(true) {
+                actions.push((
+                    Part::Skip,
+                    t(self.lang, Words::BotsReviewSkipToNext).into(),
+                    false,
+                ));
+            }
+            return actions;
+        }
+        if let Some(failed) = self.review_failed_start() {
+            let can_retry = !matches!(failed.reason.as_str(), "unsupported" | "memory_in_trash");
+            if can_retry {
+                actions.push((Part::Retry, t(self.lang, Words::BotsRetry).into(), true));
+            }
             actions.push((
-                Part::Skip,
-                t(self.lang, Words::BotsReviewSkipToNext).into(),
-                false,
+                Part::OpenConversation,
+                t(self.lang, Words::BotsChildOpenConversation).into(),
+                !can_retry,
             ));
+            if failed.worker.is_some() {
+                actions.push((
+                    Part::StopWaiting,
+                    t(self.lang, Words::BotsEngineStopWaiting).into(),
+                    false,
+                ));
+            }
             return actions;
         }
         if self.review_displayed().is_some_and(|d| d.next.is_some()) {
@@ -1363,7 +1528,7 @@ impl ChatSurface {
         // came and when it runs next; *Needs you* while it waits. With no
         // result to name, what the card holds.
         let title = match self.review_displayed().filter(|_| shown) {
-            Some(detail) => detail.item.name.clone(),
+            Some(detail) => review_item_title(self.lang, &detail.item),
             None if pending || self.review_displayed().is_none() => {
                 t(self.lang, Words::DelegateRunNeedsYou).to_owned()
             }
@@ -1605,7 +1770,7 @@ impl ChatSurface {
             return None;
         }
         let item = &self.review_displayed()?.item;
-        if item.question.is_some() {
+        if item.question.is_some() || item.failed_start.is_some() || item.routine.is_nil() {
             return None;
         }
         Some((
@@ -1812,10 +1977,34 @@ impl ChatSurface {
         {
             return match part {
                 Part::Action(i) => self.answer_question(Some(usize::from(i))),
-                // Skip declines: the Bot carries on without an answer.
+                // Skip declines a Routine question, or steps past a non-routine card.
                 Part::Skip => self.answer_question(None),
                 Part::OpenConversation => {
                     let Some(thread) = self.review_question().map(|q| q.thread) else {
+                        return false;
+                    };
+                    let name = self
+                        .managed
+                        .as_ref()
+                        .map(|state| state.snapshot.conversation.label.bot_name.clone())
+                        .unwrap_or_default();
+                    self.navigation_mut().open = Some((bot, name, thread));
+                    true
+                }
+                _ => false,
+            };
+        }
+        if self.review_failed_start().is_some()
+            && matches!(
+                part,
+                Part::Retry | Part::StopWaiting | Part::OpenConversation
+            )
+        {
+            return match part {
+                Part::Retry => self.act_failed_start(false),
+                Part::StopWaiting => self.act_failed_start(true),
+                Part::OpenConversation => {
+                    let Some(thread) = self.review_failed_start().map(|f| f.thread) else {
                         return false;
                     };
                     let name = self
@@ -1970,6 +2159,7 @@ impl ChatSurface {
             | Part::Open(_)
             | Part::EditDraft
             | Part::OpenConversation
+            | Part::StopWaiting
             | Part::Count
             | Part::Show(_)
             | Part::ClearAll
@@ -2692,9 +2882,64 @@ pub(crate) fn card_markdown(card: &koru_ai_core::bots::ResultCard, words: &str) 
     out
 }
 
-/// **A waiting question's words** (2026-11-24): each question as a heading,
-/// then its options with what the Bot said of each.
-pub(crate) fn question_markdown(question: &wire::WaitingQuestion) -> String {
+/// Card title for a review queue item: Routine items keep their Routine name;
+/// non-routine waiting/failed conversations name the peer Bot or thread.
+fn review_item_title(lang: koru_i18n::Lang, item: &wire::ReviewItem) -> String {
+    if !item.routine.is_nil() {
+        return item.name.clone();
+    }
+    let peer = item
+        .question
+        .as_ref()
+        .and_then(|q| q.peer.as_deref())
+        .or_else(|| item.failed_start.as_ref().and_then(|f| f.peer.as_deref()));
+    if let Some(peer) = peer.filter(|p| !p.trim().is_empty()) {
+        return koru_i18n::fill(t(lang, Words::BotsReviewConversationWith), &[peer.trim()]);
+    }
+    let trimmed = item.name.trim();
+    if !trimmed.is_empty() && trimmed != koru_ai_core::NEW_CHAT_TITLE {
+        return trimmed.to_owned();
+    }
+    t(lang, Words::BotsOtherConversation).to_owned()
+}
+
+fn review_question_markdown(
+    lang: koru_i18n::Lang,
+    item: &wire::ReviewItem,
+    question: &wire::WaitingQuestion,
+) -> String {
+    let mut out = String::new();
+    if item.routine.is_nil() {
+        let context = if let Some(peer) = question.peer.as_deref().filter(|p| !p.trim().is_empty())
+        {
+            koru_i18n::fill(t(lang, Words::BotsReviewWaitingWith), &[peer.trim()])
+        } else {
+            let name = review_item_title(lang, item);
+            koru_i18n::fill(t(lang, Words::BotsReviewWaitingIn), &[name.as_str()])
+        };
+        out.push_str(&context);
+        out.push_str("\n\n");
+    }
+    out.push_str(&question_markdown_localized(lang, question));
+    out
+}
+
+fn review_failed_start_markdown(
+    lang: koru_i18n::Lang,
+    item: &wire::ReviewItem,
+    failed: &wire::FailedStart,
+) -> String {
+    if let Some(peer) = failed.peer.as_deref().filter(|p| !p.trim().is_empty()) {
+        return koru_i18n::fill(t(lang, Words::BotsReviewCouldNotStartWith), &[peer.trim()]);
+    }
+    let trimmed = item.name.trim();
+    if !trimmed.is_empty() && trimmed != koru_ai_core::NEW_CHAT_TITLE {
+        return koru_i18n::fill(t(lang, Words::BotsReviewCouldNotStartIn), &[trimmed]);
+    }
+    t(lang, Words::BotsEngineCouldNotStart).to_owned()
+}
+
+fn question_markdown_localized(lang: koru_i18n::Lang, question: &wire::WaitingQuestion) -> String {
     use koru_ai_wire::bot_threads::Prompt;
     let mut out = String::new();
     match &question.prompt {
@@ -2716,9 +2961,15 @@ pub(crate) fn question_markdown(question: &wire::WaitingQuestion) -> String {
                 }
             }
         }
-        Prompt::Approval { summary, .. } => {
+        Prompt::Approval {
+            summary, detail, ..
+        } => {
             out.push_str("### ");
-            out.push_str(summary.trim());
+            out.push_str(&agents::summary_words(lang, summary));
+            if let Some(detail) = detail.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                out.push_str("\n\n");
+                out.push_str(detail);
+            }
         }
     }
     out

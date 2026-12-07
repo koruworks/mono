@@ -608,6 +608,12 @@ pub(super) fn apply(
             if changed != 1 {
                 return Err(Error::StaleTurn);
             }
+            let turn_bot: String = tx.query_row(
+                "SELECT bot FROM turns WHERE id=?1",
+                [turn.to_string()],
+                |r| r.get(0),
+            )?;
+            crate::routines::review::invalidate(&tx, id(turn_bot)?, now)?;
             if *fresh {
                 tx.execute(
                     "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.fresh_session',json('true')) AS BLOB) WHERE id=?1",

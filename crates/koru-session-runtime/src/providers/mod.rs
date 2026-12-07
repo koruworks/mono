@@ -23,7 +23,7 @@ pub use readiness::ProviderReadinessCache;
 
 pub use acp::*;
 pub use acp_failure::*;
-pub use builtin::builtin_providers;
+pub use builtin::{builtin_providers, builtin_providers_with_accounts};
 pub use catalog::{
     CATALOG_FORMAT, CatalogDrop, CatalogStore, MAX_CATALOG_FILE_BYTES, MemoryCatalogStore,
     ModelSlot, ModelSlots, ProviderCatalogCache,

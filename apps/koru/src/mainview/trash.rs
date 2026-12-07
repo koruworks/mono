@@ -638,6 +638,9 @@ impl MainView {
                     super::ToastPayload::OpenProfiles => {
                         self.open_profiles_popover();
                     }
+                    super::ToastPayload::OpenCloud => {
+                        self.open_manage(crate::manage::Page::Cloud);
+                    }
                     super::ToastPayload::RestoreWorkspaceTo { workspace, profile } => {
                         self.ask_restore_workspace_to(workspace, profile);
                     }

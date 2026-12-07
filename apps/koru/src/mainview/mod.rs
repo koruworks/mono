@@ -617,6 +617,9 @@ pub(crate) enum ToastPayload {
     /// A trusted device deleted a Profile; reveal the remaining Profiles so
     /// the person can choose where to go next.
     OpenProfiles,
+    /// Cloud sync paused by the Free 100-note limit: open *Koru Cloud* so the
+    /// person can inspect workspaces or upgrade.
+    OpenCloud,
     /// A feedback report both attempts failed to deliver. Its action reopens
     /// the form, which the restored draft has already refilled, so the person
     /// can look at what they wrote before pressing Send again.
@@ -4083,6 +4086,9 @@ impl MainView {
                 // store, so there is no folder branch left to take here.
                 self.new_document = None;
                 self.ask_pane(koru_workspace_host::PaneRequest::CreateDocument(title));
+                if self.account_state.cloud_note_limit_paused {
+                    self.show_cloud_note_limit_notice();
+                }
                 return true;
             }
             NewDocumentAction::CreateWorkspace(name) => {
@@ -7932,6 +7938,21 @@ impl MainView {
         true
     }
 
+    /// Tell the user that Cloud sync is paused under the Free 100-note limit
+    /// and new notes won't be synced, with a button to open *Koru Cloud*.
+    fn show_cloud_note_limit_notice(&mut self) -> bool {
+        let lang = crate::format::lang();
+        self.toast = Some((
+            koru_ui::Toast::new(
+                koru_i18n::t(lang, koru_i18n::Key::CloudUploadNoteLimit).to_owned(),
+                Some(koru_i18n::t(lang, koru_i18n::Key::CloudTabSection)),
+                Instant::now(),
+            ),
+            ToastPayload::OpenCloud,
+        ));
+        true
+    }
+
     /// The switcher's *New profile*: the Manage tab, on its New profile page.
     fn open_profile_creation(&mut self) -> bool {
         self.open_manage(crate::manage::Page::NewProfile)
@@ -8735,6 +8756,7 @@ impl MainView {
             TabView::Settings(view) => view.show_page(page),
             _ => false,
         };
+        self.drain_settings_requests();
         opened || moved
     }
 
@@ -8744,6 +8766,7 @@ impl MainView {
             TabView::Settings(view) => view.scroll_to_voice(),
             _ => false,
         };
+        self.drain_settings_requests();
         opened || moved
     }
 
@@ -12770,17 +12793,17 @@ impl View for MainView {
         self.push_chat_meter_level(level)
     }
 
-    /// A model was installed or deleted, so every Settings tab in this window
-    /// takes another reading of the cache.
+    /// A model was installed or deleted (or live microphones changed), so every
+    /// Settings and Welcome tab in this window takes another reading.
     fn voice_models_changed(&mut self) -> bool {
         // The devices the worker listed moved too: a chat's open
         // microphone panel shows them (D103).
         let mut changed = self.push_chat_microphones();
-        for tab in self.tabs_mut().iter_mut() {
-            if let TabView::Welcome(w) = &mut tab.view {
-                changed |= w.voice_models_changed();
-            }
-        }
+        changed |= self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Welcome(w) => w.voice_models_changed(),
+            TabView::Settings(s) => View::voice_models_changed(s),
+            _ => false,
+        });
         changed
     }
 
@@ -14851,6 +14874,9 @@ impl View for MainView {
             // synchronously before taking another request (including Agent's).
             self.queued_drafts.pop_front();
             self.promoting = Some(origin);
+            if self.account_state.cloud_note_limit_paused {
+                self.show_cloud_note_limit_notice();
+            }
             return Some(match child_of {
                 Some(parent) => PaneRequest::CreateDocumentIn {
                     parent,
@@ -16038,9 +16064,13 @@ impl View for MainView {
         if self.account_state == state {
             return false;
         }
+        let was_note_limit_paused = self.account_state.cloud_note_limit_paused;
         let account_changed = self.account_state.active_scope != state.active_scope
             || self.account_state.active_account_id != state.active_account_id;
         self.account_state = state.clone();
+        let note_limit_notice = state.cloud_note_limit_paused
+            && !was_note_limit_paused
+            && self.show_cloud_note_limit_notice();
         if account_changed
             || matches!(
                 state.stage,
@@ -16086,7 +16116,11 @@ impl View for MainView {
                 owner_scope: self.account_scope,
                 command: koru_agent_wire::AccountCommand::ReconcileProfileLifecycles,
             });
-        changed | explore_changed | reconciled | self.drain_manage_profiles_request()
+        changed
+            | explore_changed
+            | reconciled
+            | note_limit_notice
+            | self.drain_manage_profiles_request()
     }
 
     fn account_result(
@@ -17756,6 +17790,7 @@ impl View for MainView {
         let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
         let preview_changed = self.maintain_explore_preview(now);
         let files_reader_changed = self.maintain_files_reader();
+        self.drain_settings_requests();
         self.refresh_help();
         if self.support.is_some() || self.fab.is_some() {
             // Serviced by the background pass, which runs in both loop paths.
@@ -20910,6 +20945,35 @@ impl MainView {
         })
     }
 
+    /// The hovered tab's full title tooltip, wrapped at most 400 px wide,
+    /// anchored to that tab in whichever pane the pointer is over.
+    fn hovered_tab_tooltip(&self, index: usize) -> Option<TooltipContent> {
+        const TAB_TOOLTIP_KEY: u64 = 0x5441_4200_0000_0000;
+        const TAB_TOOLTIP_MAX_W: f32 = 400.0;
+        for (path, _) in self.panes.leaf_rects(self.content()) {
+            let Some(header) = self.lane_rect_for(&path) else {
+                continue;
+            };
+            if !header.contains(self.pointer.0, self.pointer.1) {
+                continue;
+            }
+            let group = self.panes.group(&path)?;
+            let rect = tabs::layout(header, &group.widths, group.scroll)
+                .get(index)?
+                .body;
+            let tab = group.tabs().get(index)?;
+            let title = tab.tooltip();
+            if title.trim().is_empty() {
+                return None;
+            }
+            return Some(
+                TooltipContent::new(TAB_TOOLTIP_KEY ^ tab.id, rect, title)
+                    .wrapped_at(TAB_TOOLTIP_MAX_W),
+            );
+        }
+        None
+    }
+
     /// The `+` button the pointer is over, whichever pane it belongs to — the
     /// New-tab tooltip anchors to this, not to the focused pane's `+`.
     fn hovered_new_tab_rect(&self) -> Option<Rect> {
@@ -20994,6 +21058,7 @@ impl MainView {
                 ),
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::ReminderAttention),
             )),
+            Hit::Tab(i) => self.hovered_tab_tooltip(i),
             Hit::NewTab => self.hovered_new_tab_rect().map(|slot| {
                 TooltipContent::new(
                     4,

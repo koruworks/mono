@@ -188,6 +188,7 @@ pub fn static_code(code: &str) -> &'static str {
         // every code above it on purpose: those end a session, this one
         // describes a session that ran to the end with a unit left behind.
         "cloud_unit_unavailable",
+        "account_note_limit",
     ];
     KNOWN
         .iter()

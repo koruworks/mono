@@ -2502,6 +2502,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .ok_or_else(|| Error::new(Code::CorruptState, "this workspace has no documents"))
     }
 
+    /// The workspace's indexed document entries without forcing a closed
+    /// workspace's manifest snapshot into memory (same fast path as
+    /// [`Self::workspace_usage`]).
+    pub fn document_entries(&mut self, workspace: WorkspaceId) -> Result<Vec<DocumentEntry>> {
+        self.workspace_including_deleted(workspace)?;
+        match self.open.get(&workspace) {
+            Some(open) => open.repo.entries(),
+            None => self.backend.open_workspace(workspace)?.entries(),
+        }
+    }
+
     /// How many live listed entries a workspace holds and the blob metadata
     /// needed to measure the live references in the projection layer.
     ///

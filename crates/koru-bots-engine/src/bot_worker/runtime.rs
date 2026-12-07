@@ -333,7 +333,6 @@ pub(super) fn run(
                         ports::Port::new(
                             client.clone(),
                             reservation,
-                            configuration.selection.clone(),
                             workspace.clone(),
                             server.endpoint(),
                             Arc::clone(&registry),

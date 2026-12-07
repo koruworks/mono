@@ -71,6 +71,9 @@ struct Shared {
     signins: HashMap<String, Arc<Mutex<koru_agent_accounts::SignIn>>>,
     /// The last operation that failed, for the page to say.
     failure: Option<String>,
+    /// Agent kinds whose account set changed and should be re-probed by the
+    /// session host so readiness and model lists reflect the active login.
+    needs_provider_refresh: HashSet<String>,
 }
 
 struct Service {
@@ -340,7 +343,9 @@ pub(crate) fn check_sign_in(id: &str) {
                 Ok(Some(account)) => {
                     tracing::info!(target: "koru::accounts", kind = %account.kind, state = ?account.state, "account sign-in checked");
                     let who = (account.kind.clone(), Some(account.id.clone()));
-                    shared().usage.remove(&who);
+                    let mut guard = shared();
+                    guard.usage.remove(&who);
+                    guard.needs_provider_refresh.insert(account.kind);
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -368,6 +373,7 @@ pub(crate) fn use_account(kind: &str, id: Option<&str>) -> bool {
         Ok(changed) => {
             if changed {
                 tracing::info!(target: "koru::accounts", kind, system_default = id.is_none(), "account selected");
+                shared().needs_provider_refresh.insert(kind.to_owned());
                 bump();
             }
             changed
@@ -429,6 +435,7 @@ pub(crate) fn set_own_hidden(kind: &str, hide: bool) -> bool {
         Ok(changed) => {
             if changed {
                 tracing::info!(target: "koru::accounts", kind, hide, "the agent's own login");
+                shared().needs_provider_refresh.insert(kind.to_owned());
                 bump();
             }
             changed
@@ -469,16 +476,33 @@ pub(crate) fn remove(id: &str) {
     let Some(accounts) = service().accounts.clone() else {
         return;
     };
+    let kind = accounts
+        .read()
+        .account(id)
+        .map(|account| account.kind.clone());
     let id = id.to_owned();
     let _ = std::thread::Builder::new()
         .name("koru-account-remove".into())
         .spawn(move || {
-            if let Err(error) = accounts.remove(&id) {
-                tracing::warn!(target: "koru::accounts", %error, "account not removed");
-                shared().failure = Some(error.to_string());
+            match accounts.remove(&id) {
+                Ok(_) => {
+                    if let Some(kind) = kind {
+                        shared().needs_provider_refresh.insert(kind);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(target: "koru::accounts", %error, "account not removed");
+                    shared().failure = Some(error.to_string());
+                }
             }
             bump();
         });
+}
+
+/// Agent kinds whose accounts changed since the last drain and need a host
+/// readiness/model re-probe.
+pub(crate) fn take_provider_refreshes() -> Vec<String> {
+    shared().needs_provider_refresh.drain().collect()
 }
 
 /// What a person reads for an account: the name they gave it, else its

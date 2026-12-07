@@ -12,7 +12,7 @@ use koru_session_profiles::ProfileLabel;
 use koru_session_protocol::{
     AttachmentId, ControllerLeaseToken, ControllerState, ErrorCode, SessionFailure, SessionId,
 };
-use koru_session_runtime::providers::{ProviderCatalogCache, builtin_providers};
+use koru_session_runtime::providers::{ProviderCatalogCache, builtin_providers_with_accounts};
 use koru_session_runtime::{
     AgentEventUpdate, AttachmentPathResolver, EnvironmentPolicy, RawOutputUpdate, SessionCreate,
     SessionLaunch, SessionRegistry, SessionResourceLifecycle, SessionRuntimeConfig, SpawnRequest,
@@ -324,7 +324,12 @@ pub async fn serve(
     let lifecycle: Arc<dyn koru_session_runtime::SessionLifecycleSink> = Arc::new(
         LifecycleQueue::start(bootstrap.segment.clone(), bootstrap.root.clone()),
     );
-    let managed_providers = Arc::new(builtin_providers(resources.clone()));
+    let accounts =
+        koru_agent_accounts::Accounts::in_sessions_dir(bootstrap.sessions_directory.clone());
+    let managed_providers = Arc::new(builtin_providers_with_accounts(
+        resources.clone(),
+        accounts.clone(),
+    ));
     // The catalog loads its file before the first probe, so a persisted
     // list is there to show while every agent still reads *Checking*.
     let catalog = ProviderCatalogCache::new(
@@ -350,9 +355,7 @@ pub async fn serve(
                 .with_resources(resources.clone())
                 .with_attachment_paths(resources.clone())
                 .with_managed_providers(managed_providers)
-                .with_accounts(koru_agent_accounts::Accounts::in_sessions_dir(
-                    bootstrap.sessions_directory.clone(),
-                )),
+                .with_accounts(accounts),
         ),
         projects: ProjectRegistry::open(&paths, lifecycle),
         attachments,

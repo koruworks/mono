@@ -401,3 +401,119 @@ fn the_queue_counts_each_routine_and_clears_through_a_time() {
     assert_eq!(page.count, 0);
     assert!(page.routines.is_empty());
 }
+
+#[test]
+fn review_queue_surfaces_between_bots_approvals_and_failed_starts() {
+    let mut f = Fixture::new();
+    let other_bot = Uuid::new_v4();
+    let c = &f.db.connection;
+    c.execute(
+        "INSERT INTO bots(id,owner,name,settings,access,knowledge_pages,visibility,paused,lifecycle,revision,policy_revision,created_at_ms,updated_at_ms)
+         SELECT ?1,owner,'Chief of Staff',settings,access,knowledge_pages,visibility,0,'active',1,1,1,1 FROM bots WHERE id=?2",
+        params![other_bot.to_string(), f.bot.to_string()],
+    )
+    .unwrap();
+
+    // 1. A between_bots thread with an open approval for f.bot.
+    let approval_thread = Uuid::new_v4();
+    let approval_turn = Uuid::new_v4();
+    let question_id = Uuid::new_v4();
+    c.execute(
+        "INSERT INTO threads(id,bot,kind,title,lifecycle) VALUES (?1,?2,'between_bots','','active')",
+        params![approval_thread.to_string(), other_bot.to_string()],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO participants(thread,participant,kind) VALUES (?1,?2,'bot'),(?1,?3,'bot')",
+        params![
+            approval_thread.to_string(),
+            other_bot.to_string(),
+            f.bot.to_string()
+        ],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms)
+         VALUES (?1,?2,?3,x'7b7d','needs_you',1,x'7b7d',100)",
+        params![
+            approval_turn.to_string(),
+            approval_thread.to_string(),
+            f.bot.to_string()
+        ],
+    )
+    .unwrap();
+    let prompt = serde_json::to_vec(&serde_json::json!({
+        "kind": "approval",
+        "summary": "mcp__koru_run__message_bot",
+        "choices": []
+    }))
+    .unwrap();
+    c.execute(
+        "INSERT INTO questions(id,turn,prompt,state) VALUES (?1,?2,?3,'open')",
+        params![question_id.to_string(), approval_turn.to_string(), prompt],
+    )
+    .unwrap();
+
+    // 2. A between_bots thread whose latest turn hit setup_failure="provider".
+    let failed_thread = Uuid::new_v4();
+    let failed_turn = Uuid::new_v4();
+    c.execute(
+        "INSERT INTO threads(id,bot,kind,title,lifecycle) VALUES (?1,?2,'between_bots','','active')",
+        params![failed_thread.to_string(), other_bot.to_string()],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO participants(thread,participant,kind) VALUES (?1,?2,'bot'),(?1,?3,'bot')",
+        params![
+            failed_thread.to_string(),
+            other_bot.to_string(),
+            f.bot.to_string()
+        ],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms)
+         VALUES (?1,?2,?3,x'7b7d','needs_you',1,?4,200)",
+        params![
+            failed_turn.to_string(),
+            failed_thread.to_string(),
+            f.bot.to_string(),
+            br#"{"setup_failure":"provider"}"#.as_slice()
+        ],
+    )
+    .unwrap();
+
+    let page = f.db.routine_reviews(&f.who, f.bot, None).unwrap();
+    assert_eq!(page.count, 2);
+    assert_eq!(page.items.len(), 2);
+    let q_item = page
+        .items
+        .iter()
+        .find(|i| i.occurrence == question_id)
+        .expect("approval item");
+    assert_eq!(q_item.review.as_deref(), Some("question"));
+    assert!(q_item.routine.is_nil());
+    let q = q_item.question.as_ref().unwrap();
+    assert_eq!(q.thread, approval_thread);
+    assert_eq!(q.peer.as_deref(), Some("Chief of Staff"));
+
+    let f_item = page
+        .items
+        .iter()
+        .find(|i| i.occurrence == failed_turn)
+        .expect("failed start item");
+    assert_eq!(f_item.review.as_deref(), Some("failed_start"));
+    assert!(f_item.routine.is_nil());
+    let fs = f_item.failed_start.as_ref().unwrap();
+    assert_eq!(fs.thread, failed_thread);
+    assert_eq!(fs.reason, "provider");
+    assert_eq!(fs.peer.as_deref(), Some("Chief of Staff"));
+
+    // Filtering by a specific Routine excludes non-routine conversation items.
+    let routine = f.create();
+    let filtered =
+        f.db.routine_reviews_of(&f.who, f.bot, None, Some(routine.id))
+            .unwrap();
+    assert_eq!(filtered.count, 0);
+    assert!(filtered.items.is_empty());
+}

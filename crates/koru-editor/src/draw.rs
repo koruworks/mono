@@ -909,6 +909,7 @@ pub fn missing_image_detail(
             "paused_by_person" => Some(Key::ImageHeldByYou),
             "cloud_access_unavailable" => Some(Key::ImageHeldByCloudOff),
             "object_too_large" => Some(Key::ImageHeldTooLarge),
+            "account_note_limit" => Some(Key::ImageHeldNoteLimit),
             _ => None,
         };
         return match key {

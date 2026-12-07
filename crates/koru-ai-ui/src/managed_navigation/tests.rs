@@ -919,7 +919,7 @@ fn a_document_a_bot_made_is_a_tile_that_asks_once_for_its_preview() {
     assert_eq!(
         surface.take_document_preview_requests(),
         vec![crate::DocumentPreviewRequest {
-            workspace: card.workspace.unwrap(),
+            workspace: card.workspace,
             document,
             revision: 3,
         }]
@@ -1454,4 +1454,162 @@ fn mid_turn_document_sits_above_live_work_indicator() {
         tile_row.top,
         work.top
     );
+}
+
+#[test]
+fn bot_reply_linking_a_document_renders_a_preview_tile_and_clickable_title_link() {
+    let (mut surface, _, _) = surface();
+    let doc = DocumentId::new();
+    let expected_workspace = surface.owned_destination();
+    surface
+        .document_titles
+        .insert(doc, "Launch-Day Briefing".into());
+
+    let reply_id = Uuid::new_v4();
+    let mut reply = crate::managed::tests::message(10, reply_id);
+    reply.content.body =
+        format!("Your briefing is ready: [[koru://doc/{doc}]]\n\nIt fits on one page.");
+    let reply2_id = Uuid::new_v4();
+    let mut reply2 = crate::managed::tests::message(12, reply2_id);
+    reply2.content.body = format!("[[koru://doc/{doc}]]");
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(reply);
+    }
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    // 1. Inline raw token became a clickable titled link.
+    let layout = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(MessageId::from_uuid(reply_id)))
+        .expect("bot reply layout");
+    let first_block = layout.blocks.first().expect("first block");
+    assert!(
+        !first_block.text.contains("[[koru://doc/"),
+        "raw token must not remain visible: {:?}",
+        first_block.text
+    );
+    assert!(
+        first_block.text.contains("Launch-Day Briefing"),
+        "expected resolved title in block text: {:?}",
+        first_block.text
+    );
+    assert_eq!(first_block.links.len(), 1);
+    assert_eq!(first_block.links[0].url, format!("koru://doc/{doc}"));
+
+    // 2. Preview tile is anchored under the message and requests a preview.
+    let tiles: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(tiles[0].after, Some(MessageId::from_uuid(reply_id)));
+    let tile = tiles[0].tile.as_ref().unwrap();
+    assert_eq!(tile.title, "Launch-Day Briefing");
+    assert_eq!(tile.revision, 10);
+    assert_eq!(
+        surface.take_document_preview_requests(),
+        vec![crate::DocumentPreviewRequest {
+            workspace: expected_workspace,
+            document: doc,
+            revision: 10,
+        }]
+    );
+
+    // 3. Clicking the tile opens the document.
+    let index = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .position(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .unwrap();
+    surface.activate_managed_navigation(index);
+    assert!(matches!(
+        surface.take_open_document_request(),
+        Some(koru_link::KoruLink::Document { document: id, .. }) if id == doc.as_uuid()
+    ));
+
+    // 4. A later standalone link-only reply strips the raw link block and
+    // refreshes the single tile's preview revision without duplicating it.
+    surface.managed.as_mut().unwrap().ingest(reply2);
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    let second_layout = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(MessageId::from_uuid(reply2_id)))
+        .expect("second reply layout");
+    assert!(
+        second_layout.blocks.is_empty() && second_layout.folded_empty_answer(),
+        "standalone link-only Bot message collapses so the preview tile stands for it"
+    );
+    let tiles_after: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(tiles_after.len(), 1, "must not duplicate the preview tile");
+    assert_eq!(tiles_after[0].after, Some(MessageId::from_uuid(reply_id)));
+    assert_eq!(tiles_after[0].tile.as_ref().unwrap().revision, 12);
+    assert_eq!(
+        surface.take_document_preview_requests(),
+        vec![crate::DocumentPreviewRequest {
+            workspace: expected_workspace,
+            document: doc,
+            revision: 12,
+        }]
+    );
+}
+
+#[test]
+fn linked_document_does_not_duplicate_existing_output_card_tile() {
+    let (mut surface, _, _) = surface();
+    let doc = DocumentId::new();
+    let reply_id = Uuid::new_v4();
+    let mut reply = crate::managed::tests::message(10, reply_id);
+    reply.content.body = format!("Created [[koru://doc/{doc}]]");
+    let mut created = output_card(doc, 9);
+    created.message = reply_id;
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(reply);
+        state.navigation.ingest(Page {
+            items: vec![created.clone()],
+            ..Default::default()
+        });
+    }
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    let tiles: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(tiles[0].id, created.id);
+    assert_eq!(tiles[0].tile.as_ref().unwrap().revision, 10);
 }

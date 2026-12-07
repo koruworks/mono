@@ -21,6 +21,7 @@ pub struct CodexCompatibilityProbe {
     executable: OsString,
     working_directory: PathBuf,
     attachment_paths: Arc<dyn AttachmentPathResolver>,
+    probe_accounts: Vec<Option<koru_agent_accounts::AccountEnv>>,
 }
 
 impl CodexCompatibilityProbe {
@@ -33,7 +34,36 @@ impl CodexCompatibilityProbe {
             executable: executable.into(),
             working_directory: working_directory.into(),
             attachment_paths,
+            probe_accounts: vec![None],
         }
+    }
+
+    /// The account environments this probe tries in order when authenticating
+    /// a session (managed accounts before/instead of System default).
+    pub fn with_accounts(mut self, accounts: Vec<Option<koru_agent_accounts::AccountEnv>>) -> Self {
+        self.probe_accounts = if accounts.is_empty() {
+            vec![None]
+        } else {
+            accounts
+        };
+        self
+    }
+
+    fn try_accounts<T>(
+        &self,
+        mut run: impl FnMut(Option<koru_agent_accounts::AccountEnv>) -> Result<T, ProviderFailure>,
+    ) -> Result<T, ProviderFailure> {
+        let mut last_auth_error = None;
+        for account in &self.probe_accounts {
+            match run(account.clone()) {
+                Ok(value) => return Ok(value),
+                Err(error) if error.diagnostic == ProviderDiagnostic::AuthenticationRequired => {
+                    last_auth_error = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_auth_error.expect("probe_accounts is never empty"))
     }
 
     pub(super) fn version(&self, limits: ProbeLimits) -> Result<ProviderVersion, ProviderFailure> {
@@ -94,6 +124,7 @@ fn refused(found: Option<ProviderVersion>) -> ProviderFailure {
 pub struct CodexFactory {
     attachment_paths: Arc<dyn AttachmentPathResolver>,
     limits: ProbeLimits,
+    accounts: Option<koru_agent_accounts::Accounts>,
 }
 
 impl CodexFactory {
@@ -101,7 +132,21 @@ impl CodexFactory {
         Self {
             attachment_paths,
             limits: ProbeLimits::default(),
+            accounts: None,
         }
+    }
+
+    /// Managed accounts for probing readiness, models and commands.
+    pub fn with_accounts(mut self, accounts: koru_agent_accounts::Accounts) -> Self {
+        self.accounts = Some(accounts);
+        self
+    }
+
+    fn probe_accounts(&self) -> Vec<Option<koru_agent_accounts::AccountEnv>> {
+        self.accounts
+            .as_ref()
+            .map(|accounts| accounts.probe_candidates(koru_agent_accounts::CODEX))
+            .unwrap_or_else(|| vec![None])
     }
 }
 
@@ -122,15 +167,19 @@ impl ManagedProviderFactory for CodexFactory {
             executable.clone(),
             working_directory.clone(),
             Arc::clone(&self.attachment_paths),
-        );
+        )
+        .with_accounts(self.probe_accounts());
         let version = admit(probe.version(self.limits)?)?;
-        let config = CodexConfig::new(
-            executable,
-            working_directory,
-            version,
-            Arc::clone(&self.attachment_paths),
-        )?;
-        CodexControl::new(config).discover_models()
+        probe.try_accounts(|account| {
+            let config = CodexConfig::new(
+                executable.clone(),
+                working_directory.clone(),
+                version.clone(),
+                Arc::clone(&self.attachment_paths),
+            )?
+            .with_account(account);
+            CodexControl::new(config).discover_models()
+        })
     }
 
     /// The folder's skills from the app-server's own `skills/list` (koru-ai
@@ -146,15 +195,19 @@ impl ManagedProviderFactory for CodexFactory {
             executable.clone(),
             working_directory.clone(),
             Arc::clone(&self.attachment_paths),
-        );
+        )
+        .with_accounts(self.probe_accounts());
         let version = admit(probe.version(self.limits)?)?;
-        let config = CodexConfig::new(
-            executable,
-            working_directory,
-            version,
-            Arc::clone(&self.attachment_paths),
-        )?;
-        CodexControl::new(config).discover_commands()
+        probe.try_accounts(|account| {
+            let config = CodexConfig::new(
+                executable.clone(),
+                working_directory.clone(),
+                version.clone(),
+                Arc::clone(&self.attachment_paths),
+            )?
+            .with_account(account);
+            CodexControl::new(config).discover_commands()
+        })
     }
 
     /// Codex advertises no modes; Koru gives it three (koru-ai D7).
@@ -168,11 +221,14 @@ impl ManagedProviderFactory for CodexFactory {
         working_directory: PathBuf,
     ) -> Result<Box<dyn CompatibilityProbe>, ProviderFailure> {
         let executable = crate::providers::resolve_probe_executable(&executable)?;
-        Ok(Box::new(CodexCompatibilityProbe::new(
-            executable,
-            working_directory,
-            Arc::clone(&self.attachment_paths),
-        )))
+        Ok(Box::new(
+            CodexCompatibilityProbe::new(
+                executable,
+                working_directory,
+                Arc::clone(&self.attachment_paths),
+            )
+            .with_accounts(self.probe_accounts()),
+        ))
     }
 
     fn create(&self, request: ManagedProviderRequest) -> Result<ManagedProvider, ProviderFailure> {
@@ -237,22 +293,25 @@ impl CompatibilityProbe for CodexCompatibilityProbe {
 
     fn probe(&self, limits: ProbeLimits) -> Result<AgentCapabilities, ProviderFailure> {
         let version = admit(self.version(limits)?)?;
-        let config = CodexConfig::new(
-            self.executable.clone(),
-            self.working_directory.clone(),
-            version,
-            Arc::clone(&self.attachment_paths),
-        )?
-        .with_limits(
-            limits.maximum_output_bytes.max(1),
-            DEFAULT_INPUT_BYTES,
-            DEFAULT_EVENT_CAPACITY,
-            limits.timeout,
-            limits.timeout,
-        )?;
-        let mut control = CodexControl::new(config);
-        let capabilities = control.start(AgentStart::fresh(SessionId::mint(), None))?;
-        control.shutdown()?;
-        Ok(capabilities)
+        self.try_accounts(|account| {
+            let config = CodexConfig::new(
+                self.executable.clone(),
+                self.working_directory.clone(),
+                version.clone(),
+                Arc::clone(&self.attachment_paths),
+            )?
+            .with_account(account)
+            .with_limits(
+                limits.maximum_output_bytes.max(1),
+                DEFAULT_INPUT_BYTES,
+                DEFAULT_EVENT_CAPACITY,
+                limits.timeout,
+                limits.timeout,
+            )?;
+            let mut control = CodexControl::new(config);
+            let capabilities = control.start(AgentStart::fresh(SessionId::mint(), None))?;
+            control.shutdown()?;
+            Ok(capabilities)
+        })
     }
 }

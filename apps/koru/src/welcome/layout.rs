@@ -244,6 +244,7 @@ pub(super) const FIELD_PAD_X: f32 = 10.0;
 
 /// How wide the command field is around `text`: set like the *Copy* button
 /// beside it ([`theme::role::row`]), so the two read as one line.
+#[cfg(test)]
 pub(super) fn field_w(engine: &mut TextEngine, text: &str) -> f32 {
     engine.simple_layout(text, theme::role::row()).width() + FIELD_PAD_X * 2.0
 }

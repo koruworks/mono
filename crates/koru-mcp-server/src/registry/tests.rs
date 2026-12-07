@@ -131,9 +131,14 @@ fn eligibility_separates_device_host_from_handler_families_and_callers() {
     let bot = CatalogSelection::bot_native();
     assert!(bot.capabilities.is_device());
     assert!(is_eligible(spec("list_tasks").unwrap(), &bot));
+    assert!(is_eligible(spec("list_task_lists").unwrap(), &bot));
+    assert!(is_eligible(spec("create_task").unwrap(), &bot));
+    assert!(is_eligible(spec("update_task").unwrap(), &bot));
+    assert!(is_eligible(spec("delete_task").unwrap(), &bot));
+    assert!(is_eligible(spec("create_task_list").unwrap(), &bot));
+    assert!(is_eligible(spec("update_task_list").unwrap(), &bot));
     assert!(is_eligible(spec("read_file").unwrap(), &bot));
     assert!(is_eligible(spec("list_chats").unwrap(), &bot));
-    assert!(!is_eligible(spec("update_task").unwrap(), &bot));
     assert!(!is_eligible(spec("ensure_file_note").unwrap(), &bot));
     assert!(!is_eligible(spec("save_document_version").unwrap(), &bot));
     assert!(!is_eligible(

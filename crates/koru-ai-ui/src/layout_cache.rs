@@ -49,6 +49,34 @@ impl MessageLayout {
         self.external_sender_text.is_some()
     }
 
+    pub(crate) fn user_images_height(&self) -> f32 {
+        if self.role != ChatRole::User || self.attachments.is_empty() {
+            return 0.0;
+        }
+        crate::attachments::sent_image_tiles(
+            &self.attachments,
+            self.wrap_width,
+            !self.is_external_sender(),
+        )
+        .1
+    }
+
+    pub(crate) fn has_user_bubble(&self) -> bool {
+        self.role == ChatRole::User
+            && (!self.display.trim().is_empty()
+                || self.attachments.iter().any(|tile| !tile.is_image_preview())
+                || self.is_external_sender())
+    }
+
+    pub(crate) fn user_bubble_offset(&self) -> f32 {
+        let images = self.user_images_height();
+        if images > 0.0 && self.has_user_bubble() {
+            images + crate::attachments::IMAGE_BUBBLE_GAP
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn external_header_height(&self) -> f32 {
         self.external_sender
             .as_ref()

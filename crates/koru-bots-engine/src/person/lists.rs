@@ -87,7 +87,11 @@ pub(super) fn trashed(
 pub(super) const ELIGIBLE: &str = "WITH eligible AS (
  SELECT DISTINCT b.id AS bot,t.id AS thread,
  EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot=b.id AND x.state='needs_you'
+   AND json_extract(CAST(x.details AS TEXT),'$.setup_failure') IS NULL
    AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=x.thread AND newer.bot=x.bot AND newer.generation>x.generation)) AS needs_you,
+ EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot=b.id AND x.state='needs_you'
+   AND json_extract(CAST(x.details AS TEXT),'$.setup_failure') IS NOT NULL
+   AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=x.thread AND newer.bot=x.bot AND newer.generation>x.generation)) AS failed_start,
  (EXISTS(SELECT 1 FROM inbox i WHERE i.thread=t.id AND i.bot=b.id) OR
   EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot=b.id AND x.state IN ('queued','running','needs_you','parked','interrupted')
    AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=x.thread AND newer.bot=x.bot AND newer.generation>x.generation))) AS working
@@ -108,7 +112,7 @@ pub(super) fn activity_page(
     after: Option<koru_ai_core::bots::BotActivityCursor>,
 ) -> Result<Value, Error> {
     let sql = format!(
-        "{ELIGIBLE} SELECT bot,thread,needs_you FROM eligible
+        "{ELIGIBLE} SELECT bot,thread,needs_you,failed_start FROM eligible
         WHERE working AND (?4 IS NULL OR bot>?4 OR (bot=?4 AND thread>?5))
         ORDER BY bot,thread LIMIT 201"
     );
@@ -127,12 +131,13 @@ pub(super) fn activity_page(
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, bool>(2)?,
+                    r.get::<_, bool>(3)?,
                 ))
             },
         )?
         .map(|row| {
-            let (bot, thread, needs_you) = row?;
-            Ok(serde_json::json!({"bot":id(bot)?,"thread":id(thread)?,"needs_you":needs_you}))
+            let (bot, thread, needs_you, failed_start) = row?;
+            Ok(serde_json::json!({"bot":id(bot)?,"thread":id(thread)?,"needs_you":needs_you,"failed_start":failed_start}))
         })
         .collect::<Result<Vec<Value>, Error>>()?;
     let truncated = rows.len() > 200;

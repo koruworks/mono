@@ -391,6 +391,7 @@ impl ChatSurface {
             | Part::Action(_)
             | Part::Open(_)
             | Part::OpenConversation
+            | Part::StopWaiting
             | Part::RunDetails
             | Part::RunFailedOnly
             | Part::RunShowAll => return None,

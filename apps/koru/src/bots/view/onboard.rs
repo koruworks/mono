@@ -72,9 +72,10 @@ pub(crate) const SKIP: Key = Key::surface(SURFACE, "setup-skip");
 
 /// **The person's first message, from Save or Skip** (Steven, 2026-12-03:
 /// "even if the user presses cancel, send" something, "important is the
-/// system message to go out and so we can move on"): the role as typed, or
-/// that there is none yet, and then which Routines the Bot could set up,
-/// with three examples — so the Bot's first reply asks about them.
+/// system message to go out and so we can move on"; 2026-12-06: ask for ideal
+/// hourly, daily, or weekly routines tailored to the role and its goals, or
+/// clarifying questions when the role or goals aren't clear — no canned
+/// examples).
 pub(crate) fn first_message(lang: Lang, role: Option<&str>) -> String {
     let opening = match role.map(str::trim).filter(|role| !role.is_empty()) {
         Some(role) => role.to_owned(),

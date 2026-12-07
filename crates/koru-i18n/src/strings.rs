@@ -252,6 +252,8 @@ pub enum Key {
     AiAgentAsksUseTool,
     /// What an agent asks permission for, when it names only the kind `web_search`.
     AiAgentAsksWebSearch,
+    /// Approval card summary for Koru's `message_bot` tool (`mcp__koru_run__message_bot`). Non-English columns machine-written, awaiting a native read.
+    AiAgentAsksMessageBot,
     AiAgentModelsLoading,
     AiAgentModelsFailed,
     AiModelAgentDefault,
@@ -1925,6 +1927,18 @@ pub enum Key {
     // A Bot's tab (Bots P1.8 S4): its header over its conversation.
     /// A Bot tab's name before the Bot service has said the Bot's: a restored tab, for a moment.
     BotsTabUnnamed,
+    /// The person in a short Bot conversation tab label (e.g. "CTO, Mina, you"). Non-English columns machine-written, awaiting a native read.
+    BotsTabYou,
+    /// Review card title for a waiting or stalled Bot-to-Bot conversation. Non-English columns machine-written, awaiting a native read.
+    BotsReviewConversationWith,
+    /// Review card context when a Bot waits on the person in a Bot-to-Bot conversation. Non-English columns machine-written, awaiting a native read.
+    BotsReviewWaitingWith,
+    /// Review card context when a Bot waits on the person in another named conversation. Non-English columns machine-written, awaiting a native read.
+    BotsReviewWaitingIn,
+    /// Review card body when a Bot couldn't start in a Bot-to-Bot conversation. Non-English columns machine-written, awaiting a native read.
+    BotsReviewCouldNotStartWith,
+    /// Review card body when a Bot couldn't start in another named conversation. Non-English columns machine-written, awaiting a native read.
+    BotsReviewCouldNotStartIn,
     /// A Bot tab's header while the Bot is read for the first time. Never a Bot claimed early.
     BotsBotLoading,
     /// The Bot service did not answer a Bot tab. Shown **over what the header showed before**, never as an empty tab.
@@ -2740,12 +2754,14 @@ pub enum Key {
     CloudStorageFailed,
     CloudStorageStale,
     CloudStorageBasis,
+    CloudStorageFreeNoteLimit,
     CloudStorageUploads,
     CloudUploadPolicyUnavailable,
     CloudUploadPlanRequired,
     CloudUploadFileAllowance,
     CloudUploadUsageUnknown,
     CloudUploadAccountQuota,
+    CloudUploadNoteLimit,
     CloudUploadDocumentCount,
     CloudUploadDocumentBytes,
     CloudUploadPhysicalBytes,
@@ -3321,6 +3337,7 @@ pub enum Key {
     ImageHeldByYou,
     ImageHeldByCloudOff,
     ImageHeldTooLarge,
+    ImageHeldNoteLimit,
     ImageHeldUnknown,
     // Attaching a picture runs off the event loop: the placeholder's name for
     // a screen reader while it loads, and the report when it cannot be added.
@@ -3445,8 +3462,10 @@ pub enum Key {
     // Searchable Settings pages and their controls.
     SettingsAppearance,
     SettingsEditor,
+    SettingsVoice,
     SettingsAppearanceDescription,
     SettingsEditorDescription,
+    SettingsVoiceDescription,
     SettingsRemindersDescription,
     SettingsTerminalDescription,
     SettingsSystemDescription,
@@ -5987,7 +6006,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4328] = [
+    pub const ALL: [Key; 4340] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6128,6 +6147,7 @@ impl Key {
         Key::AiAgentAsksChangeFiles,
         Key::AiAgentAsksUseTool,
         Key::AiAgentAsksWebSearch,
+        Key::AiAgentAsksMessageBot,
         Key::AiAgentModelsLoading,
         Key::AiAgentModelsFailed,
         Key::AiModelAgentDefault,
@@ -7352,6 +7372,12 @@ impl Key {
         Key::BotsEngineStopped,
         Key::BotsEngineInputTooLarge,
         Key::BotsTabUnnamed,
+        Key::BotsTabYou,
+        Key::BotsReviewConversationWith,
+        Key::BotsReviewWaitingWith,
+        Key::BotsReviewWaitingIn,
+        Key::BotsReviewCouldNotStartWith,
+        Key::BotsReviewCouldNotStartIn,
         Key::BotsBotLoading,
         Key::BotsBotUnavailable,
         Key::BotsBotNoAccess,
@@ -7859,12 +7885,14 @@ impl Key {
         Key::CloudStorageFailed,
         Key::CloudStorageStale,
         Key::CloudStorageBasis,
+        Key::CloudStorageFreeNoteLimit,
         Key::CloudStorageUploads,
         Key::CloudUploadPolicyUnavailable,
         Key::CloudUploadPlanRequired,
         Key::CloudUploadFileAllowance,
         Key::CloudUploadUsageUnknown,
         Key::CloudUploadAccountQuota,
+        Key::CloudUploadNoteLimit,
         Key::CloudUploadDocumentCount,
         Key::CloudUploadDocumentBytes,
         Key::CloudUploadPhysicalBytes,
@@ -8240,6 +8268,7 @@ impl Key {
         Key::ImageHeldByYou,
         Key::ImageHeldByCloudOff,
         Key::ImageHeldTooLarge,
+        Key::ImageHeldNoteLimit,
         Key::ImageHeldUnknown,
         Key::ImageLoading,
         Key::ImageAddFailed,
@@ -8325,8 +8354,10 @@ impl Key {
         Key::CanvasStatusStopping,
         Key::SettingsAppearance,
         Key::SettingsEditor,
+        Key::SettingsVoice,
         Key::SettingsAppearanceDescription,
         Key::SettingsEditorDescription,
+        Key::SettingsVoiceDescription,
         Key::SettingsRemindersDescription,
         Key::SettingsTerminalDescription,
         Key::SettingsSystemDescription,
@@ -11896,6 +11927,17 @@ pub const ROWS: &[Row] = &[
         ar: "البحث في الويب",
         zh_hans: "搜索网页",
         ja: "ウェブを検索",
+    },
+    Row {
+        key: Key::AiAgentAsksMessageBot,
+        en: "Message another Bot",
+        es: "Enviar un mensaje a otro bot",
+        pt_br: "Enviar mensagem para outro bot",
+        de: "Einem anderen Bot schreiben",
+        fr: "Envoyer un message à un autre bot",
+        ar: "مراسلة بوت آخر",
+        zh_hans: "向另一个 Bot 发消息",
+        ja: "別の Bot にメッセージを送る",
     },
     Row {
         key: Key::AiAgentModelsLoading,
@@ -19948,6 +19990,12 @@ pub const ROWS: &[Row] = &[
         zh_hans: "Bot",
         ja: "Bot",
     },
+    Row { key: Key::BotsTabYou, en: "you", es: "tú", pt_br: "você", de: "du", fr: "vous", ar: "أنت", zh_hans: "你", ja: "あなた" },
+    Row { key: Key::BotsReviewConversationWith, en: "Conversation with {}", es: "Conversación con {}", pt_br: "Conversa com {}", de: "Unterhaltung mit {}", fr: "Conversation avec {}", ar: "محادثة مع \u{2068}{}\u{2069}", zh_hans: "与 {} 的对话", ja: "{} との会話" },
+    Row { key: Key::BotsReviewWaitingWith, en: "Waiting for you in its conversation with {}.", es: "Esperándote en su conversación con {}.", pt_br: "Aguardando você na conversa com {}.", de: "Wartet in der Unterhaltung mit {} auf dich.", fr: "Vous attend dans sa conversation avec {}.", ar: "بانتظارك في محادثته مع \u{2068}{}\u{2069}.", zh_hans: "在与 {} 的对话中等待你。", ja: "{} との会話であなたの対応を待っています。" },
+    Row { key: Key::BotsReviewWaitingIn, en: "Waiting for you in {}.", es: "Esperándote en {}.", pt_br: "Aguardando você em {}.", de: "Wartet in {} auf dich.", fr: "Vous attend dans {}.", ar: "بانتظارك في \u{2068}{}\u{2069}.", zh_hans: "在 {} 中等待你。", ja: "{} であなたの対応を待っています。" },
+    Row { key: Key::BotsReviewCouldNotStartWith, en: "This Bot couldn't start in its conversation with {}.", es: "Este bot no pudo iniciarse en su conversación con {}.", pt_br: "Este bot não conseguiu iniciar na conversa com {}.", de: "Dieser Bot konnte in der Unterhaltung mit {} nicht starten.", fr: "Ce bot n'a pas pu démarrer dans sa conversation avec {}.", ar: "تعذّر بدء هذا البوت في محادثته مع \u{2068}{}\u{2069}.", zh_hans: "此机器人无法在与 {} 的对话中启动。", ja: "このボットは {} との会話で開始できませんでした。" },
+    Row { key: Key::BotsReviewCouldNotStartIn, en: "This Bot couldn't start in {}.", es: "Este bot no pudo iniciarse en {}.", pt_br: "Este bot não conseguiu iniciar em {}.", de: "Dieser Bot konnte in {} nicht starten.", fr: "Ce bot n'a pas pu démarrer dans {}.", ar: "تعذّر بدء هذا البوت في \u{2068}{}\u{2069}.", zh_hans: "此机器人无法在 {} 中启动。", ja: "このボットは {} で開始できませんでした。" },
     Row {
         key: Key::BotsBotLoading,
         en: "Loading this bot…",
@@ -23295,12 +23343,14 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::CloudStorageFailed, en: "Could not check Cloud storage", es: "No se pudo comprobar el almacenamiento en la nube", pt_br: "Não foi possível verificar o armazenamento na nuvem", de: "Cloud-Speicher konnte nicht geprüft werden", fr: "Impossible de vérifier le stockage Cloud", ar: "تعذّر التحقق من التخزين السحابي", zh_hans: "无法检查云端存储", ja: "クラウドストレージを確認できませんでした" },
     Row { key: Key::CloudStorageStale, en: "Last checked {}; may be out of date", es: "Última comprobación: {}; puede estar desactualizado", pt_br: "Última verificação: {}; os dados podem estar desatualizados", de: "Zuletzt geprüft: {}; möglicherweise veraltet", fr: "Dernière vérification : {} ; peut être obsolète", ar: "آخر تحقق: {}؛ قد تكون البيانات قديمة", zh_hans: "上次检查：{}；数据可能已过期", ja: "最終確認：{}。情報が古い可能性があります" },
     Row { key: Key::CloudStorageBasis, en: "Files count by their original size. Writing does not count yet.", es: "Los archivos cuentan por su tamaño original. El texto aún no cuenta.", pt_br: "Os arquivos contam pelo tamanho original. A escrita ainda não conta.", de: "Dateien zählen mit ihrer Originalgröße. Geschriebener Text zählt noch nicht.", fr: "Les fichiers comptent selon leur taille d’origine. Le texte ne compte pas encore.", ar: "تُحتسب الملفات بحجمها الأصلي. لا تُحتسب الكتابة بعد.", zh_hans: "文件按原始大小计入用量。文字暂不计入。", ja: "ファイルは元のサイズで計上されます。文章はまだ計上されません。" },
+    Row { key: Key::CloudStorageFreeNoteLimit, en: "Free accounts include up to {0} synced notes across all workspaces.", es: "Las cuentas gratuitas incluyen hasta {0} notas sincronizadas en todos los espacios de trabajo.", pt_br: "Contas gratuitas incluem até {0} notas sincronizadas em todos os espaços de trabalho.", de: "Kostenlose Konten umfassen bis zu {0} synchronisierte Notizen in allen Arbeitsbereichen.", fr: "Les comptes gratuits incluent jusqu’à {0} notes synchronisées dans tous les espaces de travail.", ar: "تشمل الحسابات المجانية ما يصل إلى {0} ملاحظة متزامنة عبر جميع مساحات العمل.", zh_hans: "免费账户在所有工作区中最多可同步 {0} 篇笔记。", ja: "無料アカウントでは、すべてのワークスペースで最大 {0} 件のノートを同期できます。" },
     Row { key: Key::CloudStorageUploads, en: "Uploads in progress: {}", es: "Cargas en curso: {}", pt_br: "Uploads em andamento: {}", de: "Laufende Uploads: {}", fr: "Envois en cours : {}", ar: "التحميلات الجارية: {}", zh_hans: "上传中：{}", ja: "アップロード中：{}" },
     Row { key: Key::CloudUploadPolicyUnavailable, en: "Cloud permissions could not be checked. This upload is waiting.", es: "No se pudieron comprobar los permisos de Cloud. Esta carga está en espera.", pt_br: "Não foi possível verificar as permissões do Cloud. Este upload está aguardando.", de: "Die Cloud-Berechtigungen konnten nicht geprüft werden. Dieser Upload wartet.", fr: "Les autorisations Cloud n’ont pas pu être vérifiées. Cet envoi est en attente.", ar: "تعذّر التحقق من أذونات Cloud. هذا الرفع قيد الانتظار.", zh_hans: "无法检查 Cloud 权限。此上传正在等待。", ja: "Cloud の権限を確認できませんでした。このアップロードは待機中です。" },
     Row { key: Key::CloudUploadPlanRequired, en: "Your plan currently does not allow Cloud uploads. Your content stays on this device.", es: "Tu plan no permite cargas a Cloud actualmente. Tu contenido permanece en este dispositivo.", pt_br: "Seu plano não permite uploads para o Cloud no momento. Seu conteúdo fica neste dispositivo.", de: "Dein Tarif erlaubt derzeit keine Cloud-Uploads. Deine Inhalte bleiben auf diesem Gerät.", fr: "Votre forfait ne permet pas les envois Cloud actuellement. Votre contenu reste sur cet appareil.", ar: "لا تسمح خطتك حاليًا بالرفع إلى Cloud. يبقى محتواك على هذا الجهاز.", zh_hans: "你的套餐目前不允许上传到 Cloud。内容仍保留在此设备上。", ja: "現在のプランでは Cloud にアップロードできません。コンテンツはこのデバイスに残ります。" },
     Row { key: Key::CloudUploadFileAllowance, en: "This file stays on this device because it exceeds the Cloud allowance. Files above Koru Free’s 1 GB need Plus. Other files can still sync.", es: "Este archivo permanece en este dispositivo porque supera la cuota de Cloud. Los archivos de más de 1 GB de Koru Free necesitan Plus. Los demás archivos pueden seguir sincronizándose.", pt_br: "Este arquivo fica neste dispositivo porque excede a cota do Cloud. Arquivos acima de 1 GB do Koru Free precisam do Plus. Outros arquivos podem continuar sincronizando.", de: "Diese Datei bleibt auf diesem Gerät, da sie das Cloud-Kontingent überschreitet. Dateien über dem 1 GB von Koru Free benötigen Plus. Andere Dateien können weiter synchronisiert werden.", fr: "Ce fichier reste sur cet appareil car il dépasse le quota Cloud. Les fichiers dépassant le Go de Koru Free nécessitent Plus. Les autres fichiers peuvent continuer à se synchroniser.", ar: "يبقى هذا الملف على الجهاز لأنه يتجاوز حصة Cloud. الملفات التي تتجاوز حصة Koru Free البالغة 1 غيغابايت تحتاج إلى Plus. يمكن متابعة مزامنة الملفات الأخرى.", zh_hans: "此文件超过 Cloud 配额，将保留在此设备上。超过 Koru Free 1 GB 配额的文件需要 Plus。其他文件仍可同步。", ja: "このファイルは Cloud の容量上限を超えるため、このデバイスに残ります。Koru Free の 1 GB を超えるファイルには Plus が必要です。他のファイルは引き続き同期できます。" },
     Row { key: Key::CloudUploadUsageUnknown, en: "Cloud storage is still being checked. This upload is waiting; you can keep editing locally.", es: "Se está comprobando el almacenamiento de Cloud. Esta carga está en espera; puedes seguir editando localmente.", pt_br: "O armazenamento do Cloud ainda está sendo verificado. Este upload está aguardando; você pode continuar editando localmente.", de: "Der Cloud-Speicher wird noch geprüft. Dieser Upload wartet; du kannst lokal weiterarbeiten.", fr: "Le stockage Cloud est encore en cours de vérification. Cet envoi attend ; vous pouvez continuer à modifier le contenu localement.", ar: "لا يزال التخزين في Cloud قيد التحقق. هذا الرفع قيد الانتظار؛ يمكنك مواصلة التحرير محليًا.", zh_hans: "仍在检查 Cloud 存储。此上传正在等待；你可以继续在本地编辑。", ja: "Cloud ストレージを確認中です。このアップロードは待機しています。ローカルでの編集は続けられます。" },
     Row { key: Key::CloudUploadAccountQuota, en: "There is not enough Cloud space for this upload. Free some space or increase your allowance. Smaller files may still sync.", es: "No hay espacio suficiente en Cloud para esta carga. Libera espacio o aumenta tu cuota. Los archivos más pequeños aún pueden sincronizarse.", pt_br: "Não há espaço suficiente no Cloud para este upload. Libere espaço ou aumente sua cota. Arquivos menores ainda podem sincronizar.", de: "Für diesen Upload ist nicht genug Cloud-Speicher frei. Gib Speicher frei oder erhöhe dein Kontingent. Kleinere Dateien können weiterhin synchronisiert werden.", fr: "L’espace Cloud est insuffisant pour cet envoi. Libérez de l’espace ou augmentez votre quota. Des fichiers plus petits peuvent encore se synchroniser.", ar: "لا توجد مساحة كافية في Cloud لهذا الرفع. حرّر مساحة أو زد حصتك. قد تستمر مزامنة الملفات الأصغر.", zh_hans: "Cloud 空间不足以完成此上传。请释放空间或增加配额。较小的文件仍可能同步。", ja: "このアップロードには Cloud の空き容量が足りません。容量を空けるか、上限を増やしてください。小さいファイルは引き続き同期できる場合があります。" },
+    Row { key: Key::CloudUploadNoteLimit, en: "Cloud sync is paused — Free accounts include up to 100 synced notes. New notes won't be synced until you delete notes or upgrade.", es: "La sincronización en la nube está en pausa: las cuentas gratuitas incluyen hasta 100 notas sincronizadas. Las notas nuevas no se sincronizarán hasta que elimines notas o mejores tu plan.", pt_br: "A sincronização na nuvem está pausada — contas gratuitas incluem até 100 notas sincronizadas. Novas notas não serão sincronizadas até você excluir notas ou fazer upgrade.", de: "Die Cloud-Synchronisierung ist pausiert – kostenlose Konten umfassen bis zu 100 synchronisierte Notizen. Neue Notizen werden erst synchronisiert, wenn du Notizen löschst oder ein Upgrade durchführst.", fr: "La synchronisation Cloud est en pause — les comptes gratuits incluent jusqu’à 100 notes synchronisées. Les nouvelles notes ne seront pas synchronisées tant que vous n’aurez pas supprimé des notes ou changé d’offre.", ar: "تم إيقاف مزامنة السحابة مؤقتًا — تشمل الحسابات المجانية ما يصل إلى 100 ملاحظة متزامنة. لن تتم مزامنة الملاحظات الجديدة حتى تحذف بعض الملاحظات أو تقوم بالترقية.", zh_hans: "云同步已暂停——免费账户最多可同步 100 篇笔记。在删除部分笔记或升级套餐前，新笔记将不会同步。", ja: "無料アカウントで同期できるノートは最大 100 件のため、クラウド同期が一時停止しています。ノートを削除するかアップグレードするまで、新しいノートは同期されません。" },
     Row { key: Key::CloudUploadDocumentCount, en: "Cloud has reached its document count limit. This upload is waiting.", es: "Cloud ha alcanzado su límite de documentos. Esta carga está en espera.", pt_br: "O Cloud atingiu o limite de documentos. Este upload está aguardando.", de: "Die Cloud hat ihre Dokumentanzahlgrenze erreicht. Dieser Upload wartet.", fr: "Cloud a atteint sa limite de documents. Cet envoi est en attente.", ar: "بلغ Cloud الحد الأقصى لعدد المستندات. هذا الرفع قيد الانتظار.", zh_hans: "Cloud 已达到文档数量上限。此上传正在等待。", ja: "Cloud のドキュメント数が上限に達しました。このアップロードは待機中です。" },
     Row { key: Key::CloudUploadDocumentBytes, en: "Cloud has reached its stored document size limit. This upload is waiting.", es: "Cloud ha alcanzado su límite de tamaño de documentos almacenados. Esta carga está en espera.", pt_br: "O Cloud atingiu o limite de tamanho dos documentos armazenados. Este upload está aguardando.", de: "Die Cloud hat ihre Speichergrenze für Dokumente erreicht. Dieser Upload wartet.", fr: "Cloud a atteint sa limite de stockage des documents. Cet envoi est en attente.", ar: "بلغ Cloud الحد الأقصى لحجم المستندات المخزنة. هذا الرفع قيد الانتظار.", zh_hans: "Cloud 已达到已存文档容量上限。此上传正在等待。", ja: "Cloud の保存済みドキュメントの容量が上限に達しました。このアップロードは待機中です。" },
     Row { key: Key::CloudUploadPhysicalBytes, en: "Cloud storage has reached a physical safety limit. This upload is waiting.", es: "El almacenamiento de Cloud ha alcanzado un límite físico de seguridad. Esta carga está en espera.", pt_br: "O armazenamento do Cloud atingiu um limite físico de segurança. Este upload está aguardando.", de: "Der Cloud-Speicher hat eine physische Sicherheitsgrenze erreicht. Dieser Upload wartet.", fr: "Le stockage Cloud a atteint une limite physique de sécurité. Cet envoi est en attente.", ar: "بلغ تخزين Cloud حد الأمان الفعلي. هذا الرفع قيد الانتظار.", zh_hans: "Cloud 存储已达到物理安全上限。此上传正在等待。", ja: "Cloud ストレージが物理的な安全上限に達しました。このアップロードは待機中です。" },
@@ -23723,6 +23773,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::ImageHeldByYou, en: "You paused files for this Workspace.", es: "Pausaste los archivos de este espacio de trabajo.", pt_br: "Você pausou os arquivos deste espaço de trabalho.", de: "Du hast die Dateien dieses Arbeitsbereichs pausiert.", fr: "Vous avez mis en pause les fichiers de cet espace de travail.", ar: "لقد أوقفت ملفات مساحة العمل هذه مؤقتًا.", zh_hans: "你暂停了此工作区的文件传输。", ja: "このワークスペースのファイルを一時停止しています。" },
     Row { key: Key::ImageHeldByCloudOff, en: "Cloud sync is off for this Profile.", es: "La sincronización en la nube está desactivada para este perfil.", pt_br: "A sincronização na nuvem está desativada para este perfil.", de: "Cloud-Sync ist für dieses Profil aus.", fr: "La synchronisation cloud est désactivée pour ce profil.", ar: "مزامنة السحابة موقوفة لهذا الملف الشخصي.", zh_hans: "此配置文件的云同步已关闭。", ja: "このプロファイルのクラウド同期はオフです。" },
     Row { key: Key::ImageHeldTooLarge, en: "This file is too large to sync today.", es: "Este archivo es demasiado grande para sincronizarse por ahora.", pt_br: "Este arquivo é grande demais para sincronizar por enquanto.", de: "Diese Datei ist derzeit zu groß zum Synchronisieren.", fr: "Ce fichier est pour l’instant trop volumineux pour être synchronisé.", ar: "هذا الملف أكبر من أن تتم مزامنته حاليًا.", zh_hans: "此文件目前太大，无法同步。", ja: "このファイルは現在同期するには大きすぎます。" },
+    Row { key: Key::ImageHeldNoteLimit, en: "Cloud sync is paused — Free accounts include up to 100 synced notes. New notes won't be synced.", es: "La sincronización en la nube está en pausa: las cuentas gratuitas incluyen hasta 100 notas sincronizadas. Las notas nuevas no se sincronizarán.", pt_br: "A sincronização na nuvem está pausada — contas gratuitas incluem até 100 notas sincronizadas. Novas notas não serão sincronizadas.", de: "Cloud-Synchronisierung pausiert – kostenlose Konten umfassen bis zu 100 synchronisierte Notizen. Neue Notizen werden nicht synchronisiert.", fr: "Synchronisation Cloud en pause — les comptes gratuits incluent jusqu’à 100 notes synchronisées. Les nouvelles notes ne seront pas synchronisées.", ar: "مزامنة السحابة متوقفة مؤقتًا — تشمل الحسابات المجانية ما يصل إلى 100 ملاحظة متزامنة. لن تتم مزامنة الملاحظات الجديدة.", zh_hans: "云同步已暂停——免费账户最多可同步 100 篇笔记，新笔记将不会同步。", ja: "クラウド同期は一時停止中です（無料アカウントは最大 100 件まで。新しいノートは同期されません）。" },
     Row { key: Key::ImageHeldUnknown, en: "Not here yet: {}", es: "Todavía no está aquí: {}", pt_br: "Ainda não está aqui: {}", de: "Noch nicht hier: {}", fr: "Pas encore ici : {}", ar: "ليست هنا بعد: {}", zh_hans: "尚未到达：{}", ja: "まだここにありません: {}" },
     Row { key: Key::ImageLoading, en: "Loading image", es: "Cargando imagen", pt_br: "Carregando imagem", de: "Bild wird geladen", fr: "Chargement de l’image", ar: "جارٍ تحميل الصورة", zh_hans: "正在加载图片", ja: "画像を読み込み中" },
     Row { key: Key::ImageAddFailed, en: "Couldn’t add that image", es: "No se pudo añadir esa imagen", pt_br: "Não foi possível adicionar essa imagem", de: "Das Bild konnte nicht hinzugefügt werden", fr: "Impossible d’ajouter cette image", ar: "تعذّرت إضافة هذه الصورة", zh_hans: "无法添加该图片", ja: "その画像を追加できませんでした" },
@@ -23813,8 +23864,10 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::CanvasStatusStopping, en: "Stopping…", es: "Deteniendo…", pt_br: "Parando…", de: "Wird gestoppt…", fr: "Arrêt en cours…", ar: "جارٍ الإيقاف…", zh_hans: "正在停止…", ja: "停止中…" },
     Row { key: Key::SettingsAppearance, en: "Appearance", es: "Apariencia", pt_br: "Aparência", de: "Darstellung", fr: "Apparence", ar: "المظهر", zh_hans: "外观", ja: "外観" },
     Row { key: Key::SettingsEditor, en: "Editor", es: "Editor", pt_br: "Editor", de: "Editor", fr: "Éditeur", ar: "المحرر", zh_hans: "编辑器", ja: "エディター" },
+    Row { key: Key::SettingsVoice, en: "Voice", es: "Voz", pt_br: "Voz", de: "Sprache", fr: "Voix", ar: "الصوت", zh_hans: "语音", ja: "音声" },
     Row { key: Key::SettingsAppearanceDescription, en: "How Koru looks on this device.", es: "Cómo se ve Koru en este dispositivo.", pt_br: "Como o Koru aparece neste dispositivo.", de: "So sieht Koru auf diesem Gerät aus.", fr: "L’apparence de Koru sur cet appareil.", ar: "مظهر Koru على هذا الجهاز.", zh_hans: "Koru 在此设备上的外观。", ja: "このデバイスでの Koru の外観。" },
-    Row { key: Key::SettingsEditorDescription, en: "Writing, spelling and dictation.", es: "Escritura, ortografía y dictado.", pt_br: "Escrita, ortografia e ditado.", de: "Schreiben, Rechtschreibung und Diktieren.", fr: "Écriture, orthographe et dictée.", ar: "الكتابة والتدقيق الإملائي والإملاء.", zh_hans: "写作、拼写和语音输入。", ja: "入力、スペルチェック、音声入力。" },
+    Row { key: Key::SettingsEditorDescription, en: "Writing and spelling.", es: "Escritura y ortografía.", pt_br: "Escrita e ortografia.", de: "Schreiben und Rechtschreibung.", fr: "Écriture et orthographe.", ar: "الكتابة والتدقيق الإملائي.", zh_hans: "写作和拼写。", ja: "入力とスペルチェック。" },
+    Row { key: Key::SettingsVoiceDescription, en: "Microphone, dictation shortcut and speech model.", es: "Micrófono, atajo de dictado y modelo de voz.", pt_br: "Microfone, atalho de ditado e modelo de voz.", de: "Mikrofon, Diktier-Tastenkürzel und Sprachmodell.", fr: "Microphone, raccourci de dictée et modèle vocal.", ar: "الميكروفون واختصار الإملاء ونموذج الكلام.", zh_hans: "麦克风、语音输入快捷键和语音模型。", ja: "マイク、音声入力のショートカット、音声モデル。" },
     Row { key: Key::SettingsRemindersDescription, en: "When and how Koru nudges you.", es: "Cuándo y cómo te avisa Koru.", pt_br: "Quando e como o Koru avisa você.", de: "Wann und wie Koru dich erinnert.", fr: "Quand et comment Koru vous rappelle les choses.", ar: "متى وكيف يذكّرك Koru.", zh_hans: "Koru 提醒您的时间和方式。", ja: "Koru が通知するタイミングと方法。" },
     Row { key: Key::SettingsTerminalDescription, en: "The built-in terminal for agents and scripts.", es: "El terminal integrado para agentes y scripts.", pt_br: "O terminal integrado para agentes e scripts.", de: "Das integrierte Terminal für Agenten und Skripte.", fr: "Le terminal intégré pour les agents et les scripts.", ar: "الطرفية المدمجة للوكلاء والبرامج النصية.", zh_hans: "用于代理和脚本的内置终端。", ja: "エージェントとスクリプト用の内蔵ターミナル。" },
     Row { key: Key::SettingsSystemDescription, en: "Startup, windows and what runs underneath.", es: "Inicio, ventanas y procesos internos.", pt_br: "Inicialização, janelas e processos internos.", de: "Start, Fenster und Hintergrundfunktionen.", fr: "Démarrage, fenêtres et fonctionnement interne.", ar: "بدء التشغيل والنوافذ والعمليات الداخلية.", zh_hans: "启动、窗口和后台功能。", ja: "起動、ウィンドウ、内部動作。" },
@@ -25040,7 +25093,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsSetupRoleFailed, en: "The role wasn't saved. Try again.", es: "No se guardó el rol. Inténtalo de nuevo.", pt_br: "A função não foi salva. Tente novamente.", de: "Die Rolle wurde nicht gespeichert. Versuche es erneut.", fr: "Le rôle n'a pas été enregistré. Réessayez.", ar: "لم يُحفظ الدور. حاول مجددًا.", zh_hans: "职责未保存。请重试。", ja: "役割を保存できませんでした。もう一度お試しください。" },
     Row { key: Key::BotsSetupSkip, en: "Skip", es: "Omitir", pt_br: "Pular", de: "Überspringen", fr: "Passer", ar: "تخطٍّ", zh_hans: "跳过", ja: "スキップ" },
     Row { key: Key::BotsSetupSkipMessage, en: "Let's skip the role for now. Learn what I need as I send you requests.", es: "Dejemos el rol para más adelante. Aprende lo que necesito a medida que te pida cosas.", pt_br: "Vamos pular a função por enquanto. Aprenda do que preciso conforme eu te fizer pedidos.", de: "Lassen wir die Rolle vorerst weg. Lerne aus meinen Anfragen, was ich brauche.", fr: "Passons le rôle pour l’instant. Apprends ce dont j’ai besoin au fil de mes demandes.", ar: "لنتخطَّ الدور الآن. تعلّم ما أحتاجه من الطلبات التي أرسلها إليك.", zh_hans: "先跳过角色设定吧。在我给你发请求的过程中了解我的需要。", ja: "役割はひとまず置いておこう。私の依頼から、必要なことを学んでいって。" },
-    Row { key: Key::BotsSetupRoutinesRequest, en: "Which routines could you set up for me? For example, a daily brief from my tasks for today, a Friday review of my week, or morning news on a topic I follow.", es: "¿Qué rutinas podrías configurarme? Por ejemplo, un resumen diario de mis tareas de hoy, un repaso de mi semana los viernes o noticias cada mañana sobre un tema que sigo.", pt_br: "Que rotinas você poderia configurar para mim? Por exemplo, um resumo diário das minhas tarefas de hoje, uma revisão da minha semana às sextas ou notícias pela manhã sobre um tema que eu acompanho.", de: "Welche Routinen könntest du für mich einrichten? Zum Beispiel ein tägliches Briefing zu meinen heutigen Aufgaben, einen Wochenrückblick am Freitag oder morgens Nachrichten zu einem Thema, das ich verfolge.", fr: "Quelles routines pourrais-tu configurer pour moi ? Par exemple un point quotidien sur mes tâches du jour, un bilan de ma semaine le vendredi ou l’actualité chaque matin sur un sujet que je suis.", ar: "ما المهام الروتينية التي يمكنك إعدادها لي؟ مثلًا موجز يومي لمهامي لهذا اليوم، أو مراجعة لأسبوعي كل جمعة، أو أخبار صباحية عن موضوع أتابعه.", zh_hans: "你能为我设置哪些例行任务？比如根据我今天的任务做每日简报、每周五回顾我的一周，或每天早上汇总我关注的某个话题的新闻。", ja: "どんなルーティンを設定できる？たとえば、今日のタスクをもとにした毎日のブリーフィング、金曜日の週の振り返り、フォローしているトピックの朝のニュースなど。" },
+    Row { key: Key::BotsSetupRoutinesRequest, en: "Suggest ideal routines (hourly, daily, or weekly) that would help you support me in this role and its specific goals. If the role or goals aren't clear yet, ask me clarifying questions first.", es: "Sugiere rutinas ideales (cada hora, diarias o semanales) que te ayuden a apoyarme en este rol y sus objetivos específicos. Si el rol o los objetivos aún no están claros, hazme preguntas aclaratorias primero.", pt_br: "Sugira rotinas ideais (de hora em hora, diárias ou semanais) que ajudem você a me apoiar neste papel e em seus objetivos específicos. Se o papel ou os objetivos ainda não estiverem claros, faça perguntas esclarecedoras primeiro.", de: "Schlage ideale Routinen (stündlich, täglich oder wöchentlich) vor, die dir helfen, mich in dieser Rolle und bei ihren konkreten Zielen zu unterstützen. Wenn die Rolle oder die Ziele noch nicht klar sind, stelle mir zuerst Rückfragen.", fr: "Propose des routines idéales (toutes les heures, quotidiennes ou hebdomadaires) pour t’aider à m’accompagner dans ce rôle et ses objectifs précis. Si le rôle ou les objectifs ne sont pas encore clairs, pose-moi d’abord des questions de clarification.", ar: "اقترح مهامًا دورية مثالية (كل ساعة أو يومية أو أسبوعية) تساعدك على دعمي في هذا الدور وأهدافه المحددة. إذا لم يكن الدور أو الأهداف واضحة بعد، اسألني أسئلة توضيحية أولًا.", zh_hans: "请建议一些理想的例行任务（每小时、每天或每周），帮助你在这一角色及其具体目标上更好地协助我。如果角色或目标还不够明确，请先向我提出澄清问题。", ja: "この役割とその具体的な目標の達成をサポートするのに役立つ理想的なルーティン（毎時・毎日・毎週）を提案してください。役割や目標がまだ明確でない場合は、先に確認の質問をしてください。" },
     Row { key: Key::BotsSetupHistoryBefore, en: "Before quick setup changed the role", es: "Antes de que la configuración rápida cambiara el rol", pt_br: "Antes de a configuração rápida mudar a função", de: "Bevor die Schnelleinrichtung die Rolle geändert hat", fr: "Avant que la configuration rapide ne modifie le rôle", ar: "قبل أن يغيّر الإعداد السريع الدور", zh_hans: "快速设置更改职责之前", ja: "クイック設定が役割を変更する前" },
     Row { key: Key::BotsSetupHistoryAfter, en: "Role from quick setup", es: "Rol desde la configuración rápida", pt_br: "Função da configuração rápida", de: "Rolle aus der Schnelleinrichtung", fr: "Rôle issu de la configuration rapide", ar: "الدور من الإعداد السريع", zh_hans: "来自快速设置的职责", ja: "クイック設定で設定した役割" },
     // ------------------------------- one Bot asks another (M6, contract 7.7)

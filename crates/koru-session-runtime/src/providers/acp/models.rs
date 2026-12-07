@@ -18,6 +18,7 @@ pub(super) fn discover(
     executable: OsString,
     cwd: PathBuf,
     attachments: Arc<dyn AttachmentPathResolver>,
+    probe_accounts: Vec<Option<koru_agent_accounts::AccountEnv>>,
 ) -> Result<ProviderModels, ProviderFailure> {
     match route.dialect {
         routes::AcpDialect::Generic => {
@@ -28,7 +29,9 @@ pub(super) fn discover(
             ));
         }
         routes::AcpDialect::OpenCode => {}
-        _ => return discover_session_options(route, executable, cwd, attachments),
+        _ => {
+            return discover_session_options(route, executable, cwd, attachments, probe_accounts);
+        }
     }
     let started = Instant::now();
     let operation = koru_session_protocol::IdempotencyKey::mint();
@@ -107,6 +110,7 @@ fn discover_session_options(
     executable: OsString,
     cwd: PathBuf,
     attachments: Arc<dyn AttachmentPathResolver>,
+    probe_accounts: Vec<Option<koru_agent_accounts::AccountEnv>>,
 ) -> Result<ProviderModels, ProviderFailure> {
     let started = Instant::now();
     let operation = koru_session_protocol::IdempotencyKey::mint();
@@ -116,7 +120,8 @@ fn discover_session_options(
             return Err(invalid_catalog());
         }
         let executable = resolve_probe_executable(&executable)?;
-        let probe = AcpCompatibilityProbe::new(route.clone(), executable, cwd, attachments);
+        let probe = AcpCompatibilityProbe::new(route.clone(), executable, cwd, attachments)
+            .with_accounts(probe_accounts);
         let models = probe.session_models(ProbeLimits {
             timeout: SESSION_DISCOVERY_TIMEOUT,
             ..ProbeLimits::default()

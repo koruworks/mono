@@ -125,11 +125,7 @@ impl OnboardingView {
         if self.setup_finishing {
             return Vec::new();
         }
-        let mut controls = vec![
-            Hit::BillingMonthly,
-            Hit::BillingYearly,
-            Hit::ChooseFree,
-        ];
+        let mut controls = vec![Hit::BillingMonthly, Hit::BillingYearly, Hit::ChooseFree];
         let tier_count = self.pricing.paid.tiers.len().min(3);
         for i in 0..tier_count {
             controls.push(Hit::PlanTier(i));
@@ -350,7 +346,13 @@ impl OnboardingView {
         let mut free_col_2 = col("Free features col 2").fill().gap(Space::S1_5);
         let mid = catalog.free.features.len().div_ceil(2);
         for (i, feat) in catalog.free.features.iter().enumerate() {
-            let item = leaf("Free feature", CheckFeatureLeaf { label: feat.clone() }).decorative();
+            let item = leaf(
+                "Free feature",
+                CheckFeatureLeaf {
+                    label: feat.clone(),
+                },
+            )
+            .decorative();
             if i < mid {
                 free_col_1 = free_col_1.child(item);
             } else {

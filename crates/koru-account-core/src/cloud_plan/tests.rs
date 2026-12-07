@@ -56,10 +56,7 @@ fn paid_trial_grant_and_cancellation_boundaries() {
                 effective_bytes: PLUS_BYTES
             }
         );
-        assert_eq!(
-            CloudPlanPolicy::evaluate(&input, 300).tier,
-            CloudTier::Free
-        );
+        assert_eq!(CloudPlanPolicy::evaluate(&input, 300).tier, CloudTier::Free);
     }
 }
 
@@ -92,10 +89,7 @@ fn unpaid_and_expired_purchases_remain_manageable() {
         CloudPlanPolicy::evaluate(&trial, 199).reason,
         CloudAccessReason::TrialActive
     );
-    assert_eq!(
-        CloudPlanPolicy::evaluate(&trial, 200).tier,
-        CloudTier::Free
-    );
+    assert_eq!(CloudPlanPolicy::evaluate(&trial, 200).tier, CloudTier::Free);
 }
 
 #[test]
@@ -143,10 +137,7 @@ fn selection_preserves_configured_prices_and_conflicts() {
 #[test]
 fn unavailable_unbilled_and_free_are_distinct() {
     let mut input = input(&[], None, 100);
-    assert_eq!(
-        CloudPlanPolicy::evaluate(&input, 100).tier,
-        CloudTier::Free
-    );
+    assert_eq!(CloudPlanPolicy::evaluate(&input, 100).tier, CloudTier::Free);
     input.subscription = Err(PolicyUnavailable);
     let unknown = CloudPlanPolicy::evaluate(&input, 100);
     assert_eq!(unknown.tier, CloudTier::Unknown);
@@ -192,6 +183,11 @@ fn every_active_account_gets_free_one_gigabyte_and_cloud_mcp_automatically() {
         assert_eq!(policy.tier, CloudTier::Free, "{place:?}");
         assert_eq!(policy.allowance, free_allowance());
         assert_eq!(FREE_BYTES, 1_000_000_000);
+        assert_eq!(FREE_NOTES, 100);
+        assert_eq!(policy.note_limit, Some(FREE_NOTES));
+        assert_eq!(note_limit_for_tier(CloudTier::Free), Some(FREE_NOTES));
+        assert_eq!(note_limit_for_tier(CloudTier::Plus), None);
+        assert_eq!(note_limit_for_tier(CloudTier::Unbilled), None);
         assert_eq!(policy.access, CloudAccessState::ReadWrite);
         assert_eq!(policy.reason, CloudAccessReason::FreeActive);
         assert_eq!(policy.mcp_allowed, Some(true));
@@ -217,6 +213,7 @@ fn plus_overrides_free_and_a_lapse_returns_to_free() {
         input.free_place = Ok(place);
         let plus = CloudPlanPolicy::evaluate(&input, 100);
         assert_eq!(plus.tier, CloudTier::Plus);
+        assert_eq!(plus.note_limit, None);
         assert_eq!(
             plus.allowance,
             CloudAllowance::Finite {
@@ -226,9 +223,10 @@ fn plus_overrides_free_and_a_lapse_returns_to_free() {
         );
         assert_eq!(plus.valid_until_millis, Some(200));
 
-        // Once the paid period ends, the account seamlessly falls back to 1 GB Free + MCP.
+        // Once the paid period ends, the account seamlessly falls back to 1 GB Free + 100 notes + MCP.
         let lapsed = CloudPlanPolicy::evaluate(&input, 200);
         assert_eq!(lapsed.tier, CloudTier::Free);
+        assert_eq!(lapsed.note_limit, Some(FREE_NOTES));
         assert_eq!(lapsed.allowance, free_allowance());
         assert!(matches!(
             lapsed.mcp_entitlement(),

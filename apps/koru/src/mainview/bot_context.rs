@@ -30,7 +30,8 @@ impl MainView {
                             continue;
                         }
                         match entry.state {
-                            koru_ai_core::bots::BotActivityState::NeedsYou => {
+                            koru_ai_core::bots::BotActivityState::NeedsYou
+                            | koru_ai_core::bots::BotActivityState::CouldNotStart => {
                                 activity.needs_you.push(entry.chat_id.as_uuid())
                             }
                             koru_ai_core::bots::BotActivityState::Running => {

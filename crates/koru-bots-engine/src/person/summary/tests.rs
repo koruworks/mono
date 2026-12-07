@@ -350,3 +350,47 @@ fn operation_attention_counts_only_with_a_current_needs_you_turn() {
     c.execute("UPDATE turns SET state='answered'", []).unwrap();
     check(0);
 }
+
+#[test]
+fn setup_failure_counts_as_failed_start_not_open_request() {
+    let f = Fixture::new();
+    let c = &f.db.connection;
+    let workspace: String = c
+        .query_row(
+            "SELECT json_extract(CAST(access AS TEXT),'$.workspace') FROM bots WHERE id=?1",
+            [f.bot.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let workspace = id(workspace).unwrap();
+    let thread = Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO threads(id,bot,kind,title,lifecycle) VALUES (?1,?2,'between_bots','','active')",
+        params![thread, f.bot.to_string()],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO participants(thread,participant,kind) VALUES (?1,?2,'bot')",
+        params![thread, f.bot.to_string()],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms)
+         VALUES (?1,?2,?3,x'7b7d','needs_you',1,?4,1)",
+        params![
+            Uuid::new_v4().to_string(),
+            thread,
+            f.bot.to_string(),
+            br#"{"setup_failure":"provider"}"#.as_slice(),
+        ],
+    )
+    .unwrap();
+    let summary = read(&f);
+    assert_eq!(summary.open_requests, 0);
+    assert_eq!(summary.failed_starts, 1);
+    let activity = lists::activity(c, &f.who, workspace).unwrap();
+    let items = activity["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["needs_you"], false);
+    assert_eq!(items[0]["failed_start"], true);
+}

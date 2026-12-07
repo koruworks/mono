@@ -3822,6 +3822,13 @@
               "needs_you"
             ],
             "type": "string"
+          },
+          {
+            "description": "The latest turn could not start (`setup_failure`).",
+            "enum": [
+              "could_not_start"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -7156,6 +7163,51 @@
           }
         ]
       },
+      "BotReviewFailedStart": {
+        "description": "A non-main conversation turn that could not start (`setup_failure`).",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "session": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "thread": {
+            "$ref": "#/components/schemas/ChatId"
+          },
+          "thread_kind": {
+            "nullable": true,
+            "type": "string"
+          },
+          "turn": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "worker": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn",
+          "generation",
+          "thread",
+          "reason"
+        ],
+        "type": "object"
+      },
       "BotRoleInput": {
         "description": "The Role a new Bot starts with.",
         "oneOf": [
@@ -9017,6 +9069,20 @@
             "format": "uuid",
             "type": "string"
           },
+          "failed_start": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotReviewFailedStart"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "A non-main conversation turn that could not start (`setup_failure`),\nsurfaced in the Bot's review queue so the person can retry, stop, or\nopen that conversation. `occurrence` is the turn's id and `review` is\n`\"failed_start\"`."
+          },
           "name": {
             "type": "string"
           },
@@ -9043,7 +9109,7 @@
                 "nullable": true
               }
             ],
-            "description": "A question the Bot asked during a Routine run, waiting on the\nperson (2026-11-24). Such an item's `occurrence` is the question's\nid and `review` is `\"question\"`."
+            "description": "A question the Bot asked during a Routine run or in another\nconversation, waiting on the person. Such an item's `occurrence` is\nthe question's id and `review` is `\"question\"`."
           },
           "reply": {
             "format": "uuid",
@@ -9182,10 +9248,15 @@
         "type": "object"
       },
       "BotRoutineWaitingQuestion": {
-        "description": "A Routine run's open question.",
+        "description": "An open question or approval in a Routine run or another conversation.",
         "properties": {
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "peer": {
+            "description": "The other Bot's name when this question waits in a Bot-to-Bot\nconversation.",
+            "nullable": true,
             "type": "string"
           },
           "prompt": {
@@ -9201,7 +9272,12 @@
                 "$ref": "#/components/schemas/ChatId"
               }
             ],
-            "description": "The Routine's conversation, where it was asked."
+            "description": "The conversation where it was asked."
+          },
+          "thread_kind": {
+            "description": "The conversation's kind (`\"routine\"`, `\"between_bots\"`, `\"conversation\"`, `\"branch\"`).",
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -9241,6 +9317,12 @@
             "default": 0,
             "description": "**When anything last happened in the Bot's conversations**, in\nepoch milliseconds: a message from the person, the Bot or a Routine\nrun. `0` before any. The roster lists the most recent first (Steven,\n2026-11-25: \"Sort bots by latest activity to the top\").",
             "format": "int64",
+            "type": "integer"
+          },
+          "failed_starts": {
+            "description": "Conversations whose latest turn could not start (`setup_failure`),\ncounted apart from [`Self::open_requests`] so the roster says\n*\"couldn't start\"* rather than *\"needs you\"*.",
+            "format": "uint64",
+            "minimum": 0,
             "type": "integer"
           },
           "latest": {

@@ -35,6 +35,7 @@ pub enum PageId {
     Host(u128),
     Appearance,
     Editor,
+    Voice,
     Reminders,
     Terminal,
     System,
@@ -63,9 +64,10 @@ impl PageGroup {
 }
 
 impl PageId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Appearance,
         Self::Editor,
+        Self::Voice,
         Self::Reminders,
         Self::Terminal,
         Self::System,
@@ -83,6 +85,7 @@ impl PageId {
             Self::Host(_) => None,
             Self::Appearance
             | Self::Editor
+            | Self::Voice
             | Self::Reminders
             | Self::Terminal
             | Self::System
@@ -95,6 +98,7 @@ impl PageId {
             Self::Host(_) => "",
             Self::Appearance => koru_i18n::t(lang, Key::SettingsAppearance),
             Self::Editor => koru_i18n::t(lang, Key::SettingsEditor),
+            Self::Voice => koru_i18n::t(lang, Key::SettingsVoice),
             Self::Reminders => koru_i18n::t(lang, Key::ReminderTitle),
             Self::Terminal => koru_i18n::t(lang, Key::SettingsTerminal),
             Self::System => koru_i18n::t(lang, Key::SettingsSystem),
@@ -110,6 +114,7 @@ impl PageId {
             Self::Host(_) => "",
             Self::Appearance => koru_i18n::t(lang, Key::SettingsAppearanceDescription),
             Self::Editor => koru_i18n::t(lang, Key::SettingsEditorDescription),
+            Self::Voice => koru_i18n::t(lang, Key::SettingsVoiceDescription),
             Self::Reminders => koru_i18n::t(lang, Key::SettingsRemindersDescription),
             Self::Terminal => koru_i18n::t(lang, Key::SettingsTerminalDescription),
             Self::System => koru_i18n::t(lang, Key::SettingsSystemDescription),
@@ -128,7 +133,10 @@ impl PageId {
                 "theme dark light system font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview rendering hinting antialiasing msaa gamma cutoff offset pixels"
             }
             Self::Editor => {
-                "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary link links preview previews web url chat reply replies ip privacy voice dictation microphone speech model quality shortcut consent"
+                "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary link links preview previews web url chat reply replies ip privacy"
+            }
+            Self::Voice => {
+                "voice dictation microphone mic audio usb input speech model quality shortcut consent language"
             }
             Self::Reminders => {
                 "reminder notification notifications sound tone week day end of day deliver test"
@@ -181,6 +189,15 @@ impl PageId {
                 Key::SettingsPageWidthForNewDocuments,
                 Key::SettingsPageBackground,
                 Key::SettingsDictionary,
+                Key::Language,
+                Key::SpellingSectionTitle,
+                Key::SpellingCheckWhileTyping,
+                Key::SpellingPersonalDictionary,
+                Key::SettingsLinkPreviews,
+            ],
+            Self::Voice => &[
+                Key::SettingsVoice,
+                Key::SettingsVoiceDescription,
                 Key::SettingsVoiceInput,
                 Key::Language,
                 Key::SettingsMicrophone,
@@ -188,10 +205,6 @@ impl PageId {
                 Key::SettingsQuality,
                 Key::VoiceGlobalShortcut,
                 Key::SettingsConsent,
-                Key::SpellingSectionTitle,
-                Key::SpellingCheckWhileTyping,
-                Key::SpellingPersonalDictionary,
-                Key::SettingsLinkPreviews,
             ],
             Self::Reminders => &[
                 Key::ReminderTitle,

@@ -102,6 +102,7 @@ pub fn classify(error: &TransferError) -> Disposition {
             | BlobCode::FileExceedsPlanAllowance
             | BlobCode::UsageUnknown
             | BlobCode::AccountOverQuota
+            | BlobCode::AccountNoteLimit
             | BlobCode::RelayPathRefused => Disposition::ParkUnit,
 
             // Authorization has moved. The engine waits for the trigger that

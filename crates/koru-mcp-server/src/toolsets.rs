@@ -115,7 +115,15 @@ impl Toolset {
                 "compare_document_versions",
                 "restore_document_version",
             ],
-            Toolset::Tasks => &["list_tasks", "update_task"],
+            Toolset::Tasks => &[
+                "list_tasks",
+                "list_task_lists",
+                "create_task",
+                "update_task",
+                "delete_task",
+                "create_task_list",
+                "update_task_list",
+            ],
             Toolset::Chat => CHAT_TOOL_NAMES,
             Toolset::MiniApps => crate::mini_apps::NAMES,
             Toolset::Routines | Toolset::Memory | Toolset::Bots => &[],
@@ -304,7 +312,10 @@ pub(crate) const BUDGETS: [(Toolset, usize); 10] = [
     (Toolset::Docs, 15_010),
     (Toolset::Files, 2_500),
     (Toolset::Versions, 2_250),
-    (Toolset::Tasks, 3_410),
+    // 7,810 bytes measured 2026-12-06 after adding standalone task and task-list
+    // tools (`list_task_lists`, `create_task`, `delete_task`, `create_task_list`,
+    // `update_task_list`) and extending `update_task` (+~10% headroom).
+    (Toolset::Tasks, 8_600),
     (Toolset::Chat, 1_710),
     // 11,738 bytes measured 2026-11-20, after the document mini apps; preserve
     // normative oneOf branches. The raise is recorded in MCP.md's Toolsets table.
@@ -330,12 +341,13 @@ pub(crate) const REPLY_ENVELOPE_BYTES: usize = 100;
 #[cfg(test)]
 pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 
-/// The complete M3 Bot-default catalog (33 tools: 15 native workspace/chat +
-/// 17 engine tools + `read_bot_memory`, including `operation_id` on narrowed
-/// native writes). Measured at 22,788 bytes (2026-12-03), budgeted at +10%
-/// (25,060 bytes).
+/// The complete Bot-default catalog (39 tools: 14 native workspace/chat reads +
+/// 2 narrowed native page writes + 5 scoped native task/list writes + 17 engine
+/// tools + `read_bot_memory`, including `operation_id` on narrowed native page
+/// writes). Updated 2026-12-06 for standalone task and task-list tools (+~10%
+/// headroom).
 #[cfg(test)]
-pub(crate) const BOT_DEFAULT_BUDGET: usize = 25_060;
+pub(crate) const BOT_DEFAULT_BUDGET: usize = 32_000;
 
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.

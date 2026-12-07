@@ -16,7 +16,9 @@
 //! reads as the fallback word, and the layout is rebuilt when the title lands,
 //! because the displayed text is part of what the layout cache compares.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use koru_ai_core::DocumentId;
 use koru_markdown::LinkSpan;
@@ -108,6 +110,389 @@ pub(crate) fn documents(markdown: &str) -> Vec<DocumentId> {
         }
     }
     out
+}
+
+/// One Koru document referenced in an assistant or Bot reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssistantDocRef {
+    pub document: DocumentId,
+    /// Optional human label carried by a Markdown link `[label](koru://doc/…)`.
+    /// Used only as a fallback before the Store returns the live title.
+    pub label: Option<String>,
+}
+
+/// Every Koru document referenced in an assistant or Bot reply, in reading
+/// order, each once. Recognizes `[[koru://doc/…]]`, `[label](koru://doc/…)`,
+/// `<koru://doc/…>`, and bare `koru://doc/…`, while leaving fenced and inline
+/// code untouched.
+pub(crate) fn assistant_documents(markdown: &str) -> Vec<AssistantDocRef> {
+    if !markdown.contains("koru://doc/") {
+        return Vec::new();
+    }
+    let mut out: Vec<AssistantDocRef> = Vec::new();
+    for_each_prose_line(markdown, |line| {
+        for_each_prose_span(line, |prose| {
+            for token in scan_assistant_doc_tokens(prose) {
+                let label = token.label.filter(|label| !looks_like_raw_doc_link(label));
+                if let Some(existing) = out.iter_mut().find(|item| item.document == token.document)
+                {
+                    if existing.label.is_none() && label.is_some() {
+                        existing.label = label;
+                    }
+                } else {
+                    out.push(AssistantDocRef {
+                        document: token.document,
+                        label,
+                    });
+                }
+            }
+        });
+    });
+    out
+}
+
+/// Rewrite Koru document links in an assistant or Bot Markdown block into
+/// clickable Markdown links titled from `titles` (or `fallback`), leaving code
+/// blocks and inline code untouched.
+///
+/// When `strip_standalone` is true and the entire block consists solely of one
+/// or more Koru document links and whitespace, returns an empty string so the
+/// visual artifact preview tile below the message replaces the raw link line.
+pub(crate) fn rewrite_assistant_doc_links<'a>(
+    markdown: &'a str,
+    titles: &HashMap<DocumentId, String>,
+    fallback: &str,
+    strip_standalone: bool,
+) -> Cow<'a, str> {
+    if !markdown.contains("koru://doc/") {
+        return Cow::Borrowed(markdown);
+    }
+    if strip_standalone && is_standalone_doc_link_block(markdown) {
+        return Cow::Owned(String::new());
+    }
+    let mut out = String::with_capacity(markdown.len() + 32);
+    let mut changed = false;
+    let mut fenced = false;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+            out.push_str(line);
+        } else if fenced || line.starts_with("    ") || line.starts_with('\t') {
+            out.push_str(line);
+        } else {
+            changed |= rewrite_assistant_line(line, titles, fallback, &mut out);
+        }
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(markdown)
+    }
+}
+
+#[derive(Debug)]
+struct AssistantDocToken {
+    range: Range<usize>,
+    document: DocumentId,
+    url: String,
+    label: Option<String>,
+    markdown_link: bool,
+}
+
+fn looks_like_raw_doc_link(label: &str) -> bool {
+    let trimmed = label.trim();
+    trimmed.is_empty() || trimmed.starts_with("koru://") || trimmed.starts_with("[[koru://")
+}
+
+fn is_standalone_doc_link_block(markdown: &str) -> bool {
+    let mut saw_token = false;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```")
+            || trimmed.starts_with("~~~")
+            || line.starts_with("    ")
+            || line.starts_with('\t')
+            || line.contains('`')
+        {
+            return false;
+        }
+        let tokens = scan_assistant_doc_tokens(line);
+        if tokens.is_empty() {
+            if !line.trim().is_empty() {
+                return false;
+            }
+            continue;
+        }
+        let mut cursor = 0;
+        for token in tokens {
+            if !line[cursor..token.range.start].trim().is_empty() {
+                return false;
+            }
+            saw_token = true;
+            cursor = token.range.end;
+        }
+        if !line[cursor..].trim().is_empty() {
+            return false;
+        }
+    }
+    saw_token
+}
+
+fn for_each_prose_line(markdown: &str, mut f: impl FnMut(&str)) {
+    let mut fenced = false;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced && !line.starts_with("    ") && !line.starts_with('\t') {
+            f(line);
+        }
+    }
+}
+
+fn for_each_prose_span(line: &str, mut f: impl FnMut(&str)) {
+    let mut rest = line;
+    while let Some(tick) = rest.find('`') {
+        f(&rest[..tick]);
+        let after = &rest[tick..];
+        let ticks = after.bytes().take_while(|byte| *byte == b'`').count();
+        let fence = &after[..ticks];
+        let inside = &after[ticks..];
+        match inside.find(fence) {
+            Some(close) => rest = &inside[close + ticks..],
+            None => return,
+        }
+    }
+    f(rest);
+}
+
+fn rewrite_assistant_line(
+    line: &str,
+    titles: &HashMap<DocumentId, String>,
+    fallback: &str,
+    out: &mut String,
+) -> bool {
+    let mut changed = false;
+    let mut rest = line;
+    while let Some(tick) = rest.find('`') {
+        changed |= rewrite_assistant_prose(&rest[..tick], titles, fallback, out);
+        let after = &rest[tick..];
+        let ticks = after.bytes().take_while(|byte| *byte == b'`').count();
+        let fence = &after[..ticks];
+        let inside = &after[ticks..];
+        match inside.find(fence) {
+            Some(close) => {
+                out.push_str(&after[..ticks + close + ticks]);
+                rest = &inside[close + ticks..];
+            }
+            None => {
+                out.push_str(after);
+                return changed;
+            }
+        }
+    }
+    changed |= rewrite_assistant_prose(rest, titles, fallback, out);
+    changed
+}
+
+fn rewrite_assistant_prose(
+    prose: &str,
+    titles: &HashMap<DocumentId, String>,
+    fallback: &str,
+    out: &mut String,
+) -> bool {
+    let tokens = scan_assistant_doc_tokens(prose);
+    if tokens.is_empty() {
+        out.push_str(prose);
+        return false;
+    }
+    let mut changed = false;
+    let mut cursor = 0;
+    for token in tokens {
+        out.push_str(&prose[cursor..token.range.start]);
+        if token.markdown_link
+            && let Some(label) = token.label.as_deref()
+            && !looks_like_raw_doc_link(label)
+        {
+            out.push_str(&prose[token.range.clone()]);
+        } else {
+            let title = titles
+                .get(&token.document)
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .unwrap_or(fallback);
+            push_markdown_link(out, title, &token.url);
+            changed = true;
+        }
+        cursor = token.range.end;
+    }
+    out.push_str(&prose[cursor..]);
+    changed
+}
+
+fn push_markdown_link(out: &mut String, title: &str, url: &str) {
+    out.push('[');
+    for ch in title.chars() {
+        if matches!(ch, '\\' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push_str("](");
+    out.push_str(url);
+    out.push(')');
+}
+
+fn scan_assistant_doc_tokens(prose: &str) -> Vec<AssistantDocToken> {
+    if !prose.contains("koru://doc/") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < prose.len() {
+        let rest = &prose[at..];
+        // 1. Wrapped token `[[koru://doc/…]]` (respecting odd leading backslashes).
+        if rest.starts_with("[[") {
+            let slashes = prose.as_bytes()[..at]
+                .iter()
+                .rev()
+                .take_while(|byte| **byte == b'\\')
+                .count();
+            if slashes % 2 == 0
+                && let Some(close) = rest[2..].find("]]")
+                && let Ok(koru_link::KoruLink::Document { document, node }) =
+                    koru_link::parse(&rest[2..2 + close])
+            {
+                let end = at + 2 + close + 2;
+                out.push(AssistantDocToken {
+                    range: at..end,
+                    document: DocumentId::from_uuid(document),
+                    url: koru_link::document_link(document, node),
+                    label: None,
+                    markdown_link: false,
+                });
+                at = end;
+                continue;
+            }
+        }
+        // 2. Markdown link `[label](koru://doc/…)`, excluding images `![…](…)`.
+        if rest.starts_with('[')
+            && !prose[..at].ends_with('!')
+            && let Some((label, url, len)) = parse_markdown_link(rest)
+            && let Ok(koru_link::KoruLink::Document { document, node }) = koru_link::parse(url)
+        {
+            out.push(AssistantDocToken {
+                range: at..at + len,
+                document: DocumentId::from_uuid(document),
+                url: koru_link::document_link(document, node),
+                label: Some(label.to_owned()),
+                markdown_link: true,
+            });
+            at += len;
+            continue;
+        }
+        // 3. Angle-bracketed `<koru://doc/…>`.
+        if rest.starts_with("<koru://doc/")
+            && let Some(close) = rest.find('>')
+            && let Ok(koru_link::KoruLink::Document { document, node }) =
+                koru_link::parse(&rest[1..close])
+        {
+            let end = at + close + 1;
+            out.push(AssistantDocToken {
+                range: at..end,
+                document: DocumentId::from_uuid(document),
+                url: koru_link::document_link(document, node),
+                label: None,
+                markdown_link: false,
+            });
+            at = end;
+            continue;
+        }
+        // 4. Bare `koru://doc/…` at a word boundary.
+        let starts_word = prose[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !before.is_alphanumeric());
+        if starts_word && rest.starts_with("koru://doc/") {
+            let mut end = rest
+                .find(|ch: char| {
+                    ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '`')
+                })
+                .unwrap_or(rest.len());
+            while end > 0 {
+                let candidate = &rest[..end];
+                let Some(last) = candidate.chars().next_back() else {
+                    break;
+                };
+                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '*' | '_' | '~') {
+                    end -= last.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if let Ok(koru_link::KoruLink::Document { document, node }) =
+                koru_link::parse(&rest[..end])
+            {
+                out.push(AssistantDocToken {
+                    range: at..at + end,
+                    document: DocumentId::from_uuid(document),
+                    url: koru_link::document_link(document, node),
+                    label: None,
+                    markdown_link: false,
+                });
+                at += end;
+                continue;
+            }
+        }
+        let step = rest.chars().next().map_or(1, char::len_utf8);
+        at += step;
+    }
+    out
+}
+
+fn parse_markdown_link(text: &str) -> Option<(&str, &str, usize)> {
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'[') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' if depth == 0 => {
+                let label = &text[1..i];
+                if bytes.get(i + 1) != Some(&b'(') {
+                    return None;
+                }
+                let mut j = i + 2;
+                while j < bytes.len() && bytes[j] != b')' {
+                    if bytes[j].is_ascii_whitespace() || bytes[j] == b'\n' {
+                        return None;
+                    }
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                let url = &text[i + 2..j];
+                return Some((label, url, j + 1));
+            }
+            b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            b'\n' => return None,
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// `markdown` with every document token replaced by its title, and where
@@ -323,5 +708,88 @@ mod tests {
             format!("{CHIP_LEAD}Top Priorities")
         );
         assert_eq!(links[0].url, format!("koru://doc/{document}"));
+    }
+
+    #[test]
+    fn assistant_documents_collects_wrapped_markdown_angle_and_bare_links_once() {
+        let a = DocumentId::new();
+        let b = DocumentId::new();
+        let c = DocumentId::new();
+        let d = DocumentId::new();
+        let code_doc = DocumentId::new();
+        let markdown = format!(
+            "Your briefing is ready: [[koru://doc/{a}]]\n\
+             Also see [Budget Q4](koru://doc/{b}), <koru://doc/{c}>, and koru://doc/{d}.\n\
+             Repeat: [[koru://doc/{a}]].\n\
+             Inline code `[[koru://doc/{code_doc}]]` stays ignored.\n\
+             ```\n[[koru://doc/{code_doc}]]\n```"
+        );
+        assert_eq!(
+            assistant_documents(&markdown),
+            vec![
+                AssistantDocRef {
+                    document: a,
+                    label: None
+                },
+                AssistantDocRef {
+                    document: b,
+                    label: Some("Budget Q4".to_owned())
+                },
+                AssistantDocRef {
+                    document: c,
+                    label: None
+                },
+                AssistantDocRef {
+                    document: d,
+                    label: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn assistant_doc_links_rewrite_inline_and_strip_standalone_blocks() {
+        let doc = DocumentId::new();
+        let titles = HashMap::from([(doc, "Launch-Day [Brief]".to_owned())]);
+
+        let inline = format!("Your briefing is ready: [[koru://doc/{doc}]]");
+        assert_eq!(
+            rewrite_assistant_doc_links(&inline, &titles, "Document", true),
+            format!("Your briefing is ready: [Launch-Day \\[Brief\\]](koru://doc/{doc})")
+        );
+
+        let bare = format!("See koru://doc/{doc}.");
+        assert_eq!(
+            rewrite_assistant_doc_links(&bare, &titles, "Document", true),
+            format!("See [Launch-Day \\[Brief\\]](koru://doc/{doc}).")
+        );
+
+        let custom = format!("Open [the briefing](koru://doc/{doc}) first.");
+        assert_eq!(
+            rewrite_assistant_doc_links(&custom, &titles, "Document", true),
+            custom
+        );
+
+        let raw_label = format!("Open [koru://doc/{doc}](koru://doc/{doc}) first.");
+        assert_eq!(
+            rewrite_assistant_doc_links(&raw_label, &titles, "Document", true),
+            format!("Open [Launch-Day \\[Brief\\]](koru://doc/{doc}) first.")
+        );
+
+        let standalone = format!("  [[koru://doc/{doc}]]  ");
+        assert_eq!(
+            rewrite_assistant_doc_links(&standalone, &titles, "Document", true),
+            ""
+        );
+        assert_eq!(
+            rewrite_assistant_doc_links(&standalone, &titles, "Document", false),
+            format!("  [Launch-Day \\[Brief\\]](koru://doc/{doc})  ")
+        );
+
+        let in_code = format!("`[[koru://doc/{doc}]]`");
+        assert_eq!(
+            rewrite_assistant_doc_links(&in_code, &titles, "Document", true),
+            in_code
+        );
     }
 }

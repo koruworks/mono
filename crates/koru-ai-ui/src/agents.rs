@@ -290,6 +290,10 @@ pub(crate) fn agent_row_title(activity: &ToolActivity, lang: Lang) -> String {
 /// adapter's approvals); a token Koru knows is said in the person's
 /// language, anything else is the agent's own wording, shown as it is.
 pub(crate) fn summary_words(lang: Lang, summary: &str) -> String {
+    if let Some(readable) = crate::bot_presentation::activity::koru_approval_summary(lang, summary)
+    {
+        return readable;
+    }
     let key = match summary.trim() {
         "command_execution" => Key::AiAgentAsksRunCommand,
         "file_change" => Key::AiAgentAsksChangeFiles,
@@ -1056,7 +1060,7 @@ impl crate::ChatSurface {
     /// Ask the service how ready each agent is; the answers arrive as
     /// validations and fill `agent_status`. Cheap: the service answers from
     /// a cached snapshot.
-    pub(crate) fn refresh_agent_status(&mut self) {
+    pub fn refresh_agent_status(&mut self) {
         self.agent_status_asked = Some(std::time::Instant::now());
         let ids: Vec<AiProviderId> = self
             .settings

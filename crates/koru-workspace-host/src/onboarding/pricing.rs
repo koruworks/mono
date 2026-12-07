@@ -145,7 +145,10 @@ pub(crate) fn locale_segment(lang: koru_i18n::Lang) -> &'static str {
     }
 }
 
-pub(crate) fn pricing_api_url(configured_support_url: Option<&str>, lang: koru_i18n::Lang) -> String {
+pub(crate) fn pricing_api_url(
+    configured_support_url: Option<&str>,
+    lang: koru_i18n::Lang,
+) -> String {
     let origin = site_origin(configured_support_url);
     let segment = locale_segment(lang);
     format!("{origin}/v1/app/pricing?locale={segment}")
