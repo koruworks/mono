@@ -1518,3 +1518,65 @@ fn an_inline_address_that_is_not_a_readable_picture_stores_nothing() {
             .any(|document| document.title == "Not pictures")
     );
 }
+
+/// A format the importer does not know is named from its first bytes. Text is
+/// never written out: those bytes are the person's own words.
+#[test]
+fn a_payloads_start_is_described_without_quoting_text() {
+    use crate::resources::describe_start;
+
+    assert_eq!(
+        describe_start(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"),
+        "bytes 00 00 00 18 66 74 79 70 68 65 69 63"
+    );
+    assert_eq!(describe_start(b"Dear Anna, the"), "plain text");
+    assert_eq!(describe_start(b"  <svg xmlns="), "text beginning with <");
+    assert_eq!(
+        describe_start(b"\xef\xbb\xbfsecret"),
+        "text with a byte-order mark"
+    );
+    assert_eq!(describe_start(b"\xff\xfes\x00e\x00"), "UTF-16 text");
+    assert_eq!(describe_start(b""), "empty");
+    assert_eq!(
+        crate::resources::log_token(" Image/HEIC; x=\"y\" "),
+        "image/heicxy"
+    );
+}
+
+/// Each kind of thing a note loses says what it was, so a report's log lists
+/// what to build: which type was declared and what the data looked like, which
+/// element, what kind of address. It never carries the address or the data.
+#[test]
+fn every_lost_thing_gives_a_reason_that_names_what_it_was() {
+    let heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00rest";
+    let source_md5 = format!("{:x}", md5::compute(heic));
+    let source = build_resource_enex(
+        "Reasons",
+        &format!(
+            "<en-note><div>a<en-media type=\"image/jpeg\" hash=\"{source_md5}\"/><img src=\"https://example.com/private/path.png\"/><img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><cite>quoted</cite><video src=\"clip.mp4\"></video></div></en-note>"
+        ),
+        &[(heic, "image/png", Some("photo.jpg"), false)],
+    );
+    let blobs = RecordingBlobs::returning("hash");
+
+    let (_, warnings) = build_resource_documents(&source, &blobs);
+
+    let mut reasons: Vec<&str> = warnings
+        .iter()
+        .map(|warning| warning.message.as_str())
+        .collect();
+    reasons.sort_unstable();
+    assert_eq!(
+        reasons,
+        [
+            "<img> with a https address was left out; nothing is fetched",
+            "<video> with a relative address was left out; nothing is fetched",
+            "a resource declared image/png was not recognized as one: bytes 00 00 00 18 66 74 79 70 68 65 69 63",
+            "a resource stored as image/png is named .jpg",
+            "an inline picture was left out: image/png data that was not recognized as a picture: plain text",
+            "media marked image/jpeg points at a image/png resource",
+            "unsupported Evernote element <cite> was simplified",
+        ]
+    );
+    assert!(reasons.iter().all(|reason| !reason.contains("example.com")));
+}

@@ -99,12 +99,19 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "no reason was given".to_owned())
 }
 
-/// How many warning lines one import may write. A thirty-thousand-note export
-/// with one flaw repeated in every note must not bury the rest of the log.
-const WARNING_LINES: usize = 40;
+/// How many reason lines one import may write. Reasons are counted, not
+/// repeated, so a flaw in every one of thirty thousand notes is one line; the
+/// bound is for reasons that differ every time, such as a note left out by
+/// number.
+const WARNING_LINES: usize = 400;
 
 /// Writes what an import warned about: one line with the count of each kind,
-/// then the first few warnings with the reason the importer gave.
+/// then every distinct reason the importer gave with how many times it gave
+/// it, most frequent first.
+///
+/// **Every reason, not the first few.** This used to write the first forty
+/// warnings. An import with 504 then showed thirty-one copies of one sentence
+/// and left 464 unexplained, and what to build next could not be read off it.
 ///
 /// **The reason is the part a person never sees.** What they read is the
 /// localized sentence for the warning's code, which says what happened and
@@ -119,14 +126,40 @@ pub(crate) fn warnings(format: &'static str, warnings: &[koru_import::ImportWarn
     for (code, count) in tally(warnings) {
         tracing::warn!(format, code, count, "import warnings");
     }
-    for warning in warnings
-        .iter()
-        .filter(|warning| warning.code.is_some())
-        .take(WARNING_LINES)
-    {
-        let code = warning.code.map_or("", |code| code.as_str());
-        tracing::warn!(format, code, reason = %warning.message, "import warning");
+    let reasons = reasons(warnings);
+    for (code, reason, count) in reasons.iter().take(WARNING_LINES) {
+        tracing::warn!(format, code, count, reason = %reason, "import warning");
     }
+    if reasons.len() > WARNING_LINES {
+        tracing::warn!(
+            format,
+            unwritten = reasons.len() - WARNING_LINES,
+            "import warning reasons past the limit were not written"
+        );
+    }
+}
+
+/// Each distinct reason of each coded warning with its count, most frequent
+/// first; reasons that tie keep the order they first appeared in.
+fn reasons(warnings: &[koru_import::ImportWarning]) -> Vec<(&'static str, &str, usize)> {
+    let mut reasons: Vec<(&'static str, &str, usize)> = Vec::new();
+    let mut index = std::collections::HashMap::new();
+    for warning in warnings {
+        let Some(code) = warning.code else { continue };
+        let key = (code.as_str(), warning.message.as_str());
+        match index.get(&key) {
+            Some(at) => {
+                let entry: &mut (&'static str, &str, usize) = &mut reasons[*at];
+                entry.2 += 1;
+            }
+            None => {
+                index.insert(key, reasons.len());
+                reasons.push((key.0, key.1, 1));
+            }
+        }
+    }
+    reasons.sort_by(|a, b| b.2.cmp(&a.2));
+    reasons
 }
 
 /// The count of each kind of warning, in the order each kind first appeared.
