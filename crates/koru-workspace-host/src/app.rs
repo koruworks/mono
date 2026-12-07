@@ -11124,6 +11124,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     crate::reader_offer::prime(format, pictures_and_scans, &client);
                     let mut succeeded = 0usize;
                     let mut already_known = 0usize;
+                    let mut store_failures: std::collections::BTreeMap<(String, String), usize> =
+                        std::collections::BTreeMap::new();
                     let mut files = Vec::new();
                     let mut root = None;
                     let mut fallback_root = None;
@@ -11227,11 +11229,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     }
                                 }
                             }
-                            Err(error) => warning_groups
-                                .entry(document.source)
-                                .or_default()
-                                .push(error.to_string()),
+                            Err(error) => {
+                                // The page of failures names each one; the
+                                // log has to as well, or a report shows a
+                                // count that fell with nothing to say why.
+                                *store_failures
+                                    .entry((kind.clone(), error.to_string()))
+                                    .or_default() += 1;
+                                warning_groups
+                                    .entry(document.source)
+                                    .or_default()
+                                    .push(error.to_string());
+                            }
                         }
+                    }
+                    for ((kind, error), count) in &store_failures {
+                        tracing::warn!(
+                            format,
+                            kind = kind.as_str(),
+                            count,
+                            error = error.as_str(),
+                            "import could not store a document"
+                        );
                     }
                     if succeeded == 0 && already_known == 0 {
                         let details = warning_groups

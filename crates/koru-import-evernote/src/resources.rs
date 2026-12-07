@@ -39,8 +39,11 @@ struct Decoded {
     starts: String,
 }
 
-/// Every decoded payload for one ENEX source. File-backed entries own their
-/// `NamedTempFile`, so every exit path removes them without a cleanup branch.
+/// Every decoded payload for one ENEX source. A file-backed entry owns its
+/// temporary file's path, so every exit path removes the file without a
+/// cleanup branch. It keeps the path and not an open handle: an export holds
+/// one entry per attachment, and tens of thousands of open files pass the
+/// limit a process is allowed.
 pub(crate) struct SpoolSet {
     spools: Vec<Spool>,
     backend: SpoolBackend,
@@ -48,7 +51,7 @@ pub(crate) struct SpoolSet {
 
 enum Spool {
     #[cfg(not(test))]
-    File(tempfile::NamedTempFile),
+    File(tempfile::TempPath),
     #[cfg(test)]
     Memory(Arc<[u8]>),
 }
@@ -168,7 +171,7 @@ impl SpoolSet {
             #[cfg(not(test))]
             PendingSpool::File(mut file) => {
                 file.flush()?;
-                Spool::File(file)
+                Spool::File(file.into_temp_path())
             }
             #[cfg(test)]
             PendingSpool::Memory(mut memory) => {
@@ -202,8 +205,8 @@ impl SpoolSet {
     ) -> Box<dyn Fn() -> Box<dyn Read + Send> + Send + Sync> {
         match &self.spools[index] {
             #[cfg(not(test))]
-            Spool::File(file) => {
-                let path = file.path().to_path_buf();
+            Spool::File(path) => {
+                let path = path.to_path_buf();
                 Box::new(move || match File::open(&path) {
                     Ok(file) => Box::new(file),
                     Err(error) => Box::new(ErrorReader(Some(error))),
