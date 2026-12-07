@@ -995,6 +995,9 @@ fn warning(source: &Path, code: ImportWarningCode) -> ImportWarning {
 fn security_rejected(source: &Path, notes_read: usize, reason: &str) -> ParsedSource {
     let mut rejected = warning(source, ImportWarningCode::EnexSecurityRejected);
     rejected.message = format!("enex security rejected after {notes_read} notes: {reason}");
+    // How far the reading got, for the host to tell the person. The
+    // localized sentence for this code has no placeholder, so it is unchanged.
+    rejected.arguments = vec![notes_read.to_string()];
     ParsedSource {
         notes: Vec::new(),
         warnings: vec![rejected],

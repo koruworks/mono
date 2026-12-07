@@ -483,10 +483,13 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                     }
                     for picture in converted.inline_pictures {
                         let spool = stage.spools_mut().store(&picture.bytes).map_err(|error| {
-                            ImportError::new(format!(
-                                "could not spool a picture from {}: {error}",
-                                plan.path.display()
-                            ))
+                            ImportError::io(
+                                format_args!(
+                                    "could not spool a picture from {}",
+                                    plan.path.display()
+                                ),
+                                &error,
+                            )
                         })?;
                         stage.bind_resource(
                             picture.document,
@@ -738,10 +741,10 @@ fn icons_to_pictures(
         match converted {
             Ok(png) => {
                 let stored = spools.store(&png).map_err(|error| {
-                    ImportError::new(format!(
-                        "could not spool a picture from {}: {error}",
-                        source.display()
-                    ))
+                    ImportError::io(
+                        format_args!("could not spool a picture from {}", source.display()),
+                        &error,
+                    )
                 })?;
                 resource.spool = Some(stored);
                 resource.mime = "image/png".to_owned();

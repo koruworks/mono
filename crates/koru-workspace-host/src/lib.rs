@@ -3756,6 +3756,10 @@ pub enum ErrorAction {
     /// Do the whole thing again — including whatever picker it began with,
     /// which is what makes this also the "choose somewhere else" button.
     Retry(PaneRequest),
+    /// Open the feedback page with this written in it and the logs
+    /// included: for a failure that is Koru's, where a report is the only
+    /// thing that helps.
+    SendReport(String),
 }
 
 impl ErrorAction {
@@ -3763,6 +3767,7 @@ impl ErrorAction {
         match self {
             ErrorAction::Reveal(_) => "Reveal Folder",
             ErrorAction::Retry(_) => "Try Again",
+            ErrorAction::SendReport(_) => "Send report\u{2026}",
         }
     }
 }

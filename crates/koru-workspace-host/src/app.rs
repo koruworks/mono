@@ -1686,6 +1686,68 @@ fn after_deleted_import_capability_check<T>(
     operation()
 }
 
+/// **What a failed import says**, and the way out it offers.
+///
+/// The title names the file. The body says what kind of failure it was, in
+/// words that do not blame the file when the fault is Koru's, and that
+/// nothing was added. The button fits the cause: a report for a failure that
+/// is Koru's, since choosing another file does not help someone who has one
+/// export; trying again once a full disk has room.
+pub(crate) fn import_failure_report(
+    lang: koru_i18n::Lang,
+    format: Option<&'static str>,
+    files: &[PathBuf],
+    error: &koru_import::ImportError,
+) -> ErrorReport {
+    use koru_i18n::{Key, fill, number, t};
+    let title = match files {
+        [] => t(lang, Key::ImportContentFailedTitle).to_owned(),
+        [one] => fill(
+            t(lang, Key::ImportFailedTitleFile),
+            &[&one
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()],
+        ),
+        many => fill(
+            t(lang, Key::ImportFailedTitleFiles),
+            &[&number::decimal(lang, many.len() as u64)],
+        ),
+    };
+    let details = error.to_string();
+    let report = |body: String| ErrorReport::new(title.clone(), body).with_details(&details);
+    if let Some(code) = error.code() {
+        return report(t(lang, import_error_key(code)).to_owned());
+    }
+    match error.failure() {
+        koru_import::ImportFailure::OutOfSpace => {
+            let report = report(t(lang, Key::ImportFailedBodyNoSpace).to_owned());
+            match format {
+                Some(format) if !files.is_empty() => {
+                    report.with_action(ErrorAction::Retry(PaneRequest::ImportContent {
+                        format,
+                        source: crate::ImportSourceSelection::Files(files.to_vec()),
+                    }))
+                }
+                _ => report,
+            }
+        }
+        koru_import::ImportFailure::Fault => {
+            let body = match error.stopped_after() {
+                Some(items) => fill(
+                    t(lang, Key::ImportFailedBodyStopped),
+                    &[&number::decimal(lang, items)],
+                ),
+                None => t(lang, Key::ImportFailedBodyFault).to_owned(),
+            };
+            // What the report opens with: the same title the person saw and
+            // the technical reason under it, so they need not retype either.
+            let message = format!("{title}\n{details}");
+            report(body).with_action(ErrorAction::SendReport(message))
+        }
+    }
+}
+
 fn import_error_key(code: koru_import::ImportErrorCode) -> koru_i18n::Key {
     match code {
         koru_import::ImportErrorCode::StoreUpdateRequired => {
@@ -2854,6 +2916,9 @@ struct App<H: Host> {
     next_image_ticket: u64,
     import_busy: bool,
     import_source: Option<WindowId>,
+    /// The files the running content import was given, so a failure can name
+    /// them and offer to try them again.
+    import_files: Vec<PathBuf>,
     /// The running content import's format token, for the completion event —
     /// the summary the worker sends back does not carry it.
     import_format: Option<&'static str>,
@@ -6653,6 +6718,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             next_image_ticket: 0,
             import_busy: false,
             import_source: None,
+            import_files: Vec::new(),
             import_format: None,
             import_workspace_count: None,
             import_cancel: None,
@@ -10991,6 +11057,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.import_busy = true;
         self.import_source = Some(source);
         self.import_format = Some(format);
+        self.import_files = match &import_source {
+            koru_import::ImportSource::Files(paths) => paths.clone(),
+            _ => Vec::new(),
+        };
         let cancellation = Arc::new(koru_import::CancellationToken::default());
         self.import_cancel = Some(Arc::clone(&cancellation));
         self.import_cancel_hide_due = None;
@@ -11143,7 +11213,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     );
                     let mut warning_groups: std::collections::BTreeMap<PathBuf, Vec<String>> =
                         std::collections::BTreeMap::new();
+                    // Kept for a failure that imports nothing: the reasons as
+                    // the importer wrote them, which is what a report needs,
+                    // and how far the reading got.
+                    let mut technical_reasons = Vec::<String>::new();
+                    let mut stopped_after = None;
                     for warning in content.warnings {
+                        if !technical_reasons.contains(&warning.message) {
+                            technical_reasons.push(warning.message.clone());
+                        }
+                        if warning.code
+                            == Some(koru_import::ImportWarningCode::EnexSecurityRejected)
+                        {
+                            stopped_after = stopped_after.or_else(|| {
+                                warning
+                                    .arguments
+                                    .first()
+                                    .and_then(|count| count.parse().ok())
+                            });
+                        }
                         warning_groups
                             .entry(warning.source.clone())
                             .or_default()
@@ -11253,13 +11341,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         );
                     }
                     if succeeded == 0 && already_known == 0 {
-                        let details = warning_groups
-                            .values()
-                            .flatten()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        return Err(details.into());
+                        let mut details = technical_reasons;
+                        details.extend(store_failures.keys().map(|(_, error)| error.clone()));
+                        details.truncate(20);
+                        if details.is_empty() {
+                            details = warning_groups.values().flatten().cloned().collect();
+                        }
+                        return Err(koru_import::ImportError::new(details.join("\n"))
+                            .with_stopped_after(stopped_after));
                     }
                     let root = root.or(fallback_root).ok_or_else(|| {
                         "the importer completed without a root result".to_string()
@@ -11643,7 +11732,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 // turn a transient failure into lost content, which is the one
                 // unrecoverable bug. It stays, and the next activation retries.
                 self.share_import_in_flight = None;
-                if let Some(format) = self.import_format.take() {
+                let format = self.import_format.take();
+                if let Some(format) = format {
                     crate::events_host::import_completed(
                         format,
                         0,
@@ -11653,20 +11743,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let lang = koru_i18n::Lang::for_system(
                     koru_window::system_locale::system_locale().as_deref(),
                 );
-                let body = koru_i18n::t(
-                    lang,
-                    error
-                        .code()
-                        .map(import_error_key)
-                        .unwrap_or(koru_i18n::Key::ImportContentFailedBody),
-                );
-                self.report(
-                    ErrorReport::new(
-                        koru_i18n::t(lang, koru_i18n::Key::ImportContentFailedTitle),
-                        body,
-                    )
-                        .with_details(error),
-                );
+                let files = std::mem::take(&mut self.import_files);
+                self.report(import_failure_report(lang, format, &files, &error));
             }
             ImportMessage::ContentImported(Ok(summary)) => {
                 if self
@@ -23147,6 +23225,76 @@ mod tests {
     /// **An import's summary is in the person's language** (OCR Plan 3.5):
     /// every form of it, with the count written the language's way and the
     /// page `FAILED` named as it is titled.
+    /// A failure that is Koru's names the file, says how far the reading
+    /// got and that the notes are not at fault, and offers a report that
+    /// opens with the title and the technical reason.
+    #[test]
+    fn a_failed_import_that_is_korus_fault_offers_a_report() {
+        let error = koru_import::ImportError::new(
+            "enex security rejected after 2036 notes: a tag is longer than the import limit",
+        )
+        .with_stopped_after(Some(2036));
+        let report = import_failure_report(
+            koru_i18n::Lang::En,
+            Some("evernote"),
+            &[PathBuf::from("/exports/Default (31211 notes).enex")],
+            &error,
+        );
+
+        assert_eq!(
+            report.title,
+            "Couldn\u{2019}t import \u{201c}Default (31211 notes).enex\u{201d}"
+        );
+        assert!(report.body.contains("after 2,036 notes"), "{}", report.body);
+        assert!(report.body.contains("not a problem with your notes"));
+        assert!(report.body.contains("Nothing was added"));
+        assert!(!report.body.contains("unsafe"));
+        assert_eq!(
+            report.details.as_deref(),
+            Some("enex security rejected after 2036 notes: a tag is longer than the import limit")
+        );
+        let [ErrorAction::SendReport(message)] = report.actions.as_slice() else {
+            panic!("a report is the one way out: {:?}", report.actions)
+        };
+        assert!(message.starts_with(&report.title));
+        assert!(message.contains("a tag is longer than the import limit"));
+    }
+
+    /// A full disk is nobody's bug: it says so, and offers the same files
+    /// again once there is room.
+    #[test]
+    fn a_failed_import_on_a_full_disk_offers_to_try_again() {
+        let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "no space");
+        let error = koru_import::ImportError::io("could not spool a resource", &full);
+        let files = [PathBuf::from("a.enex"), PathBuf::from("b.enex")];
+        let report = import_failure_report(koru_i18n::Lang::En, Some("evernote"), &files, &error);
+
+        assert_eq!(report.title, "Couldn\u{2019}t import 2 files");
+        assert!(report.body.contains("ran out of disk space"));
+        let [ErrorAction::Retry(PaneRequest::ImportContent { format, source })] =
+            report.actions.as_slice()
+        else {
+            panic!("trying again is the way out: {:?}", report.actions)
+        };
+        assert_eq!(*format, "evernote");
+        assert_eq!(*source, crate::ImportSourceSelection::Files(files.to_vec()));
+    }
+
+    /// With no file to name and nothing known about how far it got, the
+    /// report still does not blame the content, and still offers a report.
+    #[test]
+    fn a_failed_import_with_no_file_keeps_the_plain_title() {
+        let error = koru_import::ImportError::new("the picker closed the connection");
+        let report = import_failure_report(koru_i18n::Lang::En, None, &[], &error);
+
+        assert_eq!(report.title, "The content could not be imported");
+        assert!(report.body.contains("likely a problem in Koru"));
+        assert!(matches!(
+            report.actions.as_slice(),
+            [ErrorAction::SendReport(_)]
+        ));
+    }
+
     #[test]
     fn the_import_summary_is_worded_in_every_language() {
         assert_eq!(

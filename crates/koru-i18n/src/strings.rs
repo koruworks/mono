@@ -5958,6 +5958,11 @@ pub enum Key {
     ImportNoticeViewFile,
     ImportContentFailedTitle,
     ImportContentFailedBody,
+    ImportFailedTitleFile,
+    ImportFailedTitleFiles,
+    ImportFailedBodyFault,
+    ImportFailedBodyStopped,
+    ImportFailedBodyNoSpace,
     UiLabOcrTabName,
     UiLabOcrTabPurpose,
     // ---- nested task lists, and lists and tasks in search
@@ -6018,7 +6023,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4352] = [
+    pub const ALL: [Key; 4357] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10335,6 +10340,11 @@ impl Key {
         Key::ImportNoticeViewFile,
         Key::ImportContentFailedTitle,
         Key::ImportContentFailedBody,
+        Key::ImportFailedTitleFile,
+        Key::ImportFailedTitleFiles,
+        Key::ImportFailedBodyFault,
+        Key::ImportFailedBodyStopped,
+        Key::ImportFailedBodyNoSpace,
         Key::UiLabOcrTabName,
         Key::UiLabOcrTabPurpose,
         Key::TaskListsHeading,
@@ -26401,6 +26411,11 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::ImportNoticeViewFile, en: "View file", es: "Ver archivo", pt_br: "Ver arquivo", de: "Datei anzeigen", fr: "Voir le fichier", ar: "عرض الملف", zh_hans: "查看文件", ja: "ファイルを表示" },
     Row { key: Key::ImportContentFailedTitle, en: "The content could not be imported", es: "No se pudo importar el contenido", pt_br: "Não foi possível importar o conteúdo", de: "Der Inhalt konnte nicht importiert werden", fr: "Le contenu n’a pas pu être importé", ar: "تعذّر استيراد المحتوى", zh_hans: "无法导入内容", ja: "内容をインポートできませんでした" },
     Row { key: Key::ImportContentFailedBody, en: "No empty documents were left behind.", es: "No quedaron documentos vacíos.", pt_br: "Nenhum documento vazio foi deixado para trás.", de: "Es wurden keine leeren Dokumente zurückgelassen.", fr: "Aucun document vide n’a été laissé.", ar: "لم تُترك أي مستندات فارغة.", zh_hans: "没有留下空文档。", ja: "空のドキュメントは残っていません。" },
+    Row { key: Key::ImportFailedTitleFile, en: "Couldn’t import “{}”", es: "No se pudo importar «{}»", pt_br: "Não foi possível importar “{}”", de: "„{}“ konnte nicht importiert werden", fr: "Impossible d’importer « {} »", ar: "تعذّر استيراد «{}»", zh_hans: "无法导入“{}”", ja: "「{}」をインポートできませんでした" },
+    Row { key: Key::ImportFailedTitleFiles, en: "Couldn’t import {} files", es: "No se pudieron importar {} archivos", pt_br: "Não foi possível importar {} arquivos", de: "{} Dateien konnten nicht importiert werden", fr: "Impossible d’importer {} fichiers", ar: "تعذّر استيراد {} من الملفات", zh_hans: "无法导入 {} 个文件", ja: "{} 個のファイルをインポートできませんでした" },
+    Row { key: Key::ImportFailedBodyFault, en: "Koru could not finish reading this. This is likely a problem in Koru, not with your content. Nothing was added to your workspace.", es: "Koru no pudo terminar de leer esto. Probablemente es un problema de Koru, no de tu contenido. No se añadió nada a tu espacio de trabajo.", pt_br: "O Koru não conseguiu terminar de ler isto. Provavelmente é um problema do Koru, não do seu conteúdo. Nada foi adicionado ao seu espaço de trabalho.", de: "Koru konnte dies nicht zu Ende lesen. Wahrscheinlich liegt das an Koru, nicht an deinen Inhalten. Deinem Arbeitsbereich wurde nichts hinzugefügt.", fr: "Koru n’a pas pu finir de lire ceci. Le problème vient probablement de Koru, pas de votre contenu. Rien n’a été ajouté à votre espace de travail.", ar: "لم يتمكن Koru من إكمال قراءة هذا. المشكلة على الأرجح في Koru وليست في محتواك. لم يُضف شيء إلى مساحة عملك.", zh_hans: "Koru 未能读完此内容。这很可能是 Koru 的问题，而不是你的内容有问题。工作区中没有添加任何内容。", ja: "Koru はこれを最後まで読み込めませんでした。原因はおそらく Koru にあり、あなたのコンテンツではありません。ワークスペースには何も追加されていません。" },
+    Row { key: Key::ImportFailedBodyStopped, en: "Koru stopped reading this export after {} notes, because it met something it does not accept. This is likely a limit in Koru, not a problem with your notes. Nothing was added to your workspace.", es: "Koru dejó de leer esta exportación después de {} notas porque encontró algo que no acepta. Probablemente es un límite de Koru, no un problema de tus notas. No se añadió nada a tu espacio de trabajo.", pt_br: "O Koru parou de ler esta exportação depois de {} notas porque encontrou algo que não aceita. Provavelmente é um limite do Koru, não um problema das suas notas. Nada foi adicionado ao seu espaço de trabalho.", de: "Koru hat nach {} Notizen aufgehört, diesen Export zu lesen, weil er etwas enthält, das Koru nicht annimmt. Wahrscheinlich ist das eine Grenze von Koru und kein Problem mit deinen Notizen. Deinem Arbeitsbereich wurde nichts hinzugefügt.", fr: "Koru a cessé de lire cet export après {} notes, car il a rencontré quelque chose qu’il n’accepte pas. Il s’agit probablement d’une limite de Koru, pas d’un problème avec vos notes. Rien n’a été ajouté à votre espace de travail.", ar: "توقف Koru عن قراءة هذا التصدير بعد {} من الملاحظات لأنه وجد شيئًا لا يقبله. هذا على الأرجح حدّ في Koru وليس مشكلة في ملاحظاتك. لم يُضف شيء إلى مساحة عملك.", zh_hans: "Koru 在读取 {} 条笔记后停止了读取此导出文件，因为遇到了它不接受的内容。这很可能是 Koru 的限制，而不是你的笔记有问题。工作区中没有添加任何内容。", ja: "Koru は {} 件のノートを読んだところで、受け付けられない内容に当たり、このエクスポートの読み込みを止めました。原因はおそらく Koru の制限で、ノートの問題ではありません。ワークスペースには何も追加されていません。" },
+    Row { key: Key::ImportFailedBodyNoSpace, en: "This computer ran out of disk space while Koru was importing. Free some space, then try again. Nothing was added to your workspace.", es: "Este equipo se quedó sin espacio en disco mientras Koru importaba. Libera espacio y vuelve a intentarlo. No se añadió nada a tu espacio de trabajo.", pt_br: "Este computador ficou sem espaço em disco enquanto o Koru importava. Libere espaço e tente de novo. Nada foi adicionado ao seu espaço de trabalho.", de: "Diesem Computer ging beim Importieren der Speicherplatz aus. Gib Speicherplatz frei und versuche es erneut. Deinem Arbeitsbereich wurde nichts hinzugefügt.", fr: "Cet ordinateur a manqué d’espace disque pendant l’importation. Libérez de l’espace, puis réessayez. Rien n’a été ajouté à votre espace de travail.", ar: "نفدت مساحة القرص في هذا الحاسوب أثناء الاستيراد. أفرغ بعض المساحة ثم حاول مرة أخرى. لم يُضف شيء إلى مساحة عملك.", zh_hans: "Koru 导入时这台电脑的磁盘空间已用完。请腾出一些空间，然后重试。工作区中没有添加任何内容。", ja: "インポート中にこのコンピューターのディスク容量がなくなりました。空き容量を増やしてから、もう一度お試しください。ワークスペースには何も追加されていません。" },
     Row { key: Key::UiLabOcrTabName, en: "Extracted text tab", es: "Pestaña de texto extraído", pt_br: "Aba de texto extraído", de: "Tab für erkannten Text", fr: "Onglet du texte extrait", ar: "تبويب النص المستخرج", zh_hans: "提取文字标签页", ja: "抽出テキストのタブ" },
     Row { key: Key::UiLabOcrTabPurpose, en: "The text Koru read from a picture or scanned file, in a tab where it can be corrected, saved, reset to the reading, refreshed and exported.", es: "El texto que Koru leyó de una imagen o un archivo escaneado, en una pestaña donde se puede corregir, guardar, restablecer a la lectura, actualizar y exportar.", pt_br: "O texto que o Koru leu de uma imagem ou de um arquivo digitalizado, numa aba onde pode ser corrigido, salvo, restaurado para a leitura, atualizado e exportado.", de: "Der Text, den Koru aus einem Bild oder einer gescannten Datei gelesen hat, in einem Tab, in dem er korrigiert, gespeichert, auf das Leseergebnis zurückgesetzt, aktualisiert und exportiert werden kann.", fr: "Le texte que Koru a lu dans une image ou un fichier numérisé, dans un onglet où il peut être corrigé, enregistré, rétabli à la lecture, actualisé et exporté.", ar: "النص الذي قرأه Koru من صورة أو ملف ممسوح ضوئيًا، في تبويب يمكن فيه تصحيحه وحفظه وإعادته إلى القراءة وتحديثه وتصديره.", zh_hans: "Koru 从图片或扫描文件中读出的文字，显示在一个标签页中，可在其中更正、保存、恢复为识别结果、刷新和导出。", ja: "Koru が画像やスキャンしたファイルから読み取ったテキストをタブに表示し、修正、保存、読み取り結果へのリセット、更新、書き出しができます。" },
     Row { key: Key::TaskListsHeading, en: "Lists", es: "Listas", pt_br: "Listas", de: "Listen", fr: "Listes", ar: "القوائم", zh_hans: "列表", ja: "リスト" },

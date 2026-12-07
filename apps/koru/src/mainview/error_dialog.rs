@@ -156,7 +156,7 @@ impl ErrorDialog {
             out.push((Hit::Action(i), Rect::new(x, by, w, BTN_H)));
             x -= BTN_GAP;
         }
-        let w = button_width(engine, "Cancel");
+        let w = button_width(engine, "Close");
         x -= w;
         out.push((Hit::Cancel, Rect::new(x, by, w, BTN_H)));
 
@@ -453,7 +453,7 @@ impl ErrorDialog {
                     root,
                     engine,
                     r,
-                    "Cancel",
+                    "Close",
                     ButtonRole::Secondary,
                     hot,
                     false,

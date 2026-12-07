@@ -5631,6 +5631,15 @@ its number and title; every other note in the export is still imported. An
 export is refused as a whole only when the file around the notes is itself
 unsafe to read.
 
+When an import brings in nothing, Koru says so in a message that names the
+file and says nothing was added to the workspace. If the cause is in Koru, the
+message says how many notes it had read when it stopped, where it knows, and
+offers **Send report…**: that opens **Send feedback** with the failure already
+written in it and **Include recent application logs** ticked, so you can add a
+few words and send. If the computer ran out of disk space, it offers **Try
+Again** for the same files. **Details** shows the technical reason, and **Copy
+error** copies it.
+
 A note Evernote marked deleted or inactive is created directly in the workspace
 Trash, using Evernote's deletion time when it is valid. It never flashes in the
 live library first. If the running Store is too old to create it that way, Koru

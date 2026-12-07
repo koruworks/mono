@@ -8377,6 +8377,14 @@ impl MainView {
                         self.ask_pane(PaneRequest::RevealPath(dir))
                     }
                     koru_workspace_host::ErrorAction::Retry(req) => self.ask_pane(req),
+                    koru_workspace_host::ErrorAction::SendReport(message) => {
+                        // An open feedback tab already holds its own copy of
+                        // the draft, so it is closed first and reopened on
+                        // the draft this writes.
+                        let _ = koru_workspace_host::View::close_feedback_tab(self);
+                        crate::feedback::draft::prefill_report(&message);
+                        self.open_send_feedback_tab()
+                    }
                 }
             }
         }

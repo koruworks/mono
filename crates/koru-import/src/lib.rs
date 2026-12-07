@@ -390,10 +390,25 @@ impl ImportErrorCode {
     }
 }
 
+/// What kind of thing ended an import, so the host can say something a
+/// person can act on and offer the right way out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImportFailure {
+    /// Nothing the person did: a limit or a fault in the importer. The way
+    /// out is a report.
+    #[default]
+    Fault,
+    /// The disk filled while the import was writing. The way out is to free
+    /// space and try again.
+    OutOfSpace,
+}
+
 #[derive(Debug)]
 pub struct ImportError {
     code: Option<ImportErrorCode>,
     message: String,
+    failure: ImportFailure,
+    stopped_after: Option<u64>,
 }
 
 impl ImportError {
@@ -401,13 +416,38 @@ impl ImportError {
         Self {
             code: None,
             message: message.into(),
+            failure: ImportFailure::Fault,
+            stopped_after: None,
         }
     }
     pub fn coded(code: ImportErrorCode) -> Self {
         Self {
             code: Some(code),
             message: code.as_str().into(),
+            failure: ImportFailure::Fault,
+            stopped_after: None,
         }
+    }
+    /// An error from reading or writing a file, with what was being done.
+    /// A full disk is recognized here, once, so no importer has to.
+    pub fn io(doing: impl std::fmt::Display, error: &std::io::Error) -> Self {
+        let mut made = Self::new(format!("{doing}: {error}"));
+        if error.kind() == std::io::ErrorKind::StorageFull {
+            made.failure = ImportFailure::OutOfSpace;
+        }
+        made
+    }
+    pub fn failure(&self) -> ImportFailure {
+        self.failure
+    }
+    /// How many items (notes, pages) had been read when the import ended,
+    /// when the importer knows.
+    pub fn stopped_after(&self) -> Option<u64> {
+        self.stopped_after
+    }
+    pub fn with_stopped_after(mut self, items: Option<u64>) -> Self {
+        self.stopped_after = items;
+        self
     }
     pub fn code(&self) -> Option<ImportErrorCode> {
         self.code

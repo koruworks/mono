@@ -464,12 +464,9 @@ impl<'a, R: BufRead> Scanner<'a, R> {
     }
 
     fn decode_data(&mut self, spools: &mut SpoolSet) -> Result<Option<Decoded>, ImportError> {
-        let pending = spools.begin().map_err(|error| {
-            ImportError::new(format!(
-                "could not spool a resource from {}: {error}",
-                self.source.display()
-            ))
-        })?;
+        let pending = spools
+            .begin()
+            .map_err(|error| spool_error(&self.source, error))?;
         let mut decoder = ChunkDecoder::new(pending);
         let mut invalid = false;
         loop {
@@ -559,10 +556,10 @@ fn read_error(source: &Path, error: io::Error) -> ImportError {
 }
 
 fn spool_error(source: &Path, error: io::Error) -> ImportError {
-    ImportError::new(format!(
-        "could not spool a resource from {}: {error}",
-        source.display()
-    ))
+    ImportError::io(
+        format_args!("could not spool a resource from {}", source.display()),
+        &error,
+    )
 }
 
 struct ChunkDecoder {
