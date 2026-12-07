@@ -673,7 +673,11 @@ impl Converter<'_> {
         {
             self.warn_resource(
                 ImportWarningCode::EvernoteMimeMismatch,
-                "Evernote media MIME did not match its resource",
+                &format!(
+                    "media marked {} points at a {} resource",
+                    crate::resources::log_token(media_type),
+                    crate::resources::log_token(&resource.mime)
+                ),
             );
         }
         self.render_resource(&resource, parent)?;
@@ -689,12 +693,15 @@ impl Converter<'_> {
         element: &EnmlElement,
         parent: NodeId,
     ) -> Result<bool, EnmlError> {
-        let Some((mime, bytes)) = element.attribute("src").and_then(decode_data_picture) else {
-            self.warn_once(
-                ImportWarningCode::EvernoteUnknownElement,
-                "an inline picture could not be read and was left out",
-            );
-            return Ok(false);
+        let (mime, bytes) = match decode_data_picture(element.attribute("src").unwrap_or("")) {
+            Ok(picture) => picture,
+            Err(why) => {
+                self.warn_resource(
+                    ImportWarningCode::EvernoteUnknownElement,
+                    &format!("an inline picture was left out: {why}"),
+                );
+                return Ok(false);
+            }
         };
         let ordinal = self.inline_pictures.len();
         let node = self
@@ -1048,6 +1055,8 @@ impl Converter<'_> {
                     && !textual_content(element).trim().is_empty()
                 {
                     self.warn_unknown(&element.name);
+                } else if let Some(what) = left_out_media(element) {
+                    self.warn_resource(ImportWarningCode::EvernoteUnknownElement, &what);
                 }
             }
         }
@@ -1137,7 +1146,10 @@ impl Converter<'_> {
             source: self.source.clone(),
             code: Some(ImportWarningCode::EvernoteUnknownElement),
             arguments: Vec::new(),
-            message: format!("unsupported Evernote element <{element}> was simplified"),
+            message: format!(
+                "unsupported Evernote element <{}> was simplified",
+                crate::resources::log_token(element)
+            ),
         });
     }
 
@@ -1279,18 +1291,51 @@ fn is_inline_picture(element: &EnmlElement) -> bool {
         })
 }
 
+/// An element that holds something other than text and is dropped without a
+/// trace in the note: a picture at an address, a video, an embedded page.
+/// Nothing in the note says it was there, so the log has to. The address is
+/// never written, only the kind of address it is.
+fn left_out_media(element: &EnmlElement) -> Option<String> {
+    if !matches!(
+        element.name.as_str(),
+        "img" | "video" | "audio" | "object" | "embed" | "iframe" | "svg"
+    ) || is_inline_picture(element)
+    {
+        return None;
+    }
+    let address = element
+        .attribute("src")
+        .or_else(|| element.attribute("data"))
+        .map(|address| match address.trim().split_once(':') {
+            Some((scheme, _)) if scheme.len() <= 16 => {
+                format!("a {} address", crate::resources::log_token(scheme))
+            }
+            _ => "a relative address".to_owned(),
+        })
+        .unwrap_or_else(|| "no address".to_owned());
+    Some(format!(
+        "<{}> with {address} was left out; nothing is fetched",
+        element.name
+    ))
+}
+
 /// The picture a `data:` address holds, if it is Base64 and its first bytes
-/// are a picture's.
-fn decode_data_picture(source: &str) -> Option<(&'static str, Vec<u8>)> {
+/// are a picture's. The error says which of those it was not, for the log.
+fn decode_data_picture(source: &str) -> Result<(&'static str, Vec<u8>), String> {
     use base64::Engine as _;
 
-    let (header, payload) = source.trim().get(5..)?.split_once(',')?;
+    let (header, payload) = source
+        .trim()
+        .get(5..)
+        .and_then(|rest| rest.split_once(','))
+        .ok_or("its address has no data")?;
+    let declared = crate::resources::log_token(header.split(';').next().unwrap_or(""));
     if !header
         .rsplit(';')
         .next()
         .is_some_and(|encoding| encoding.trim().eq_ignore_ascii_case("base64"))
     {
-        return None;
+        return Err(format!("{declared} data that is not Base64"));
     }
     let compact: Vec<u8> = payload
         .bytes()
@@ -1299,9 +1344,15 @@ fn decode_data_picture(source: &str) -> Option<(&'static str, Vec<u8>)> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&compact)
         .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact))
-        .ok()?;
-    let mime = crate::resources::sniff_mime(&bytes).filter(|mime| mime.starts_with("image/"))?;
-    Some((mime, bytes))
+        .map_err(|_| format!("{declared} data whose Base64 is invalid"))?;
+    match crate::resources::sniff_mime(&bytes) {
+        Some(mime) if mime.starts_with("image/") => Ok((mime, bytes)),
+        Some(mime) => Err(format!("{declared} data that holds {mime}")),
+        None => Err(format!(
+            "{declared} data that was not recognized as a picture: {}",
+            crate::resources::describe_start(&bytes)
+        )),
+    }
 }
 
 fn known_inline_or_block(name: &str) -> bool {

@@ -637,7 +637,10 @@ fn resolved_resources(
                 warnings.push(resource_warning(
                     source,
                     koru_import::ImportWarningCode::EvernoteMimeMismatch,
-                    "Evernote resource MIME did not match its data",
+                    &format!(
+                        "a resource declared {} holds {detected}",
+                        resources::log_token(&declared_mime)
+                    ),
                 ));
             } else if decoded.is_some_and(|decoded| decoded.detected_mime.is_none())
                 && mime_has_signature(&declared_mime)
@@ -645,7 +648,13 @@ fn resolved_resources(
                 warnings.push(resource_warning(
                     source,
                     koru_import::ImportWarningCode::EvernoteMimeMismatch,
-                    "Evernote resource data did not match its declared MIME",
+                    &format!(
+                        "a resource declared {} was not recognized as one: {}",
+                        resources::log_token(&declared_mime),
+                        decoded
+                            .and_then(|decoded| decoded.starts.as_deref())
+                            .unwrap_or("unread")
+                    ),
                 ));
             }
             let mime = decoded
@@ -657,7 +666,16 @@ fn resolved_resources(
                 warnings.push(resource_warning(
                     source,
                     koru_import::ImportWarningCode::EvernoteMimeMismatch,
-                    "Evernote resource MIME did not match its filename",
+                    &format!(
+                        "a resource stored as {} is named .{}",
+                        resources::log_token(&mime),
+                        resources::log_token(
+                            filename
+                                .as_deref()
+                                .and_then(|name| name.rsplit_once('.'))
+                                .map_or("", |(_, extension)| extension)
+                        )
+                    ),
                 ));
             }
             NoteResource {
