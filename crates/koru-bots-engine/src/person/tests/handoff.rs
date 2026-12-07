@@ -152,8 +152,9 @@ fn a_conversation_moves_to_another_agent_after_its_note() {
     assert!(instruction.contains("handoff note"));
     // A new handoff starts with no note asked.
     assert_eq!(state(&f, main).note, None);
-    // The Bot's own default is untouched: other conversations keep theirs.
-    assert_ne!(f.bot.definition.configuration.provider, codex());
+    // Switching provider on the main chat updates the Bot's default provider too.
+    let updated_bot = super::super::read::bot(&f.db.connection, &f.who, f.bot.id).unwrap();
+    assert_eq!(updated_bot.definition.configuration.provider, codex());
     // Moving to the agent it is on is no handoff.
     assert_eq!(
         {
@@ -460,4 +461,127 @@ fn same_provider_account_switch_hands_off_and_interrupts_stuck_turn() {
     assert_eq!(done.len(), 1);
     assert_eq!(done[0]["from"], "Personal");
     assert_eq!(done[0]["to"], "Koru team");
+}
+
+#[test]
+fn main_chat_provider_switch_updates_bot_default_and_active_routines_without_affecting_side_chats()
+{
+    let mut f = Fixture::new();
+    let main = f.bot.main_thread;
+    let initial_provider = f.bot.definition.configuration.provider.clone();
+
+    // Create an active Routine (with an old-provider model override) and a side chat.
+    let routine = crate::routines::change(
+        &mut f.db,
+        &f.who,
+        Uuid::new_v4(),
+        &crate::routines::Change::Create {
+            bot: f.bot.id,
+            expected_bot_revision: 1,
+            name: "Daily summary".into(),
+            objective: "## Goal\n\nSummarize updates.".into(),
+            recurrence: koru_recurrence::RecurrenceRule::floating("0 9 * * *".parse().unwrap()),
+            documents: vec![],
+            selection: Some(crate::routines::RunSelection {
+                model: Some("claude-sonnet-4-6".parse().unwrap()),
+                effort: Some(koru_session_protocol::LaunchReasoning::Medium),
+            }),
+        },
+        2,
+    )
+    .unwrap()
+    .answer
+    .routine;
+    let side_val = f.change(Change::Conversation {
+        bot: f.bot.id,
+        title: "Side chat".into(),
+    });
+    let side: Uuid = serde_json::from_value(side_val["id"].clone()).unwrap();
+
+    // Switch provider on the main chat to Codex with a Codex model.
+    let mut new_selection = koru_session_protocol::LaunchSelection::default();
+    new_selection.model = Some("gpt-5.4".parse().unwrap());
+    let before_rev = revision(&f, main);
+    f.change(Change::SwitchAgent {
+        bot: f.bot.id,
+        thread: main,
+        revision: before_rev,
+        provider: codex(),
+        selection: new_selection.clone(),
+        from: "Claude".into(),
+        to: "Codex".into(),
+        handoff: None,
+        note: false,
+        account_switch: false,
+    });
+
+    // 1. Bot's default settings now use Codex and bumped revision.
+    let bot_after = super::super::read::bot(&f.db.connection, &f.who, f.bot.id).unwrap();
+    assert_eq!(bot_after.definition.configuration.provider, codex());
+    assert_eq!(
+        bot_after.definition.configuration.selection.model,
+        new_selection.model
+    );
+    assert_eq!(
+        bot_after.definition.configuration.working_folder,
+        f.bot.definition.configuration.working_folder
+    );
+
+    // 2. Existing active Routine moved to Codex with switched_at_ms set and
+    //    old Claude model replaced so its next run succeeds on Codex.
+    let routine_cfg =
+        crate::configuration::conversation(&f.db.connection, f.bot.id, routine.thread).unwrap();
+    assert_eq!(routine_cfg.configuration.provider, codex());
+    assert_eq!(
+        routine_cfg.configuration.selection.model,
+        new_selection.model
+    );
+    assert!(routine_cfg.configuration.switched_at_ms.is_some());
+
+    // 3. New Routines created afterwards also inherit Codex from bots.settings.
+    let routine2 = crate::routines::change(
+        &mut f.db,
+        &f.who,
+        Uuid::new_v4(),
+        &crate::routines::Change::Create {
+            bot: f.bot.id,
+            expected_bot_revision: bot_after.revision,
+            name: "Weekly review".into(),
+            objective: "## Goal\n\nReview the week.".into(),
+            recurrence: koru_recurrence::RecurrenceRule::floating("0 10 * * MON".parse().unwrap()),
+            documents: vec![],
+            selection: None,
+        },
+        10,
+    )
+    .unwrap()
+    .answer
+    .routine;
+    let routine2_cfg =
+        crate::configuration::conversation(&f.db.connection, f.bot.id, routine2.thread).unwrap();
+    assert_eq!(routine2_cfg.configuration.provider, codex());
+
+    // 4. Existing side chat keeps its own provider untouched.
+    let side_cfg = crate::configuration::conversation(&f.db.connection, f.bot.id, side).unwrap();
+    assert_eq!(side_cfg.configuration.provider, initial_provider);
+
+    // 5. Switching provider on a side chat does NOT alter bots.settings or Routines.
+    let side_rev = revision(&f, side);
+    f.change(Change::SwitchAgent {
+        bot: f.bot.id,
+        thread: side,
+        revision: side_rev,
+        provider: "gemini-acp".parse().unwrap(),
+        selection: Default::default(),
+        from: "Claude".into(),
+        to: "Gemini".into(),
+        handoff: None,
+        note: false,
+        account_switch: false,
+    });
+    let bot_final = super::super::read::bot(&f.db.connection, &f.who, f.bot.id).unwrap();
+    assert_eq!(bot_final.definition.configuration.provider, codex());
+    let routine_final =
+        crate::configuration::conversation(&f.db.connection, f.bot.id, routine.thread).unwrap();
+    assert_eq!(routine_final.configuration.provider, codex());
 }

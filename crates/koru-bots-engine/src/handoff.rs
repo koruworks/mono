@@ -334,6 +334,65 @@ pub(crate) fn switch(
             serde_json::to_vec(&saved).map_err(|_| Error::InvalidRequest)?
         ],
     )?;
+    let is_main: bool = c.query_row(
+        "SELECT kind='main' FROM threads WHERE id=?1 AND bot=?2",
+        params![thread.to_string(), bot.to_string()],
+        |r| r.get(0),
+    )?;
+    if is_main && prior.provider != *provider {
+        // Switching provider on the main chat updates the Bot's default
+        // settings (preserving its working folder) and migrates active Routine
+        // threads to the new provider so subsequent runs pick it up cleanly
+        // without resuming stale sessions from the previous provider.
+        let bot_blob: Vec<u8> = c.query_row(
+            "SELECT settings FROM bots WHERE id=?1",
+            [bot.to_string()],
+            |r| r.get(0),
+        )?;
+        let mut bot_cfg: Configuration =
+            serde_json::from_slice(&bot_blob).map_err(|_| Error::StorageUnavailable)?;
+        bot_cfg.provider = provider.clone();
+        bot_cfg.selection = selection.clone();
+        bot_cfg.switched_at_ms = Some(now);
+        c.execute(
+            "UPDATE bots SET settings=?2,revision=revision+1,updated_at_ms=?3 WHERE id=?1",
+            params![
+                bot.to_string(),
+                serde_json::to_vec(&bot_cfg).map_err(|_| Error::InvalidRequest)?,
+                now,
+            ],
+        )?;
+        let routines = {
+            let mut statement = c.prepare(
+                "SELECT s.thread, s.settings FROM conversation_settings s \
+                 JOIN threads t ON t.id = s.thread \
+                 WHERE s.bot = ?1 AND t.kind = 'routine' AND t.lifecycle = 'active'",
+            )?;
+            let rows = statement.query_map([bot.to_string()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (routine_thread, blob) in routines {
+            let mut cfg: Configuration =
+                serde_json::from_slice(&blob).map_err(|_| Error::StorageUnavailable)?;
+            let routine_mode = cfg.selection.mode;
+            cfg.provider = provider.clone();
+            cfg.selection = selection.clone();
+            cfg.selection.mode = routine_mode;
+            cfg.switched_at_ms = Some(now);
+            cfg.working_folder = None;
+            cfg.fresh_session = false;
+            c.execute(
+                "UPDATE conversation_settings SET settings=?3,revision=revision+1 WHERE thread=?1 AND bot=?2",
+                params![
+                    routine_thread,
+                    bot.to_string(),
+                    serde_json::to_vec(&cfg).map_err(|_| Error::InvalidRequest)?,
+                ],
+            )?;
+        }
+    }
     // A note still owed is the old agent's to write, never the new one's.
     c.execute(
         "UPDATE obligations SET state='cancelled' WHERE bot=?1 AND thread=?2 AND state IN ('owed','delivered') AND message IN (SELECT id FROM messages WHERE thread=?2 AND kind='setup_note' AND json_extract(CAST(payload AS TEXT),'$.references[0].notice')='handoff_note')",

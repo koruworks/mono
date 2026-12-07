@@ -705,9 +705,10 @@ impl ChatSurface {
                 wire::Response::ClearedReviews { request, .. },
             ) if id == request => {
                 // What was cleared is gone: the card starts again from
-                // whatever waits now, every Routine's.
+                // whatever waits now, every Routine's, with Enter ready for Done.
                 self.review.confirm = None;
                 self.review.filter = None;
+                self.review.done.clear();
                 self.review.items.clear();
                 self.review.next = None;
                 self.review.selected = None;
@@ -715,6 +716,7 @@ impl ChatSurface {
                 self.review.resume_at = Some(0);
                 self.review.token = Uuid::new_v4();
                 self.review.stamp = None;
+                self.open_with_keys_in_composer();
                 if let Some((routine, revision)) = self.review.pause_after.take() {
                     self.request_review(wire::Command::Enable {
                         id: Uuid::new_v4(),
@@ -1225,6 +1227,9 @@ impl ChatSurface {
         true
     }
     fn review_can_step(&self, forward: bool) -> bool {
+        if self.review.confirm.is_some() {
+            return false;
+        }
         let settled = !self.review.done.is_empty();
         // A settled card: back to the one before it; on to the next, the
         // first waiting one, or the last card.
@@ -1470,7 +1475,7 @@ impl ChatSurface {
             parts.push(self.review_size_part());
         }
         parts.push(Part::Close);
-        if self.review.filter.is_some() {
+        if self.review.filter.is_some() && self.review.confirm.is_none() {
             parts.push(Part::ShowEvery);
             parts.push(Part::ClearThese);
         }
@@ -1629,7 +1634,7 @@ impl ChatSurface {
                 .then(|| t(self.lang, Words::BotsReviewCountMenu)),
             filter: filter
                 .zip(clear_these.as_deref())
-                .filter(|(share, _)| share.results > 0)
+                .filter(|(share, _)| self.review.confirm.is_none() && share.results > 0)
                 .map(|(share, clear)| {
                     (
                         share.name.as_str(),
@@ -2478,7 +2483,6 @@ impl ChatSurface {
         // The open menu lies over everything else here: its rows take the
         // press, and a press anywhere else only lets it go.
         if self.review.open && self.review.menu {
-            self.focus = Focus::RoutineReview;
             if let Some(at) = self.review_menu_at()
                 && at.contains(x, y)
             {
@@ -2486,9 +2490,15 @@ impl ChatSurface {
                     self.review.cursor = part;
                     self.review_action(part);
                 }
+                if self.review.menu || self.review.confirm.is_some() {
+                    self.focus = Focus::RoutineReview;
+                } else {
+                    self.open_with_keys_in_composer();
+                }
                 return Some(true);
             }
             self.review.menu = false;
+            self.open_with_keys_in_composer();
             return Some(true);
         }
         // The card's top edge grows or shrinks it (2026-11-25).
@@ -2496,6 +2506,7 @@ impl ChatSurface {
             && self.review_grip_at(x, y)
             && let Some(panel) = self.review.panel
         {
+            self.open_with_keys_in_composer();
             self.review.resizing = Some((y, panel.h));
             return Some(true);
         }
@@ -2507,6 +2518,7 @@ impl ChatSurface {
                 .iter()
                 .any(|(part, at, _)| *part == Part::EditRoutine && at.contains(x, y))
         {
+            self.open_with_keys_in_composer();
             return Some(self.review_action(Part::EditRoutine));
         }
         // The run's details, at the result's end.
@@ -2535,11 +2547,13 @@ impl ChatSurface {
         // A press in the result's words starts a selection; any other
         // press lets the old one go, as in a chat reply. A press on a link
         // follows it on release (2026-11-24: "Make URLs in the card
-        // clickable").
+        // clickable"). Clicking anywhere in the card also keeps keyboard focus
+        // ready for Enter -> Done (Steven, 2026-12-07).
         if self.review.open {
             self.review.pressed_link = self.review_link_at(x, y);
             self.review.pressed_at = (x, y);
             if self.review_text_press(x, y) || self.review.pressed_link.is_some() {
+                self.open_with_keys_in_composer();
                 return Some(true);
             }
         }
@@ -2567,6 +2581,7 @@ impl ChatSurface {
                 self.review.selected = None;
                 self.review.resume_at = None;
                 self.forget_review();
+                self.open_with_keys_in_composer();
             }
             return Some(true);
         }
@@ -2581,7 +2596,7 @@ impl ChatSurface {
             .find(|(_, rect, _)| rect.contains(x, y))
             .copied()
         {
-            self.focus = Focus::RoutineReview;
+            self.open_with_keys_in_composer();
             if enabled {
                 self.review.cursor = part;
                 self.review_action(part);
@@ -2596,18 +2611,27 @@ impl ChatSurface {
                 header.w,
                 self.review_full().then(|| footer.map_or(header.w, |r| r.w)),
             );
-            self.focus = Focus::RoutineReview;
             if let Some(part) = chrome.hit(header, footer, x, y) {
                 self.review.cursor = part;
                 self.review_action(part);
             }
+            // Keep keyboard focus on the review controls only while a dropdown
+            // menu or clear confirmation is open; every other click leaves
+            // Enter bound to Done (Steven, 2026-12-07).
+            if self.review.menu || self.review.confirm.is_some() {
+                self.focus = Focus::RoutineReview;
+            } else {
+                self.open_with_keys_in_composer();
+            }
             return Some(true);
         }
         if self.review.body.is_some_and(|r| r.contains(x, y)) {
+            self.open_with_keys_in_composer();
             return Some(true);
         }
         // Nothing of the conversation answers under the full view.
         if self.review_full() && self.review.panel.is_some_and(|r| r.contains(x, y)) {
+            self.open_with_keys_in_composer();
             return Some(true);
         }
         None
@@ -2637,10 +2661,13 @@ impl ChatSurface {
                 if self.review.menu {
                     self.review.menu = false;
                     self.review.cursor = Part::Count;
+                    self.open_with_keys_in_composer();
                     return Some(true);
                 }
                 if self.review.confirm.is_some() {
-                    return Some(self.review_action(Part::CancelClear));
+                    let handled = self.review_action(Part::CancelClear);
+                    self.open_with_keys_in_composer();
+                    return Some(handled);
                 }
                 if self.review.full && !PAGE {
                     return Some(self.review_action(Part::Collapse));

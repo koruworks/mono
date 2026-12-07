@@ -2700,3 +2700,216 @@ fn a_press_on_the_review_page_shuts_the_permission_list() {
         "chosen, the list shuts"
     );
 }
+
+/// Clicking a link, text, blank card surface, or dismissing the `1 of N` menu
+/// activates the card with Enter ready for Done (never stuck on `Part::Count`
+/// re-opening the Show dropdown).
+#[test]
+fn clicking_anywhere_on_review_card_or_link_keeps_enter_bound_to_done() {
+    let (mut view, _commands, _) = surface();
+    idle(&mut view);
+    let (bot, _, _) = view.review_subject().unwrap();
+    let first = item();
+    queued(
+        &mut view,
+        &first,
+        3,
+        vec![share(first.routine, "Showcase watch", 3, 0, 40)],
+    );
+    view.review.selected = Some(wire::ReviewDetail {
+        text: "See https://example.com/post for details.".into(),
+        ..detail(bot, &first)
+    });
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+
+    // 1. Open the `1 of 3` menu via click: focus is on review controls while open.
+    let count = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::Count)
+        .map(|(_, rect, _)| *rect)
+        .expect("count target");
+    assert_eq!(
+        view.review_press(count.x + count.w * 0.5, count.y + count.h * 0.5),
+        Some(true)
+    );
+    assert!(view.review.menu);
+    assert_eq!(view.focus, Focus::RoutineReview);
+
+    // 2. Dismiss the menu by clicking the card body: focus returns to composer.
+    let body = view.review.body.expect("body rect");
+    assert_eq!(view.review_press(body.x + 8.0, body.y + 8.0), Some(true));
+    assert!(!view.review.menu);
+    assert_eq!(view.focus, Focus::Composer);
+
+    // 3. Even if focus was previously moved to Part::Count (e.g. via keyboard),
+    //    clicking a link or clicking anywhere on the card restores Enter -> Done.
+    view.focus = Focus::RoutineReview;
+    view.review.cursor = Part::Count;
+    let words = view.review.words_at.expect("words rect");
+    let link_x = words.x + 80.0;
+    let link_y = words.y + 8.0;
+    assert_eq!(view.review_press(link_x, link_y), Some(true));
+    let _ = view.review_release();
+    assert_eq!(
+        view.focus,
+        Focus::Composer,
+        "clicking in card words/link returns keyboard focus for Enter -> Done"
+    );
+
+    let enter = Key::Named(NamedKey::Enter);
+    assert_eq!(
+        view.review_key(&enter, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(
+        !view.review.menu,
+        "Enter must not re-open the Show dropdown modal"
+    );
+    assert!(matches!(
+        view.review.pending.as_ref().map(|(_, c)| c),
+        Some(wire::Command::SkipReview { done: true, occurrence, .. }) if *occurrence == first.occurrence
+    ));
+}
+
+/// Clicking *Clear these N* below the filter opens the confirmation without
+/// leaving a duplicate dead *Clear these N* button in the header; confirming
+/// clears that Routine, switches back to All mode, loads the next waiting card
+/// from the remaining queue, and leaves Enter bound to Done.
+#[test]
+fn clear_these_click_hides_duplicate_header_button_and_returns_to_all_queue() {
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let routine_a = Uuid::new_v4();
+    let routine_b = Uuid::new_v4();
+    let mut a1 = item();
+    a1.routine = routine_a;
+    a1.name = "Routine A".into();
+    let mut b1 = item();
+    b1.routine = routine_b;
+    b1.name = "Routine B".into();
+
+    // Start filtered on Routine A (2 cards), while Routine B still has 1 card.
+    view.review.filter = Some(routine_a);
+    view.review.routines = vec![
+        share(routine_a, "Routine A", 2, 0, 50),
+        share(routine_b, "Routine B", 1, 0, 40),
+    ];
+    view.review.items = vec![a1.clone()];
+    view.review.count = 2;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &a1));
+    view.review.shown = view.review.selected.clone();
+    view.review.pending = None;
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+
+    // 1. Clicking the *Clear these 2* button below the filter hits Part::ClearThese.
+    let clear_these = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, enabled)| *part == Part::ClearThese && *enabled)
+        .map(|(_, rect, _)| *rect)
+        .expect("Clear these button is drawn and enabled in the filter row");
+    assert_eq!(
+        view.review_press(
+            clear_these.x + clear_these.w * 0.5,
+            clear_these.y + clear_these.h * 0.5
+        ),
+        Some(true)
+    );
+    assert_eq!(view.review.confirm, Some(Some(routine_a)));
+
+    // 2. While confirming, the duplicate header *Clear these 2* button is hidden;
+    //    only the confirmation footer button (*ConfirmClear*) is shown.
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    assert!(
+        !view
+            .review
+            .targets
+            .iter()
+            .any(|(part, _, _)| *part == Part::ClearThese),
+        "duplicate Clear these button must not stay visible during confirmation"
+    );
+    let confirm = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, enabled)| *part == Part::ConfirmClear && *enabled)
+        .map(|(_, rect, _)| *rect)
+        .expect("ConfirmClear button is drawn in the confirmation footer");
+    while commands.try_recv().is_ok() {}
+
+    // 3. Clicking the confirmation button sends ClearReviews.
+    assert_eq!(
+        view.review_press(confirm.x + confirm.w * 0.5, confirm.y + confirm.h * 0.5),
+        Some(true)
+    );
+    let Command::RoutineReview {
+        request,
+        command: wire::Command::ClearReviews { id, routine, .. },
+        ..
+    } = commands.try_recv().expect("ClearReviews command")
+    else {
+        panic!("expected ClearReviews");
+    };
+    assert_eq!(routine, Some(routine_a));
+
+    // 4. ClearedReviews resets to All mode (filter = None), returns focus to
+    //    the composer for Enter -> Done, and refreshes the All-routines queue.
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::ClearedReviews {
+            request: id,
+            cleared: 2,
+            replayed: false,
+        })
+    ));
+    assert_eq!(view.review.filter, None, "back to All mode");
+    assert_eq!(view.review.confirm, None);
+    assert_eq!(view.focus, Focus::Composer, "Enter ready for Done again");
+
+    let Command::RoutineReview {
+        request: list_req,
+        command: wire::Command::Reviews {
+            routine: list_filter,
+            ..
+        },
+        ..
+    } = commands.try_recv().expect("All-routines refresh")
+    else {
+        panic!("expected Reviews refresh");
+    };
+    assert_eq!(list_filter, None, "refresh requests All routines");
+
+    // 5. All-routines queue arrives with Routine B's card -> opens it right away.
+    assert!(view.review_response(
+        thread,
+        list_req,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                count: 1,
+                routines: vec![share(routine_b, "Routine B", 1, 0, 40)],
+                items: vec![b1.clone()],
+                next: None,
+            },
+        })
+    ));
+    assert!(view.review.open, "card stays open in All-routines queue");
+    let Command::RoutineReview {
+        command: wire::Command::Review { occurrence, .. },
+        ..
+    } = commands.try_recv().expect("opens first remaining card")
+    else {
+        panic!("expected Review load for remaining card");
+    };
+    assert_eq!(occurrence, b1.occurrence);
+}
