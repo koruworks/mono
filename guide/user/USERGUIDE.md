@@ -5609,7 +5609,9 @@ replace an earlier import.
 
 V1 keeps headings, paragraphs, lists, quotes, code, common formatting, links,
 simple tables, checklists, tags, images, PDFs and other attachments. Attachments
-also appear in Files. Exact Evernote GUID links between selected notes become
+also appear in Files. A picture a note holds inside its own text, instead of
+as an attachment, is imported as an image too, whatever its size; a picture
+that is only a web address is left out, because import never goes online. Exact Evernote GUID links between selected notes become
 Koru links; an ambiguous link stays an `evernote://` link and is reported.
 Encrypted content is not decrypted: the rest of the note imports with an
 **Imported encrypted content** placeholder. Modern Evernote Tasks keep their

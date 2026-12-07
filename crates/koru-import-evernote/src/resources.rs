@@ -175,6 +175,15 @@ impl SpoolSet {
         Ok(index)
     }
 
+    /// Spool bytes that are already in hand: a picture a note held in its
+    /// own markup. It then sits beside the attached resources and is stored
+    /// the same way.
+    pub(crate) fn store(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut pending = self.begin()?;
+        self.write(&mut pending, bytes)?;
+        self.finish(pending)
+    }
+
     pub(crate) fn reader_factory(
         &self,
         index: usize,
@@ -602,7 +611,7 @@ impl ChunkDecoder {
     }
 }
 
-fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"%PDF-") {

@@ -333,7 +333,9 @@ where
         };
 
         let security = match &event {
-            Event::Start(element) | Event::Empty(element) => validate_attributes(element),
+            Event::Start(element) | Event::Empty(element) => {
+                validate_attributes(element, MAX_METADATA_FIELD_BYTES)
+            }
             Event::DocType(doctype) => validate_doctype(doctype.as_ref()),
             Event::GeneralRef(reference) => validate_reference(reference.as_ref()),
             _ => Ok(()),
@@ -802,6 +804,35 @@ impl<R: BufRead> Read for ElementElider<R> {
                         .unwrap_or(available.len());
                     self.tag.extend_from_slice(&available[..count]);
                     self.inner.consume(count);
+                    // Markup inside a body being left out is only ever asked
+                    // one question: is it the body's end tag. Once it cannot
+                    // be, it is not kept, so its length is not this adapter's
+                    // to judge: a note holding a picture inline as one
+                    // multi-megabyte tag used to get its whole export refused
+                    // here, before the note was ever read on its own.
+                    if from_content && !may_be_element_end(&self.tag, self.element) {
+                        let closed = self.tag.last() == Some(&b'>');
+                        self.tag.clear();
+                        if closed {
+                            self.state = ElideState::Content;
+                        } else {
+                            self.tag.extend_from_slice(NEVER_AN_END_TAG);
+                        }
+                        continue;
+                    }
+                    // Markup outside the body is passed on as it is; it is held
+                    // back only to learn whether it opens the body. A long
+                    // run that does not is handed on in pieces, so a note's
+                    // inline picture reaches the parser, whose limits are the
+                    // ones that apply to it.
+                    if !from_content
+                        && self.tag.len() > PASS_THROUGH_TAG_BYTES
+                        && !is_element_start(&self.tag, self.element)
+                    {
+                        self.pending = std::mem::take(&mut self.tag);
+                        self.state = ElideState::Text;
+                        continue;
+                    }
                     if self.tag.len() > MAX_METADATA_FIELD_BYTES {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
@@ -826,6 +857,34 @@ fn is_element_start(tag: &[u8], element: &[u8]) -> bool {
     };
     rest.first()
         .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>')
+}
+
+/// What the tag buffer holds while the rest of a tag that is not the end tag
+/// is passed over: nothing appended to it can make it look like one.
+const NEVER_AN_END_TAG: &[u8] = b"<!";
+
+/// How much of one tag outside the body is held before it is handed on.
+const PASS_THROUGH_TAG_BYTES: usize = 64 * 1024;
+
+/// Whether what has been read of a tag so far could still become the end tag
+/// of `element`: a prefix of `</element`, then nothing but whitespace and the
+/// closing bracket.
+fn may_be_element_end(tag: &[u8], element: &[u8]) -> bool {
+    let mut expected = b"</".iter().chain(element.iter());
+    let mut read = tag.iter();
+    for byte in read.by_ref() {
+        match expected.next() {
+            Some(wanted) if wanted == byte => {}
+            Some(_) => return false,
+            None => {
+                if !(byte.is_ascii_whitespace() || *byte == b'>') {
+                    return false;
+                }
+                break;
+            }
+        }
+    }
+    read.all(|byte| byte.is_ascii_whitespace() || *byte == b'>')
 }
 
 fn is_element_end(tag: &[u8], element: &[u8]) -> bool {
@@ -996,6 +1055,25 @@ pub fn validate_xml<R: BufRead>(
     input: R,
     external_entities: &dyn ExternalEntityFetcher,
 ) -> Result<(), XmlSecurityError> {
+    validate_xml_within(input, external_entities, MAX_METADATA_FIELD_BYTES)
+}
+
+/// One note's own markup, already whole in memory. Every rule of
+/// [`validate_xml`] holds except the length of an attribute's value: a note
+/// may carry a picture inline as one attribute of several megabytes, and a
+/// limit on it would save nothing the note has not already cost.
+pub(crate) fn validate_note_xml<R: BufRead>(
+    input: R,
+    external_entities: &dyn ExternalEntityFetcher,
+) -> Result<(), XmlSecurityError> {
+    validate_xml_within(input, external_entities, usize::MAX)
+}
+
+fn validate_xml_within<R: BufRead>(
+    input: R,
+    external_entities: &dyn ExternalEntityFetcher,
+    max_attribute_value: usize,
+) -> Result<(), XmlSecurityError> {
     // Hold the capability at the parsing seam so tests can prove that normal
     // Evernote input never exercises it. quick-xml's event reader itself has
     // no external resolver and performs no I/O.
@@ -1006,7 +1084,7 @@ pub fn validate_xml<R: BufRead>(
     loop {
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(element) | Event::Empty(element)) => {
-                validate_attributes(&element)?;
+                validate_attributes(&element, max_attribute_value)?;
             }
             Ok(Event::DocType(doctype)) => validate_doctype(doctype.as_ref())?,
             Ok(Event::GeneralRef(reference)) => validate_reference(reference.as_ref())?,
@@ -1018,7 +1096,7 @@ pub fn validate_xml<R: BufRead>(
     }
 }
 
-fn validate_attributes(element: &BytesStart<'_>) -> Result<(), XmlSecurityError> {
+fn validate_attributes(element: &BytesStart<'_>, max_value: usize) -> Result<(), XmlSecurityError> {
     for (index, attribute) in element.attributes().enumerate() {
         if index >= MAX_ATTRIBUTES {
             return Err(XmlSecurityError::ForbiddenDoctype);
@@ -1026,7 +1104,7 @@ fn validate_attributes(element: &BytesStart<'_>) -> Result<(), XmlSecurityError>
         let attribute =
             attribute.map_err(|error| XmlSecurityError::Malformed(error.to_string()))?;
         if attribute.key.as_ref().len() > MAX_METADATA_FIELD_BYTES
-            || attribute.value.len() > MAX_METADATA_FIELD_BYTES
+            || attribute.value.len() > max_value
         {
             return Err(XmlSecurityError::ForbiddenDoctype);
         }
