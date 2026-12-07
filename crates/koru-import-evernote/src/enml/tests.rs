@@ -572,3 +572,151 @@ fn folding_line_breaks_leaves_other_text_untouched() {
     assert_eq!(fold_line_breaks("\n", true), "");
     assert_eq!(fold_line_breaks("café\nnaïve", false), "café naïve");
 }
+
+fn row_texts(document: &WorkspaceDoc) -> Vec<String> {
+    body_rows(document)
+        .into_iter()
+        .filter_map(|row| {
+            document
+                .read(row)
+                .unwrap()
+                .content
+                .as_text()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Raised and lowered text keeps its place: `x<sup>2</sup>` used to arrive
+/// as `x2`, which is a different thing to read.
+#[test]
+fn superscript_and_subscript_are_kept() {
+    let (document, warnings) =
+        convert_enml("<en-note><div>x<sup>2</sup> and H<sub>2</sub>O</div></en-note>");
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let row = body_rows(&document)[0];
+    let scripts: Vec<_> = document
+        .runs(row)
+        .unwrap()
+        .into_iter()
+        .map(|run| (run.text, run.style.script))
+        .collect();
+    assert_eq!(
+        scripts,
+        [
+            ("x".to_owned(), None),
+            ("2".to_owned(), Some(koru_core::text::Script::Super)),
+            (" and H".to_owned(), None),
+            ("2".to_owned(), Some(koru_core::text::Script::Sub)),
+            ("O".to_owned(), None),
+        ]
+    );
+}
+
+/// The elements that say what text is, drawn the way a browser draws them:
+/// a title or a variable in italic, sample output or a key in code. The ones
+/// that only change size or direction keep their words and report nothing.
+#[test]
+fn text_elements_keep_the_look_a_browser_gives_them() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div><cite>Title</cite> <var>n</var> <samp>out</samp> <kbd>Esc</kbd> <small>fine</small> <big>loud</big> <bdo dir=\"rtl\">way</bdo></div></en-note>",
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let row = body_rows(&document)[0];
+    let look = |word: &str| {
+        document
+            .runs(row)
+            .unwrap()
+            .into_iter()
+            .find(|run| run.text == word)
+            .map(|run| (run.italic, run.code))
+            .unwrap_or_else(|| panic!("{word} is in the row"))
+    };
+    assert_eq!(look("Title"), (true, false));
+    assert_eq!(look("n"), (true, false));
+    assert_eq!(look("out"), (false, true));
+    assert_eq!(look("Esc"), (false, true));
+    assert_eq!(
+        row_texts(&document),
+        ["Title n out Esc fine loud way".to_owned()]
+    );
+}
+
+/// A list of terms and meanings: each term a bold line, each meaning the line
+/// under it. They used to run together into one line of plain text.
+#[test]
+fn a_definition_list_is_a_bold_term_over_its_meaning() {
+    let (document, warnings) = convert_enml(
+        "<en-note><dl><dt>Koru</dt><dd>A fern frond</dd><dt>Second</dt><dd>Another</dd></dl></en-note>",
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        row_texts(&document),
+        ["Koru", "A fern frond", "Second", "Another"]
+    );
+    let rows = body_rows(&document);
+    assert!(document.runs(rows[0]).unwrap()[0].bold);
+    assert!(!document.runs(rows[1]).unwrap()[0].bold);
+}
+
+/// A picture the note only points at is not fetched. A web address is kept
+/// as a link at that place, so the picture can still be reached; one that
+/// leads nowhere leaves a line saying a picture was there; a one-pixel
+/// spacer leaves nothing. Each is still reported, without its address.
+#[test]
+fn a_picture_at_an_address_leaves_a_link_or_a_line() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div>see<img src=\"https://example.com/a.png\"/></div><div><img src=\"images/b.png\"/></div><div>text<img src=\"https://example.com/pixel.gif\" width=\"1\" height=\"1\"/></div></en-note>",
+    );
+
+    let rows = body_rows(&document);
+    let links: Vec<_> = document
+        .read(rows[0])
+        .unwrap()
+        .content
+        .attrs()
+        .iter()
+        .filter(|attr| attr.role == "link")
+        .cloned()
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].value,
+        AttrValue::Url("https://example.com/a.png".into())
+    );
+    assert_eq!(links[0].label.as_deref(), Some("https://example.com/a.png"));
+    let texts = row_texts(&document);
+    assert_eq!(
+        texts[1],
+        "[Picture not imported: it was not stored in the note]"
+    );
+    assert_eq!(texts[2], "text");
+    assert_eq!(warnings.len(), 3);
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| !warning.message.contains("example.com"))
+    );
+}
+
+/// A picture in the note whose data cannot be read leaves a line where it
+/// was, so the note shows that something is missing.
+#[test]
+fn an_unreadable_inline_picture_leaves_a_line() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div>before<img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/>after</div></en-note>",
+    );
+
+    assert_eq!(
+        row_texts(&document),
+        [
+            "before",
+            "[Picture not imported: its data could not be read]",
+            "after"
+        ]
+    );
+    assert_eq!(warnings.len(), 1);
+}

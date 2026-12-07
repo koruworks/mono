@@ -199,6 +199,23 @@ impl SpoolSet {
         self.finish(pending)
     }
 
+    /// One spooled payload, whole, if it is no larger than `limit`. For the
+    /// few payloads that are converted before they are stored; everything
+    /// else is streamed and never held in memory.
+    pub(crate) fn read_within(&self, index: usize, limit: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.reader_factory(index)()
+            .take(limit + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "larger than the limit for conversion",
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn reader_factory(
         &self,
         index: usize,
@@ -694,6 +711,8 @@ pub(crate) fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
         Some("image/webp")
     } else if bytes.starts_with(b"PK\x03\x04") {
         Some("application/zip")
+    } else if crate::icon::is_icon(bytes) {
+        Some(crate::icon::MIME)
     } else {
         None
     }

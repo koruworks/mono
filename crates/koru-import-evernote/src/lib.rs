@@ -11,6 +11,7 @@ mod debug;
 mod enex;
 mod enml;
 mod entities;
+mod icon;
 mod resources;
 mod stage;
 
@@ -390,7 +391,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 return Ok(());
             };
             debug::note(note.ordinal);
-            let (note_resources, resource_warnings, invalid_resource) =
+            let (mut note_resources, mut resource_warnings, invalid_resource) =
                 resolved_resources(parsed_note, &resource_data, &plan.path);
             if invalid_resource {
                 for warning in resource_warnings {
@@ -398,6 +399,12 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 }
                 return Ok(());
             }
+            icons_to_pictures(
+                &mut note_resources,
+                stage.spools_mut(),
+                &plan.path,
+                &mut resource_warnings,
+            )?;
             match convert_note_with_resources(
                 workspace,
                 note.id,
@@ -482,7 +489,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                             ))
                         })?;
                         stage.bind_resource(
-                            note.id,
+                            picture.document,
                             picture.node,
                             spool,
                             picture.mime.to_owned(),
@@ -631,7 +638,19 @@ fn resolved_resources(
             } else {
                 metadata.mime.clone()
             };
-            if let Some(detected) = decoded.and_then(|decoded| decoded.detected_mime)
+            // An office document, an e-book and many other files are zip
+            // archives inside. Finding a zip there is the declared type
+            // being right, and the declared type is the one worth keeping.
+            let detected = decoded
+                .and_then(|decoded| decoded.detected_mime)
+                .filter(|detected| {
+                    !(*detected == "application/zip" && is_zip_container(&declared_mime))
+                });
+            // An icon file declared as a picture is made a picture below, so
+            // there is nothing lost to report here.
+            let icon = detected == Some(icon::MIME) && is_image(&declared_mime);
+            if let Some(detected) = detected
+                && !icon
                 && !declared_mime.eq_ignore_ascii_case(detected)
             {
                 warnings.push(resource_warning(
@@ -642,8 +661,7 @@ fn resolved_resources(
                         resources::log_token(&declared_mime)
                     ),
                 ));
-            } else if decoded.is_some_and(|decoded| decoded.detected_mime.is_none())
-                && mime_has_signature(&declared_mime)
+            } else if detected.is_none() && decoded.is_some() && mime_has_signature(&declared_mime)
             {
                 warnings.push(resource_warning(
                     source,
@@ -657,10 +675,9 @@ fn resolved_resources(
                     ),
                 ));
             }
-            let mime = decoded
-                .and_then(|decoded| decoded.detected_mime)
-                .map_or(declared_mime, str::to_owned);
+            let mime = detected.map_or(declared_mime, str::to_owned);
             if let Some(extension_mime) = mime_from_filename(filename.as_deref())
+                && !icon
                 && !mime.eq_ignore_ascii_case(extension_mime)
             {
                 warnings.push(resource_warning(
@@ -695,6 +712,91 @@ fn resolved_resources(
         })
         .collect();
     (resources, warnings, invalid)
+}
+
+/// Make each icon file a PNG picture, so it shows in its note as it did in
+/// the note it came from. The export calls these pictures, and nothing draws
+/// an icon file stored as one. One that cannot be converted is kept as a
+/// file beside the note, named as what it is, and the log says why.
+fn icons_to_pictures(
+    resources: &mut [NoteResource],
+    spools: &mut resources::SpoolSet,
+    source: &Path,
+    warnings: &mut Vec<koru_import::ImportWarning>,
+) -> Result<(), ImportError> {
+    for resource in resources
+        .iter_mut()
+        .filter(|resource| resource.mime == icon::MIME)
+    {
+        let Some(spool) = resource.spool else {
+            continue;
+        };
+        let converted = spools
+            .read_within(spool, icon::MAX_BYTES)
+            .map_err(|_| "an icon too large to convert".to_owned())
+            .and_then(|bytes| icon::to_png(&bytes));
+        match converted {
+            Ok(png) => {
+                let stored = spools.store(&png).map_err(|error| {
+                    ImportError::new(format!(
+                        "could not spool a picture from {}: {error}",
+                        source.display()
+                    ))
+                })?;
+                resource.spool = Some(stored);
+                resource.mime = "image/png".to_owned();
+                resource.filename = resource
+                    .filename
+                    .take()
+                    .map(|name| with_extension(&name, "png"));
+            }
+            Err(why) => {
+                resource.attachment = true;
+                resource.filename = resource
+                    .filename
+                    .take()
+                    .map(|name| with_extension(&name, "ico"));
+                warnings.push(resource_warning(
+                    source,
+                    koru_import::ImportWarningCode::EvernoteMimeMismatch,
+                    &format!("an icon was kept as a file and not shown as a picture: {why}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `name` with its extension replaced, or added when it has none.
+fn with_extension(name: &str, extension: &str) -> String {
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    };
+    format!("{stem}.{extension}")
+}
+
+fn is_image(mime: &str) -> bool {
+    mime.get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+}
+
+/// A declared type whose files are zip archives inside.
+fn is_zip_container(mime: &str) -> bool {
+    let mime = mime.to_ascii_lowercase();
+    mime.ends_with("+zip")
+        || [
+            "application/vnd.openxmlformats-officedocument.",
+            "application/vnd.oasis.opendocument.",
+            "application/vnd.apple.",
+            "application/vnd.ms-",
+        ]
+        .iter()
+        .any(|family| mime.starts_with(family))
+        || matches!(
+            mime.as_str(),
+            "application/java-archive" | "application/vnd.android.package-archive"
+        )
 }
 
 fn resource_warning(
@@ -743,6 +845,7 @@ fn mime_from_filename(filename: Option<&str>) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "gif" => Some("image/gif"),
         "webp" => Some("image/webp"),
+        "ico" => Some(icon::MIME),
         "pdf" => Some("application/pdf"),
         "txt" => Some("text/plain"),
         "html" | "htm" => Some("text/html"),

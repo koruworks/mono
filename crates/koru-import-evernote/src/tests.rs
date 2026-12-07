@@ -1553,7 +1553,7 @@ fn every_lost_thing_gives_a_reason_that_names_what_it_was() {
     let source = build_resource_enex(
         "Reasons",
         &format!(
-            "<en-note><div>a<en-media type=\"image/jpeg\" hash=\"{source_md5}\"/><img src=\"https://example.com/private/path.png\"/><img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><cite>quoted</cite><video src=\"clip.mp4\"></video></div></en-note>"
+            "<en-note><div>a<en-media type=\"image/jpeg\" hash=\"{source_md5}\"/><img src=\"https://example.com/private/path.png\"/><img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><abbr>quoted</abbr><video src=\"clip.mp4\"></video></div></en-note>"
         ),
         &[(heic, "image/png", Some("photo.jpg"), false)],
     );
@@ -1569,14 +1569,168 @@ fn every_lost_thing_gives_a_reason_that_names_what_it_was() {
     assert_eq!(
         reasons,
         [
-            "<img> with a https address was left out; nothing is fetched",
+            "<img> with a https address was kept as a link; nothing is fetched",
             "<video> with a relative address was left out; nothing is fetched",
             "a resource declared image/png was not recognized as one: bytes 00 00 00 18 66 74 79 70 68 65 69 63",
             "a resource stored as image/png is named .jpg",
             "an inline picture was left out: image/png data that was not recognized as a picture: plain text",
             "media marked image/jpeg points at a image/png resource",
-            "unsupported Evernote element <cite> was simplified",
+            "unsupported Evernote element <abbr> was simplified",
         ]
     );
     assert!(reasons.iter().all(|reason| !reason.contains("example.com")));
+}
+
+/// A two-by-two icon file, as a web clip keeps for a site.
+fn icon_file() -> Vec<u8> {
+    let picture = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(picture)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Ico)
+        .unwrap();
+    bytes
+}
+
+/// A web clip's site icon is an icon file the export calls a PNG. Nothing
+/// draws an icon file, so it is stored as the PNG it was said to be and shows
+/// in the note. That is nothing lost, so nothing is reported.
+#[test]
+fn an_icon_file_declared_a_picture_is_stored_as_a_png_picture() {
+    let icon = icon_file();
+    assert!(crate::icon::is_icon(&icon));
+    let source_md5 = format!("{:x}", md5::compute(&icon));
+    let source = build_resource_enex(
+        "Clip",
+        &format!("<en-note><en-media type=\"image/png\" hash=\"{source_md5}\"/></en-note>"),
+        &[(&icon, "image/png", Some("favicon.ico"), false)],
+    );
+    let blobs = RecordingBlobs::returning("icon-store-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty(), "{:?}", warnings);
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert!(puts[0].0.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(puts[0].1, "image/png");
+    assert_eq!(puts[0].2.as_deref(), Some("favicon.png"));
+    assert!(
+        documents
+            .iter()
+            .all(|document| document.kind != koru_core::explore::KIND_FILE)
+    );
+    let note = documents
+        .iter()
+        .find(|document| document.title == "Clip")
+        .unwrap();
+    let snapshot = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
+    assert_eq!(snapshot.blob_hashes().unwrap(), ["icon-store-hash"]);
+}
+
+/// An icon file that cannot be read is not thrown away and not stored as a
+/// picture nothing can draw: it is kept as a file, named as what it is, and
+/// the log says so.
+#[test]
+fn an_icon_file_that_cannot_be_converted_is_kept_as_a_file() {
+    let broken = b"\x00\x00\x01\x00\x01\x00\x10\x10\x00\x00\x01\x00 not an icon after all";
+    let source_md5 = format!("{:x}", md5::compute(broken));
+    let source = build_resource_enex(
+        "Broken clip",
+        &format!("<en-note><en-media type=\"image/png\" hash=\"{source_md5}\"/></en-note>"),
+        &[(broken, "image/png", Some("favicon.png"), false)],
+    );
+    let blobs = RecordingBlobs::returning("kept-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    let reasons: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with("an icon was kept as a file")),
+        "{reasons:?}"
+    );
+    let file = documents
+        .iter()
+        .find(|document| document.kind == koru_core::explore::KIND_FILE)
+        .expect("the icon is kept as a file");
+    assert_eq!(file.title, "favicon.ico");
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].0, broken);
+    assert_eq!(puts[0].1, "image/x-icon");
+}
+
+/// A drawing held in the note's own markup is kept as a file where it sat.
+/// Koru does not draw SVG, and a drawing can carry scripts, so it is never
+/// stored as a picture. Both ways a note writes one are read: Base64, and
+/// the drawing's own text in the address.
+#[test]
+fn an_inline_drawing_is_kept_as_an_attached_file() {
+    use base64::Engine as _;
+
+    let drawing =
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>";
+    let encoded = base64::engine::general_purpose::STANDARD.encode(drawing);
+    let source = build_resource_enex(
+        "Drawings",
+        &format!(
+            "<en-note><div>before<img src=\"data:image/svg+xml;base64,{encoded}\"/><img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E\"/>after</div></en-note>"
+        ),
+        &[],
+    );
+    let blobs = RecordingBlobs::returning("drawing-store-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty(), "{:?}", warnings);
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 2);
+    assert_eq!(puts[0].0, drawing);
+    assert_eq!(puts[0].1, "image/svg+xml");
+    assert_eq!(puts[0].2.as_deref(), Some("drawing-1-1.svg"));
+    assert_eq!(puts[1].0, b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+
+    let files: Vec<_> = documents
+        .iter()
+        .filter(|document| document.kind == koru_core::explore::KIND_FILE)
+        .collect();
+    assert_eq!(files.len(), 2);
+    let file_doc = WorkspaceDoc::from_snapshot(&files[0].snapshot).unwrap();
+    assert_eq!(file_doc.blob_hashes().unwrap(), ["drawing-store-hash"]);
+
+    let note = documents
+        .iter()
+        .find(|document| document.title == "Drawings")
+        .unwrap();
+    let note_doc = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
+    assert!(note_doc.blob_hashes().unwrap().is_empty());
+    let pills = note_doc
+        .walk_all()
+        .unwrap()
+        .into_iter()
+        .flat_map(|(id, _)| note_doc.read(id).unwrap().content.attrs().to_vec())
+        .filter(|attr| attr.role == "attachment")
+        .count();
+    assert_eq!(pills, 2);
+}
+
+/// An office document is a zip archive inside. Finding a zip there is the
+/// declared type being right: it is kept, and nothing is reported.
+#[test]
+fn an_office_document_keeps_its_declared_type() {
+    let deck = b"PK\x03\x04 a presentation";
+    let declared = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    let source_md5 = format!("{:x}", md5::compute(deck));
+    let source = build_resource_enex(
+        "Deck",
+        &format!("<en-note><en-media type=\"{declared}\" hash=\"{source_md5}\"/></en-note>"),
+        &[(deck, declared, Some("deck.pptx"), true)],
+    );
+    let blobs = RecordingBlobs::returning("deck-hash");
+
+    let (_, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty(), "{:?}", warnings);
+    assert_eq!(blobs.puts.lock().unwrap()[0].1, declared);
 }
