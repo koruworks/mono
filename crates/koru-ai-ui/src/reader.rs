@@ -236,6 +236,10 @@ pub(crate) enum Update {
     },
     EngineOpened(Box<crate::managed::Opened>),
     EngineRefreshed(Box<crate::managed::Refreshed>),
+    EngineObserved {
+        thread: ChatId,
+        feed: crate::managed::Feed,
+    },
     EngineReply {
         thread: ChatId,
         reply: koru_ai_wire::bot_threads::Response,

@@ -209,7 +209,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_routine",
         "Create routine",
-        "Create an enabled Routine for yourself with narrow access. Get expected_bot_revision from list_routines. Omitted model/effort use the agent default. Explain task and timing to the person. Reuse id and identical arguments after uncertainty; do not broaden access or restart a paused Routine. Five-field cron forms, zones and invalid_schedule rules: get_documentation section native-bot-tools.",
+        "Create an enabled Routine for yourself with narrow access. Get expected_bot_revision from list_routines. Omitted model/effort use the agent default. Write objective in clean Markdown (short headings, bullet lists, blank lines — never one wall of text); the person reads and amends it in Edit routine. Explain task and timing to the person. Reuse id and identical arguments after uncertainty; do not broaden access or restart a paused Routine. Five-field cron forms, zones and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {
@@ -230,7 +230,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "edit_routine",
         "Edit routine",
-        "Update your Routine's name, objective, timing, and optional model/effort at its exact revision from list_routines; on/off state and access stay unchanged. Reuse id and identical arguments after uncertainty. Five-field cron forms and invalid_schedule rules: get_documentation section native-bot-tools.",
+        "Update your Routine's name, objective, timing, and optional model/effort at its exact revision from list_routines; on/off state and access stay unchanged. Write objective in clean Markdown (short headings, bullet lists, blank lines — never one wall of text); the person reads and amends it in Edit routine. Reuse id and identical arguments after uncertainty. Five-field cron forms and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {

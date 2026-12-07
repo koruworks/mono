@@ -16,19 +16,30 @@ use std::borrow::Cow;
 use koru_i18n::{Key, Lang, t};
 
 /// Hold the initial *"Thinking…"* beat for this long before rotating.
-pub(crate) const INITIAL_HOLD_MS: i64 = 4_000;
+pub(crate) const INITIAL_HOLD_MS: i64 = 6_000;
 /// Cadence between subsequent calm phrases once past [`INITIAL_HOLD_MS`].
-pub(crate) const STEP_MS: i64 = 4_500;
+pub(crate) const STEP_MS: i64 = 8_000;
 
 const MAX_HEADLINE_CHARS: usize = 64;
 
-const CALM_FOLLOWUPS: [Key; 5] = [
+const CALM_FOLLOWUPS: [Key; 12] = [
     Key::AiThinkingConsidering,
     Key::AiThinkingWorkingThrough,
     Key::AiThinkingPiecingTogether,
     Key::AiThinkingWeighingDetails,
     Key::AiThinkingPuttingTogether,
+    Key::AiThinkingThinkingThrough,
+    Key::AiThinkingSortingDetails,
+    Key::AiThinkingLookingCloser,
+    Key::AiThinkingConnectingDots,
+    Key::AiThinkingOrganizingThoughts,
+    Key::AiThinkingFramingAnswer,
+    Key::AiThinkingCheckingAngles,
 ];
+
+/// Strides coprime to `CALM_FOLLOWUPS.len()` (12) so consecutive turns walk
+/// through all 12 phrases without repeating the same neighbor order.
+const STRIDES: [usize; 4] = [1, 5, 7, 11];
 
 /// Choose the status line to display while a Bot or chat is thinking.
 pub(crate) fn label(lang: Lang, reasoning: &str, elapsed_ms: i64, seed: u128) -> Cow<'static, str> {
@@ -46,7 +57,11 @@ pub(crate) fn calm_phrase(lang: Lang, elapsed_ms: i64, seed: u128) -> &'static s
     }
     let step = ((elapsed_ms - INITIAL_HOLD_MS) / STEP_MS) as usize;
     let start = (seed as usize) % CALM_FOLLOWUPS.len();
-    t(lang, CALM_FOLLOWUPS[(start + step) % CALM_FOLLOWUPS.len()])
+    let stride = STRIDES[((seed >> 8) as usize) % STRIDES.len()];
+    t(
+        lang,
+        CALM_FOLLOWUPS[(start + step.wrapping_mul(stride)) % CALM_FOLLOWUPS.len()],
+    )
 }
 
 /// Extract the latest structured heading (`**Bold title**` or `# Title`) from

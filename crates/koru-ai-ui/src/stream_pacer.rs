@@ -47,6 +47,17 @@ const MAX_DT_SECS: f32 = 0.1;
 /// rather than replaying stale text.
 const SNAP_AFTER: Duration = Duration::from_millis(500);
 
+/// Duration over which the soft leading-edge fade settles to full ink after
+/// the latest revealed word.
+pub(crate) const FADE_DURATION: Duration = Duration::from_millis(140);
+
+/// Maximum width (logical px) of the horizontal leading-edge fade ramp on the
+/// final line of a live streaming block.
+const FADE_MAX_WIDTH: f32 = 84.0;
+
+/// Starting ink alpha right at the advancing tip before easing up to `1.0`.
+const FADE_MIN_ALPHA: f32 = 0.18;
+
 /// Frame-paced reveal cursor for one live streaming reply.
 #[derive(Default)]
 pub(crate) struct StreamPacer {
@@ -55,6 +66,7 @@ pub(crate) struct StreamPacer {
     target_bytes: usize,
     carry: f32,
     last_tick: Option<Instant>,
+    last_reveal_at: Option<Instant>,
 }
 
 impl StreamPacer {
@@ -69,6 +81,7 @@ impl StreamPacer {
         self.target_bytes = text.len();
         self.carry = 0.0;
         self.last_tick = None;
+        self.last_reveal_at = None;
     }
 
     /// Reconcile with the latest received `text` at `now`. Returns `true` when
@@ -85,6 +98,7 @@ impl StreamPacer {
             self.target_bytes = 0;
             self.carry = 0.0;
             self.last_tick = Some(now);
+            self.last_reveal_at = None;
             0
         } else {
             self.shown_bytes
@@ -114,6 +128,9 @@ impl StreamPacer {
             }
             self.carry = 0.0;
             self.last_tick = Some(now);
+            if self.shown_bytes > prev_shown {
+                self.last_reveal_at = Some(now);
+            }
             return self.shown_bytes != prev_shown;
         }
 
@@ -126,6 +143,7 @@ impl StreamPacer {
             self.shown_bytes = text.len();
             self.carry = 0.0;
             self.last_tick = Some(now);
+            self.last_reveal_at = None;
             return self.shown_bytes != prev_shown;
         }
         if dt.is_zero() {
@@ -142,6 +160,9 @@ impl StreamPacer {
             self.shown_bytes = next;
             self.carry = (budget - advanced as f32).max(0.0);
             self.last_tick = Some(now);
+            if self.shown_bytes > prev_shown {
+                self.last_reveal_at = Some(now);
+            }
         }
         self.shown_bytes != prev_shown
     }
@@ -161,6 +182,53 @@ impl StreamPacer {
     /// True while unrevealed text remains and another frame tick is needed.
     pub fn is_pending(&self) -> bool {
         self.shown_bytes < self.target_bytes
+    }
+
+    /// Leading-edge fade parameters `(fade_width_px, edge_alpha)` at `now`, or
+    /// `None` once the fade has settled to full ink.
+    pub fn edge_fade(&self, now: Instant) -> Option<(f32, f32)> {
+        if self.shown_bytes == 0 {
+            return None;
+        }
+        let at = self.last_reveal_at?;
+        let elapsed = now.saturating_duration_since(at);
+        if elapsed >= FADE_DURATION {
+            return None;
+        }
+        let t = (elapsed.as_secs_f32() / FADE_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        // Ease-out quadratic: rapid initial reveal, gentle final settle.
+        let eased = 1.0 - (1.0 - t) * (1.0 - t);
+        let fade_width = FADE_MAX_WIDTH * (1.0 - eased);
+        let edge_alpha = FADE_MIN_ALPHA + (1.0 - FADE_MIN_ALPHA) * eased;
+        if fade_width <= 0.5 || edge_alpha >= 0.999 {
+            None
+        } else {
+            Some((fade_width, edge_alpha))
+        }
+    }
+
+    /// True while the leading-edge fade is still settling toward full ink.
+    pub fn is_fading(&self, now: Instant) -> bool {
+        self.edge_fade(now).is_some()
+    }
+
+    /// Advance the paint-only fade clock without touching layout. Returns
+    /// `true` while fading, plus once more on the settling frame that clears
+    /// `last_reveal_at` so the final frame paints at 100% solid ink.
+    pub fn step_fade(&mut self, now: Instant) -> bool {
+        let Some(at) = self.last_reveal_at else {
+            return false;
+        };
+        if now.saturating_duration_since(at) >= FADE_DURATION {
+            self.last_reveal_at = None;
+            return true;
+        }
+        true
+    }
+
+    /// Clear any active fade immediately (e.g. under reduced motion).
+    pub fn clear_fade(&mut self) {
+        self.last_reveal_at = None;
     }
 }
 

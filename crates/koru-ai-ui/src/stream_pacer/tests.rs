@@ -164,7 +164,83 @@ fn chat_surface_paces_bursty_draft_across_maintain_frames() {
     assert_eq!(final_layout.display, burst);
     assert_eq!(final_layout.markdown, burst);
     assert!(
-        steps >= 4 && steps <= 30,
-        "expected smooth glide, took {steps} frames"
+        steps >= 4 && steps <= 45,
+        "expected smooth glide + leading-edge fade settle, took {steps} frames"
     );
+}
+
+#[test]
+fn edge_fade_eases_from_tip_to_solid_and_clears_on_flush_or_snap() {
+    let mut pacer = StreamPacer::default();
+    let id = MessageId::new();
+    let t0 = Instant::now();
+
+    assert!(pacer.edge_fade(t0).is_none());
+    assert!(pacer.sync(id, 0, "Hello world", t0));
+
+    let (w0, a0) = pacer
+        .edge_fade(t0)
+        .expect("fade active immediately on reveal");
+    assert!((w0 - FADE_MAX_WIDTH).abs() < 0.01);
+    assert!((a0 - FADE_MIN_ALPHA).abs() < 0.01);
+
+    let (w_mid, a_mid) = pacer
+        .edge_fade(t0 + FADE_DURATION / 2)
+        .expect("fade active mid-way");
+    assert!(w_mid < w0 && w_mid > 0.0);
+    assert!(a_mid > a0 && a_mid < 1.0);
+
+    // Once FADE_DURATION elapses, fade settles and step_fade requests one final
+    // paint before going completely idle.
+    let done = t0 + FADE_DURATION;
+    assert!(pacer.edge_fade(done).is_none());
+    assert!(pacer.step_fade(done));
+    assert!(!pacer.step_fade(done + FRAME));
+
+    // Flushing clears fade immediately.
+    assert!(pacer.sync(id, 0, "Hello world again", done + FRAME));
+    assert!(pacer.is_fading(done + FRAME));
+    pacer.flush(id, 0, "Hello world again");
+    assert!(!pacer.is_fading(done + FRAME));
+}
+
+#[test]
+fn fade_settle_repaints_without_reflow_and_respects_reduced_motion() {
+    let mut surface = crate::ChatSurface::new();
+    surface.pending_user = Some("Hi".into());
+    let reply = MessageId::new();
+    surface.pending_assistant_message_id = Some(reply);
+    surface.draft = "Short reply.".into();
+
+    let t0 = Instant::now();
+    assert!(surface.maintain(t0));
+    let width = surface.conversation_rect().w;
+    surface.rebuild_messages(width);
+    surface.messages_dirty = false;
+
+    // Text is already fully revealed, but the leading-edge fade still animates
+    // via paint-only frames without marking messages_dirty (zero reflow).
+    assert!(surface.animating());
+    let t1 = t0 + FRAME;
+    assert!(surface.maintain(t1));
+    assert!(
+        !surface.messages_dirty,
+        "leading-edge fade settle must never trigger text reflow"
+    );
+
+    // After FADE_DURATION, the final settle frame fires once and stops.
+    let t_done = t0 + FADE_DURATION;
+    assert!(surface.maintain(t_done));
+    assert!(!surface.messages_dirty);
+    assert!(!surface.animating());
+
+    // Under reduced motion, no fade frames are requested once text is caught up.
+    let mut reduced = crate::ChatSurface::new();
+    reduced.set_reduced_motion(true);
+    reduced.pending_user = Some("Hi".into());
+    let reply2 = MessageId::new();
+    reduced.pending_assistant_message_id = Some(reply2);
+    reduced.draft = "Short reply.".into();
+    assert!(reduced.maintain(t0));
+    assert!(!reduced.animating());
 }

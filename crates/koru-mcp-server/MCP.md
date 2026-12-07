@@ -2233,7 +2233,10 @@ Memory is selected or cleared in the Bot's Library using the existing page
 picker; its page opens in the ordinary editor. Binding or clearing Memory is an
 exact-revision, idempotent native change that preserves the current Role and
 Knowledge, including retries. Reading and editing pages uses the shared native
-workspace operations and their current authority.
+workspace operations and their current authority. Because the person opens
+Memory and Bot state/playbook pages in Koru's editor to review and amend them,
+keep their content cleanly structured with headings, short sections, and bullet
+lists rather than dense walls of plain text.
 
 Seen lists track items a Bot's Routines have already reported (handles, post
 ids, links) so overlapping runs never report the same item twice. Keep durable
@@ -2308,10 +2311,13 @@ same `id` and exact arguments after uncertainty. Providers cannot choose another
 Bot, owner, working folder or access grant. Optional `model` names one of the
 agent's models (or `default`) and `effort` picks a reasoning level (`default`,
 `off`, `on`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); omitting
-either leaves the agent's default (or current value on edit). New Routines
-start on; later pause/enable and access changes are the person's controls.
-Explain the task and timing so the person can review them. Do not broaden
-access or restart an existing paused Routine through another tool.
+either leaves the agent's default (or current value on edit). New Routines start on; later pause/enable and access changes are the person's
+controls. A Routine's `objective` opens in **Edit routine** as an editable
+Markdown note, so format it in clean Markdown (short `##` headings, bullet lists
+for steps, rules, and constraints, inline code for IDs/tool names, and short
+paragraphs with blank lines — never one wall of text) so the person can read and
+amend it easily. Explain the task and timing so the person can review them. Do
+not broaden access or restart an existing paused Routine through another tool.
 
 Queued Routine work waits for capacity. Acknowledge its actual receipt and
 finish the main turn; do not perform the Routine objective there or poll while

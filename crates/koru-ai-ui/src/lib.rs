@@ -849,6 +849,9 @@ pub struct ChatSurface {
     /// lets go of it. Off otherwise: streaming never pulls a reader to the
     /// tail on its own.
     follow_tail: bool,
+    /// Last tick timestamp while damped follow-tail auto-scroll is easing
+    /// toward a newly grown transcript bottom (`None` at rest).
+    follow_tail_scroll_at: Option<Instant>,
     scroll_to_pending_question: bool,
     scroll_loaded_chat_to_bottom: bool,
     pending_question_anchor: Option<f32>,
@@ -1469,6 +1472,7 @@ impl ChatSurface {
             conversation_scroll_drag: None,
             conversation_glide: Glide::default(),
             follow_tail: false,
+            follow_tail_scroll_at: None,
             scroll_to_pending_question: false,
             scroll_loaded_chat_to_bottom: false,
             pending_question_anchor: None,
@@ -2069,6 +2073,8 @@ impl ChatSurface {
             preview,
             self.stream_pacing_active()
                 .then(|| Instant::now() + stream_pacer::FRAME),
+            self.follow_tail_scroll_active()
+                .then(|| Instant::now() + stream_pacer::FRAME),
             self.managed
                 .as_ref()
                 .filter(|_| self.reader.is_some())
@@ -2146,6 +2152,7 @@ impl ChatSurface {
         }
         changed |= self.maintain_selection_scroll(_now);
         changed |= self.maintain_conversation_glide(_now);
+        changed |= self.maintain_follow_tail_scroll(_now);
         changed |= self.maintain_waiting_line(_now);
         changed |= self.copy_feedback.maintain(_now);
         changed |= self.model_chevron.advance(_now);
@@ -2205,6 +2212,7 @@ impl ChatSurface {
 
     fn maintain_stream_pacing(&mut self, now: Instant) -> bool {
         let mut moved = false;
+        let fade_on = !self.reduced_motion;
         if let Some(id) = self.pending_assistant_message_id
             && !self.draft.is_empty()
         {
@@ -2214,8 +2222,16 @@ impl ChatSurface {
             }
             let answer = &self.draft[start..];
             if self.draft_pacer.sync(id, start, answer, now) {
+                if !fade_on {
+                    self.draft_pacer.clear_fade();
+                }
                 self.messages_dirty = true;
                 moved = true;
+            } else if fade_on && self.draft_pacer.step_fade(now) {
+                // Paint-only fade settle: never trigger a text reflow.
+                moved = true;
+            } else if !fade_on {
+                self.draft_pacer.clear_fade();
             }
         } else if self.draft.is_empty() {
             self.draft_pacer.reset();
@@ -2231,12 +2247,22 @@ impl ChatSurface {
                 }
                 if turn.state == "running" {
                     if live.pacer.sync(live.reply, 0, &live.text, now) {
+                        if !fade_on {
+                            live.pacer.clear_fade();
+                        }
                         self.messages_dirty = true;
                         moved = true;
+                    } else if fade_on && live.pacer.step_fade(now) {
+                        moved = true;
+                    } else if !fade_on {
+                        live.pacer.clear_fade();
                     }
                 } else if live.pacer.is_pending() {
                     live.pacer.flush(live.reply, 0, &live.text);
                     self.messages_dirty = true;
+                    moved = true;
+                } else if live.pacer.step_fade(now) {
+                    live.pacer.clear_fade();
                     moved = true;
                 }
             }
@@ -2245,20 +2271,45 @@ impl ChatSurface {
     }
 
     fn stream_pacing_active(&self) -> bool {
-        if self.last_maintain_at.is_none() {
+        let Some(now) = self.last_maintain_at else {
             return false;
-        }
-        let direct = self.pending_assistant_message_id.is_some() && self.draft_pacer.is_pending();
-        let managed = self
-            .managed
-            .as_ref()
-            .is_some_and(|state| state.live.values().any(|live| live.pacer.is_pending()));
+        };
+        let fade_on = !self.reduced_motion;
+        let direct = self.pending_assistant_message_id.is_some()
+            && (self.draft_pacer.is_pending() || (fade_on && self.draft_pacer.is_fading(now)));
+        let managed = self.managed.as_ref().is_some_and(|state| {
+            state
+                .live
+                .values()
+                .any(|live| live.pacer.is_pending() || (fade_on && live.pacer.is_fading(now)))
+        });
         direct || managed
+    }
+
+    /// Leading-edge fade parameters `(fade_width, edge_alpha)` for a live
+    /// streaming assistant message at `now`, or `None` when settled or under
+    /// reduced motion.
+    fn streaming_edge_fade(&self, message: &MessageLayout, now: Instant) -> Option<(f32, f32)> {
+        if self.reduced_motion || message.state != MessageState::Pending {
+            return None;
+        }
+        let id = message.id?;
+        if self.pending_assistant_message_id == Some(id) {
+            return self.draft_pacer.edge_fade(now);
+        }
+        self.managed.as_ref().and_then(|state| {
+            state
+                .live
+                .values()
+                .find(|live| live.reply == id)
+                .and_then(|live| live.pacer.edge_fade(now))
+        })
     }
 
     pub fn animating(&self) -> bool {
         self.copy_feedback.animating(Instant::now())
             || self.stream_pacing_active()
+            || self.follow_tail_scroll_active()
             || self.model_chevron.animating()
             || self.microphone_chevron.animating()
             || self.review_chevron.animating()
@@ -4118,6 +4169,10 @@ impl ChatSurface {
                 return false;
             }
             self.conversation_glide.push(dy, Instant::now());
+            if dy > 0.0 {
+                self.follow_tail = false;
+                self.follow_tail_scroll_at = None;
+            }
             return true;
         }
         self.conversation_glide.stop();
@@ -4152,6 +4207,57 @@ impl ChatSurface {
         moved
     }
 
+    /// Exponential damping for `follow_tail` while a streaming reply grows
+    /// the transcript. Pure scroll-offset motion — never rebuilds layout.
+    fn follow_tail_scroll_active(&self) -> bool {
+        self.follow_tail && self.follow_tail_scroll_at.is_some()
+    }
+
+    fn maintain_follow_tail_scroll(&mut self, now: Instant) -> bool {
+        const TAU_SECS: f32 = 0.075;
+        const SNAP_PX: f32 = 0.5;
+        const SNAP_AFTER: Duration = Duration::from_millis(500);
+
+        if !self.follow_tail {
+            self.follow_tail_scroll_at = None;
+            return false;
+        }
+        let Some(last) = self.follow_tail_scroll_at else {
+            return false;
+        };
+        let target = (self.conversation_extent - self.conversation_rect().h).max(0.0);
+        let gap = target - self.conversation_scroll;
+        if self.reduced_motion || gap <= SNAP_PX {
+            let moved = (target - self.conversation_scroll).abs() > f32::EPSILON;
+            self.conversation_scroll = target;
+            self.follow_tail_scroll_at = None;
+            return moved;
+        }
+        let dt = now.saturating_duration_since(last);
+        if dt >= SNAP_AFTER {
+            self.conversation_scroll = target;
+            self.follow_tail_scroll_at = None;
+            self.add_pill.hide();
+            self.link_card.hide();
+            return true;
+        }
+        if dt.is_zero() {
+            return false;
+        }
+        let alpha = 1.0 - (-dt.as_secs_f32().min(0.1) / TAU_SECS).exp();
+        let step = (gap * alpha).max(SNAP_PX).min(gap);
+        self.conversation_scroll += step;
+        if target - self.conversation_scroll <= SNAP_PX {
+            self.conversation_scroll = target;
+            self.follow_tail_scroll_at = None;
+        } else {
+            self.follow_tail_scroll_at = Some(now);
+        }
+        self.add_pill.hide();
+        self.link_card.hide();
+        true
+    }
+
     /// Run the glide of the wheel to its end, as the frames after a notch do.
     #[cfg(test)]
     pub(crate) fn settle_glide(&mut self) {
@@ -4164,7 +4270,7 @@ impl ChatSurface {
     /// [`JUMP_THRESHOLD`] of the viewport below the composer's top edge.
     /// `None` short of that, and where there is no transcript.
     fn jump_button(&self) -> Option<Rect> {
-        if self.showing_setup() || self.transcript.is_none() {
+        if self.showing_setup() || self.transcript.is_none() || self.follow_tail_scroll_active() {
             return None;
         }
         let area = self.conversation_hit_rect;
@@ -4189,6 +4295,7 @@ impl ChatSurface {
         self.question_navigation = None;
         self.conversation_scroll = (self.conversation_extent - area.h).max(0.0);
         self.follow_tail = true;
+        self.follow_tail_scroll_at = None;
         true
     }
 
@@ -4539,6 +4646,7 @@ impl ChatSurface {
             }
             Update::EngineOpened(opened) => return self.managed_opened(*opened),
             Update::EngineRefreshed(update) => return self.managed_refreshed(*update),
+            Update::EngineObserved { thread, feed } => return self.managed_observed(thread, feed),
             Update::RoutineReview {
                 thread,
                 request,
@@ -9858,15 +9966,30 @@ impl ChatSurface {
             }
             if self.scroll_loaded_chat_to_bottom {
                 self.conversation_scroll = (self.conversation_extent - area.h).max(0.0);
+                self.follow_tail_scroll_at = None;
                 self.scroll_loaded_chat_to_bottom = false;
                 if self.bot_chat_flow() {
                     self.follow_tail = true;
                 }
             } else if self.follow_tail {
-                // Jumped to the newest message (D77): a streaming reply
-                // keeps it there.
-                self.conversation_scroll = (self.conversation_extent - area.h).max(0.0);
+                // Jumped to the newest message (D77) or Bot chat flow: glide
+                // smoothly toward the growing bottom during live frames instead
+                // of snapping line-by-line, while snapping immediately under
+                // reduced motion or headless tests without a frame loop.
+                let target = (self.conversation_extent - area.h).max(0.0);
+                let gap = target - self.conversation_scroll;
+                if self.reduced_motion
+                    || self.last_maintain_at.is_none()
+                    || gap <= 0.5
+                    || gap > area.h * 1.5
+                {
+                    self.conversation_scroll = target;
+                    self.follow_tail_scroll_at = None;
+                } else if self.follow_tail_scroll_at.is_none() {
+                    self.follow_tail_scroll_at = self.last_maintain_at;
+                }
             } else if !anchored_question {
+                self.follow_tail_scroll_at = None;
                 self.conversation_scroll = self
                     .conversation_scroll
                     .min((self.conversation_extent - area.h).max(0.0));
@@ -10034,6 +10157,7 @@ impl ChatSurface {
                         }
                     }
                 }
+                let edge_fade = self.streaming_edge_fade(message, now);
                 if message.blocks.is_empty() {
                     if message.state == MessageState::Pending && message.display.is_empty() {
                         let now_ms = koru_ai_core::Timestamp::now().millis();
@@ -10210,6 +10334,17 @@ impl ChatSurface {
                                 p.accent.with_alpha(QUOTE_INK_ALPHA),
                                 self.pointer,
                             );
+                        } else if let Some((fade_w, edge_a)) = edge_fade {
+                            scene::draw_layout_streaming_edge(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding_x(),
+                                text_y,
+                                None,
+                                fade_w,
+                                edge_a,
+                            );
                         } else {
                             scene::draw_layout(
                                 canvas,
@@ -10376,14 +10511,28 @@ impl ChatSurface {
                                 ox + dx,
                                 block_y + dy,
                             );
-                            scene::draw_layout(
-                                canvas,
-                                root,
-                                &block.layout,
-                                ox + dx,
-                                block_y + dy,
-                                None,
-                            );
+                            let is_tail_block = index + 1 == message.blocks.len();
+                            if is_tail_block && let Some((fade_w, edge_a)) = edge_fade {
+                                scene::draw_layout_streaming_edge(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    ox + dx,
+                                    block_y + dy,
+                                    None,
+                                    fade_w,
+                                    edge_a,
+                                );
+                            } else {
+                                scene::draw_layout(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    ox + dx,
+                                    block_y + dy,
+                                    None,
+                                );
+                            }
                         } else {
                             self.draw_response_selection(
                                 canvas,
@@ -10401,14 +10550,29 @@ impl ChatSurface {
                                 card.x + message.padding_x(),
                                 block_y,
                             );
-                            scene::draw_layout(
-                                canvas,
-                                root,
-                                &block.layout,
-                                card.x + message.padding_x(),
-                                block_y,
-                                Some(if block.quote { p.text_dim } else { p.text }),
-                            );
+                            let block_color = Some(if block.quote { p.text_dim } else { p.text });
+                            let is_tail_block = index + 1 == message.blocks.len();
+                            if is_tail_block && let Some((fade_w, edge_a)) = edge_fade {
+                                scene::draw_layout_streaming_edge(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    card.x + message.padding_x(),
+                                    block_y,
+                                    block_color,
+                                    fade_w,
+                                    edge_a,
+                                );
+                            } else {
+                                scene::draw_layout(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    card.x + message.padding_x(),
+                                    block_y,
+                                    block_color,
+                                );
+                            }
                             self.draw_response_link_hover_underline(
                                 canvas,
                                 root,
@@ -11068,8 +11232,10 @@ impl ChatSurface {
         }
         if next < self.conversation_scroll {
             self.follow_tail = false;
+            self.follow_tail_scroll_at = None;
         } else if self.bot_chat_flow() && (max - next).abs() < 0.5 {
             self.follow_tail = true;
+            self.follow_tail_scroll_at = None;
         }
         self.conversation_scroll = next;
         // What hung from the text has moved with it.
@@ -16288,6 +16454,109 @@ mod tests {
             koru_keys::registry::get(koru_keys::ShortcutId::JumpToLatest).layer,
             koru_keys::Layer::Chat
         );
+    }
+
+    #[test]
+    fn follow_tail_damps_scroll_growth_during_live_frames_and_cancels_on_scroll_up() {
+        let mut surface = ChatSurface::new();
+        let mut transcript = transcript();
+        transcript.tool_policy.chat_id = transcript.chat.id;
+        let chat = transcript.chat.id;
+        let msg = |ordinal: u32, markdown: &str| koru_ai_core::Message {
+            id: MessageId::new(),
+            chat_id: chat,
+            ordinal,
+            role: ChatRole::Assistant,
+            state: MessageState::Complete,
+            markdown: markdown.into(),
+            origin_message_id: None,
+            provider: None,
+            requested_model: None,
+            resolved_model: None,
+            error_class: None,
+            created_at: koru_ai_core::Timestamp::from_millis(i64::from(ordinal)),
+            completed_at: Some(koru_ai_core::Timestamp::from_millis(i64::from(ordinal))),
+        };
+        for ordinal in 0..24_u32 {
+            transcript
+                .messages
+                .push(msg(ordinal, "Line one\n\nLine two\n\nLine three"));
+        }
+        surface.transcript = Some(transcript);
+        surface.viewport = Rect::new(0.0, 0.0, 640.0, 480.0);
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        surface.jump_to_latest();
+
+        // Start a live frame loop via `maintain`, then grow the transcript.
+        let t0 = Instant::now();
+        surface.maintain(t0);
+        let before = surface.conversation_scroll;
+        surface
+            .transcript
+            .as_mut()
+            .unwrap()
+            .messages
+            .push(msg(25, "New streaming paragraph\n\nSecond line of output"));
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+
+        let target = (surface.conversation_extent - surface.conversation_rect().h).max(0.0);
+        assert!(target > before + 20.0);
+        assert_eq!(
+            surface.conversation_scroll, before,
+            "growth arms damped glide rather than snapping on frame 0"
+        );
+        assert!(surface.animating());
+        assert!(surface.jump_button().is_none());
+
+        // Advancing 16ms frames eases smoothly toward target and stops cleanly.
+        let mut now = t0;
+        let mut frames = 0usize;
+        let mut prev = surface.conversation_scroll;
+        while surface.animating() && frames < 60 {
+            now += stream_pacer::FRAME;
+            frames += 1;
+            if surface.maintain(now) {
+                assert!(surface.conversation_scroll >= prev);
+                prev = surface.conversation_scroll;
+            }
+        }
+        assert!(!surface.animating());
+        assert!((surface.conversation_scroll - target).abs() <= 0.5);
+        assert!(
+            frames >= 4 && frames <= 40,
+            "expected smooth multi-frame damping, took {frames} frames"
+        );
+
+        // Scrolling up while damping is armed cancels follow-tail immediately.
+        surface
+            .transcript
+            .as_mut()
+            .unwrap()
+            .messages
+            .push(msg(26, "Another paragraph\n\nMore lines"));
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        assert!(surface.follow_tail_scroll_active());
+        surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 2.0));
+        assert!(!surface.follow_tail);
+        assert!(!surface.follow_tail_scroll_active());
+
+        // Reduced motion snaps immediately with no damping animation.
+        surface.set_reduced_motion(true);
+        surface.jump_to_latest();
+        surface
+            .transcript
+            .as_mut()
+            .unwrap()
+            .messages
+            .push(msg(27, "Reduced motion paragraph\n\nMore lines"));
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        let reduced_target = (surface.conversation_extent - surface.conversation_rect().h).max(0.0);
+        assert_eq!(surface.conversation_scroll, reduced_target);
+        assert!(!surface.follow_tail_scroll_active());
     }
 
     /// **↓ waits until the end is well out of sight** ([`JUMP_THRESHOLD`];

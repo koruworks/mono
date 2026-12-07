@@ -164,6 +164,12 @@ fn conversation_cursor_union_and_routine_recurrence_schemas_preserve_contract() 
     assert!(
         create.description.contains("native-bot-tools")
             && create.description.contains("invalid_schedule")
+            && create.description.contains("Markdown")
+    );
+    let edit = bot.iter().find(|t| t.name == "edit_routine").unwrap();
+    assert!(
+        edit.description.contains("native-bot-tools") && edit.description.contains("Markdown"),
+        "edit_routine must instruct Bots to write Markdown objectives"
     );
     let recurrence = &create.input_schema["properties"]["recurrence"];
     assert_eq!(recurrence["type"], "object");

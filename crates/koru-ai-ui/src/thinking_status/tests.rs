@@ -15,11 +15,15 @@ fn calm_phrase_holds_thinking_then_rotates_cleanly() {
     assert_ne!(second, third);
 
     // Different turn seeds rotate from a different starting phrase after the
-    // initial Thinking… beat.
+    // initial Thinking… beat, and walking a full cycle visits all 12 phrases.
     assert_ne!(
         calm_phrase(Lang::En, INITIAL_HOLD_MS, 0),
         calm_phrase(Lang::En, INITIAL_HOLD_MS, 1)
     );
+    let cycle: std::collections::HashSet<&str> = (0..CALM_FOLLOWUPS.len() as i64)
+        .map(|i| calm_phrase(Lang::En, INITIAL_HOLD_MS + i * STEP_MS, 1 << 8))
+        .collect();
+    assert_eq!(cycle.len(), CALM_FOLLOWUPS.len());
 }
 
 #[test]
@@ -52,5 +56,5 @@ fn label_prefers_live_reasoning_headline_over_calm_fallback() {
         "Reviewing the budget breakdown…"
     );
     assert_eq!(label(Lang::En, "", 0, 3), "Thinking…");
-    assert_ne!(label(Lang::En, "", 8_000, 3), "Thinking…");
+    assert_ne!(label(Lang::En, "", INITIAL_HOLD_MS, 3), "Thinking…");
 }

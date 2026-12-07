@@ -422,3 +422,112 @@ fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
     }));
     assert_eq!(state.context_usage, Some((68_500, 200_000)));
 }
+
+#[test]
+fn running_bot_thread_uses_fast_observe_polls_between_full_refreshes() {
+    let now = Instant::now();
+    let mut initial = opened();
+    let bot = initial.snapshot.conversation.label.bot_id.as_uuid();
+    let turn_id = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    let session = Uuid::new_v4();
+    let reply = Uuid::new_v4();
+    initial.snapshot.turns.push(wire::ActiveTurn {
+        id: turn_id,
+        bot,
+        state: "running".into(),
+        generation: 1,
+        session: Some(session),
+        worker: Some(worker),
+        reply_message: Some(reply),
+        created_at_ms: 10,
+        details: serde_json::Value::Null,
+    });
+    let mut state = State::new(&mut initial, now);
+
+    // Initial poll is full.
+    let first = state.poll(now).expect("initial poll");
+    assert!(first.full);
+    let snapshot = state.snapshot.clone();
+    state.refresh(
+        Refreshed {
+            navigation: Default::default(),
+            snapshot,
+            messages: vec![],
+            attention: Default::default(),
+            questions: vec![],
+            after: 0,
+            feed: Feed {
+                boot: Uuid::new_v4(),
+                cursor: 0,
+                gap: false,
+                entries: vec![],
+            },
+        },
+        now,
+    );
+
+    // While running, the next poll fires after STREAM_POLL_INTERVAL as a
+    // lightweight Observe-only tick (`full == false`).
+    assert!(state.poll(now + Duration::from_millis(10)).is_none());
+    let fast = state
+        .poll(now + STREAM_POLL_INTERVAL)
+        .expect("fast streaming poll");
+    assert!(!fast.full);
+
+    // Settling a fast observe schedules another fast poll until REFRESH_INTERVAL.
+    let t1 = now + STREAM_POLL_INTERVAL;
+    let boot = state.boot.unwrap();
+    let thread = state.thread().as_uuid();
+    assert!(state.observe_fast(
+        Feed {
+            boot,
+            cursor: 1,
+            gap: false,
+            entries: vec![
+                wire::Event {
+                    cursor: 1,
+                    observation: wire::Observation {
+                        thread,
+                        bot,
+                        turn: wire::Turn {
+                            id: turn_id,
+                            generation: 1,
+                            worker,
+                            session,
+                        },
+                        event: wire::AgentEvent::TurnStarted {
+                            turn_id: turn_id.to_string().parse().unwrap(),
+                        },
+                    },
+                },
+                wire::Event {
+                    cursor: 2,
+                    observation: wire::Observation {
+                        thread,
+                        bot,
+                        turn: wire::Turn {
+                            id: turn_id,
+                            generation: 1,
+                            worker,
+                            session,
+                        },
+                        event: wire::AgentEvent::MessageDelta {
+                            turn_id: turn_id.to_string().parse().unwrap(),
+                            text: "Hello smoothly".into(),
+                        },
+                    },
+                },
+            ],
+        },
+        t1,
+    ));
+    assert_eq!(state.live[&turn_id].text, "Hello smoothly");
+
+    // Once REFRESH_INTERVAL elapses, the next poll automatically upgrades back
+    // to a full snapshot/history refresh.
+    let full_again = state
+        .poll(now + REFRESH_INTERVAL)
+        .expect("periodic full refresh");
+    assert!(full_again.full);
+}

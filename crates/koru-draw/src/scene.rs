@@ -222,6 +222,112 @@ pub fn draw_layout(
     }
 }
 
+/// Draw a layout like [`draw_layout`], softening the leading `fade_width`
+/// logical pixels of its final line down to `edge_alpha` at the advancing tip
+/// (used while streaming assistant replies).
+///
+/// Pure paint-time effect: uses a horizontal linear gradient brush directly on
+/// the final line's glyphs, so it needs no offscreen layers, triggers no text
+/// reflow, works over any surface background, and preserves per-run syntax or
+/// inline colors.
+#[allow(clippy::too_many_arguments)]
+#[track_caller]
+pub fn draw_layout_streaming_edge(
+    scene: &mut Scene,
+    root: Affine,
+    layout: &Layout<Brush>,
+    ox: f32,
+    oy: f32,
+    color: Option<Color>,
+    fade_width: f32,
+    edge_alpha: f32,
+) {
+    let edge = edge_alpha.clamp(0.0, 1.0);
+    if fade_width <= 0.5 || edge >= 0.999 {
+        draw_layout(scene, root, layout, ox, oy, color);
+        return;
+    }
+    let last_index = layout.len().saturating_sub(1);
+    for (index, line) in layout.lines().enumerate() {
+        let lm = line.metrics();
+        let _inspection_line = crate::inspect::scope(
+            "text line",
+            "part",
+            root,
+            rect(
+                ox + lm.offset,
+                oy + lm.baseline - lm.ascent - lm.leading * 0.5,
+                lm.advance,
+                lm.line_height,
+            ),
+            |r| {
+                r.property("line height", lm.line_height, "actual Parley line box");
+                r.property("baseline", oy + lm.baseline, "local layout coordinates");
+                r.property("ink bounds", "Not exposed", "line box is not glyph ink");
+            },
+        );
+        if index < last_index {
+            draw_line_items(scene, root, &line, ox, oy, color);
+            continue;
+        }
+        let fade = fade_width.max(1.0);
+        let start_x = lm.offset;
+        let end_x = lm.offset + lm.advance;
+        let is_rtl = line
+            .items()
+            .filter_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(gr) => Some(gr.run().is_rtl()),
+                PositionedLayoutItem::InlineBox(_) => None,
+            })
+            .last()
+            .unwrap_or(false);
+        for item in line.items() {
+            match item {
+                PositionedLayoutItem::GlyphRun(gr) => {
+                    let base = color.unwrap_or(gr.style().brush.0);
+                    let tip = base.multiply_alpha(edge);
+                    let gradient = if is_rtl {
+                        peniko::Gradient::new_linear(
+                            ((start_x + fade) as f64, 0.0),
+                            (start_x as f64, 0.0),
+                        )
+                        .with_stops([(0.0, base), (1.0, tip)])
+                    } else {
+                        peniko::Gradient::new_linear(
+                            ((end_x - fade) as f64, 0.0),
+                            (end_x as f64, 0.0),
+                        )
+                        .with_stops([(0.0, base), (1.0, tip)])
+                    };
+                    draw_glyph_run_brush(scene, root, &gr, ox, oy, (&gradient).into());
+                    draw_decorations(scene, root, &gr, ox, oy);
+                }
+                PositionedLayoutItem::InlineBox(b) => {
+                    if let Some((icon, filled)) = crate::icons::unpack_box_id(b.id) {
+                        let center_x = b.x + b.width * 0.5;
+                        let t = if is_rtl {
+                            ((center_x - start_x) / fade).clamp(0.0, 1.0)
+                        } else {
+                            ((end_x - center_x) / fade).clamp(0.0, 1.0)
+                        };
+                        let alpha = edge + (1.0 - edge) * t;
+                        crate::icons::draw_vector_icon(
+                            scene,
+                            root,
+                            icon,
+                            filled,
+                            crate::geometry::Rect::new(ox + b.x, oy + b.y, b.width, b.height),
+                            color
+                                .unwrap_or(crate::theme::p().text)
+                                .multiply_alpha(alpha),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// [`draw_layout`], each run's ink chosen by `ink` from the ink it was laid
 /// out in — for a surface on a fixed colour that still has to tell its runs
 /// apart (the person's black card: its words in white, a quote in faded
@@ -576,6 +682,28 @@ pub fn draw_glyph_run(
     }
 }
 
+fn draw_glyph_run_brush(
+    scene: &mut Scene,
+    root: Affine,
+    gr: &parley::layout::GlyphRun<'_, Brush>,
+    ox: f32,
+    oy: f32,
+    brush: peniko::BrushRef<'_>,
+) {
+    let base = root * Affine::translate((ox as f64, oy as f64));
+    let synthesis = gr.run().synthesis();
+    let skew = synthesis
+        .skew()
+        .map(|degrees| Affine::skew(-(degrees.to_radians().tan() as f64), 0.0));
+
+    glyph_pass_brush(scene, gr, base, skew, brush, Fill::NonZero.into());
+
+    if synthesis.embolden() {
+        let pen = Stroke::new((gr.run().font_size() * 0.03) as f64);
+        glyph_pass_brush(scene, gr, base, skew, brush, (&pen).into());
+    }
+}
+
 /// One `draw_glyphs` pass over a run. Split out so faux bold can run the same
 /// geometry twice with a different paint style.
 pub fn glyph_pass(
@@ -586,6 +714,17 @@ pub fn glyph_pass(
     color: Color,
     style: StyleRef<'_>,
 ) {
+    glyph_pass_brush(scene, gr, base, skew, color.into(), style);
+}
+
+fn glyph_pass_brush(
+    scene: &mut Scene,
+    gr: &parley::layout::GlyphRun<'_, Brush>,
+    base: Affine,
+    skew: Option<Affine>,
+    brush: peniko::BrushRef<'_>,
+    style: StyleRef<'_>,
+) {
     let run = gr.run();
     scene
         .draw_glyphs(run.font())
@@ -593,7 +732,7 @@ pub fn glyph_pass(
         .glyph_transform(skew)
         .font_size(run.font_size())
         .normalized_coords(run.normalized_coords())
-        .brush(color)
+        .brush(brush)
         .hint(true)
         .draw(
             style,

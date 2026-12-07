@@ -484,6 +484,27 @@ impl ChatSurface {
         true
     }
 
+    pub(crate) fn managed_observed(&mut self, thread: ChatId, feed: managed::Feed) -> bool {
+        let Some(state) = &mut self.managed else {
+            return false;
+        };
+        if state.thread() != thread {
+            return false;
+        }
+        let changed = state.observe_fast(feed, Instant::now());
+        if let Some(notice) = state.notice.take() {
+            self.status = Some(notice);
+        }
+        if !changed {
+            return false;
+        }
+        if let Some(transcript) = &mut self.transcript {
+            transcript.tool_activities = state.tools.rows();
+        }
+        self.messages_dirty = true;
+        true
+    }
+
     pub(crate) fn managed_reply(&mut self, thread: ChatId, reply: R) -> bool {
         if matches!(reply, R::Saved { .. }) {
             return self.saved_bot_reply(thread, &reply);
@@ -610,7 +631,7 @@ impl ChatSurface {
             R::Answered { .. } | R::Changed { .. } | R::Continued { .. } => {}
             _ => return false,
         }
-        state.poll_at = Instant::now();
+        state.request_full_refresh(Instant::now());
         self.waiting = false;
         self.status = None;
         self.messages_dirty = true;

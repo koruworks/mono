@@ -11,6 +11,9 @@ use koru_ai_wire::{ChatTranscript, ProviderSettingsResponse, bot_threads as wire
 use uuid::Uuid;
 
 pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+/// Fast `Observe`-only poll cadence while a Bot turn is actively running so
+/// streaming tokens arrive continuously instead of in 500ms bursts.
+pub(crate) const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(65);
 const MAX_LIVE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct Opened {
@@ -48,6 +51,10 @@ pub(crate) struct Poll {
     pub boot: Option<Uuid>,
     pub cursor: u64,
     pub attention_after: Option<wire::OperationRef>,
+    /// True when this poll should fetch the full snapshot/history/questions
+    /// state; false for a lightweight `Observe`-only streaming tick while a
+    /// Bot turn is running.
+    pub full: bool,
 }
 
 pub(crate) struct Live {
@@ -83,6 +90,7 @@ pub(crate) struct State {
     pub cursor: u64,
     pub gap: bool,
     pub poll_at: Instant,
+    pub full_refresh_at: Instant,
     pub polling: bool,
     pub history_changed: bool,
     pub pending_send: Option<wire::Command>,
@@ -180,6 +188,7 @@ impl State {
             cursor: 0,
             gap: false,
             poll_at: now,
+            full_refresh_at: now,
             polling: false,
             history_changed: true,
             pending_send: None,
@@ -195,6 +204,7 @@ impl State {
             return None;
         }
         self.polling = true;
+        let full = !self.running() || now >= self.full_refresh_at;
         Some(Poll {
             navigation_after: self.navigation.next,
             thread: self.thread(),
@@ -202,11 +212,29 @@ impl State {
             boot: self.boot,
             cursor: self.cursor,
             attention_after: self.attention.next.clone(),
+            full,
         })
+    }
+    pub fn request_full_refresh(&mut self, now: Instant) {
+        self.poll_at = now;
+        self.full_refresh_at = now;
     }
     pub fn settled(&mut self, now: Instant) {
         self.polling = false;
-        self.poll_at = now + REFRESH_INTERVAL;
+        if self.running() {
+            self.poll_at = now + STREAM_POLL_INTERVAL;
+        } else {
+            self.poll_at = now + REFRESH_INTERVAL;
+            self.full_refresh_at = self.poll_at;
+        }
+    }
+    pub fn observe_fast(&mut self, feed: Feed, now: Instant) -> bool {
+        self.settled(now);
+        let published = self.messages.values().map(|m| m.id).collect();
+        let tools_changed = self
+            .tools
+            .apply(&feed, &self.snapshot, &self.snapshot, &published);
+        self.observe_live(feed) || tools_changed
     }
     pub fn primary_turn(&self) -> Option<wire::Turn> {
         let bot = self.snapshot.conversation.label.bot_id.as_uuid();
@@ -239,6 +267,7 @@ impl State {
         if update.snapshot.conversation.chat.id != self.thread() {
             return false;
         }
+        self.full_refresh_at = now + REFRESH_INTERVAL;
         self.settled(now);
         // A read already in flight may finish after a settings receipt.
         // It cannot roll the accepted model/mode revision back.
@@ -304,6 +333,10 @@ impl State {
             }
         }
         self.snapshot = update.snapshot;
+        // Recompute next poll interval using the newly refreshed turn states
+        // so starting a running turn immediately switches to the fast cadence
+        // and finishing one immediately drops back to the idle cadence.
+        self.settled(now);
         changed |= self.navigation.ingest(update.navigation);
         changed |= self.attention.ingest(update.attention);
         self.requests_dirty |= self.questions != update.questions;

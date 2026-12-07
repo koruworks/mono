@@ -240,6 +240,12 @@ impl RoutineNoteView {
 
     /// Whether the page holds text the owner does not.
     fn dirty(&self) -> bool {
+        let Some(document) = self.document.as_ref() else {
+            return false;
+        };
+        if !document.is_edited() {
+            return false;
+        }
         match (&self.held, self.text()) {
             (Some(held), Some(text)) => self.normal(&text) != self.normal(&held.text),
             _ => false,
@@ -270,13 +276,16 @@ impl RoutineNoteView {
         let Some(held) = self.held.clone() else {
             return false;
         };
+        if !self.dirty() {
+            self.typed_at = None;
+            if self.state == NoteState::Saving {
+                self.state = NoteState::Saved;
+            }
+            return false;
+        }
         let Some(text) = self.text() else {
             return false;
         };
-        if self.normal(&text) == self.normal(&held.text) {
-            self.typed_at = None;
-            return false;
-        }
         let seq = self.next_seq();
         let bot = self.bot;
         let command = match (&self.source, held.definition) {
@@ -626,7 +635,7 @@ impl View for RoutineNoteView {
             return false;
         };
         let handled = document.key(key, text, mods);
-        if handled {
+        if handled && document.is_edited() {
             self.typed();
         }
         handled
