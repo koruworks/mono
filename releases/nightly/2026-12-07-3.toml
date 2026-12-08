@@ -67,6 +67,8 @@ build, so it also brings the other work that landed since 5 December.
 - A Bot created with a role now opens with that role as its first message.
 - Bots write routine instructions and their memory pages as formatted text,
   which is easier to read and edit.
+- Switching a Bot's provider in its main chat now also applies to its
+  routines.
 - A Bot's model menu now shows how full its context is, and Claude usage no
   longer flashes "Usage unavailable" during a short interruption.
 
