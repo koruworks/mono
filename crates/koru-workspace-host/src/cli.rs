@@ -18,8 +18,14 @@
 //! accepted.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use crate::settings::MIN_WINDOW_SIZE;
+
+/// Process-wide root chosen interactively at cold start (e.g. Shift-launch).
+/// Consulted only when `--root` was not passed on the command line so an
+/// explicit flag always wins.
+static SELECTED_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 /// What the process was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1138,18 +1144,33 @@ pub fn store_profile_from<I: IntoIterator<Item = String>>(args: I) -> Option<kor
 /// Not canonicalised. The digest is over the string, so the three processes have
 /// to be given the *same spelling*; `koru.bat` is what guarantees that for a dev
 /// build, and a person passing it by hand copies the same path.
-pub fn root_from_args() -> Option<PathBuf> {
-    root_from(std::env::args())
+/// Record a channel root chosen interactively before logging, the Agent, or
+/// the Store start. May be called at most once per process.
+pub fn set_selected_root(root: PathBuf) -> Result<(), PathBuf> {
+    SELECTED_ROOT.set(root)
 }
 
-/// The store inside the `--root` this launch was given.
+/// The channel root chosen interactively at startup, if any.
+///
+/// Distinct from `--root` on the command line so callers that only need to
+/// know whether this launch came from the Shift root picker (such as skipping
+/// taskbar activation/Jump List takeover) can tell them apart.
+pub fn selected_root() -> Option<PathBuf> {
+    SELECTED_ROOT.get().cloned()
+}
+
+pub fn root_from_args() -> Option<PathBuf> {
+    root_from(std::env::args()).or_else(selected_root)
+}
+
+/// The store inside the `--root` this launch was given (or chose at startup).
 ///
 /// `koru_channel::store_root_under` is the only place that join happens — see
 /// it for why an explicit root is a *channel* root. **`koru-store-server --root` is
 /// one level down from this**, because the daemon names its own directory; the
 /// shell and the agent both pass it this value rather than their own.
 pub fn store_root_from_args() -> Option<PathBuf> {
-    store_root_from(std::env::args())
+    root_from_args().map(|root| koru_channel::store_root_under(&root))
 }
 
 /// The testable half of [`store_root_from_args`].
