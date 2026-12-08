@@ -708,7 +708,11 @@ fn a_hostile_note_is_left_out_and_the_notes_around_it_still_commit() {
         .collect();
     assert_eq!(omitted.len(), 1);
     // The person reads which note; the log reads why. Neither quotes the note.
-    assert_eq!(omitted[0].arguments, ["2", "Hostile ENML"]);
+    assert_eq!(omitted[0].subject.as_deref(), Some("Hostile ENML"));
+    assert_eq!(
+        omitted[0].arguments,
+        ["unsafe markup: XML contains a forbidden document type"]
+    );
     assert!(
         omitted[0]
             .message

@@ -5626,8 +5626,12 @@ reminder, recurrence, flag and assignee are not imported; **FAILED** names each
 affected note. Ordinary Evernote reminders do not become due dates, and merged
 table cells are flattened while their text is kept.
 
-A note Koru cannot import is left out on its own, and **FAILED** names it by
-its number and title; every other note in the export is still imported. An
+A note Koru cannot import is left out on its own; every other note in the
+export is still imported. **FAILED** lists each affected note by its title,
+the same title to search for in Evernote, with what went wrong for that note
+underneath: one line per reason, whether the note was left out or was
+imported with something missing. A reason met several times in one note is
+one line with a count. An
 export is refused as a whole only when the file around the notes is itself
 unsafe to read.
 

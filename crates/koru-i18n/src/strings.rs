@@ -16173,14 +16173,14 @@ pub const ROWS: &[Row] = &[
     // dictionary content, not UI strings — only the furniture is translated.
     Row {
         key: Key::ImportWarningEvernoteNoteOmitted,
-        en: "Evernote note {} (“{}”) could not be imported and was left out.",
-        es: "No se pudo importar la nota {} de Evernote («{}») y se omitió.",
-        pt_br: "Não foi possível importar a nota {} do Evernote (“{}”), e ela foi deixada de fora.",
-        de: "Die Evernote-Notiz {} („{}“) konnte nicht importiert werden und wurde ausgelassen.",
-        fr: "La note Evernote {} (« {} ») n’a pas pu être importée et a été ignorée.",
-        ar: "تعذّر استيراد ملاحظة Evernote رقم {} («{}») فتم تجاوزها.",
-        zh_hans: "无法导入 Evernote 笔记 {}（“{}”），已将其跳过。",
-        ja: "Evernote ノート {}（「{}」）はインポートできなかったため、スキップしました。",
+        en: "This note could not be imported and was left out ({}).",
+        es: "No se pudo importar esta nota y se omitió ({}).",
+        pt_br: "Não foi possível importar esta nota, e ela foi deixada de fora ({}).",
+        de: "Diese Notiz konnte nicht importiert werden und wurde ausgelassen ({}).",
+        fr: "Cette note n’a pas pu être importée et a été ignorée ({}).",
+        ar: "تعذّر استيراد هذه الملاحظة فتم تجاوزها ({}).",
+        zh_hans: "无法导入此笔记，已将其跳过（{}）。",
+        ja: "このノートはインポートできなかったため、スキップしました（{}）。",
     },
     Row {
         key: Key::SpellingIgnore,

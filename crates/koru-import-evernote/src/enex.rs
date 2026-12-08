@@ -173,6 +173,7 @@ impl NoteBuilder {
             }
         };
         let warning = invalid_timestamp.then(|| ImportWarning {
+            subject: None,
             source: source.to_path_buf(),
             code: Some(ImportWarningCode::InvalidSourceTimestamp),
             arguments: Vec::new(),
@@ -979,6 +980,7 @@ fn is_truncated_error(error: &quick_xml::Error) -> bool {
 
 fn warning(source: &Path, code: ImportWarningCode) -> ImportWarning {
     ImportWarning {
+        subject: None,
         source: source.to_path_buf(),
         code: Some(code),
         arguments: Vec::new(),

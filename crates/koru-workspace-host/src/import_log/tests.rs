@@ -40,6 +40,7 @@ fn a_stage_is_noted_once_when_it_is_entered() {
 #[test]
 fn warnings_are_counted_by_kind_in_the_order_they_first_appear() {
     let warning = |code| koru_import::ImportWarning {
+        subject: None,
         source: PathBuf::from("source"),
         code,
         arguments: Vec::new(),
@@ -70,6 +71,7 @@ fn warnings_are_counted_by_kind_in_the_order_they_first_appear() {
 #[test]
 fn reasons_are_counted_per_distinct_reason_most_frequent_first() {
     let warning = |code, message: &str| koru_import::ImportWarning {
+        subject: None,
         source: PathBuf::from("source"),
         code,
         arguments: Vec::new(),
@@ -110,6 +112,7 @@ fn reason(code: &'static str, shape: &str, count: usize, example: Option<&str>) 
 #[test]
 fn reasons_that_differ_only_in_a_number_are_counted_together() {
     let omitted = |message: &str| koru_import::ImportWarning {
+        subject: None,
         source: PathBuf::from("source"),
         code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
         arguments: Vec::new(),

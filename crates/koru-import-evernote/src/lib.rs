@@ -347,6 +347,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 && warning.code == Some(koru_import::ImportWarningCode::EnexSecurityRejected)
         }) {
             warnings.push(koru_import::ImportWarning {
+                subject: None,
                 source: plan.path.clone(),
                 code: Some(koru_import::ImportWarningCode::EnexSecurityRejected),
                 arguments: Vec::new(),
@@ -394,7 +395,8 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
             let (mut note_resources, mut resource_warnings, invalid_resource) =
                 resolved_resources(parsed_note, &resource_data, &plan.path);
             if invalid_resource {
-                for warning in resource_warnings {
+                for mut warning in resource_warnings {
+                    warning.subject = Some(note.title.clone());
                     stage.push_warning(warning);
                 }
                 return Ok(());
@@ -499,10 +501,10 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                             Some(picture.filename),
                         );
                     }
-                    for warning in resource_warnings {
-                        stage.push_warning(warning);
-                    }
-                    for warning in converted.warnings {
+                    // Each one names its note, so the report of what failed
+                    // can list reasons under the title a person knows it by.
+                    for mut warning in resource_warnings.into_iter().chain(converted.warnings) {
+                        warning.subject = Some(note.title.clone());
                         stage.push_warning(warning);
                     }
                 }
@@ -512,9 +514,12 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 Err(error) => {
                     debug::warning(koru_import::ImportWarningCode::EvernoteNoteOmitted);
                     stage.push_warning(koru_import::ImportWarning {
+                        subject: Some(note.title.clone()),
                         source: plan.path.clone(),
                         code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
-                        arguments: vec![(note.ordinal + 1).to_string(), note.title.clone()],
+                        // The note's position in the file is in `message`
+                        // for the log; nobody can look a note up by it.
+                        arguments: vec![error.reason()],
                         message: format!(
                             "note {} was left out: {}",
                             note.ordinal + 1,
@@ -536,6 +541,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 && warning.code == Some(koru_import::ImportWarningCode::EnexSecurityRejected)
         }) {
             warnings.push(koru_import::ImportWarning {
+                subject: None,
                 source: plan.path.clone(),
                 code: Some(koru_import::ImportWarningCode::EnexSecurityRejected),
                 arguments: Vec::new(),
@@ -581,6 +587,7 @@ fn push_warning_once(
         return;
     }
     warnings.push(koru_import::ImportWarning {
+        subject: None,
         source: source.to_path_buf(),
         code: Some(code),
         arguments,
@@ -808,6 +815,7 @@ fn resource_warning(
     message: &str,
 ) -> koru_import::ImportWarning {
     koru_import::ImportWarning {
+        subject: None,
         source: source.to_path_buf(),
         code: Some(code),
         arguments: Vec::new(),
@@ -912,6 +920,7 @@ fn commit_title_source(
             })
         {
             warnings.push(koru_import::ImportWarning {
+                subject: None,
                 source: plan.path.clone(),
                 code: Some(koru_import::ImportWarningCode::EnexSecurityRejected),
                 arguments: Vec::new(),

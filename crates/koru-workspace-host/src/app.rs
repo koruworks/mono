@@ -1847,79 +1847,6 @@ fn rendered_import_warning(lang: koru_i18n::Lang, warning: &koru_import::ImportW
     koru_i18n::fill(koru_i18n::t(lang, key), &values)
 }
 
-fn failed_import_document(
-    workspace: koru_store_core::ids::WorkspaceId,
-    parent: koru_store_core::ids::DocumentId,
-    source: &std::path::Path,
-    intro: &str,
-    messages: &[String],
-) -> Result<koru_import::ImportedDocument, String> {
-    use koru_core::node::Node;
-    use koru_core::schema::Parent;
-
-    let mut doc = koru_core::WorkspaceDoc::create(
-        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
-        "FAILED",
-    )
-    .map_err(|error| error.to_string())?;
-    let root = doc
-        .insert(
-            Parent::Root,
-            Node::document("FAILED").map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-    doc.insert(
-        Parent::Node(root),
-        Node::paragraph(intro).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    for message in messages {
-        for line in message
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-        {
-            doc.insert(
-                Parent::Node(root),
-                Node::paragraph(line).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(koru_import::ImportedDocument {
-        id: koru_store_core::ids::DocumentId::new(),
-        source: source.to_path_buf(),
-        title: "FAILED".into(),
-        kind: koru_core::explore::KIND_DOCUMENT.into(),
-        mime: None,
-        parent: Some(parent),
-        trashed: false,
-        trashed_at: None,
-        snapshot: doc.export_snapshot().map_err(|error| error.to_string())?,
-    })
-}
-
-fn failed_import_documents(
-    workspace: koru_store_core::ids::WorkspaceId,
-    fallback_parent: koru_store_core::ids::DocumentId,
-    source_roots: &std::collections::BTreeMap<PathBuf, koru_core::DocumentId>,
-    warning_groups: std::collections::BTreeMap<PathBuf, Vec<String>>,
-    lang: koru_i18n::Lang,
-) -> Vec<Result<koru_import::ImportedDocument, String>> {
-    let intro = koru_i18n::t(lang, koru_i18n::Key::ImportFailedIntro);
-    warning_groups
-        .into_iter()
-        .map(|(source, messages)| {
-            let parent = source_roots
-                .get(&source)
-                .copied()
-                .map(|id| koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()))
-                .unwrap_or(fallback_parent);
-            failed_import_document(workspace, parent, &source, intro, &messages)
-        })
-        .collect()
-}
-
 /// Resolve the stable id on the worker before reading bytes. The currently
 /// displayed workspace is not authority for a cross-workspace attachment.
 fn locate_workspace_file(
@@ -11270,8 +11197,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let lang = koru_i18n::Lang::for_system(
                         koru_window::system_locale::system_locale().as_deref(),
                     );
-                    let mut warning_groups: std::collections::BTreeMap<PathBuf, Vec<String>> =
-                        std::collections::BTreeMap::new();
+                    let mut warning_groups: std::collections::BTreeMap<
+                        PathBuf,
+                        crate::import_failed::Failed,
+                    > = std::collections::BTreeMap::new();
                     // Kept for a failure that imports nothing: the reasons as
                     // the importer wrote them, which is what a report needs,
                     // and how far the reading got.
@@ -11295,7 +11224,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         warning_groups
                             .entry(warning.source.clone())
                             .or_default()
-                            .push(rendered_import_warning(lang, &warning));
+                            .push(
+                                warning.subject.as_deref(),
+                                rendered_import_warning(lang, &warning),
+                            );
                     }
                     for mut document in content.documents {
                         if koru_import::ImportProgress::cancelled(&progress) {
@@ -11405,7 +11337,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 warning_groups
                                     .entry(document.source)
                                     .or_default()
-                                    .push(error.to_string());
+                                    .push(Some(&document.title), error.to_string());
                             }
                         }
                     }
@@ -11435,7 +11367,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         details.extend(store_failures.keys().map(|(_, error)| error.clone()));
                         details.truncate(20);
                         if details.is_empty() {
-                            details = warning_groups.values().flatten().cloned().collect();
+                            details = warning_groups
+                                .values()
+                                .flat_map(crate::import_failed::Failed::lines)
+                                .collect();
                         }
                         return Err(koru_import::ImportError::new(details.join("\n"))
                             .with_stopped_after(stopped_after));
@@ -11451,7 +11386,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         }
                         let fallback_parent =
                             koru_store_core::ids::DocumentId::from_uuid(root.id().as_uuid());
-                        for failed in failed_import_documents(
+                        for failed in crate::import_failed::documents(
                             store_workspace,
                             fallback_parent,
                             &source_roots,
@@ -23207,86 +23142,27 @@ mod tests {
     #[test]
     fn evernote_task_warning_names_the_note_and_the_details_that_were_not_imported() {
         let warning = koru_import::ImportWarning {
+            subject: None,
             source: PathBuf::from("Notebook.enex"),
             code: Some(koru_import::ImportWarningCode::EvernoteTaskPayloadUnsupported),
             arguments: vec!["2".into(), "Project launch".into()],
             message: "fallback".into(),
         };
+        let omitted = koru_import::ImportWarning {
+            subject: Some("Project launch".into()),
+            source: PathBuf::from("Notebook.enex"),
+            code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
+            arguments: vec!["malformed markup: an unclosed element".into()],
+            message: "fallback".into(),
+        };
+        assert_eq!(
+            rendered_import_warning(koru_i18n::Lang::En, &omitted),
+            "This note could not be imported and was left out (malformed markup: an unclosed element)."
+        );
 
         assert_eq!(
             rendered_import_warning(koru_i18n::Lang::En, &warning),
             "Evernote note 2 (“Project launch”): task completion status, due date, reminder, recurrence, flag, and assignee were not imported. Visible task text was kept."
-        );
-    }
-
-    #[test]
-    fn partial_import_failures_become_a_failed_child_with_readable_details() {
-        let workspace = koru_store_core::ids::WorkspaceId::new();
-        let parent = koru_store_core::ids::DocumentId::new();
-        let imported = failed_import_document(
-            workspace,
-            parent,
-            Path::new("Notebook.one"),
-            koru_i18n::t(koru_i18n::Lang::En, koru_i18n::Key::ImportFailedIntro),
-            &[
-                "Notebook.one: page 3 could not be decoded".into(),
-                "Archive.one: attachment missing\nsecond detail".into(),
-            ],
-        )
-        .unwrap();
-
-        assert_eq!(imported.title, "FAILED");
-        assert_eq!(imported.parent, Some(parent));
-        let doc = koru_core::WorkspaceDoc::from_snapshot(&imported.snapshot).unwrap();
-        let root = doc.children(koru_core::schema::Parent::Root).unwrap()[0];
-        assert_eq!(doc.read(root).unwrap().content.as_text(), Some("FAILED"));
-        let details: Vec<String> = doc
-            .children(koru_core::schema::Parent::Node(root))
-            .unwrap()
-            .into_iter()
-            .map(|id| doc.read(id).unwrap().content.as_text().unwrap().to_owned())
-            .collect();
-        assert_eq!(
-            details,
-            [
-                "Some content from this source could not be imported.",
-                "Notebook.one: page 3 could not be decoded",
-                "Archive.one: attachment missing",
-                "second detail",
-            ]
-        );
-    }
-
-    #[test]
-    fn partial_failures_create_one_failed_child_per_source_container() {
-        let workspace = koru_store_core::ids::WorkspaceId::new();
-        let fallback = koru_store_core::ids::DocumentId::new();
-        let a = koru_core::DocumentId::new();
-        let b = koru_core::DocumentId::new();
-        let roots = std::collections::BTreeMap::from([
-            (PathBuf::from("a.enex"), a),
-            (PathBuf::from("b.enex"), b),
-        ]);
-        let groups = std::collections::BTreeMap::from([
-            (PathBuf::from("a.enex"), vec!["first".into()]),
-            (PathBuf::from("b.enex"), vec!["second".into()]),
-        ]);
-        let failed =
-            failed_import_documents(workspace, fallback, &roots, groups, koru_i18n::Lang::En)
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-
-        assert_eq!(failed.len(), 2);
-        assert_eq!(failed[0].source, PathBuf::from("a.enex"));
-        assert_eq!(
-            failed[0].parent,
-            Some(koru_store_core::ids::DocumentId::from_uuid(a.as_uuid()))
-        );
-        assert_eq!(failed[1].source, PathBuf::from("b.enex"));
-        assert_eq!(
-            failed[1].parent,
-            Some(koru_store_core::ids::DocumentId::from_uuid(b.as_uuid()))
         );
     }
 

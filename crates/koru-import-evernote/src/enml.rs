@@ -1035,6 +1035,7 @@ impl Converter<'_> {
 
     fn warn_resource(&mut self, code: ImportWarningCode, message: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(code),
             arguments: Vec::new(),
@@ -1193,6 +1194,7 @@ impl Converter<'_> {
                     .expect("inline collection starts with a segment")
                     .append(if checked { "☑" } else { "☐" }, state);
                 self.warnings.push(ImportWarning {
+                    subject: None,
                     source: self.source.clone(),
                     code: Some(ImportWarningCode::InlineCheckboxSimplified),
                     arguments: Vec::new(),
@@ -1331,6 +1333,7 @@ impl Converter<'_> {
 
     fn warn_unknown(&mut self, element: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(ImportWarningCode::EvernoteUnknownElement),
             arguments: Vec::new(),
@@ -1350,6 +1353,7 @@ impl Converter<'_> {
             return;
         }
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(code),
             arguments: Vec::new(),

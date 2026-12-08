@@ -117,6 +117,10 @@ pub struct ImportedDocument {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportWarning {
     pub source: PathBuf,
+    /// The title of the one source item this is about (a note, a page), when
+    /// it is about one. The report of what failed lists reasons under it, so
+    /// a person can find that item again in the application it came from.
+    pub subject: Option<String>,
     /// A stable, localizable classification. Existing importers may leave this
     /// absent and keep their English diagnostic in `message`.
     pub code: Option<ImportWarningCode>,
