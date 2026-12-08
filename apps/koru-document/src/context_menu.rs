@@ -202,11 +202,11 @@ impl ChipMenu {
     /// under the pointer where the other three take the row's only value.
     fn edit_label(self) -> &'static str {
         match self {
-            Self::Tag => "Edit tags…",
-            Self::Color => "Edit colour…",
-            Self::Due => "Edit due date…",
-            Self::Priority => "Edit priority…",
-            Self::List => "Edit list…",
+            Self::Tag => "Edit tags",
+            Self::Color => "Edit colour",
+            Self::Due => "Edit due date",
+            Self::Priority => "Edit priority",
+            Self::List => "Edit list",
         }
     }
 
@@ -801,7 +801,7 @@ fn full_rows(
         menu::Row::Divider,
         // `Literal` because `@` is a trigger *character*, not a chord: it is
         // what typing @ over marked rows does, and the registry models chords.
-        menu::Row::item("Move to document…")
+        menu::Row::item("Move to document")
             .with_icon(icons::DOCUMENT)
             .with_shortcut(menu::Chord::Literal("@"))
             .enabled(has_selection),
@@ -820,7 +820,7 @@ fn full_rows(
             row
         }
     };
-    let tags = menu::Row::item("Tags…").with_icon(icons::TAG);
+    let tags = menu::Row::item("Tags").with_icon(icons::TAG);
     let tags = if mixed_attributes {
         note(tags)
     } else {
@@ -855,9 +855,9 @@ fn full_rows(
             .enabled(has_target && task.is_task()),
         complete.enabled(has_target && task.is_task()),
         tags.enabled(attrs),
-        note(menu::Row::item("Color…").with_icon(icons::PALETTE)).enabled(attrs),
-        note(menu::Row::item("Due…").with_icon(icons::DATE)).enabled(attrs),
-        note(menu::Row::item("Priority…").with_icon(icons::FLAG)).enabled(attrs),
+        note(menu::Row::item("Color").with_icon(icons::PALETTE)).enabled(attrs),
+        note(menu::Row::item("Due").with_icon(icons::DATE)).enabled(attrs),
+        note(menu::Row::item("Priority").with_icon(icons::FLAG)).enabled(attrs),
         // **The reminder row closes the attribute group**, above the hairline:
         // it adds something to the row, the way the four pickers above it do.
         menu::Row::item(koru_i18n::t(
@@ -1621,7 +1621,7 @@ mod tests {
         assert_eq!(label(&drawn[20]), "Edit text");
         assert_eq!(label(&drawn[21]), "Open");
         assert_eq!(label(&drawn[22]), "Copy image");
-        assert_eq!(label(&drawn[23]), "Save as…");
+        assert_eq!(label(&drawn[23]), "Save as");
         assert_eq!(drawn.len(), 24);
         // One Copy row, the menu's own at index 1: the group adds no second.
         assert_eq!(
@@ -1866,7 +1866,7 @@ mod tests {
         // inline, however many there are.
         assert_eq!(with.len(), plain.len() + 2);
         assert!(
-            matches!(&with[0], menu::Row::Item { label, enabled: true, .. } if label.as_ref() == "Spelling…")
+            matches!(&with[0], menu::Row::Item { label, enabled: true, .. } if label.as_ref() == "Spelling")
         );
         assert!(matches!(with[1], menu::Row::Divider));
 
@@ -2025,7 +2025,7 @@ mod tests {
                 shortcut: Some(menu::Chord::Literal("@")),
                 enabled: true,
                 ..
-            } if label.as_ref() == "Move to document…"
+            } if label.as_ref() == "Move to document"
         ));
         assert_eq!(
             choice_at(7, PillContext::None),
@@ -2064,7 +2064,7 @@ mod tests {
                 shortcut: Some(menu::Chord::Literal("#")),
                 enabled: true,
                 ..
-            } if label.as_ref() == "Tags…"
+            } if label.as_ref() == "Tags"
         ));
         assert!(matches!(
             &with[12],
@@ -2072,7 +2072,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Color…"
+            } if label.as_ref() == "Color"
         ));
         assert!(matches!(
             &with[13],
@@ -2080,7 +2080,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Due…"
+            } if label.as_ref() == "Due"
         ));
         assert!(matches!(
             &with[14],
@@ -2088,7 +2088,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Priority…"
+            } if label.as_ref() == "Priority"
         ));
         assert_eq!(choice_at(11, PillContext::None), Some(Choice::Tags));
         assert_eq!(choice_at(12, PillContext::None), Some(Choice::Color));
@@ -2324,7 +2324,7 @@ mod tests {
                 label,
                 shortcut: None,
                 ..
-            } if label.as_ref() == "Tags…"
+            } if label.as_ref() == "Tags"
         ));
         assert_eq!(choice_at(11, PillContext::None), Some(Choice::Tags));
         assert_eq!(choice_at(14, PillContext::None), Some(Choice::Priority));
@@ -2724,7 +2724,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Save as\u{2026}"
+            } if label.as_ref() == "Save as"
         ));
         assert!(matches!(rows[3], menu::Row::Divider));
         assert!(matches!(
@@ -2878,12 +2878,7 @@ mod chip_menu_tests {
                         menu::Row::Item { label, .. } => Some(label.to_string()),
                         _ => None,
                     };
-                    for hidden in [
-                        "View in Tasks",
-                        "Complete",
-                        "Priority…",
-                        "Remove from Tasks",
-                    ] {
+                    for hidden in ["View in Tasks", "Complete", "Priority", "Remove from Tasks"] {
                         assert!(
                             !drawn
                                 .iter()
@@ -2908,10 +2903,10 @@ mod chip_menu_tests {
                             "Copy" => Choice::Copy,
                             "Paste" => Choice::Paste,
                             "Paste as plain text" => Choice::PastePlain,
-                            "Move to document…" => Choice::MoveToDocument,
-                            "Tags…" => Choice::Tags,
-                            "Color…" => Choice::Color,
-                            "Due…" => Choice::Due,
+                            "Move to document" => Choice::MoveToDocument,
+                            "Tags" => Choice::Tags,
+                            "Color" => Choice::Color,
+                            "Due" => Choice::Due,
                             "Edit Markdown" => Choice::Table(koru_editor::table::Edit::ToggleView),
                             "Insert row above" => {
                                 Choice::Table(koru_editor::table::Edit::InsertRowAbove)

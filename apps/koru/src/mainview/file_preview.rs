@@ -171,7 +171,7 @@ impl FilePreview {
         );
         if self.path.is_some() || self.text.is_some() {
             let save = save_rect(viewport);
-            ActionButton::new("Save as…", ActionStyle::Secondary, None).draw(
+            ActionButton::new("Save as", ActionStyle::Secondary, None).draw(
                 canvas,
                 root,
                 engine,

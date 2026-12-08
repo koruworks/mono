@@ -16,7 +16,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=256 theme=light lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -35,7 +35,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=256 theme=light lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
@@ -150,7 +150,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=256 theme=dark lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -169,7 +169,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=256 theme=dark lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
@@ -284,7 +284,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=450 theme=light lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -303,7 +303,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=450 theme=light lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
@@ -418,7 +418,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=450 theme=dark lang=en names=long state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -437,7 +437,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=450 theme=dark lang=de names=normal state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Arbeitsbereiche" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Arbeitsbereiche" 60.000 134.000 208.000 26.000
@@ -552,7 +552,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=256 theme=light lang=en names=normal state=hover-gear
 focus koru:w1/v1/n:6b6f7275000040008000000000000003#manage
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 281.000 size=16
@@ -572,7 +572,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=256 theme=light lang=en names=normal state=keyboard
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 281.000 size=16
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -591,7 +591,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Pin Travel to the rail" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 == workspaces width=256 theme=light lang=en names=forty state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 500.000 size=124
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -718,7 +718,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 1495.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 524.000 250.000 30.000 position=121 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 558.000 250.000 30.000 position=122 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
 == workspaces width=256 theme=dark lang=en names=forty state=rest
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 500.000 size=124
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -845,7 +845,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 1495.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 524.000 250.000 30.000 position=121 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 558.000 250.000 30.000 position=122 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
 == workspaces width=256 theme=light lang=en names=forty state=scrolled-to-end
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 500.000 size=124
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -972,7 +972,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 490.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 524.000 250.000 30.000 position=121 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 558.000 250.000 30.000 position=122 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
 == workspaces width=256 theme=dark lang=en names=forty state=scrolled-to-end
 sem 0 Menu koru:w1/v1/s:explore-popover#popover "Workspaces" 52.000 128.000 258.000 500.000 size=124
 sem 1 Heading koru:w1/v1/s:explore-popover#workspaces-title "Workspaces" 60.000 134.000 208.000 26.000
@@ -1099,4 +1099,4 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#manage "Manage work
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000028#pin "Pin Workspace 39 to the rail" 282.000 490.000 20.000 30.000 position=120 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "New workspace" 56.000 524.000 250.000 30.000 position=121 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Join a workspace" 56.000 558.000 250.000 30.000 position=122 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import…" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Import" 56.000 592.000 250.000 30.000 position=123 actions=Click,Focus
