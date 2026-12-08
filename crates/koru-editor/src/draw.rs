@@ -2188,6 +2188,51 @@ pub fn frame(
             draw_plus_tooltip(scene, root, editor.view_mut(), anchor, progress);
         }
     }
+    // **A document link's hover card** (Steven, 2026-12-08): the page's
+    // first screen as its Library card, with Open in new tab, Open in new
+    // window and Remove. Up while the pointer rests on the link or has moved
+    // onto the card; a web link's card takes the place when both could.
+    let over_document_card = editor
+        .view()
+        .document_card
+        .as_ref()
+        .filter(|card| card.rect.contains(f.pointer.0, f.pointer.1))
+        .map(|card| (card.row, card.attr, card.document));
+    let document_card = if tooltip.is_some() || editor.view().overlay.is_open() {
+        None
+    } else {
+        editor
+            .pill_at(cx, f.pointer.1)
+            .and_then(|(row, attr)| {
+                editor
+                    .document_card_target(row, attr)
+                    .map(|document| (row, attr, document))
+            })
+            .or(over_document_card)
+    };
+    match document_card {
+        Some((row, attr, document)) if editor.tooltip_progress() > 0.0 => {
+            let anchor = editor.pill_viewport_rect(row, attr);
+            let label = editor
+                .body()
+                .rows
+                .get(row)
+                .and_then(|r| r.pills.get(&attr))
+                .map(|info| info.label.clone())
+                .unwrap_or_default();
+            draw_document_card(
+                scene,
+                root,
+                editor.view_mut(),
+                (row, attr, document),
+                &label,
+                anchor,
+                f.pointer,
+            );
+        }
+        Some(_) => {}
+        None => editor.view_mut().document_card = None,
+    }
     if let Some((row, attr, url)) = tooltip {
         if editor.tooltip_progress() > 0.0 {
             let anchor = editor.pill_viewport_rect(row, attr);
@@ -2500,16 +2545,196 @@ pub fn link_card_geom(
     let buttons_w = LINK_CHIP_BTN * 2.0 + LINK_CHIP_GAP;
     let w = (label_w + buttons_w + LINK_CHIP_PAD * 3.0).max(120.0);
     let h = label_h.max(LINK_CHIP_BTN) + LINK_CHIP_PAD * 2.0;
+    LinkCardGeom::in_rect(hover_card_rect(w, h, anchor, bounds))
+}
+
+/// **Where a card that hangs off a pill goes**: centred under it, inside
+/// `bounds`, above it when there is no room below. It overlaps the pill a
+/// little, so the pointer never crosses a gap that would dismiss it.
+pub fn hover_card_rect(
+    w: f32,
+    h: f32,
+    anchor: koru_draw::geometry::Rect,
+    bounds: koru_draw::geometry::Rect,
+) -> koru_draw::geometry::Rect {
     let (left, right) = (bounds.x + 8.0, bounds.x + bounds.w - w - 8.0);
     let x = (anchor.x + anchor.w * 0.5 - w * 0.5).clamp(left, right.max(left));
-    // Overlap the link so the pointer never falls in a gap that dismisses the card.
     let below = anchor.y + anchor.h - 4.0;
     let y = if below + h > bounds.y + bounds.h {
         (anchor.y - h + 4.0).max(bounds.y + 8.0)
     } else {
         below
     };
-    LinkCardGeom::in_rect(koru_draw::geometry::Rect::new(x, y, w, h))
+    koru_draw::geometry::Rect::new(x, y, w, h)
+}
+
+/// A document link's hover card: as wide as a Library card. Public so the
+/// host lays the page's first screen out in the card's proportions.
+pub const DOCUMENT_CARD_W: f32 = 260.0;
+pub const DOCUMENT_CARD_PREVIEW_H: f32 = 132.0;
+const DOCUMENT_CARD_FOOTER_H: f32 = 34.0;
+const DOCUMENT_CARD_BTN: f32 = 26.0;
+const DOCUMENT_CARD_PAD: f32 = 6.0;
+
+/// The card's three buttons, right-aligned in its footer: Open in new tab,
+/// Open in new window, Remove.
+fn document_card_buttons(footer: koru_draw::geometry::Rect) -> [koru_draw::geometry::Rect; 3] {
+    let y = footer.y + (footer.h - DOCUMENT_CARD_BTN) * 0.5 - 2.0;
+    let at = |i: f32| {
+        koru_draw::geometry::Rect::new(
+            footer.x + footer.w
+                - DOCUMENT_CARD_PAD
+                - DOCUMENT_CARD_BTN * (3.0 - i)
+                - LINK_CHIP_GAP * (2.0 - i),
+            y,
+            DOCUMENT_CARD_BTN,
+            DOCUMENT_CARD_BTN,
+        )
+    };
+    [at(0.0), at(1.0), at(2.0)]
+}
+
+/// **Draw a document link's hover card** — the shared
+/// [`PreviewTile`](koru_ui::preview_tile::PreviewTile) the Library's cards
+/// are, its preview the first screen the host drew
+/// ([`PagePreview`](crate::view_state::PagePreview)), and a footer with the
+/// card's buttons, the one under `pointer` lit. Until the host has drawn
+/// the page, the preview shows grey lines and the host is asked for it.
+pub fn draw_document_card(
+    scene: &mut Scene,
+    root: Affine,
+    view: &mut ViewState,
+    (row, attr, document): (usize, koru_core::AttrId, koru_core::DocumentId),
+    label: &str,
+    anchor: Option<koru_draw::geometry::Rect>,
+    pointer: (f32, f32),
+) {
+    use koru_ui::preview_tile::PreviewTile;
+    let preview = view.page_previews.get(&document).cloned();
+    if preview.is_none() {
+        view.wants_page_preview = Some(document);
+    }
+    let glyph = if preview.as_ref().is_some_and(|p| p.canvas) {
+        icons::CANVAS
+    } else {
+        icons::DOCUMENT
+    };
+    let tile = PreviewTile::new(label, false)
+        .with_preview_height(DOCUMENT_CARD_PREVIEW_H)
+        .with_glyph(glyph)
+        .with_footer(DOCUMENT_CARD_FOOTER_H);
+    let h = tile.height();
+    let reuse = view
+        .document_card
+        .as_ref()
+        .filter(|card| card.row == row && card.attr == attr && card.document == document)
+        .map(|card| card.rect);
+    let rect = reuse.unwrap_or_else(|| {
+        let anchor = anchor.unwrap_or(koru_draw::geometry::Rect::new(
+            pointer.0, pointer.1, 1.0, 1.0,
+        ));
+        let (vw, vh) = view.viewport;
+        hover_card_rect(
+            DOCUMENT_CARD_W,
+            h,
+            anchor,
+            koru_draw::geometry::Rect::new(0.0, 0.0, vw, vh - view.status_h),
+        )
+    });
+    let [open_tab, open_window, remove] = document_card_buttons(tile.footer_rect(rect));
+    let card = crate::view_state::DocumentCard {
+        rect,
+        open_tab,
+        open_window,
+        remove,
+        row,
+        attr,
+        document,
+    };
+    let hit = card.hit(pointer.0, pointer.1);
+    let pal = theme::p();
+    // The tile is a card in a grid; floating, it wears a tooltip's shadow.
+    let mut panel = koru_draw::scene::Panel::tooltip(10.0);
+    panel.elevation = koru_draw::scene::Elevation::Raised;
+    koru_draw::scene::floating_panel(scene, root, rect.x, rect.y, rect.w, rect.h, &panel);
+    tile.draw(
+        scene,
+        root,
+        &mut view.engine,
+        rect,
+        hit == crate::view_state::DocumentCardHit::Body,
+        1.0,
+        |scene, root, area| {
+            scene.push_clip_layer(
+                vello::peniko::Fill::NonZero,
+                root,
+                &koru_draw::scene::rect(area.x, area.y, area.w, area.h),
+            );
+            match &preview {
+                Some(page) if page.sheet_w > 0.0 => {
+                    let k = f64::from(area.w / page.sheet_w);
+                    scene.append(
+                        &page.scene,
+                        Some(
+                            root * Affine::translate((f64::from(area.x), f64::from(area.y)))
+                                * Affine::scale(k),
+                        ),
+                    );
+                }
+                _ => {
+                    // A heading's bar and three lines, until the page comes.
+                    let (x, w) = (area.x + 18.0, (area.w - 36.0).max(1.0));
+                    let mut y = area.y + 18.0;
+                    for (fraction, h, color) in [
+                        (0.5, 10.0, pal.control_border),
+                        (1.0, 8.0, pal.panel_border),
+                        (0.92, 8.0, pal.panel_border),
+                        (0.7, 8.0, pal.panel_border),
+                    ] {
+                        fill(scene, root, color, &rrect(x, y, w * fraction, h, h * 0.5));
+                        y += h + 9.0;
+                    }
+                }
+            }
+            scene.pop_layer();
+        },
+    );
+    for (at, glyph, lit) in [
+        (
+            open_tab,
+            icons::TABS,
+            hit == crate::view_state::DocumentCardHit::OpenTab,
+        ),
+        (
+            open_window,
+            icons::POP_OUT,
+            hit == crate::view_state::DocumentCardHit::OpenWindow,
+        ),
+        (
+            remove,
+            icons::LINK_SIMPLE_BREAK,
+            hit == crate::view_state::DocumentCardHit::Remove,
+        ),
+    ] {
+        if lit {
+            fill(
+                scene,
+                root,
+                pal.hover_tint,
+                &rrect(at.x, at.y, at.w, at.h, 6.0),
+            );
+        }
+        let icon = view.engine.icon_layout(glyph, LINK_CHIP_ICON + 2.0);
+        draw_layout(
+            scene,
+            root,
+            &icon,
+            at.x + (at.w - icon.width()) * 0.5,
+            at.y + (at.h - icon.height()) * 0.5,
+            Some(if lit { pal.text } else { pal.text_dim }),
+        );
+    }
+    view.document_card = Some(card);
 }
 
 /// Draw a link card: its panel, its label, and copy and `action`, the one
@@ -2924,6 +3149,82 @@ mod tests {
         assert_eq!(
             card.hit(chip.edit.x + 1.0, chip.edit.y + 1.0),
             LinkCardHit::Action
+        );
+    }
+
+    /// **A document link's hover card** (2026-12-08): a Library card under
+    /// the pill, asking the host for the page's first screen until it has
+    /// one, with Open in new tab, Open in new window and Remove right-aligned
+    /// in its footer.
+    #[test]
+    fn a_document_links_card_asks_for_its_page_and_lays_out_its_buttons() {
+        use koru_draw::geometry::Rect as Box;
+        let mut view = ViewState::default();
+        view.viewport = (800.0, 600.0);
+        view.status_h = 24.0;
+        let attr = AttrId::new();
+        let document = koru_core::DocumentId::new();
+        let mut scene = Scene::new();
+        let pill = Box::new(300.0, 100.0, 60.0, 20.0);
+        draw_document_card(
+            &mut scene,
+            Affine::IDENTITY,
+            &mut view,
+            (0, attr, document),
+            "Collab Testing Notes",
+            Some(pill),
+            (310.0, 110.0),
+        );
+        assert_eq!(view.wants_page_preview, Some(document), "asks for the page");
+        let card = view.document_card.clone().expect("the card is kept");
+        assert_eq!(card.rect.w, DOCUMENT_CARD_W);
+        assert_eq!(card.rect.x, 330.0 - DOCUMENT_CARD_W * 0.5);
+        assert_eq!(card.rect.y, 116.0, "overlapping the pill");
+        assert!(card.open_tab.x < card.open_window.x && card.open_window.x < card.remove.x);
+        assert!(card.remove.x + card.remove.w <= card.rect.x + card.rect.w);
+        assert!(
+            card.open_tab.y > card.rect.y + DOCUMENT_CARD_PREVIEW_H,
+            "in the footer"
+        );
+        use crate::view_state::DocumentCardHit;
+        let centre = |r: Box| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        for (at, want) in [
+            (card.open_tab, DocumentCardHit::OpenTab),
+            (card.open_window, DocumentCardHit::OpenWindow),
+            (card.remove, DocumentCardHit::Remove),
+        ] {
+            let (x, y) = centre(at);
+            assert_eq!(card.hit(x, y), want);
+        }
+        assert_eq!(
+            card.hit(card.rect.x + 20.0, card.rect.y + 20.0),
+            DocumentCardHit::Body
+        );
+
+        // Once the host has drawn it, nothing more is asked.
+        view.wants_page_preview = None;
+        view.page_previews.insert(
+            document,
+            crate::view_state::PagePreview {
+                scene: std::sync::Arc::new(Scene::new()),
+                sheet_w: 380.0,
+                canvas: false,
+            },
+        );
+        draw_document_card(
+            &mut scene,
+            Affine::IDENTITY,
+            &mut view,
+            (0, attr, document),
+            "Collab Testing Notes",
+            Some(pill),
+            (310.0, 110.0),
+        );
+        assert_eq!(view.wants_page_preview, None);
+        assert_eq!(
+            view.document_card.unwrap().rect,
+            card.rect,
+            "and it stays put"
         );
     }
 

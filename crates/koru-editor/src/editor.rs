@@ -8261,6 +8261,81 @@ pub trait Editing {
         true
     }
 
+    /// **Remove a document link from its line** — the link and nothing
+    /// else: one space beside it goes with it, so the words either side do
+    /// not end up two spaces apart. The page it pointed at is untouched.
+    fn remove_document_pill(&mut self, ws: &mut WorkspaceDoc, row: usize, attr: AttrId) -> bool {
+        let Some(r) = self.body().rows.get(row) else {
+            return false;
+        };
+        let id = r.id;
+        let Some(start) = r
+            .runs
+            .iter()
+            .find(|run| run.pill == Some(attr))
+            .map(|run| run.start.get())
+        else {
+            return false;
+        };
+        let end = start + ANCHOR_LEN;
+        let range = if r.text[end..].starts_with(' ') {
+            start..end + 1
+        } else if r.text[..start].ends_with(' ') {
+            start - 1..end
+        } else {
+            start..end
+        };
+        if ws.delete_text(id, range.clone()).is_err() {
+            return false;
+        }
+        self.view_mut().document_card = None;
+        self.view_mut().selected_pill = None;
+        self.body_mut().rebuild(ws);
+        // The caret stood after the link if it was in this line: it stays
+        // where the link was rather than wherever the shorter text clamps it.
+        if self.body().focus == row
+            && let Some(r) = self.body_mut().rows.get_mut(row)
+        {
+            let at = range.start.min(r.text.len());
+            r.place_caret(at);
+        }
+        self.reflow();
+        true
+    }
+
+    /// **The page a document link's hover card is about** — `None` for any
+    /// other pill, and for an older link that names no document. Read from
+    /// the pill as it was resolved at the last rebuild, so a frame can ask
+    /// without the workspace.
+    fn document_card_target(&self, row: usize, attr: AttrId) -> Option<koru_core::DocumentId> {
+        let info = self.body().rows.get(row)?.pills.get(&attr)?;
+        if info.kind != PillKind::Document || info.dangling {
+            return None;
+        }
+        koru_core::DocumentId::parse(crate::pillinfo::document_of(info.entity.as_deref()?))
+    }
+
+    /// The host's drawing of `document`'s first screen, for the hover card.
+    /// `true` when a card on screen will draw differently.
+    fn set_page_preview(
+        &mut self,
+        document: koru_core::DocumentId,
+        preview: crate::view_state::PagePreview,
+    ) -> bool {
+        let shown = self
+            .view()
+            .document_card
+            .as_ref()
+            .is_some_and(|card| card.document == document);
+        self.view_mut().page_previews.insert(document, preview);
+        shown
+    }
+
+    /// The document a hover card wants a first screen for, if any.
+    fn take_wants_page_preview(&mut self) -> Option<koru_core::DocumentId> {
+        self.view_mut().wants_page_preview.take()
+    }
+
     fn ask_file_action(
         &mut self,
         ws: &WorkspaceDoc,
@@ -8427,7 +8502,11 @@ pub trait Editing {
     /// Whether a tooltip is mid-wait or mid-fade, so the shell keeps waking
     /// this view. Returns to `false` at the end of the fade (ADR-26).
     fn tooltip_animating(&self) -> bool {
-        self.hovered_plus_rect().is_some() && self.tooltip_progress() < 1.0
+        // A pill's card (a web link's, a document link's) waits and fades
+        // in like the `+`'s tooltip, so it needs the frames too.
+        (self.hovered_plus_rect().is_some()
+            || matches!(self.view().hover, Some(Hover::Pill { .. })))
+            && self.tooltip_progress() < 1.0
     }
 
     fn table_controls_alpha(&self, id: NodeId, now: Instant) -> f32 {
@@ -8576,11 +8655,18 @@ pub trait Editing {
     fn update_hover(&mut self, x: f32, y: f32) -> bool {
         let doc_y = y + self.view_mut().scroll;
         let mut next = self.hover_at(x, doc_y);
+        let (px, py) = self.view().pointer;
         if !matches!(next, Some(Hover::Pill { .. }))
-            && self.view().link_chip.as_ref().is_some_and(|chip| {
-                chip.rect
-                    .contains(self.view().pointer.0, self.view().pointer.1)
-            })
+            && (self
+                .view()
+                .link_chip
+                .as_ref()
+                .is_some_and(|chip| chip.rect.contains(px, py))
+                || self
+                    .view()
+                    .document_card
+                    .as_ref()
+                    .is_some_and(|card| card.rect.contains(px, py)))
         {
             next = self.view().hover;
         }
@@ -8905,6 +8991,25 @@ pub trait Editing {
         }
 
         let doc_y = y + self.view_mut().scroll;
+
+        if let Some(card) = self.view().document_card.clone() {
+            use crate::view_state::DocumentCardHit;
+            let where_ = match card.hit(x, y) {
+                DocumentCardHit::Remove => {
+                    self.remove_document_pill(ws, card.row, card.attr);
+                    return true;
+                }
+                DocumentCardHit::OpenTab => Some(OpenWhere::BackgroundTab),
+                DocumentCardHit::OpenWindow => Some(OpenWhere::NewWindow),
+                DocumentCardHit::Body => Some(OpenWhere::SameTab),
+                DocumentCardHit::None => None,
+            };
+            if let Some(where_) = where_ {
+                self.view_mut().document_card = None;
+                self.follow_document_pill(ws, card.row, card.attr, where_);
+                return true;
+            }
+        }
 
         if let Some(chip) = self.view().link_chip.clone() {
             match chip.hit(x, y) {
@@ -15210,6 +15315,126 @@ mod tests {
 
         assert_eq!(target.document, document);
         assert_eq!(target.node, Some(inner));
+    }
+
+    /// A line with a document link at byte `at` of `text`: the link names
+    /// its page by document, as an `@` pick writes it.
+    fn editor_over_document_link(
+        text: &str,
+        at: usize,
+    ) -> (WorkspaceDoc, Editor, AttrId, koru_core::DocumentId) {
+        use koru_core::node::Node;
+        use koru_core::{Attr, AttrValue, DocumentId, DocumentReference};
+
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+        let row = ws
+            .insert(Parent::Root, Node::paragraph(text).unwrap())
+            .unwrap();
+        let document = DocumentId::new();
+        let attr = ws
+            .insert_pill(
+                row,
+                at,
+                &Attr::labelled(
+                    "document",
+                    AttrValue::Document(DocumentReference {
+                        document,
+                        node: None,
+                    }),
+                    "Collab Testing Notes",
+                ),
+            )
+            .unwrap();
+        ws.enable_undo();
+        let mut e = Editor::over(&ws);
+        e.set_viewport(900.0, 560.0);
+        e.view.active = true;
+        e.body.focus = 0;
+        e.reflow();
+        (ws, e, attr, document)
+    }
+
+    /// **The hover card is about the linked page**, read from the pill
+    /// alone; an older link that names no document, and any other pill, get
+    /// no card.
+    #[test]
+    fn a_document_links_card_names_its_page_and_other_pills_get_none() {
+        let (_ws, e, attr, document) = editor_over_document_link("see  here", 4);
+        assert_eq!(e.document_card_target(0, attr), Some(document));
+
+        let (_ws, e, attr, _) = editor_over_pill();
+        assert_eq!(e.document_card_target(0, attr), None);
+    }
+
+    /// **Removing a link takes the link and one space beside it, and leaves
+    /// the line** (Steven, 2026-12-08: the line's Delete removed the whole
+    /// line). Undo brings the link back.
+    #[test]
+    fn removing_a_document_link_keeps_the_rest_of_the_line() {
+        for (text, at, left) in [
+            ("see  and more", 4, "see and more"),
+            ("ends with ", 10, "ends with"),
+            ("x", 0, "x"),
+        ] {
+            let (mut ws, mut e, attr, _) = editor_over_document_link(text, at);
+            let rows = e.body.rows.len();
+
+            assert!(e.remove_document_pill(&mut ws, 0, attr), "{text:?}");
+
+            assert_eq!(e.body.rows[0].text, left, "{text:?}");
+            assert_eq!(e.body.rows.len(), rows, "{text:?}: the line stays");
+            assert!(
+                e.body.rows[0].pills.get(&attr).is_none() || !e.body.rows[0].text.contains(ANCHOR)
+            );
+            ws.undo().unwrap();
+            e.body.rebuild(&ws);
+            assert!(
+                e.body.rows[0].text.contains(ANCHOR),
+                "{text:?}: undo restores it"
+            );
+        }
+    }
+
+    /// **The card's buttons**: its body opens the page here, the two open
+    /// buttons a new tab and a new window, and Remove takes the link out.
+    #[test]
+    fn the_document_cards_buttons_open_the_page_or_remove_the_link() {
+        use crate::view_state::{DocumentCard, DocumentCardHit};
+        let card = |attr, document| DocumentCard {
+            rect: Rect::new(100.0, 100.0, 260.0, 200.0),
+            open_tab: Rect::new(270.0, 270.0, 26.0, 26.0),
+            open_window: Rect::new(298.0, 270.0, 26.0, 26.0),
+            remove: Rect::new(326.0, 270.0, 26.0, 26.0),
+            row: 0,
+            attr,
+            document,
+        };
+        for (point, want) in [
+            ((150.0, 150.0), OpenWhere::SameTab),
+            ((283.0, 283.0), OpenWhere::BackgroundTab),
+            ((311.0, 283.0), OpenWhere::NewWindow),
+        ] {
+            let (mut ws, mut e, attr, document) = editor_over_document_link("see  here", 4);
+            e.view.document_card = Some(card(attr, document));
+            assert_ne!(
+                e.view.document_card.as_ref().unwrap().hit(point.0, point.1),
+                DocumentCardHit::None
+            );
+
+            assert!(e.mouse_down(&mut ws, point.0, point.1, false));
+
+            let (target, at) = e.view.wants_entity_open.clone().expect("asks to open");
+            assert_eq!((target.document, at), (document, want), "{point:?}");
+            assert!(e.view.document_card.is_none(), "the card closes");
+        }
+        let (mut ws, mut e, attr, document) = editor_over_document_link("see  here", 4);
+        e.view.document_card = Some(card(attr, document));
+
+        assert!(e.mouse_down(&mut ws, 339.0, 283.0, false));
+
+        assert_eq!(e.body.rows[0].text, "see here");
+        assert!(e.view.wants_entity_open.is_none());
+        assert!(e.view.document_card.is_none());
     }
 
     #[test]

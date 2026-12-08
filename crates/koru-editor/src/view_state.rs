@@ -246,6 +246,58 @@ pub struct LinkChip {
     pub attr: AttrId,
 }
 
+/// **A page's first screen, drawn by the host** for a document link's hover
+/// card: the scene of the Library card's miniature, laid out on a sheet
+/// `sheet_w` wide. The editor only scales it into the card; it never reads
+/// the page it shows.
+#[derive(Clone)]
+pub struct PagePreview {
+    pub scene: std::sync::Arc<vello::Scene>,
+    pub sheet_w: f32,
+    /// A canvas rather than a page: the card wears the canvas glyph.
+    pub canvas: bool,
+}
+
+/// The hover card of a document link: where it was drawn, its three
+/// buttons, and the link it is about.
+#[derive(Clone, Debug)]
+pub struct DocumentCard {
+    pub rect: Rect,
+    pub open_tab: Rect,
+    pub open_window: Rect,
+    pub remove: Rect,
+    pub row: usize,
+    pub attr: AttrId,
+    pub document: koru_core::DocumentId,
+}
+
+/// What on a document link's hover card is under a point.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum DocumentCardHit {
+    None,
+    /// The card itself: opens the page here, as clicking the link does.
+    Body,
+    OpenTab,
+    OpenWindow,
+    Remove,
+}
+
+impl DocumentCard {
+    pub fn hit(&self, x: f32, y: f32) -> DocumentCardHit {
+        if self.open_tab.contains(x, y) {
+            DocumentCardHit::OpenTab
+        } else if self.open_window.contains(x, y) {
+            DocumentCardHit::OpenWindow
+        } else if self.remove.contains(x, y) {
+            DocumentCardHit::Remove
+        } else if self.rect.contains(x, y) {
+            DocumentCardHit::Body
+        } else {
+            DocumentCardHit::None
+        }
+    }
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum LinkChipHit {
     None,
@@ -832,6 +884,16 @@ pub struct ViewState {
     /// The last laid-out URL hover chip, so copy/edit can be hit-tested without
     /// redrawing and so the chip stays up while the pointer moves onto it.
     pub link_chip: Option<LinkChip>,
+    /// The last laid-out hover card of a document link, for the same two
+    /// reasons as `link_chip`.
+    pub document_card: Option<DocumentCard>,
+    /// The first screens the host has drawn for document links' hover
+    /// cards, by document.
+    pub page_previews: HashMap<koru_core::DocumentId, PagePreview>,
+    /// A hover card is up for a document the host has drawn no first
+    /// screen for yet. Taken by the host, which answers with
+    /// `set_page_preview` once it has one.
+    pub wants_page_preview: Option<koru_core::DocumentId>,
     /// A toast the container should show. One-shot; drained by MainView.
     pub wants_toast: Option<String>,
     /// After opening a URL without activating the browser, ask the shell to
@@ -1255,6 +1317,9 @@ impl Default for ViewState {
             notice: None,
             chip_anchor: None,
             link_chip: None,
+            document_card: None,
+            page_previews: HashMap::new(),
+            wants_page_preview: None,
             wants_toast: None,
             wants_stay_focused: false,
             wants_sharing_toggle: false,

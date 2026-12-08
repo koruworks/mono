@@ -16,6 +16,7 @@
 use koru_core::explore::{ExploreEntry, KIND_CANVAS, KIND_DOCUMENT, KIND_FILE, KIND_FOLDER};
 use koru_core::schema::WorkspaceDoc;
 use koru_core::{DocumentId, NodeId};
+use koru_editor::Editing as _;
 use koru_workspace::Workspace;
 use koru_workspace_host::{PaneRequest, View};
 
@@ -23,6 +24,14 @@ use super::MainView;
 
 mod previews;
 pub(super) use previews::LibraryPreviews;
+
+/// Document links' hover cards: the pages they asked for, and each one's
+/// first screen as drawn, with the preview revision it was drawn from.
+#[derive(Default)]
+pub(super) struct LinkCardPreviews {
+    wanted: std::collections::HashSet<DocumentId>,
+    drawn: std::collections::HashMap<DocumentId, (String, koru_editor::view_state::PagePreview)>,
+}
 
 /// `KORU_LIBRARY_DEBUG`: the Library's fetches, cache and miniature timings.
 pub(crate) fn library_debug() -> bool {
@@ -105,6 +114,99 @@ impl MainView {
             for tab in group.tabs_mut().iter_mut() {
                 if let TabView::Library(page) = &mut tab.view {
                     changed |= page.set_previews(|id| previews.get(id));
+                }
+            }
+        }
+        changed
+    }
+
+    /// **A document link's hover card wants its page's first screen**
+    /// (Steven, 2026-12-08): the same preview a Library card is drawn from,
+    /// asked of the same fetcher, laid out as the same miniature, and handed
+    /// to every page that asked. Nothing here waits or reads a page.
+    pub(super) fn maintain_link_card_previews(&mut self) -> bool {
+        let mut asked = Vec::new();
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                let leaf = match &mut tab.view {
+                    TabView::Leaf(leaf) => Some(leaf),
+                    TabView::Tasks(tasks) => tasks.body_leaf_mut(),
+                    _ => None,
+                };
+                if let Some(document) = leaf.and_then(|leaf| leaf.take_wants_page_preview()) {
+                    asked.push(document);
+                }
+            }
+        }
+        for document in &asked {
+            self.link_card_previews.wanted.insert(*document);
+        }
+        if !asked.is_empty() {
+            self.library_previews.want(&asked);
+        }
+        // Lay out what has arrived since, for the pages asked about.
+        let mut fresh = Vec::new();
+        let wanted: Vec<_> = self.link_card_previews.wanted.iter().copied().collect();
+        for document in wanted {
+            let Some(preview) = self.library_previews.get(document) else {
+                continue;
+            };
+            let current = self
+                .link_card_previews
+                .drawn
+                .get(&document)
+                .is_some_and(|(revision, _)| *revision == preview.revision);
+            if current {
+                continue;
+            }
+            let canvas = self.entries.as_ref().is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e.id == document && e.kind == koru_core::explore::KIND_CANVAS)
+            });
+            let sheet_h = crate::library_page::miniature::sheet_h_for(
+                koru_editor::draw::DOCUMENT_CARD_W,
+                koru_editor::draw::DOCUMENT_CARD_PREVIEW_H,
+            );
+            let made = if canvas {
+                crate::library_page::miniature::canvas(&mut self.engine, &preview, sheet_h)
+            } else {
+                Some(crate::library_page::miniature::page(
+                    &mut self.engine,
+                    &preview,
+                    sheet_h,
+                ))
+            };
+            let Some(made) = made else {
+                continue;
+            };
+            let page = koru_editor::view_state::PagePreview {
+                scene: made.scene.clone(),
+                sheet_w: crate::library_page::miniature::SHEET_W,
+                canvas,
+            };
+            self.link_card_previews
+                .drawn
+                .insert(document, (preview.revision.clone(), page));
+            fresh.push(document);
+        }
+        // Every page asked about now, and every page holding an older one
+        // of a page drawn again, gets the drawing.
+        let mut changed = false;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                let leaf = match &mut tab.view {
+                    TabView::Leaf(leaf) => Some(leaf),
+                    TabView::Tasks(tasks) => tasks.body_leaf_mut(),
+                    _ => None,
+                };
+                let Some(leaf) = leaf else {
+                    continue;
+                };
+                for document in asked.iter().chain(fresh.iter()) {
+                    if let Some((_, page)) = self.link_card_previews.drawn.get(document) {
+                        changed |= leaf.set_page_preview(*document, page.clone());
+                    }
                 }
             }
         }

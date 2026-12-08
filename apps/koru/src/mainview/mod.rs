@@ -1061,6 +1061,10 @@ pub struct MainView {
     library_previews: library::LibraryPreviews,
     /// The folder whose page was in front at the last maintenance pass.
     library_front: Option<Option<koru_core::DocumentId>>,
+    /// Document links' hover cards: the pages they asked for, and each
+    /// one's first screen as drawn, keyed by the preview revision it was
+    /// drawn from.
+    link_card_previews: library::LinkCardPreviews,
     /// The card pictures already handed to the shell to load, by workspace:
     /// each is asked for once (`View::take_wanted_images`).
     library_images_asked: std::collections::HashSet<(Option<WorkspaceId>, String)>,
@@ -2224,6 +2228,7 @@ impl MainView {
             directory_ui: directory_roots::DirectoryUi::default(),
             library_previews: library::LibraryPreviews::default(),
             library_front: None,
+            link_card_previews: library::LinkCardPreviews::default(),
             library_images_asked: Default::default(),
             directory_files: directory_files::DirectoryFiles::default(),
             directory_removal: directory_removal::State::default(),
@@ -18168,7 +18173,9 @@ impl View for MainView {
             | self.maintain_directory_files()
             | self.maintain_directory_file_close();
         let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
-        let preview_changed = self.maintain_explore_preview(now) | self.maintain_library_previews();
+        let preview_changed = self.maintain_explore_preview(now)
+            | self.maintain_library_previews()
+            | self.maintain_link_card_previews();
         let files_reader_changed = self.maintain_files_reader();
         self.refresh_help();
         if self.support.is_some() || self.fab.is_some() {

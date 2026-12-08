@@ -29,6 +29,7 @@ pub struct PreviewTile<'a> {
     glyph: Option<char>,
     meta: Option<&'a str>,
     focused: bool,
+    footer_h: f32,
 }
 
 impl<'a> PreviewTile<'a> {
@@ -51,7 +52,26 @@ impl<'a> PreviewTile<'a> {
             glyph: None,
             meta: None,
             focused: false,
+            footer_h: 0.0,
         }
+    }
+
+    /// A row under the name for the caller's own controls — a hover card's
+    /// buttons ([`footer_rect`](Self::footer_rect) says where). Empty by
+    /// default, so a tile without one draws as it always has.
+    pub const fn with_footer(mut self, footer_h: f32) -> Self {
+        self.footer_h = footer_h;
+        self
+    }
+
+    /// Where the caller's footer row is, under the name and any meta line.
+    pub fn footer_rect(&self, rect: Rect) -> Rect {
+        Rect::new(
+            rect.x,
+            rect.y + self.height() - self.footer_h,
+            rect.w,
+            self.footer_h,
+        )
     }
 
     /// A taller (or shorter) preview area — a card's thumbnail.
@@ -87,6 +107,7 @@ impl<'a> PreviewTile<'a> {
             } else {
                 0.0
             }
+            + self.footer_h
     }
 
     /// Where this tile's preview is painted.

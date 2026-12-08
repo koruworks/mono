@@ -4003,6 +4003,7 @@ pub enum Key {
     /// *Delete* — the row menu's delete, beside Cut, Copy and Paste: the
     /// block or the selection, what `Ctrl+D` does.
     MenuDelete,
+    MenuRemoveLink,
     MenuSaveAs,
     /// *Copy image* — a picture of a drawn diagram to the clipboard, beside
     /// the ordinary *Copy*, which takes the block's text.
@@ -6136,7 +6137,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4462] = [
+    pub const ALL: [Key; 4463] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -8912,6 +8913,7 @@ impl Key {
         Key::TerminalResumeFailed,
         Key::MenuCopy,
         Key::MenuDelete,
+        Key::MenuRemoveLink,
         Key::MenuSaveAs,
         Key::MenuCopyImage,
         Key::DiagramEditText,
@@ -24571,6 +24573,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     // ------------------------------------------ the document's context menu
     Row { key: Key::MenuCopy, en: "Copy", es: "Copiar", pt_br: "Copiar", de: "Kopieren", fr: "Copier", ar: "نسخ", zh_hans: "复制", ja: "コピー" },
     Row { key: Key::MenuDelete, en: "Delete", es: "Eliminar", pt_br: "Excluir", de: "Löschen", fr: "Supprimer", ar: "حذف", zh_hans: "删除", ja: "削除" },
+    Row { key: Key::MenuRemoveLink, en: "Remove link", es: "Quitar enlace", pt_br: "Remover link", de: "Link entfernen", fr: "Supprimer le lien", ar: "إزالة الرابط", zh_hans: "移除链接", ja: "リンクを削除" },
     Row { key: Key::MenuSaveAs, en: "Save as…", es: "Guardar como…", pt_br: "Salvar como…", de: "Speichern unter…", fr: "Enregistrer sous…", ar: "حفظ باسم…", zh_hans: "另存为…", ja: "名前を付けて保存…" },
     Row { key: Key::MenuCopyImage, en: "Copy image", es: "Copiar imagen", pt_br: "Copiar imagem", de: "Bild kopieren", fr: "Copier l’image", ar: "نسخ الصورة", zh_hans: "复制图片", ja: "画像をコピー" },
     // ------------------------------------------------------------ diagrams
