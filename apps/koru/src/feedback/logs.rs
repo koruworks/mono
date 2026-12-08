@@ -11,13 +11,16 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 /// Uncompressed bytes we are willing to pack. Oldest files are dropped first.
-pub const MAX_UNCOMPRESSED: usize = 2 * 1024 * 1024;
+/// Log text packs to about a tenth of its size, so this much usually still
+/// fits [`MAX_ZIP`]; when it does not, the loop below drops more.
+pub const MAX_UNCOMPRESSED: usize = 10 * 1024 * 1024;
 /// Zip size we are willing to attach. Vercel caps the whole request at 4.5 MB.
 pub const MAX_ZIP: usize = 1536 * 1024;
 
 /// Pack `files` (name, bytes) into a zip, dropping oldest names until both
-/// size caps hold. Names are sorted so dated rotation files (`koru.log.2026-09-01`)
-/// go before the live `koru.log`.
+/// size caps hold. The oldest day goes first, whichever process wrote it, so
+/// a report keeps today's log from every process before it keeps last week's
+/// from one. An undated live `koru.log` is the last to go.
 pub fn zip_logs(mut files: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
     files.sort_by(|a, b| age_key(&a.0).cmp(&age_key(&b.0)));
     while !files.is_empty() {
@@ -56,14 +59,13 @@ fn write(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     Ok(cursor.into_inner())
 }
 
-/// Live `*.log` files sort after dated rotations so the oldest rotation is
-/// dropped first and today's log is the last to go.
-fn age_key(name: &str) -> (u8, &str) {
+/// Oldest first: by the date a rotation file ends in (`koru.log.2026-09-01`),
+/// then by name. A live `*.log` has no date and sorts after every dated file.
+fn age_key(name: &str) -> (u8, &str, &str) {
     let base = basename(name);
-    if base.ends_with(".log") {
-        (1, base)
-    } else {
-        (0, base)
+    match base.rsplit_once(".log.") {
+        Some((_, date)) => (0, date, base),
+        None => (1, "", base),
     }
 }
 
@@ -102,6 +104,23 @@ mod tests {
             "the oldest dated file is the one that goes"
         );
         assert!(names.iter().any(|n| n == "koru.log"));
+    }
+
+    #[test]
+    fn the_oldest_day_goes_first_whichever_process_wrote_it() {
+        let big = vec![0u8; MAX_UNCOMPRESSED / 2 + 16];
+        let zip = zip_logs(vec![
+            ("koru.log.2026-01-01".into(), big.clone()),
+            ("koru-agent.log.2026-01-02".into(), big.clone()),
+            ("koru.log.2026-01-02".into(), b"today".to_vec()),
+        ])
+        .expect("zip after dropping");
+        let names = list(&zip);
+        assert!(!names.iter().any(|n| n == "koru.log.2026-01-01"));
+        assert!(
+            names.iter().any(|n| n == "koru-agent.log.2026-01-02"),
+            "today's log from another process outlives yesterday's from the window"
+        );
     }
 
     #[test]

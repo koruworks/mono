@@ -493,7 +493,7 @@ impl FeedbackView {
 ///
 /// **Called on the submit worker, never on the caller** — see
 /// [`submit::spawn_prepared`]. Reading the log directory and deflating up to
-/// two megabytes is not work the frame drawing the thank-you page can afford.
+/// ten megabytes is not work the frame drawing the thank-you page can afford.
 fn collect_logs_zip() -> Option<Vec<u8>> {
     let root = koru_channel::store_root()?.join(koru_log::LOG_DIR);
     let mut files = Vec::new();
