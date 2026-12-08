@@ -140,3 +140,27 @@ fn a_bootstrap_frame_from_an_older_build_is_refused() {
     older[0] = 1;
     assert!(Frame::decode(&older).is_err());
 }
+
+#[test]
+fn a_bootstrap_begin_frame_is_routed_to_the_store() {
+    use koru_store_core::profile_units::binding::DeviceIdentity;
+
+    let identity = DeviceIdentity {
+        device: [1; 16],
+        public_key: [2; 32],
+        endpoint: [3; 32],
+    };
+    let reference =
+        BindingReference::device_chain(ProfileId::new(), identity, identity, Vec::new()).unwrap();
+    let mut bytes = Frame::Begin {
+        workspace: WorkspaceId::new(),
+        genesis: FactId([4; 32]),
+        generation: Generation::Initial,
+        reference,
+    }
+    .encode()
+    .unwrap();
+    assert!(crate::is_collaborator_begin(&bytes));
+    bytes[0] = 1;
+    assert!(!crate::is_collaborator_begin(&bytes));
+}

@@ -46,6 +46,7 @@ pub use daemon::cloud_sync;
 /// crates. Off in every product build.
 #[cfg(feature = "test-support")]
 pub use daemon::fake_cloud;
+pub use daemon::invitations::is_collaborator_begin;
 pub use daemon::invitations::protocol as invitation_protocol;
 /// The local collaboration fence the worker installs on itself, for the
 /// supervised host's joint bridge test only. Off in every product build: a

@@ -16,6 +16,9 @@ pub const CHUNK_BYTES: usize = MAX_FRAME - 2 - 32 - 8 - 8;
 /// once, before any proof, capture or stage, instead of after receiving
 /// everything. Invitation messages and Live sessions keep [`VERSION`].
 pub const BOOTSTRAP_VERSION: u8 = 2;
+/// Tag of [`Frame::Begin`], the first frame a joiner sends to open a bootstrap
+/// session.
+pub const BEGIN_TAG: u8 = 10;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Direction {
     ToProvider,
@@ -103,7 +106,7 @@ impl Frame {
                 if workspace.as_uuid().is_nil() || genesis.0 == [0; 32] {
                     return Err(invalid());
                 }
-                out.push(10);
+                out.push(BEGIN_TAG);
                 out.extend_from_slice(workspace.as_uuid().as_bytes());
                 out.extend_from_slice(&genesis.0);
                 generation(&mut out, *member_generation)?;
@@ -227,7 +230,7 @@ impl Frame {
         }
         let mut r = Reader(&bytes[2..]);
         let frame = match bytes[1] {
-            10 => {
+            BEGIN_TAG => {
                 let workspace = WorkspaceId::from_uuid(uuid::Uuid::from_bytes(r.array()?));
                 let genesis = FactId(r.array()?);
                 let generation = read_generation(&mut r)?;

@@ -44,15 +44,23 @@ fn a_membership_begin_is_auths_and_everything_else_the_stores() {
     let mut begin = koru_auth_server::peer::protocol::BEGIN.to_vec();
     begin.extend_from_slice(&[0; 8]);
     assert_eq!(classify(&begin), Some(AUTH));
-    // Live (family 18), attachments (19), bootstrap (10), an invitation.
-    for first in [[1, 18, 1, 1], [1, 19, 1, 1], [1, 10, 1, 1], [1, 3, 0, 0]] {
+    // Live (family 18), attachments (19), bootstrap (version 2, tag 10),
+    // invitations (version 1, tags 1..=9).
+    for first in [
+        [1, 18, 1, 1],
+        [1, 19, 1, 1],
+        [2, 10, 0, 0],
+        [1, 3, 0, 0],
+        [1, 1, 0, 0],
+    ] {
         assert_eq!(classify(&first), Some(STORE));
     }
     // A kind of session this build does not have (Chat's reserved 21, an
-    // unused family, another common version, nothing) goes nowhere, and the
-    // router answers it as unknown.
+    // older build's bootstrap v1, an unused family, another common version,
+    // nothing) goes nowhere, and the router answers it as unknown.
     for first in [
         &[1, 21, 1, 1][..],
+        &[1, 10, 1, 1],
         &[1, 11, 1],
         &[1, 0, 1, 1],
         &[2, 18, 1, 1],

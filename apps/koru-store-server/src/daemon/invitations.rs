@@ -28,6 +28,22 @@ pub(in crate::daemon) mod live;
 pub mod protocol;
 mod runtime;
 
+/// Whether a session's first frame opens one of the Store's collaborator
+/// sessions (invitations, bootstrap, Live or attachments): what a host
+/// routing the collaborator channel by first frame asks.
+pub fn is_collaborator_begin(first: &[u8]) -> bool {
+    first.starts_with(&attachments::BEGIN)
+        || first.starts_with(&live::session::BEGIN)
+        || matches!(
+            first,
+            [
+                protocol::bootstrap::BOOTSTRAP_VERSION,
+                protocol::bootstrap::BEGIN_TAG,
+                ..
+            ] | [protocol::VERSION, 1..=9, ..]
+        )
+}
+
 /// Daemon-owned listener. Install only after fallible startup succeeds; drain
 /// while the dispatcher still serves its administrative recovery commands.
 pub(super) struct Listener {
