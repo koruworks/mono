@@ -11273,6 +11273,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     // and how far the reading got.
                     let mut technical_reasons = Vec::<String>::new();
                     let mut stopped_after = None;
+                    let converter_warnings = content.warnings.len();
                     for warning in content.warnings {
                         if !technical_reasons.contains(&warning.message) {
                             technical_reasons.push(warning.message.clone());
@@ -11404,6 +11405,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             }
                         }
                     }
+                    // Two different things a report has to tell apart: what
+                    // the converter simplified or left out of notes that were
+                    // imported, and documents that were never stored.
+                    tracing::info!(
+                        format,
+                        stored = succeeded,
+                        already_known,
+                        not_stored = store_failures.values().sum::<usize>(),
+                        converter_warnings,
+                        "import stored"
+                    );
                     for ((kind, error), count) in &store_failures {
                         tracing::warn!(
                             format,

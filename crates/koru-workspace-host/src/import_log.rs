@@ -99,11 +99,22 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "no reason was given".to_owned())
 }
 
-/// How many reason lines one import may write. Reasons are counted, not
-/// repeated, so a flaw in every one of thirty thousand notes is one line; the
-/// bound is for reasons that differ every time, such as a note left out by
-/// number.
+/// How many reason lines one import may write. Reasons are counted by
+/// their shape, so a flaw in every one of thirty thousand notes is one line,
+/// and so is a note left out by number; the bound is for an import whose
+/// reasons really are that many kinds.
 const WARNING_LINES: usize = 400;
+
+/// One kind of reason an import gave: the warning's code, the reason with its
+/// numbers taken out, how many times it was given, and the first one as it
+/// was written when the numbers were part of it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Reason {
+    code: &'static str,
+    shape: String,
+    count: usize,
+    example: Option<String>,
+}
 
 /// Writes what an import warned about: one line with the count of each kind,
 /// then every distinct reason the importer gave with how many times it gave
@@ -112,6 +123,12 @@ const WARNING_LINES: usize = 400;
 /// **Every reason, not the first few.** This used to write the first forty
 /// warnings. An import with 504 then showed thirty-one copies of one sentence
 /// and left 464 unexplained, and what to build next could not be read off it.
+///
+/// **Reasons that differ only in a number are one reason.** "note 345 was
+/// left out" and "note 9,812 was left out" for the same cause used to be two
+/// lines, and an import that left out 875 notes spent the whole limit on them
+/// and cut off 579 other reasons. Each is now counted under its shape, with
+/// the first one written out in full as `example`.
 ///
 /// **The reason is the part a person never sees.** What they read is the
 /// localized sentence for the warning's code, which says what happened and
@@ -127,8 +144,24 @@ pub(crate) fn warnings(format: &'static str, warnings: &[koru_import::ImportWarn
         tracing::warn!(format, code, count, "import warnings");
     }
     let reasons = reasons(warnings);
-    for (code, reason, count) in reasons.iter().take(WARNING_LINES) {
-        tracing::warn!(format, code, count, reason = %reason, "import warning");
+    for reason in reasons.iter().take(WARNING_LINES) {
+        match &reason.example {
+            Some(example) => tracing::warn!(
+                format,
+                code = reason.code,
+                count = reason.count,
+                reason = %reason.shape,
+                example = %example,
+                "import warning"
+            ),
+            None => tracing::warn!(
+                format,
+                code = reason.code,
+                count = reason.count,
+                reason = %reason.shape,
+                "import warning"
+            ),
+        }
     }
     if reasons.len() > WARNING_LINES {
         tracing::warn!(
@@ -139,26 +172,66 @@ pub(crate) fn warnings(format: &'static str, warnings: &[koru_import::ImportWarn
     }
 }
 
-/// Each distinct reason of each coded warning with its count, most frequent
+/// A reason with every number that stands alone replaced by `N`.
+///
+/// A number that is part of a word is kept: `<h1>`, `.mp3` and `utf-8` name
+/// a kind of thing, while "note 345" and "pos is 93" name one instance.
+fn shape(message: &str) -> String {
+    let chars: Vec<char> = message.chars().collect();
+    let mut shaped = String::with_capacity(message.len());
+    let mut at = 0;
+    while at < chars.len() {
+        if !chars[at].is_ascii_digit() {
+            shaped.push(chars[at]);
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < chars.len()
+            && (chars[at].is_ascii_digit()
+                || (matches!(chars[at], ',' | '.')
+                    && chars.get(at + 1).is_some_and(char::is_ascii_digit)))
+        {
+            at += 1;
+        }
+        let joined_before = start > 0
+            && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '-' | '.' | '/'));
+        let joined_after = chars.get(at).is_some_and(|next| next.is_alphabetic());
+        if joined_before || joined_after {
+            shaped.extend(&chars[start..at]);
+        } else {
+            shaped.push('N');
+        }
+    }
+    shaped
+}
+
+/// Each kind of reason of each coded warning with its count, most frequent
 /// first; reasons that tie keep the order they first appeared in.
-fn reasons(warnings: &[koru_import::ImportWarning]) -> Vec<(&'static str, &str, usize)> {
-    let mut reasons: Vec<(&'static str, &str, usize)> = Vec::new();
+fn reasons(warnings: &[koru_import::ImportWarning]) -> Vec<Reason> {
+    let mut reasons: Vec<Reason> = Vec::new();
     let mut index = std::collections::HashMap::new();
     for warning in warnings {
         let Some(code) = warning.code else { continue };
-        let key = (code.as_str(), warning.message.as_str());
-        match index.get(&key) {
+        let shape = shape(&warning.message);
+        match index.get(&(code.as_str(), shape.clone())) {
             Some(at) => {
-                let entry: &mut (&'static str, &str, usize) = &mut reasons[*at];
-                entry.2 += 1;
+                let entry: &mut Reason = &mut reasons[*at];
+                entry.count += 1;
             }
             None => {
-                index.insert(key, reasons.len());
-                reasons.push((key.0, key.1, 1));
+                index.insert((code.as_str(), shape.clone()), reasons.len());
+                let example = (shape != warning.message).then(|| warning.message.clone());
+                reasons.push(Reason {
+                    code: code.as_str(),
+                    shape,
+                    count: 1,
+                    example,
+                });
             }
         }
     }
-    reasons.sort_by(|a, b| b.2.cmp(&a.2));
+    reasons.sort_by(|a, b| b.count.cmp(&a.count));
     reasons
 }
 

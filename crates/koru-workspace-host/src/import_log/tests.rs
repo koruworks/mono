@@ -88,9 +88,52 @@ fn reasons_are_counted_per_distinct_reason_most_frequent_first() {
             warning(unknown, "<cite>"),
         ]),
         [
-            ("evernote_unknown_element", "<cite>", 3),
-            ("evernote_unknown_element", "<sup>", 1),
-            ("evernote_mime_mismatch", "<cite>", 1),
+            reason("evernote_unknown_element", "<cite>", 3, None),
+            reason("evernote_unknown_element", "<sup>", 1, None),
+            reason("evernote_mime_mismatch", "<cite>", 1, None),
+        ]
+    );
+}
+
+fn reason(code: &'static str, shape: &str, count: usize, example: Option<&str>) -> Reason {
+    Reason {
+        code,
+        shape: shape.to_owned(),
+        count,
+        example: example.map(str::to_owned),
+    }
+}
+
+/// Reasons that differ only in a number are one line with the first written
+/// out, so 875 notes left out by number cannot use up the limit. A number
+/// that is part of a name stays, because it says which kind.
+#[test]
+fn reasons_that_differ_only_in_a_number_are_counted_together() {
+    let omitted = |message: &str| koru_import::ImportWarning {
+        source: PathBuf::from("source"),
+        code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
+        arguments: Vec::new(),
+        message: message.to_owned(),
+    };
+    assert_eq!(
+        reasons(&[
+            omitted("note 345 was left out: pos is 93, but the length is 4"),
+            omitted("note 9,812 was left out: pos is 46, but the length is 3"),
+            omitted("element <h1> in utf-8 named a.mp3"),
+        ]),
+        [
+            reason(
+                "evernote_note_omitted",
+                "note N was left out: pos is N, but the length is N",
+                2,
+                Some("note 345 was left out: pos is 93, but the length is 4"),
+            ),
+            reason(
+                "evernote_note_omitted",
+                "element <h1> in utf-8 named a.mp3",
+                1,
+                None,
+            ),
         ]
     );
 }

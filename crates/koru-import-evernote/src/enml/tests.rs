@@ -752,3 +752,32 @@ fn a_linked_picture_at_an_address_is_one_link_and_the_note_survives() {
         Some("go https://example.com/a.png now")
     );
 }
+
+/// A left-out element whose reason does not say what to build says a little
+/// more in the log: the attribute names of one with no address, and what a
+/// `data:` address says it holds. Never a value or the data itself.
+#[test]
+fn a_left_out_element_says_what_it_carried() {
+    let (_, warnings) = convert_enml(
+        "<en-note><div><img alt=\"secret words\" data-src=\"https://example.com/a.png\"/></div><div><object data=\"data:image/svg+xml;base64,QUJD\"/></div></en-note>",
+    );
+    let messages: Vec<&str> = warnings
+        .iter()
+        .map(|warning| warning.message.as_str())
+        .collect();
+    assert!(
+        messages.contains(
+            &"<img> with no address was left out; nothing is fetched (attributes: alt data-src)"
+        ),
+        "{messages:?}"
+    );
+    assert!(
+        messages.contains(
+            &"<object> with a data address was left out; nothing is fetched (declared image/svg+xml, under 1 KB, in the data attribute)"
+        ),
+        "{messages:?}"
+    );
+    assert!(messages.iter().all(|message| {
+        !message.contains("secret") && !message.contains("example.com") && !message.contains("QUJD")
+    }));
+}

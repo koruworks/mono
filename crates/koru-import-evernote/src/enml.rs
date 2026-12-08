@@ -1489,9 +1489,55 @@ fn left_out_media(element: &EnmlElement) -> Option<String> {
         "left out"
     };
     Some(format!(
-        "<{}> with {kind} was {outcome}; nothing is fetched",
-        element.name
+        "<{}> with {kind} was {outcome}; nothing is fetched{}",
+        element.name,
+        left_out_detail(element, address)
     ))
+}
+
+/// What the log adds about a left-out element whose reason alone does not
+/// say what to build: the attributes of one with no address, and what a
+/// `data:` address that was not read as a picture says it holds. Names and
+/// types only, cleaned for the log; never a value, an address or the data.
+fn left_out_detail(element: &EnmlElement, address: Option<&str>) -> String {
+    let Some(address) = address else {
+        let mut names: Vec<String> = element
+            .attributes
+            .iter()
+            .map(|(name, _)| crate::resources::log_token(name))
+            .collect();
+        names.sort();
+        names.dedup();
+        names.truncate(8);
+        return if names.is_empty() {
+            " (no attributes)".to_owned()
+        } else {
+            format!(" (attributes: {})", names.join(" "))
+        };
+    };
+    let address = address.trim();
+    let is_data = address
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+    if !is_data {
+        return String::new();
+    }
+    let header = address[5..].split(',').next().unwrap_or("");
+    let declared = header.split(';').next().unwrap_or("");
+    let size = match address.len() {
+        0..=1_024 => "under 1 KB",
+        1_025..=102_400 => "under 100 KB",
+        _ => "over 100 KB",
+    };
+    format!(
+        " (declared {}, {size}, in the {} attribute)",
+        crate::resources::log_token(declared),
+        if element.attribute("src").is_some() {
+            "src"
+        } else {
+            "data"
+        }
+    )
 }
 
 fn is_web_address(address: &str) -> bool {
