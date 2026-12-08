@@ -1,0 +1,119 @@
+title = "Smoother replies, Bots that read your workspace, and a stronger Evernote import"
+
+summary = [
+  "Replies in chats and Bots now appear smoothly as they are written, with their formatting already applied.",
+  "Bots can read your tasks, files and chats, manage tasks, and be reached from outside apps through Koru's MCP server.",
+  "Large Evernote exports now import, and keep drawings, website icons, picture addresses and more formatting.",
+  "Every active account gets 1 GB of Cloud storage and hosted MCP, and a Free account pauses Cloud sync above 100 active notes.",
+]
+
+body = """
+## Chats
+
+- **Replies stream smoothly.** Text now appears word by word with its
+  formatting already applied, and the view follows it without jumping.
+- **A long wait says what is happening.** While a model thinks, the status
+  line shows what it is working on, or a calm line that changes every few
+  seconds.
+- **Cleaner formatting in replies.** Headings have more room, dividers run the
+  full width, tables are lighter, code blocks have a border and coloured
+  syntax, and footnotes are on by default.
+- **Pictures in chat.** An attached picture shows as a thumbnail before you
+  send it and as a preview after.
+- **Switching account or provider** in a conversation that has begun now asks
+  you to confirm first, and can add a handoff note.
+- Claude usage no longer flashes "Usage unavailable" during a short
+  interruption.
+
+## Bots
+
+- **Bots can read your workspace.** A Bot can now list tasks, read files, and
+  read chats in its own workspace that are not private.
+- **Bots and tasks.** A Bot can create and update tasks and task lists.
+- **Bots from outside apps.** An app connected through Koru's MCP server can
+  create a Bot, read it and send it a message. A message that comes from
+  outside is marked as external in the conversation.
+- **Bots sidebar.** Drag the Bots pane narrow and it becomes a rail of Bot
+  faces. Trash moved into the Bots menu, where you can also pause and resume a
+  Bot. Bot conversation tabs can be closed.
+- **Documents a Bot creates** stay where they were created in the
+  conversation, and a link to a document in a reply is a preview you can
+  click.
+- **Sign-in problems are named.** A Bot whose account needs sign-in says so
+  and links to the setting, in place of a general "couldn't start".
+- A Bot created with a role now opens with that role as its first message.
+- Switching a Bot's provider in its main chat now also applies to its
+  routines.
+- Bots write routine instructions and their memory pages as formatted text,
+  which is easier to read and edit.
+- A Bot's model menu now shows how full its context is.
+- Koru's own read-only tools no longer ask a Bot's owner for approval.
+- Fixed: links, document previews and routine cards in a Bot chat could stay
+  stuck at the bottom while newer messages appeared above them.
+
+## Importing from Evernote
+
+- **Large exports import.** An export of tens of thousands of notes, many
+  gigabytes in size, could be refused for its size, freeze at "Inspecting
+  100%", or stop with "Too many open files". These are fixed.
+- **One bad note no longer ends the import.** A note that cannot be read is
+  skipped and reported, and the rest are imported.
+- **An export chosen as a file goes to its importer.** An export from Evernote
+  and similar apps picked through a file dialog is now imported, not stored as
+  one large file.
+- **Pictures held inside a note** are imported at any size.
+- **Drawings are kept.** A drawing (SVG) held inside a note is kept as an
+  attached file where it was in the note.
+- **Website icons show.** A web clip's small site icon now shows as a picture.
+- **Pictures on the web keep their address.** A picture that is only a web
+  address is not downloaded, because import never goes online. Its address is
+  kept as a link where the picture was.
+- **A missing picture leaves a line.** When a picture could not be brought
+  over, the note says "Picture not imported" at that place.
+- **More formatting is kept.** Superscript and subscript are kept. Titles of
+  works and variables are italic, sample output and keyboard keys are shown as
+  code, and a list of terms and meanings keeps each term in bold.
+- **The log says what was left out.** After an import, Koru's log lists each
+  kind of thing it could not bring over, with a count.
+
+## When an import fails
+
+- The message names the file and says that nothing was added to your
+  workspace.
+- When the cause is in Koru, it says so, and says how many notes it had read
+  when it stopped, where it knows.
+- **Send report…** opens **Send feedback** with the failure already written
+  and **Include recent application logs** ticked.
+- If the computer ran out of disk space, the message says so and offers
+  **Try Again**.
+- The button that dismisses any error message is now **Close**, not
+  **Cancel**.
+
+## Accounts and Cloud
+
+- **Free accounts and Cloud sync.** A Free account now pauses Cloud sync once
+  it holds more than 100 active notes, and Koru shows a notice when that
+  happens.
+- Every active Koru account now gets 1 GB of Cloud storage and hosted MCP
+  access without claiming a place.
+- The welcome screen shows the Free plan beside the paid plans, with prices
+  read from koru.do, and takes you to checkout for the plan you choose.
+- **Try again** on the welcome screen no longer stays stuck on "Unavailable"
+  after a browser sign-in timed out.
+- A new workspace starts with the same Cloud setting as the one you were in.
+
+## Other changes
+
+- Voice input has its own section in Settings, and a microphone plugged in
+  while Koru is open now appears in the list.
+- Menu items no longer end in "…".
+- Double-clicking an image opens it in the viewer.
+- Fixed: adding or replacing an image through Koru's MCP server on your own
+  computer could fail without an answer.
+
+## Windows
+
+- The installer no longer fails when a Koru helper program is still running.
+- A window can no longer shrink to a sliver after a display change and stay
+  that way the next time Koru starts.
+"""
