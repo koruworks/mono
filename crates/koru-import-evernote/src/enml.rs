@@ -230,6 +230,36 @@ impl InlineBuffer {
     }
 }
 
+/// The links to place in one text, last first, none inside another.
+///
+/// **A link inside a link is dropped, and the outer one kept.** A picture
+/// that is a web address leaves its address as a link, and a web clip very
+/// often wraps that picture in a link of its own, so the two spans overlap.
+/// Each link replaces its text with one pill, which moves everything after
+/// it: placing the inner one first left the outer span pointing past the end
+/// of the text, and the whole note failed to build. The outer link is what a
+/// click did in the source, and its label still shows the picture's address.
+///
+/// A span that is empty, runs past the text or does not fall on character
+/// boundaries is dropped as well: a link is not worth a note.
+fn outermost_links(mut links: Vec<LinkSpan>, text: &str) -> Vec<LinkSpan> {
+    links.retain(|link| {
+        link.start < link.end
+            && link.end <= text.len()
+            && text.is_char_boundary(link.start)
+            && text.is_char_boundary(link.end)
+    });
+    links.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    let mut kept: Vec<LinkSpan> = Vec::with_capacity(links.len());
+    for link in links {
+        if kept.last().is_none_or(|last| link.start >= last.end) {
+            kept.push(link);
+        }
+    }
+    kept.reverse();
+    kept
+}
+
 /// Text with every line break folded into the space it stands for.
 ///
 /// **A line break in note markup is whitespace, never a new line.** The format
@@ -1258,9 +1288,7 @@ impl Converter<'_> {
                 .set_script(id, span.start..span.end, Some(span.script))
                 .map_err(build_error)?;
         }
-        let mut links = inline.links;
-        links.sort_by_key(|link| std::cmp::Reverse(link.start));
-        for link in links {
+        for link in outermost_links(inline.links, &inline.text) {
             let label = inline
                 .text
                 .get(link.start..link.end)

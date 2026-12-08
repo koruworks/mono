@@ -720,3 +720,35 @@ fn an_unreadable_inline_picture_leaves_a_line() {
     );
     assert_eq!(warnings.len(), 1);
 }
+
+/// A linked picture at an address is one link, the outer one. A web clip
+/// wraps most of its pictures in links, and the two overlapping spans used to
+/// fail the whole note ("Index out of bound"), which left it out of the
+/// import. Text with wider characters before the link is the case that failed
+/// as "in the middle of the codepoint".
+#[test]
+fn a_linked_picture_at_an_address_is_one_link_and_the_note_survives() {
+    let (document, _) = convert_enml(
+        "<en-note><div>caf\u{e9} \u{2014} <a href=\"https://example.com/page\">go <img src=\"https://example.com/a.png\"/> now</a> after</div></en-note>",
+    );
+
+    let rows = body_rows(&document);
+    let links: Vec<_> = document
+        .read(rows[0])
+        .unwrap()
+        .content
+        .attrs()
+        .iter()
+        .filter(|attr| attr.role == "link")
+        .cloned()
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].value,
+        AttrValue::Url("https://example.com/page".into())
+    );
+    assert_eq!(
+        links[0].label.as_deref(),
+        Some("go https://example.com/a.png now")
+    );
+}

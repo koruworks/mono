@@ -1569,6 +1569,61 @@ struct KnownFile {
 /// Live file entries already using each content-addressed blob. The blob store
 /// itself deduplicates bytes, but this index prevents a second visible file row
 /// from being created for those same bytes.
+/// How long one document waits for a Store that is busy before it is given
+/// up as failed.
+const STORE_PATIENCE: Duration = Duration::from_secs(300);
+
+/// Whether a Store refusal says "not now" and nothing about the document.
+///
+/// The Store's worker takes a bounded queue of commands and refuses a request
+/// that arrives while it is full (`gateway_saturated`), and a Store that is
+/// restarting or slow does not answer at all. Neither is a verdict on what was
+/// sent, so both are worth sending again.
+fn store_is_busy(error: &koru_store_core::errors::Error) -> bool {
+    use koru_store_core::errors::Code;
+    match error.code() {
+        Code::StoreUnreachable => true,
+        Code::Internal => {
+            let message = error.to_string();
+            message.contains("gateway_saturated") || message.contains("deadline_exceeded")
+        }
+        _ => false,
+    }
+}
+
+/// One import write, sent again while the Store is only busy.
+///
+/// **A busy Store used to cost the document.** A very large import keeps the
+/// Store working for an hour, with the window, the indexer and sync asking it
+/// things at the same time, and every write the Store refused for a full
+/// queue was counted as failed: one customer's 31,000-note import stored a
+/// third of its notes. The write now waits, a little longer each time, for up
+/// to [`STORE_PATIENCE`]; any other error is returned at once.
+///
+/// `write` is told whether this is a retry. `None` means the import was
+/// cancelled while waiting.
+fn store_with_patience<T>(
+    progress: &dyn koru_import::ImportProgress,
+    mut write: impl FnMut(bool) -> Result<T, koru_store_core::errors::Error>,
+) -> Option<Result<T, koru_store_core::errors::Error>> {
+    let started = Instant::now();
+    let mut wait = Duration::from_millis(50);
+    let mut retried = false;
+    loop {
+        match write(retried) {
+            Err(error) if store_is_busy(&error) && started.elapsed() < STORE_PATIENCE => {
+                if progress.cancelled() {
+                    return None;
+                }
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(5));
+                retried = true;
+            }
+            other => return Some(other),
+        }
+    }
+}
+
 fn known_workspace_files(
     client: &koru_api_client::Client,
     workspace: koru_store_core::ids::WorkspaceId,
@@ -11276,17 +11331,35 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 .trashed_at
                                 .unwrap_or_else(koru_store_core::model::Timestamp::now)
                         });
-                        match client.import_document_at_position_trashed(
-                            store_workspace,
-                            document.id,
-                            &document.title,
-                            &document.kind,
-                            document.mime.as_deref(),
-                            document.parent,
-                            None,
-                            trashed_at,
-                            document.snapshot,
-                        ) {
+                        let stored = store_with_patience(&progress, |retried| {
+                            match client.import_document_at_position_trashed(
+                                store_workspace,
+                                document.id,
+                                &document.title,
+                                &document.kind,
+                                document.mime.as_deref(),
+                                document.parent,
+                                None,
+                                trashed_at,
+                                document.snapshot.clone(),
+                            ) {
+                                // An attempt whose answer was lost did store
+                                // the document; the next one says it exists.
+                                Err(error)
+                                    if retried
+                                        && error.code()
+                                            == koru_store_core::errors::Code::DocumentExists =>
+                                {
+                                    Ok(document.id)
+                                }
+                                other => other,
+                            }
+                        });
+                        let stored = match stored {
+                            Some(stored) => stored,
+                            None => return Err(koru_import::ImportError::cancelled()),
+                        };
+                        match stored {
                             Ok(id) => {
                                 succeeded += 1;
                                 let id = koru_core::DocumentId::from_uuid(id.as_uuid());
@@ -23228,6 +23301,49 @@ mod tests {
     /// A failure that is Koru's names the file, says how far the reading
     /// got and that the notes are not at fault, and offers a report that
     /// opens with the title and the technical reason.
+    /// A write the Store refuses for a full queue is sent again and stored;
+    /// a real refusal is returned at once; a lost answer followed by "it
+    /// exists" is the caller's to read as stored.
+    #[test]
+    fn an_import_write_waits_for_a_busy_store() {
+        use koru_store_core::errors::{Code, Error};
+        let busy = || {
+            Error::new(
+                Code::Internal,
+                "gateway_saturated: the Store worker queue is saturated",
+            )
+        };
+        assert!(store_is_busy(&busy()));
+        assert!(store_is_busy(&Error::new(Code::StoreUnreachable, "gone")));
+        assert!(!store_is_busy(&Error::new(Code::Internal, "disk failed")));
+        assert!(!store_is_busy(&Error::new(Code::DocumentExists, "exists")));
+
+        let mut calls = Vec::new();
+        let stored = store_with_patience(&koru_import::NoProgress, |retried| {
+            calls.push(retried);
+            if calls.len() < 3 { Err(busy()) } else { Ok(7) }
+        });
+        assert_eq!(stored.unwrap().unwrap(), 7);
+        assert_eq!(calls, [false, true, true]);
+
+        let mut calls = 0;
+        let refused = store_with_patience(&koru_import::NoProgress, |_| {
+            calls += 1;
+            Err::<(), _>(Error::new(Code::DocumentExists, "exists"))
+        });
+        assert_eq!(refused.unwrap().unwrap_err().code(), Code::DocumentExists);
+        assert_eq!(calls, 1);
+
+        struct Cancelled;
+        impl koru_import::ImportProgress for Cancelled {
+            fn update(&self, _: koru_import::ImportStage, _: usize, _: Option<usize>) {}
+            fn cancelled(&self) -> bool {
+                true
+            }
+        }
+        assert!(store_with_patience(&Cancelled, |_| Err::<(), _>(busy())).is_none());
+    }
+
     #[test]
     fn a_failed_import_that_is_korus_fault_offers_a_report() {
         let error = koru_import::ImportError::new(
