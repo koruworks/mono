@@ -64,7 +64,7 @@ fn delayed_projection_cannot_undo_a_local_edit_or_reappear_in_another_workspace(
         rows: Ok(HashMap::new()),
     })
     .unwrap();
-    reader.maintain(true, Instant::now());
+    reader.maintain(true, true, Instant::now());
     assert_eq!(reader.rows.get(&id), Some(&local));
 
     let (send, receive) = mpsc::channel();
@@ -75,7 +75,7 @@ fn delayed_projection_cannot_undo_a_local_edit_or_reappear_in_another_workspace(
         rows: Ok(reader.rows.clone()),
     })
     .unwrap();
-    reader.maintain(true, Instant::now());
+    reader.maintain(true, true, Instant::now());
     assert!(reader.pending.is_empty());
 
     let (send, receive) = mpsc::channel();
@@ -87,7 +87,82 @@ fn delayed_projection_cannot_undo_a_local_edit_or_reappear_in_another_workspace(
     })
     .unwrap();
     reader.set_workspace(Some(WorkspaceId::new()));
-    reader.maintain(true, Instant::now());
+    reader.maintain(true, true, Instant::now());
     assert!(reader.rows.is_empty());
     assert!(reader.deadline().is_none(), "no client means no polling");
+}
+
+/// A reader, shown, whose first question has been answered.
+fn settled(now: Instant) -> (DocumentAppearances, WorkspaceId) {
+    let workspace = WorkspaceId::new();
+    let mut reader = DocumentAppearances::default();
+    reader.set_workspace(Some(workspace));
+    reader.visible = true;
+    answer(&mut reader, workspace, Ok(HashMap::new()), now);
+    (reader, workspace)
+}
+
+fn answer(
+    reader: &mut DocumentAppearances,
+    workspace: WorkspaceId,
+    rows: Result<Appearances, String>,
+    now: Instant,
+) {
+    let (send, receive) = mpsc::channel();
+    reader.receiver = Some(receive);
+    reader.next_refresh = None;
+    send.send(Answer {
+        workspace,
+        generation: reader.generation,
+        rows,
+    })
+    .unwrap();
+    reader.maintain(true, true, now);
+}
+
+#[test]
+fn an_answered_reader_asks_nothing_until_the_store_says_something_changed() {
+    let start = Instant::now();
+    let (mut reader, _) = settled(start);
+    assert_eq!(reader.next_refresh, None, "nothing is owed after an answer");
+
+    // An hour of maintenance turns with the Store's events heard: no question.
+    reader.maintain(true, true, start + Duration::from_secs(3600));
+    assert_eq!(reader.next_refresh, None);
+
+    // The Store says the workspace changed: ask now.
+    let later = start + Duration::from_secs(3600);
+    reader.changed(later);
+    assert_eq!(reader.next_refresh, Some(later));
+}
+
+#[test]
+fn a_burst_of_changes_asks_at_most_once_a_second() {
+    let start = Instant::now();
+    let (mut reader, _) = settled(start);
+    reader.asked_at = Some(start);
+    reader.changed(start + Duration::from_millis(100));
+    reader.changed(start + Duration::from_millis(200));
+    assert_eq!(reader.next_refresh, Some(start + SETTLE));
+}
+
+#[test]
+fn an_index_that_is_still_being_built_is_asked_again_further_apart_each_time() {
+    let start = Instant::now();
+    let (mut reader, workspace) = settled(start);
+    answer(&mut reader, workspace, Err("updating".into()), start);
+    assert_eq!(reader.next_refresh, Some(start + RETRY_FIRST));
+    answer(&mut reader, workspace, Err("updating".into()), start);
+    assert_eq!(reader.next_refresh, Some(start + RETRY_FIRST * 2));
+    answer(&mut reader, workspace, Ok(HashMap::new()), start);
+    assert_eq!(reader.next_refresh, None, "an answer ends the retrying");
+    assert_eq!(reader.retry, None);
+}
+
+#[test]
+fn a_store_whose_events_cannot_be_heard_is_asked_on_a_slow_clock() {
+    let start = Instant::now();
+    let (mut reader, _) = settled(start);
+    reader.maintain(true, false, start);
+    assert_eq!(reader.next_refresh, Some(start + UNHEARD_REFRESH));
 }
