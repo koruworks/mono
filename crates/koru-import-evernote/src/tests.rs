@@ -1553,7 +1553,7 @@ fn every_lost_thing_gives_a_reason_that_names_what_it_was() {
     let source = build_resource_enex(
         "Reasons",
         &format!(
-            "<en-note><div>a<en-media type=\"image/jpeg\" hash=\"{source_md5}\"/><img src=\"https://example.com/private/path.png\"/><img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><abbr>quoted</abbr><video src=\"clip.mp4\"></video></div></en-note>"
+            "<en-note><div>a<en-media type=\"image/jpeg\" hash=\"{source_md5}\"/><img src=\"https://example.com/private/path.png\"/><img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><marquee>quoted</marquee><video src=\"clip.mp4\"></video></div></en-note>"
         ),
         &[(heic, "image/png", Some("photo.jpg"), false)],
     );
@@ -1575,7 +1575,7 @@ fn every_lost_thing_gives_a_reason_that_names_what_it_was() {
             "a resource stored as image/png is named .jpg",
             "an inline picture was left out: image/png data that was not recognized as a picture: plain text",
             "media marked image/jpeg points at a image/png resource",
-            "unsupported Evernote element <abbr> was simplified",
+            "unsupported Evernote element <marquee> was simplified",
         ]
     );
     assert!(reasons.iter().all(|reason| !reason.contains("example.com")));

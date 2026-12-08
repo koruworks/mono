@@ -781,3 +781,32 @@ fn a_left_out_element_says_what_it_carried() {
         !message.contains("secret") && !message.contains("example.com") && !message.contains("QUJD")
     }));
 }
+
+/// The third rung of text elements: typewriter text is code, a defined term
+/// is italic, a short quotation gets its marks, and an abbreviation or an
+/// insertion keeps its words. A table's caption is a bold line above it.
+/// None of them is reported, because nothing a reader looks for is lost.
+#[test]
+fn more_text_elements_and_a_table_caption_are_kept() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div><tt>mono</tt> <dfn>term</dfn> <q>said</q> <abbr title=\"long\">HTML</abbr> <acronym>NASA</acronym> <ins>added</ins></div><table><caption>Prices</caption><tr><td>a</td><td>b</td></tr></table></en-note>",
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let texts = row_texts(&document);
+    assert_eq!(texts[0], "mono term \u{201c}said\u{201d} HTML NASA added");
+    assert_eq!(texts[1], "Prices");
+    let rows = body_rows(&document);
+    let look = |word: &str| {
+        document
+            .runs(rows[0])
+            .unwrap()
+            .into_iter()
+            .find(|run| run.text == word)
+            .map(|run| (run.italic, run.code))
+            .unwrap_or_else(|| panic!("{word} is in the row"))
+    };
+    assert_eq!(look("mono"), (false, true));
+    assert_eq!(look("term"), (true, false));
+    assert!(document.runs(rows[1]).unwrap()[0].bold);
+}

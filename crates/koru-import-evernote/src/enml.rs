@@ -706,6 +706,21 @@ impl Converter<'_> {
             })
             .collect::<Vec<_>>();
         rendered.insert(1, format!("| {} |", vec!["---"; width].join(" | ")));
+        // A table's caption is a bold line above it: Koru's tables have no
+        // caption of their own, and the words say what the table is.
+        for child in &table.children {
+            if let EnmlNode::Element(caption) = child
+                && caption.name == "caption"
+                && !textual_content(caption).trim().is_empty()
+            {
+                let line = EnmlElement {
+                    name: "strong".into(),
+                    attributes: Vec::new(),
+                    children: caption.children.clone(),
+                };
+                self.render_flow(&[EnmlNode::Element(line)], parent, false)?;
+            }
+        }
         self.document
             .insert(
                 Parent::Node(parent),
@@ -1203,8 +1218,17 @@ impl Converter<'_> {
 
                 let link_segment = segments.len() - 1;
                 let link_start = segments[link_segment].text.len();
+                // A short quotation is its words in quotation marks, which
+                // is how the source showed it.
+                let quoted = element.name == "q" && !textual_content(element).trim().is_empty();
+                if quoted && let Some(current) = segments.last_mut() {
+                    current.append("\u{201c}", &nested);
+                }
                 for child in &element.children {
                     self.collect_inline(child, &nested, segments);
+                }
+                if quoted && let Some(current) = segments.last_mut() {
+                    current.append("\u{201d}", &nested);
                 }
                 if element.name == "a" {
                     self.finish_link(element, segments, link_segment, link_start);
@@ -1682,6 +1706,15 @@ fn known_inline_or_block(name: &str) -> bool {
             | "var"
             | "samp"
             | "kbd"
+            | "tt"
+            | "dfn"
+            | "q"
+            // An abbreviation's long form and an insertion's history have
+            // no place in Koru's text: the words themselves are kept.
+            | "abbr"
+            | "acronym"
+            | "ins"
+            | "caption"
             // No size or direction in Koru's text: the words are kept as
             // they are, and nothing is lost that a reader would look for.
             | "small"
@@ -1833,10 +1866,10 @@ fn extension_for_mime(mime: &str) -> &'static str {
 fn mark_for(element: &EnmlElement) -> Option<Mark> {
     match element.name.as_str() {
         "strong" | "b" => Some(Mark::Bold),
-        "em" | "i" | "cite" | "var" => Some(Mark::Italic),
+        "em" | "i" | "cite" | "var" | "dfn" => Some(Mark::Italic),
         "u" => Some(Mark::Underline),
         "s" | "strike" | "del" => Some(Mark::Strike),
-        "code" | "samp" | "kbd" => Some(Mark::Code),
+        "code" | "samp" | "kbd" | "tt" => Some(Mark::Code),
         _ => None,
     }
 }
