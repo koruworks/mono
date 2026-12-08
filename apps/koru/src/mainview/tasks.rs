@@ -672,7 +672,9 @@ impl MainView {
             crate::tasks_view::Request::OpenAttachment { file } => {
                 if self.linked_is_file(file) {
                     self.ask_pane(koru_workspace_host::PaneRequest::OpenFile(file));
-                } else {
+                } else if !self
+                    .request_store_document(koru_core::NodeId::from_uuid(file.as_uuid()), true)
+                {
                     self.open_document_target(
                         koru_editor::trigger::DocumentTarget {
                             document: file,
@@ -1840,9 +1842,9 @@ impl MainView {
             .collect();
         let mut changed = false;
         self.each_tab_mut(|tab| {
-            let home = tab.home_workspace().or(workspace.current());
+            let current = workspace.current().or_else(|| workspace.ws.id());
+            let home = tab.home_workspace().or(current);
             if let Some(t) = tab.view.tasks_mut() {
-                let current = workspace.current();
                 let owns_table = home.is_none()
                     || (home == current
                         && home.is_none_or(|id| {

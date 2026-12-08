@@ -54,7 +54,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#9E9E9E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -77,7 +77,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#9E9E9E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -100,7 +100,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
@@ -125,7 +125,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
@@ -188,7 +188,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#7E7E7E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -211,7 +211,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#7E7E7E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -234,7 +234,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
@@ -259,7 +259,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
@@ -322,7 +322,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#9E9E9E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -345,7 +345,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#9E9E9E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -368,7 +368,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
@@ -393,7 +393,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#9E9E9E@1.000 rendered_family=~
@@ -456,7 +456,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#7E7E7E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -479,7 +479,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "Arbeitsbere
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "Travel an der Leiste anheften" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "Neuer Arbeitsbereich" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "Arbeitsbereich beitreten" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "Importieren" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part 60.000 136.180 144.273 22.000 line_height=22 baseline=153 ink_bounds=Not_exposed
 paint heading text_run primitive 60.000 137.500 144.273 19.359 font_size=16 font_weight=500 baseline=153 ascent_/_descent=15.5_/_3.859375 foreground=#7E7E7E@1.000 rendered_family=Inter
 paint heading text_line part 280.000 138.000 18.000 18.000 line_height=18 baseline=156 ink_bounds=Not_exposed
@@ -502,7 +502,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
@@ -527,7 +527,7 @@ sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#manage "إدارة 
 sem 1 MenuItem koru:w1/v1/n:6b6f7275000040008000000000000004#pin "تثبيت Travel في الشريط" 282.000 271.000 20.000 30.000 position=12 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#new-workspace "مساحة عمل جديدة" 56.000 305.000 250.000 30.000 position=13 actions=Click,Focus
 sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-join "الانضمام إلى مساحة عمل" 56.000 339.000 250.000 30.000 position=14 actions=Click,Focus
-sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد…" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
+sem 1 MenuItem koru:w1/v1/s:explore-popover#workspace-import "استيراد" 56.000 373.000 250.000 30.000 position=15 actions=Click,Focus
 paint heading label_line part ~ ~ ~ ~ line_height=~ baseline=~ ink_bounds=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~
 paint heading text_run primitive ~ ~ ~ ~ font_size=16 font_weight=~ baseline=~ ascent_/_descent=~ foreground=#7E7E7E@1.000 rendered_family=~

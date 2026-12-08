@@ -871,7 +871,7 @@ fn an_output_nodes_link_opens_its_page() {
         requests(&mut v).iter().any(|r| matches!(
             r,
             PaneRequest::Navigate {
-                target: NavigationTarget::Document { document, .. },
+                target: NavigationTarget::ListedDocument { document, .. },
                 ..
             } if *document == page
         )),

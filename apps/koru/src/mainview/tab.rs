@@ -1116,7 +1116,7 @@ pub struct Tab {
     /// [`whats_new`](Self::whats_new). This one means *empty and waiting to
     /// become real*, which is why `promote_draft` and the `Escape`-closes-it
     /// branch both key on it; a page that will never be promoted must not.
-    pub draft: Option<Draft>,
+    pub draft: Option<Box<Draft>>,
     /// Set while this tab is showing this build's release notes. See
     /// [`WhatsNewTab`].
     ///
@@ -1133,7 +1133,7 @@ pub struct Tab {
     /// The cost of a second field is that the workspace substitution has two
     /// sources; [`Tab::private`] is the one place that knows, so the three
     /// public accessors cannot disagree.
-    pub whats_new: Option<WhatsNewTab>,
+    pub whats_new: Option<Box<WhatsNewTab>>,
     /// Home workspace of the document this tab shows, when it shows one.
     ///
     /// Set for every real document tab (Main and Pinned). Selecting the tab
@@ -1695,10 +1695,10 @@ impl Tab {
             icon: None,
             sized: None,
             draft: None,
-            whats_new: Some(WhatsNewTab {
+            whats_new: Some(Box::new(WhatsNewTab {
                 workspace: Workspace::new(doc),
                 page: PrivatePage::SampleDocument,
-            }),
+            })),
             home: None,
             pinned: None,
             show_title: false,
@@ -1794,7 +1794,7 @@ impl Tab {
             icon: None,
             sized: None,
             draft: None,
-            whats_new: Some(WhatsNewTab { workspace, page }),
+            whats_new: Some(Box::new(WhatsNewTab { workspace, page })),
             home: None,
             pinned: None,
             show_title: false,
@@ -1841,13 +1841,13 @@ impl Tab {
             icon: None,
             sized: None,
             whats_new: None,
-            draft: Some(Draft {
+            draft: Some(Box::new(Draft {
                 workspace,
                 authored: false,
                 origin_scope: None,
                 library_anchor,
                 child_of,
-            }),
+            })),
             home: None,
             pinned: None,
             show_title: false,
@@ -1930,8 +1930,8 @@ impl Tab {
     /// view the *window's* workspace: the exact failure a private workspace
     /// exists to make impossible, arriving down the one path nobody exercised.
     fn private<'a>(
-        draft: &'a Option<Draft>,
-        notes: &'a Option<WhatsNewTab>,
+        draft: &'a Option<Box<Draft>>,
+        notes: &'a Option<Box<WhatsNewTab>>,
     ) -> Option<&'a Workspace> {
         match (draft, notes) {
             (Some(d), _) => Some(&d.workspace),
@@ -1943,8 +1943,8 @@ impl Tab {
     /// [`Self::private`], mutably. Split because the borrow checker will not
     /// hand out `&mut self` and a reborrowed field at once.
     fn private_mut<'a>(
-        draft: &'a mut Option<Draft>,
-        notes: &'a mut Option<WhatsNewTab>,
+        draft: &'a mut Option<Box<Draft>>,
+        notes: &'a mut Option<Box<WhatsNewTab>>,
     ) -> Option<&'a mut Workspace> {
         match (draft, notes) {
             (Some(d), _) => Some(&mut d.workspace),
@@ -2074,10 +2074,59 @@ mod tests {
             "a BotView is {} bytes",
             std::mem::size_of::<crate::bots::BotView>()
         );
+        let arms = [
+            ("Welcome", std::mem::size_of::<WelcomeView>()),
+            ("Home", std::mem::size_of::<crate::panes::home::HomePage>()),
+            ("Trash", std::mem::size_of::<crate::trash::TrashView>()),
+            ("Tasks", std::mem::size_of::<crate::tasks_view::TasksView>()),
+            (
+                "MiniApp",
+                std::mem::size_of::<Box<crate::mini_app::MiniApp>>(),
+            ),
+            (
+                "Reminders",
+                std::mem::size_of::<crate::mainview::reminders_view::RemindersView>(),
+            ),
+            (
+                "Feedback",
+                std::mem::size_of::<crate::feedback::FeedbackView>(),
+            ),
+            (
+                "Settings",
+                std::mem::size_of::<crate::settings_view::SettingsView>(),
+            ),
+            ("Diff", std::mem::size_of::<crate::diff::DiffView>()),
+            ("AiChat", std::mem::size_of::<AiChatView>()),
+            ("Bot", std::mem::size_of::<crate::bots::BotView>()),
+            (
+                "Socials",
+                std::mem::size_of::<crate::socials_view::SocialsView>(),
+            ),
+            ("Run", std::mem::size_of::<crate::run_view::RunView>()),
+            (
+                "Result",
+                std::mem::size_of::<crate::result_view::ResultView>(),
+            ),
+            (
+                "RoutineNote",
+                std::mem::size_of::<Box<crate::bots::routine_note::RoutineNoteView>>(),
+            ),
+            ("Ocr", std::mem::size_of::<crate::ocr_view::OcrView>()),
+            (
+                "Session",
+                std::mem::size_of::<crate::session_tab::SessionView>(),
+            ),
+            (
+                "Canvas",
+                std::mem::size_of::<crate::canvas_view::CanvasView>(),
+            ),
+            ("Leaf", std::mem::size_of::<Leaf>()),
+        ];
         assert!(
             std::mem::size_of::<Tab>() <= 32 * 1024,
-            "a Tab is {} bytes: box the arm that grew",
-            std::mem::size_of::<Tab>()
+            "a Tab is {} bytes: box the arm that grew (arms: {:?})",
+            std::mem::size_of::<Tab>(),
+            arms,
         );
     }
 

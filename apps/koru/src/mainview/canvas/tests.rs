@@ -186,7 +186,7 @@ fn a_canvas_opens_as_a_canvas_from_explore() {
     assert!(matches!(
         View::take_pane_request(&mut v),
         Some(PaneRequest::Navigate {
-            target: NavigationTarget::Document { document, .. },
+            target: NavigationTarget::ListedDocument { document, .. },
             ..
         }) if document == canvas
     ));

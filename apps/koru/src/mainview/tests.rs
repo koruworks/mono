@@ -8263,17 +8263,17 @@ fn back_reopens_an_unloaded_store_document_before_restoring_its_place() {
     // Follow a Store manifest row through the same asynchronous request/swap
     // boundary as an Explore click or a document pill.
     assert!(v.open_node(&w.ws, NodeId::from_uuid(target_document.as_uuid())));
-    assert_eq!(
+    assert!(matches!(
         v.take_pane_request(),
         Some(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document {
-                document: target_document,
-                node: None,
+            target: koru_workspace_host::NavigationTarget::ListedDocument {
+                document,
+                ..
             },
             match_text: None,
             disposition: koru_workspace_host::SearchTargetDisposition::CurrentWindow,
-        })
-    );
+        }) if document == target_document
+    ));
     assert!(View::show_active_document(
         &mut v,
         &target_ws,
@@ -8830,17 +8830,17 @@ fn back_after_a_cross_workspace_pill_skips_the_workspace_default_document() {
         None,
         None,
     ));
-    assert_eq!(
+    assert!(matches!(
         v.take_pane_request(),
         Some(koru_workspace_host::PaneRequest::Navigate {
-            target: koru_workspace_host::NavigationTarget::Document {
-                document: target_document,
-                node: None,
+            target: koru_workspace_host::NavigationTarget::ListedDocument {
+                document,
+                ..
             },
             match_text: None,
             disposition: koru_workspace_host::SearchTargetDisposition::CurrentWindow,
-        })
-    );
+        }) if document == target_document
+    ));
     View::set_entries(&mut v, entries, Some(target_document));
     assert!(View::show_active_document(
         &mut v,
@@ -12037,7 +12037,11 @@ fn a_pinned_tasks_tab_is_not_re_pointed_by_the_rail() {
     };
     press(&mut v, &mut w, Bucket::Upcoming);
     let at = v.tabs().active();
-    assert!(v.tabs_mut().pin(at, uuid::Uuid::new_v4(), true), "pinned");
+    let home = v
+        .current_workspace()
+        .map(|id| id.as_uuid())
+        .unwrap_or_else(uuid::Uuid::new_v4);
+    assert!(v.tabs_mut().pin(at, home, true), "pinned");
 
     press(&mut v, &mut w, Bucket::Later);
     let targets = |v: &MainView| -> Vec<(bool, RailTarget)> {
