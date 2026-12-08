@@ -384,6 +384,9 @@ pub struct SettingsSurface {
     /// record. `None` draws no row: there is no record to show a switch for
     /// (the events worker is not there, or has not answered yet).
     telemetry: Option<bool>,
+    /// *Record performance*, as the host last read it. `None` draws no row:
+    /// the host has no logs folder to keep the profiling log in.
+    profiling: Option<bool>,
     /// *Show Koru in the app menu*, as the host last read it. `None` draws no
     /// row: the platform has no app menu Koru adds itself to.
     app_menu: Option<bool>,
@@ -472,6 +475,7 @@ impl SettingsSurface {
             layout_applied: false,
             sample_document: false,
             telemetry: None,
+            profiling: None,
             app_menu: None,
             voice: VoiceFacts::default(),
             renderer: RendererRow::none(),
@@ -680,6 +684,15 @@ impl SettingsSurface {
     pub fn set_telemetry_consent(&mut self, granted: Option<bool>) -> bool {
         let changed = self.telemetry != granted;
         self.telemetry = granted;
+        changed
+    }
+
+    /// Whether the profiling log is being written, as the host last read
+    /// it: `Some(on)` draws the switch in that position, `None` draws no
+    /// row. Answers whether anything moved.
+    pub fn set_profiling(&mut self, on: Option<bool>) -> bool {
+        let changed = self.profiling != on;
+        self.profiling = on;
         changed
     }
 
@@ -1122,6 +1135,7 @@ impl SettingsSurface {
             layout_applied,
             sample_document,
             telemetry,
+            profiling,
             app_menu,
             voice,
             renderer,
@@ -1171,6 +1185,7 @@ impl SettingsSurface {
             personal_words: *personal_words,
             layout_applied: *layout_applied,
             telemetry: *telemetry,
+            profiling: *profiling,
             app_menu: *app_menu,
             sample_document: *sample_document,
         };
@@ -2964,6 +2979,12 @@ impl SettingsSurface {
                 self.telemetry = Some(on);
                 self.requests.push(Request::SetTelemetryConsent(on));
             }
+            // The switch is a file every Koru process looks for; the host
+            // writes it and pushes back what it finds.
+            Action::Profiling(on) => {
+                self.profiling = Some(on);
+                self.requests.push(Request::SetProfiling(on));
+            }
             // As above: the host writes the file and pushes what it finds.
             Action::AppMenuEntry(on) => {
                 self.app_menu = Some(on);
@@ -3264,6 +3285,7 @@ fn clone_action(action: &Action) -> Action {
         Action::CloseBehavior(v) => Action::CloseBehavior(*v),
         Action::StartOnLogin(v) => Action::StartOnLogin(*v),
         Action::TelemetryConsent(v) => Action::TelemetryConsent(*v),
+        Action::Profiling(v) => Action::Profiling(*v),
         Action::AppMenuEntry(v) => Action::AppMenuEntry(*v),
         Action::PreviewSampleDocument => Action::PreviewSampleDocument,
         Action::TerminalTheme(v) => Action::TerminalTheme(*v),

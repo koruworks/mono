@@ -35,6 +35,17 @@ pub(crate) fn source_bytes(paths: &[PathBuf]) -> u64 {
         .sum()
 }
 
+/// How much memory the window's process holds now, in megabytes, for a stage
+/// line; zero where the system does not say.
+///
+/// **On every stage line, always.** An import builds every converted document
+/// before it stores the first, so how much the process holds after converting
+/// and after storing is the number a report about memory needs, and it could
+/// not be read from anything a person sent.
+pub(crate) fn memory_mb() -> u64 {
+    koru_process_stats::process().resident_bytes.unwrap_or(0) / (1024 * 1024)
+}
+
 /// Logs a stage once, when the import enters it.
 ///
 /// Progress arrives per note or per file, and a large export has tens of
@@ -231,7 +242,7 @@ fn reasons(warnings: &[koru_import::ImportWarning]) -> Vec<Reason> {
             }
         }
     }
-    reasons.sort_by(|a, b| b.count.cmp(&a.count));
+    reasons.sort_by_key(|reason| std::cmp::Reverse(reason.count));
     reasons
 }
 

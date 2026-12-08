@@ -171,6 +171,7 @@ fn clone_surface(surface: &SettingsSurface) -> SettingsSurface {
     copy.agent_providers = surface.agent_providers.clone();
     copy.ai = surface.ai.clone();
     copy.telemetry = surface.telemetry;
+    copy.profiling = surface.profiling;
     copy.sample_document = surface.sample_document;
     copy.availability = surface.availability;
     copy.notice = surface.notice.clone();

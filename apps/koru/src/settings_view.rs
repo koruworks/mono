@@ -166,6 +166,7 @@ impl SettingsView {
         // Koru has panes: *Document fonts* may open its sample beside this tab.
         surface.offer_sample_document(true);
         surface.set_telemetry_consent(koru_workspace_host::telemetry_consent::current().toggle());
+        surface.set_profiling(profiling());
 
         // Read the record again as the page opens: another window may have
         // answered since this process last looked, or the Gateway may not have
@@ -455,6 +456,12 @@ impl SettingsView {
     /// The chips are rebuilt with it — Automatic first, then each dictionary
     /// language by endonym — and the D6 sentence appears exactly when
     /// automatic resolves to no dictionary.
+    /// Whether the profiling log is being written, as the shell last read
+    /// it; `true` when the switch moved.
+    pub fn set_profiling(&mut self, on: Option<bool>) -> bool {
+        self.surface.set_profiling(on)
+    }
+
     /// This device's telemetry answer, as the shell last read it; `true` when
     /// the switch moved.
     pub fn set_telemetry_consent(&mut self, granted: Option<bool>) -> bool {
@@ -1182,4 +1189,22 @@ fn sections() -> Sections {
         reminders: koru_features::reminders(),
         ..Sections::koru()
     }
+}
+
+/// Whether the profiling log is on, or `None` when there is no logs folder to
+/// keep it in.
+pub(crate) fn profiling() -> Option<bool> {
+    koru_channel::store_root().map(|root| koru_log::profile::enabled(&root))
+}
+
+/// Turn the profiling log on or off for every Koru process, and answer what
+/// the switch now reads: a write that failed leaves it where it was.
+pub(crate) fn set_profiling(on: bool) -> Option<bool> {
+    let root = koru_channel::store_root()?;
+    if let Err(error) = koru_log::profile::set_enabled(&root, on) {
+        tracing::warn!(%error, on, "the profiling switch could not be written");
+    } else {
+        tracing::info!(on, "profiling switched");
+    }
+    Some(koru_log::profile::enabled(&root))
 }

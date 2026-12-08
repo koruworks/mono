@@ -144,7 +144,7 @@ impl PageId {
             Self::Terminal => "shell cursor zoom font theme blink",
             Self::Shortcuts => "keyboard shortcuts keys hotkeys bindings",
             Self::System => {
-                "login startup start quit background close window app menu launcher dock desktop entry renderer graphics vulkan directx opengl advanced privacy telemetry usage data analytics diagnostics"
+                "login startup start quit background close window app menu launcher dock desktop entry renderer graphics vulkan directx opengl advanced privacy telemetry usage data analytics diagnostics profiling performance cpu memory slow"
             }
             Self::AgentProviders => {
                 "coding agents agent providers cli claude codex opencode grok kimi antigravity copilot qwen muse install path enable disable hide"

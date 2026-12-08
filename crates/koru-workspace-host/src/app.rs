@@ -11143,6 +11143,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             workspace = %store_workspace.to_storage(),
                             sources = paths.len(),
                             source_bytes = crate::import_log::source_bytes(paths),
+                            memory_mb = crate::import_log::memory_mb(),
                             "import started"
                         );
                     }
@@ -11150,6 +11151,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         tracing::info!(
                             format,
                             workspace = %store_workspace.to_storage(),
+                            memory_mb = crate::import_log::memory_mb(),
                             "import started"
                         );
                     }
@@ -11182,6 +11184,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         nodes = preview.node_count,
                         images = preview.image_count,
                         warnings = preview.warnings.len(),
+                        memory_mb = crate::import_log::memory_mb(),
                         "import inspected"
                     );
                     let client = client_at(root.as_deref()).map_err(|error| error.to_string())?;
@@ -11238,6 +11241,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         format,
                         documents = content.documents.len(),
                         warnings = content.warnings.len(),
+                        memory_mb = crate::import_log::memory_mb(),
                         "import converted"
                     );
                     crate::import_log::warnings(format, &content.warnings);
@@ -11414,6 +11418,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         already_known,
                         not_stored = store_failures.values().sum::<usize>(),
                         converter_warnings,
+                        memory_mb = crate::import_log::memory_mb(),
                         "import stored"
                     );
                     for ((kind, error), count) in &store_failures {

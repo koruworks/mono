@@ -26,6 +26,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// The directory logs live in, under the Store root.
 pub const LOG_DIR: &str = "logs";
 
+pub mod profile;
+
 /// Held for the logger's life.
 ///
 /// Dropping it stops the non-blocking file writer and can silently lose later
@@ -70,7 +72,7 @@ pub fn init_file(
         .try_init()
         .is_ok();
     if initialized {
-        process_setup();
+        process_setup(root, filename_prefix);
     }
     Logging {
         _guard: Some(guard),
@@ -95,7 +97,7 @@ pub fn init_file_and_stderr(
             .try_init()
             .is_ok();
         if initialized {
-            process_setup();
+            process_setup(root, filename_prefix);
         }
         return Logging { _guard: None };
     };
@@ -115,7 +117,7 @@ pub fn init_file_and_stderr(
         .try_init()
         .is_ok();
     if initialized {
-        process_setup();
+        process_setup(root, filename_prefix);
     }
     Logging {
         _guard: Some(guard),
@@ -152,7 +154,7 @@ pub fn init_file_and_stdout(
         .try_init()
         .is_ok();
     if initialized {
-        process_setup();
+        process_setup(root, filename_prefix);
     }
     Logging {
         _guard: Some(guard),
@@ -175,9 +177,10 @@ fn file_writer(
 }
 
 /// What a process gets once, with its log: see the module documentation.
-fn process_setup() {
+fn process_setup(root: &Path, filename_prefix: &str) {
     install_panic_hook();
     raise_open_file_limit();
+    profile::start(root, filename_prefix);
 }
 
 /// How many descriptors a Koru process asks for. macOS refuses a soft limit

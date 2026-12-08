@@ -6805,6 +6805,7 @@ dependencies = [
 name = "koru-log"
 version = "0.0.3"
 dependencies = [
+ "koru-process-stats",
  "libc",
  "tempfile",
  "tracing",
@@ -7118,6 +7119,14 @@ dependencies = [
  "sha2 0.10.9",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "koru-process-stats"
+version = "0.0.3"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8306,6 +8315,7 @@ dependencies = [
  "koru-import-textbundle",
  "koru-keys",
  "koru-oauth-credentials",
+ "koru-process-stats",
  "koru-recording",
  "koru-session-protocol",
  "koru-settings",
