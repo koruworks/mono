@@ -21,6 +21,8 @@
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use koru_import::{ImportError, ImportStage};
 
@@ -258,6 +260,216 @@ fn tally(warnings: &[koru_import::ImportWarning]) -> Vec<(&'static str, usize)> 
         }
     }
     counts
+}
+
+/// Times every picture and file an import hands to the Store.
+///
+/// **Converting a large export is mostly this, and nothing said so.** The
+/// stage line said "Converting" for seven minutes of a 13.7 GB import; the
+/// profile showed the import's thread busy for the first third of it and
+/// waiting for the rest. Whether that wait was the Store taking the files,
+/// and how long one file took, could not be read from a report. The converted
+/// line now carries how many were stored, how long the Store took for all of
+/// them and for the slowest, and how long the import ran before the first.
+pub(crate) struct TimedBlobSink<'a> {
+    inner: &'a dyn koru_import::BlobSink,
+    started: Instant,
+    calls: AtomicU64,
+    failed: AtomicU64,
+    total_micros: AtomicU64,
+    slowest_micros: AtomicU64,
+    /// Milliseconds from the start to the first file, plus one; zero is
+    /// "none yet".
+    first_after_ms: AtomicU64,
+}
+
+/// What [`TimedBlobSink`] measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlobTimes {
+    pub(crate) stored: u64,
+    pub(crate) failed: u64,
+    pub(crate) total_ms: u64,
+    pub(crate) slowest_ms: u64,
+    pub(crate) first_after_ms: Option<u64>,
+}
+
+impl<'a> TimedBlobSink<'a> {
+    pub(crate) fn new(inner: &'a dyn koru_import::BlobSink) -> Self {
+        Self {
+            inner,
+            started: Instant::now(),
+            calls: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
+            total_micros: AtomicU64::new(0),
+            slowest_micros: AtomicU64::new(0),
+            first_after_ms: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn times(&self) -> BlobTimes {
+        BlobTimes {
+            stored: self.calls.load(Ordering::Relaxed),
+            failed: self.failed.load(Ordering::Relaxed),
+            total_ms: self.total_micros.load(Ordering::Relaxed) / 1000,
+            slowest_ms: self.slowest_micros.load(Ordering::Relaxed) / 1000,
+            first_after_ms: self.first_after_ms.load(Ordering::Relaxed).checked_sub(1),
+        }
+    }
+
+    fn timed<T>(&self, store: impl FnOnce() -> Result<T, ImportError>) -> Result<T, ImportError> {
+        let _ = self.first_after_ms.compare_exchange(
+            0,
+            self.started.elapsed().as_millis() as u64 + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        let began = Instant::now();
+        let stored = store();
+        let took = began.elapsed().as_micros() as u64;
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if stored.is_err() {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        self.total_micros.fetch_add(took, Ordering::Relaxed);
+        self.slowest_micros.fetch_max(took, Ordering::Relaxed);
+        stored
+    }
+}
+
+impl koru_import::BlobSink for TimedBlobSink<'_> {
+    fn put(
+        &self,
+        bytes: Vec<u8>,
+        mime: &str,
+        filename: Option<&str>,
+    ) -> Result<koru_import::StoredBlob, ImportError> {
+        self.timed(|| self.inner.put(bytes, mime, filename))
+    }
+
+    fn put_from(
+        &self,
+        factory: &(dyn Fn() -> Box<dyn std::io::Read + Send> + Send + Sync),
+        mime: &str,
+        filename: Option<&str>,
+    ) -> Result<koru_import::StoredBlob, ImportError> {
+        self.timed(|| self.inner.put_from(factory, mime, filename))
+    }
+}
+
+/// How often a long store pass says how far it is.
+const STORING_LINE_EVERY: Duration = Duration::from_secs(30);
+
+/// Times the pass that stores the converted documents, one Store call each.
+///
+/// **The longest part of a large import had two lines, one at each end.**
+/// 1,685 documents took six minutes to store and the log could not say
+/// whether the Store was slow for each one, slow for a few, or busy and
+/// asked again. A line every thirty seconds now says how many are stored,
+/// how long the Store took for the ones since the last line and for the
+/// slowest of them, and how many were asked for more than once. The stored
+/// line carries the same for the whole pass.
+pub(crate) struct StoringLog {
+    format: &'static str,
+    total: usize,
+    started: Instant,
+    last_line: Instant,
+    done: usize,
+    all: Span,
+    since_line: Span,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    calls: u64,
+    micros: u64,
+    slowest_micros: u64,
+    asked_again: u64,
+}
+
+impl Span {
+    fn add(&mut self, took: Duration, asked_again: bool) {
+        let micros = took.as_micros() as u64;
+        self.calls += 1;
+        self.micros += micros;
+        self.slowest_micros = self.slowest_micros.max(micros);
+        self.asked_again += u64::from(asked_again);
+    }
+}
+
+/// What [`StoringLog`] measured over the whole pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoringTimes {
+    pub(crate) calls: u64,
+    pub(crate) store_ms: u64,
+    pub(crate) slowest_ms: u64,
+    pub(crate) asked_again: u64,
+    pub(crate) elapsed_ms: u64,
+}
+
+impl StoringLog {
+    pub(crate) fn new(format: &'static str, total: usize) -> Self {
+        let now = Instant::now();
+        Self {
+            format,
+            total,
+            started: now,
+            last_line: now,
+            done: 0,
+            all: Span::default(),
+            since_line: Span::default(),
+        }
+    }
+
+    /// One call handed `documents` to the Store: how long the Store took to
+    /// answer for good, and whether it had to be asked more than once.
+    pub(crate) fn stored(&mut self, documents: usize, took: Duration, asked_again: bool) {
+        self.all.add(took, asked_again);
+        self.since_line.add(took, asked_again);
+        self.step(documents);
+    }
+
+    /// One document needed no Store call (a file the workspace already has).
+    pub(crate) fn skipped(&mut self) {
+        self.step(1);
+    }
+
+    fn step(&mut self, documents: usize) {
+        self.done += documents;
+        if let Some(span) = self.due(Instant::now()) {
+            tracing::info!(
+                format = self.format,
+                done = self.done,
+                of = self.total,
+                calls = span.calls,
+                store_ms = span.micros / 1000,
+                slowest_ms = span.slowest_micros / 1000,
+                asked_again = span.asked_again,
+                elapsed_ms = self.started.elapsed().as_millis() as u64,
+                memory_mb = memory_mb(),
+                "import storing"
+            );
+        }
+    }
+
+    /// The span to write a line for, when one is due. Split from the logging
+    /// so the rule is tested without a subscriber.
+    fn due(&mut self, now: Instant) -> Option<Span> {
+        if now.saturating_duration_since(self.last_line) < STORING_LINE_EVERY {
+            return None;
+        }
+        self.last_line = now;
+        Some(std::mem::take(&mut self.since_line))
+    }
+
+    pub(crate) fn times(&self) -> StoringTimes {
+        StoringTimes {
+            calls: self.all.calls,
+            store_ms: self.all.micros / 1000,
+            slowest_ms: self.all.slowest_micros / 1000,
+            asked_again: self.all.asked_again,
+            elapsed_ms: self.started.elapsed().as_millis() as u64,
+        }
+    }
 }
 
 #[cfg(test)]

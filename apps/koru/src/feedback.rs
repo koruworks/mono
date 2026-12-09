@@ -11,6 +11,7 @@
 //! did. Failure comes back as a toast, and the draft it carries restores the
 //! form so the report is never lost to a dropped connection.
 
+mod crash_reports;
 pub(crate) mod draft;
 mod logs;
 pub(crate) mod outbox;
@@ -508,6 +509,7 @@ fn collect_logs_zip() -> Option<Vec<u8>> {
             files.push((name, bytes));
         }
     }
+    files.extend(crash_reports::recent());
     zip_logs(files).ok()
 }
 

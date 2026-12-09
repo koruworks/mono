@@ -246,14 +246,14 @@ batch's counts.
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
 | domain crate source files | 373 |
-| domain crate lib.rs modules | 283 |
+| domain crate lib.rs modules | 284 |
 | domain crate lib.rs public modules | 126 |
-| domain crate modules excluded | 98 |
+| domain crate modules excluded | 99 |
 | app crates baselined | 5 |
 | app source files | 370 |
 | app files baselined | 24 |
-| app modules classified | 299 |
-| app modules excluded | 163 |
+| app modules classified | 300 |
+| app modules excluded | 164 |
 | records: app crates | 65 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -1224,7 +1224,7 @@ Every module of the seven roots is in its baseline in
 | `koru-window` | `activation`, `console`, `dock`, `open_bytes`, `open_uri`, `system_locale`, `system_version` | IO: asks the OS to activate, attach, set an icon, open or report |
 | `koru-window` | `desktop_preferences`, `search_geometry` | Data: a read of `desktop-v1.json`; the global-search row's schema |
 | `koru-window` | `window_geometry` | IO: machine-local paths and the window-geometry row store, which the Lab must never touch |
-| `koru-workspace-host` | `binding_markers`, `clipboard_html`, `clipboard_rtf`, `diagram`, `environment`, `events_host`, `export`, `image_import`, `images`, `import_log`, `attachdebug`, `macos_urls`, `preferences`, `profile_activation`, `reveal`, `searchdebug`, `spelling`, `telemetry_consent`, `voice_devices`, `voice_install` | IO: files, the clipboard, workers, telemetry, diagnostics, downloads and OS hand-offs |
+| `koru-workspace-host` | `binding_markers`, `clipboard_html`, `clipboard_rtf`, `diagram`, `environment`, `events_host`, `export`, `image_import`, `images`, `import_log`, `loop_watch`, `attachdebug`, `macos_urls`, `preferences`, `profile_activation`, `reveal`, `searchdebug`, `spelling`, `telemetry_consent`, `voice_devices`, `voice_install` | IO: files, the clipboard, workers, telemetry, diagnostics, downloads and OS hand-offs |
 | `koru-workspace-host` | `clipboard_markdown`, `formats`, `import_failed`, `profile_names`, `runpill`, `schedulepill`, `settings`, `url_file`, `voice_prefs` | Data: parsers, registries, books and the session file a surface reads |
 | `koru-workspace-host` | `cli`, `profile_lifecycle_decision`, `profile_runtime`, `profile_wait`, `startup`, `tasks` | Orchestration: the command line, Profile lifecycle and startup, task scheduling |
 
@@ -1452,8 +1452,8 @@ the Dock menu as not implemented).
 
 Excluded with a reason in `tests/drift/app.rs`: `welcome::{build, hints,
 mcp}`, `trash::menu`, `support::url` (data), `manage::profiles`,
-`canvas_view::perform` (orchestration), `feedback::{draft, logs, outbox,
-submit}` (data and io). `whatsnew.rs` and `website.rs` draw nothing.
+`canvas_view::perform` (orchestration), `feedback::{crash_reports, draft,
+logs, outbox, submit}` (data and io). `whatsnew.rs` and `website.rs` draw nothing.
 
 **`KoruWelcome` is the app's identity, not `koru-ui`'s.** The only scope
 that registers it is the app's Welcome tab (`welcome/draw.rs:55`), which

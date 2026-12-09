@@ -458,6 +458,12 @@ Register a new document in the workspace
 
 Returns: the new document id
 
+## POST `/v1/workspaces/{id}/documents/import`
+
+Register many imported documents as one change to the workspace
+
+Returns: one answer per document, in order: its id, or the code and message it was refused with
+
 ## POST `/v1/workspaces/{id}/documents/{document}/note`
 
 The one note a file carries, creating it when it has none

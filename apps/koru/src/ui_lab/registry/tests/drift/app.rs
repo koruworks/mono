@@ -2455,6 +2455,12 @@ pub(super) const ROOTS: &[Root] = &[
         own: &["C-FEEDBACK-PAGE"],
         modules: &[
             (
+                "crash_reports",
+                Module::Excluded(
+                    "io: picks the system's recent crash reports for Koru's own processes for the log attachment",
+                ),
+            ),
+            (
                 "draft",
                 Module::Excluded("data: the unsent report kept for the session"),
             ),

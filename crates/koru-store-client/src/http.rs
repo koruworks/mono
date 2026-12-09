@@ -1571,6 +1571,56 @@ impl Client {
         Ok(created.id)
     }
 
+    /// Register many imported documents as one change to the workspace's
+    /// list (`documents-import-batch-v1`).
+    ///
+    /// One answer per document, in order. A refused document is an `Err` in
+    /// its own place and the others are stored; the call itself fails only
+    /// when the Store could not be reached or could not commit the list, and
+    /// then none of the batch was stored.
+    pub fn import_documents(
+        &self,
+        workspace: WorkspaceId,
+        documents: Vec<ImportingDocument>,
+    ) -> Result<Vec<Result<DocumentId>>> {
+        let sent = documents.len();
+        let answer: koru_store_wire::ImportedDocuments = self.post(
+            &format!("/v1/workspaces/{}/documents/import", workspace.to_storage()),
+            &koru_store_wire::ImportDocuments {
+                documents: documents
+                    .into_iter()
+                    .map(|document| NewDocument {
+                        id: Some(document.id),
+                        title: document.title,
+                        kind: document.kind,
+                        mime: document.mime,
+                        parent: document.parent,
+                        index: document.index,
+                        trashed_at: document.trashed_at,
+                        snapshot: Some(document.snapshot),
+                    })
+                    .collect(),
+            },
+        )?;
+        if answer.documents.len() != sent {
+            return Err(Error::new(
+                Code::Internal,
+                "the Store answered for a different number of documents than it was sent",
+            ));
+        }
+        Ok(answer
+            .documents
+            .into_iter()
+            .map(|document| match (document.id, document.code) {
+                (Some(id), None) => Ok(id),
+                (_, code) => Err(Error::new(
+                    code.as_deref().map_or(Code::Internal, code_from),
+                    document.message.unwrap_or_default(),
+                )),
+            })
+            .collect())
+    }
+
     /// The one note a file carries, creating it when it has none.
     ///
     /// Idempotent — the answer is the note's id whether this call created it or
@@ -2763,6 +2813,22 @@ impl Client {
         // 1's peer sentence.
         .with_hold(failure.hold))
     }
+}
+
+/// One document of [`Client::import_documents`].
+#[derive(Clone, Debug)]
+pub struct ImportingDocument {
+    pub id: DocumentId,
+    pub title: String,
+    pub kind: String,
+    pub mime: Option<String>,
+    /// `None` is the workspace's root; may be an earlier document of the
+    /// same batch.
+    pub parent: Option<DocumentId>,
+    /// Where among the parent's children; `None` is the end.
+    pub index: Option<usize>,
+    pub trashed_at: Option<koru_store_core::model::Timestamp>,
+    pub snapshot: Vec<u8>,
 }
 
 /// Map a stable token back to this build's [`Code`].

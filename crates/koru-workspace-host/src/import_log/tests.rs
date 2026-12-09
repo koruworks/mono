@@ -140,3 +140,90 @@ fn reasons_that_differ_only_in_a_number_are_counted_together() {
         ]
     );
 }
+
+struct OneBlob {
+    fails: bool,
+}
+
+impl koru_import::BlobSink for OneBlob {
+    fn put(
+        &self,
+        _bytes: Vec<u8>,
+        mime: &str,
+        _filename: Option<&str>,
+    ) -> Result<koru_import::StoredBlob, ImportError> {
+        if self.fails {
+            return Err(ImportError::new("refused"));
+        }
+        Ok(koru_import::StoredBlob {
+            hash: "hash".into(),
+            mime: mime.to_owned(),
+        })
+    }
+}
+
+/// Every file handed to the Store is counted, a refused one as failed too,
+/// and the time to the first is kept from the first only.
+#[test]
+fn files_handed_to_the_store_are_counted_and_timed() {
+    use koru_import::BlobSink as _;
+
+    let inner = OneBlob { fails: false };
+    let sink = TimedBlobSink::new(&inner);
+    assert_eq!(sink.times().first_after_ms, None);
+    assert_eq!(sink.times().stored, 0);
+    sink.put(vec![1], "image/png", None).expect("stored");
+    let first = sink.times().first_after_ms;
+    assert!(first.is_some());
+    sink.put_from(
+        &|| Box::new(std::io::Cursor::new(vec![2])),
+        "image/png",
+        None,
+    )
+    .expect("stored");
+    let times = sink.times();
+    assert_eq!((times.stored, times.failed), (2, 0));
+    assert_eq!(times.first_after_ms, first);
+
+    let inner = OneBlob { fails: true };
+    let sink = TimedBlobSink::new(&inner);
+    assert!(sink.put(vec![1], "image/png", None).is_err());
+    assert_eq!((sink.times().stored, sink.times().failed), (1, 1));
+}
+
+/// A line is due thirty seconds after the last, and carries only what was
+/// stored since then; the totals keep everything.
+#[test]
+fn the_store_pass_says_how_far_it_is_every_thirty_seconds() {
+    let mut log = StoringLog::new("evernote", 3);
+    let start = log.last_line;
+    log.all.add(Duration::from_millis(200), false);
+    log.since_line.add(Duration::from_millis(200), false);
+    log.all.add(Duration::from_millis(900), true);
+    log.since_line.add(Duration::from_millis(900), true);
+    assert_eq!(log.due(start + Duration::from_secs(29)), None);
+    assert_eq!(
+        log.due(start + STORING_LINE_EVERY),
+        Some(Span {
+            calls: 2,
+            micros: 1_100_000,
+            slowest_micros: 900_000,
+            asked_again: 1,
+        })
+    );
+    assert_eq!(
+        log.due(start + STORING_LINE_EVERY + Duration::from_secs(1)),
+        None
+    );
+    assert_eq!(log.since_line, Span::default());
+    let times = log.times();
+    assert_eq!(
+        (
+            times.calls,
+            times.store_ms,
+            times.slowest_ms,
+            times.asked_again
+        ),
+        (2, 1100, 900, 1)
+    );
+}

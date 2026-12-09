@@ -46,6 +46,7 @@ pub mod images;
 mod import_failed;
 mod import_log;
 mod inspector;
+mod loop_watch;
 /// The F12 inspector for a host that is not [`app`]'s: the same inspector,
 /// handed window events and answering with what the host should do, with its
 /// panel's placement kept in memory only. The inspector itself stays private

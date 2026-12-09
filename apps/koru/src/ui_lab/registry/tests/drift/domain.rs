@@ -2367,6 +2367,12 @@ pub(super) const CRATES: &[Crate] = &[
             // Private: the F12 inspector panel, a private part of the host.
             ("inspector", Module::Records(&["H-VIEW-HOST"])),
             (
+                "loop_watch",
+                Module::Excluded(
+                    "io: counts which clock woke the window's event loop and writes a log line when the loop does not rest; draws nothing",
+                ),
+            ),
+            (
                 "attachdebug",
                 Module::Excluded("io: KORU_ATTACH_DEBUG attachment diagnostics to stderr"),
             ),

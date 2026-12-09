@@ -1075,6 +1075,20 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         audience: Audience::Public,
+        path: "/v1/workspaces/{id}/documents/import",
+        handler: || {
+            post(routes::workspaces::import_documents)
+                .layer(DefaultBodyLimit::max(DOCUMENT_IMPORT_BODY_LIMIT))
+        },
+        request: Some(|g| g.subschema_for::<koru_store_wire::ImportDocuments>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::ImportedDocuments>()),
+        scope: Some(Scope::EditDocuments),
+        summary: "Register many imported documents as one change to the workspace",
+        returns: "one answer per document, in order: its id, or the code and message it was refused with",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Public,
         path: "/v1/workspaces/{id}/documents/{document}/note",
         handler: || post(routes::workspaces::ensure_file_note),
         request: None,

@@ -461,6 +461,39 @@ pub struct Created {
     pub id: DocumentId,
 }
 
+/// `POST /v1/workspaces/{id}/documents/import`: many documents registered
+/// as one change to the workspace's list.
+///
+/// Each entry is what `POST /v1/workspaces/{id}/documents` takes for an
+/// import, so it must carry its `id` and its `snapshot`. Entries are taken in
+/// order, and one may name an earlier one as its `parent`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportDocuments {
+    pub documents: Vec<NewDocument>,
+}
+
+/// What a batch import answers with: one entry per document sent, in the
+/// order they were sent.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportedDocuments {
+    pub documents: Vec<ImportedDocument>,
+}
+
+/// One document's answer in [`ImportedDocuments`]: stored, or refused with
+/// the same stable code and message the single-document route answers with.
+/// A refused document does not fail the request and leaves the others stored.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportedDocument {
+    /// The document's id when it was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<DocumentId>,
+    /// The stable error code when it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// Local final-purge reconciliation. The expected VV fences another writer;
 /// kept names a content-first replacement whose durable coverage is checked.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -78,6 +78,23 @@ pub use availability::{
 mod creation;
 mod native;
 pub use creation::ProvenSeededCreation;
+
+/// One document of [`Store::import_documents`]: what a single import takes,
+/// as a value.
+#[derive(Clone, Debug)]
+pub struct ImportDocument {
+    pub id: DocumentId,
+    pub title: String,
+    pub kind: String,
+    pub mime: Option<String>,
+    /// `None` is the workspace's root. May be an earlier document of the
+    /// same batch.
+    pub parent: Option<DocumentId>,
+    /// Where among the parent's children; `None` is the end.
+    pub index: Option<usize>,
+    pub trashed_at: Option<Timestamp>,
+    pub snapshot: Vec<u8>,
+}
 pub use inspection::{DetachedDocument, DocumentInspection, DocumentInspectionBudget};
 pub use native::NativeUpdateError;
 mod pins;
@@ -3078,6 +3095,145 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.catalog.record_location(id, workspace)?;
         Ok((id, delta))
     }
+
+    /// Import many documents as one change to the workspace.
+    ///
+    /// **One list change for the whole batch.** Importing a document on its
+    /// own snapshots the workspace's list for rollback, commits the list and
+    /// rewrites the listing, each of which costs in proportion to how many
+    /// documents the workspace already holds. An import of thirty thousand
+    /// notes paid that thirty thousand times, and each note cost more than
+    /// the one before. Here each document's content is written as it comes,
+    /// and the list is snapshotted, committed and indexed once.
+    ///
+    /// Documents are taken in order, so one may name an earlier one of the
+    /// same batch as its parent.
+    ///
+    /// **One document's refusal is its own.** A document that cannot be
+    /// taken (an empty snapshot, an id the workspace already has, a parent it
+    /// does not have, content that will not commit) is answered with its
+    /// error and the rest go on. Only a failure of the one list commit fails
+    /// the call, and then nothing of the batch is left behind.
+    ///
+    /// Returns one answer per document, in order, and the list's delta for
+    /// the room; the delta is empty when nothing was added.
+    pub fn import_documents(
+        &mut self,
+        workspace: WorkspaceId,
+        documents: Vec<ImportDocument>,
+        at: Timestamp,
+    ) -> Result<(Vec<Result<DocumentId>>, Vec<u8>)> {
+        let mut frozen = Vec::with_capacity(documents.len());
+        for document in &documents {
+            frozen.push(self.document_purge_frozen(workspace, document.id)?);
+        }
+        self.ensure_open(workspace)?;
+        let open = self.open.get_mut(&workspace).expect("just opened");
+        let manifest_before = open.manifest.export_snapshot()?;
+        let before = open.manifest.version();
+
+        let mut outcomes: Vec<Result<DocumentId>> = Vec::with_capacity(documents.len());
+        let mut added: Vec<DocumentId> = Vec::new();
+        let mut broken = None;
+        for (document, frozen) in documents.into_iter().zip(frozen) {
+            let id = document.id;
+            // Refusals the list itself would give, asked first so that a
+            // refused document has touched nothing.
+            let refusal = if document.snapshot.is_empty() {
+                Some(Error::new(
+                    Code::InvalidRequest,
+                    "an imported document snapshot is empty",
+                ))
+            } else if frozen {
+                Some(Error::bare(Code::InvalidRequest))
+            } else if open.manifest.contains(id) {
+                Some(Error::new(Code::DocumentExists, "already in this manifest"))
+            } else if document
+                .parent
+                .is_some_and(|parent| !open.manifest.contains(parent))
+            {
+                Some(Error::bare(Code::DocumentNotFound))
+            } else {
+                None
+            };
+            if let Some(refusal) = refusal {
+                outcomes.push(Err(refusal));
+                continue;
+            }
+            if let Err(error) = open.repo.create_document(id, DocumentKind::Document, at) {
+                outcomes.push(Err(error));
+                continue;
+            }
+            if let Err(error) = open.repo.commit_updates(&crate::ports::UpdateBatch {
+                document: id,
+                updates: vec![document.snapshot],
+                version_vector: Vec::new(),
+                frontiers: Vec::new(),
+                received_at: at,
+                origins: vec![crate::ports::UpdateOrigin::Store],
+            }) {
+                let _ = open.repo.drop_document(id);
+                outcomes.push(Err(error));
+                continue;
+            }
+            // Every refusal the list gives by rule was asked above, so an
+            // error here is the list itself failing part-way: the batch
+            // cannot be trusted past it.
+            if let Err(error) = open.manifest.add_document_at_with_mime_and_trash(
+                id,
+                &document.title,
+                &document.kind,
+                document.mime.as_deref(),
+                document.parent,
+                document.index,
+                document.trashed_at,
+            ) {
+                let _ = open.repo.drop_document(id);
+                broken = Some(error);
+                break;
+            }
+            added.push(id);
+            outcomes.push(Ok(id));
+        }
+
+        let result = match broken {
+            Some(error) => Err(error),
+            None if added.is_empty() => Ok(Vec::new()),
+            None => (|| {
+                let delta = open.manifest.export_updates_since(&before)?;
+                let manifest_id = open.manifest_id;
+                commit_one(
+                    open,
+                    workspace,
+                    &mut self.committed,
+                    &mut self.sync_dirty,
+                    manifest_id,
+                    delta.clone(),
+                    at,
+                    crate::ports::UpdateOrigin::Store,
+                )?;
+                open.repo.reindex(&open.manifest.entries())?;
+                Ok(delta)
+            })(),
+        };
+        let delta = match result {
+            Ok(delta) => delta,
+            Err(error) => {
+                if let Ok(restored) = Manifest::from_snapshot(&manifest_before) {
+                    open.manifest = restored;
+                }
+                for id in added {
+                    let _ = open.repo.drop_document(id);
+                }
+                return Err(error);
+            }
+        };
+        for id in &added {
+            self.catalog.record_location(*id, workspace)?;
+        }
+        Ok((outcomes, delta))
+    }
+
     /// Move a document and its explore subtree from one workspace to another
     /// inside the same profile store.
     ///

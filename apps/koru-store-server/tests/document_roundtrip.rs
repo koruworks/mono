@@ -430,6 +430,86 @@ fn an_imported_document_is_complete_when_it_first_appears() {
     );
 }
 
+/// The batch call over HTTP, as an importer uses it: the Store says it has
+/// the capability, every document sent is answered in order, a refused one
+/// is refused in its own place, and the stored ones are listed.
+#[test]
+fn a_batch_of_documents_is_imported_in_one_call() {
+    let root = root_for("batch-import");
+    let store = Store::start(&root);
+    let client = store.client();
+    let profile = client
+        .create_profile("Tester", None, None, None)
+        .expect("profile");
+    let workspace = client
+        .create_workspace(profile.id, "Acme")
+        .expect("workspace");
+    assert!(
+        client
+            .store()
+            .status()
+            .expect("status")
+            .capabilities
+            .iter()
+            .any(|capability| capability == "documents-import-batch-v1")
+    );
+
+    let snapshot = |title: &str| {
+        let mut document = WorkspaceDoc::create(
+            koru_core::WorkspaceId::from_uuid(workspace.id.as_uuid()),
+            "Acme",
+        )
+        .expect("document");
+        document
+            .insert(Parent::Root, Node::document(title).unwrap())
+            .unwrap();
+        document.export_snapshot().unwrap()
+    };
+    let entry = |id, title: &str, parent, snapshot| koru_api_client::ImportingDocument {
+        id,
+        title: title.into(),
+        kind: "page".into(),
+        mime: None,
+        parent,
+        index: None,
+        trashed_at: None,
+        snapshot,
+    };
+    let notebook = DocumentId::new();
+    let note = DocumentId::new();
+    let broken = DocumentId::new();
+    let outcomes = client
+        .import_documents(
+            workspace.id,
+            vec![
+                entry(notebook, "Notebook", None, snapshot("Notebook")),
+                entry(broken, "Broken", None, Vec::new()),
+                entry(note, "Note", Some(notebook), snapshot("Note")),
+            ],
+        )
+        .expect("the call");
+
+    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes[0].as_ref().ok(), Some(&notebook));
+    assert_eq!(
+        outcomes[1].as_ref().unwrap_err().code(),
+        koru_store_core::errors::Code::InvalidRequest
+    );
+    assert_eq!(outcomes[2].as_ref().ok(), Some(&note));
+    let listed: Vec<_> = client
+        .documents(workspace.id)
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.title, entry.parent))
+        .collect();
+    assert!(listed.contains(&("Notebook".to_owned(), None)));
+    assert!(listed.contains(&("Note".to_owned(), Some(notebook))));
+    assert!(!listed.iter().any(|(title, _)| title == "Broken"));
+    let (_, stored) = StoreSession::join(segment(), Some(&root), workspace.id, note)
+        .expect("join an imported document");
+    assert!(WorkspaceDoc::from_snapshot(&stored).is_ok());
+}
+
 /// Publishing twice with nothing written in between sends nothing.
 ///
 /// **The trap this guards.** An update covering no operations still carries a
