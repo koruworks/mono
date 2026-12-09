@@ -756,11 +756,7 @@ fn main() {
             || std::env::args().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "--search"
-                        | "--new-document"
-                        | "--open"
-                        | "--open-document"
-                        | "--open-trash"
+                    "--search" | "--new-document" | "--open" | "--open-document" | "--open-trash"
                 ) || arg.starts_with("--open=")
                     || arg.starts_with("--open-document=")
                     || arg.starts_with("--open-trash=")

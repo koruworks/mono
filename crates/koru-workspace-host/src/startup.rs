@@ -1710,11 +1710,7 @@ pub enum RootPromptOutcome {
 /// Never over an explicit `--root` (command-line instructions always win), and
 /// never during an automated or Jump List launch (update reopen, taskbar task,
 /// or explicit `--profile` / `--pick-profile`).
-pub fn wants_root_picker(
-    explicit_root: bool,
-    automated_launch: bool,
-    shift_held: bool,
-) -> bool {
+pub fn wants_root_picker(explicit_root: bool, automated_launch: bool, shift_held: bool) -> bool {
     !explicit_root && !automated_launch && shift_held
 }
 
@@ -1734,8 +1730,7 @@ fn default_root_picker_start_dir(channel_root: Option<&Path>) -> Option<PathBuf>
 /// ask for the channel root folder before anything touches disk or IPC.
 pub fn maybe_pick_root_on_startup(automated_launch: bool) -> RootPromptOutcome {
     let explicit_root = cli::root_from(std::env::args()).is_some();
-    let legacy_profile_flag =
-        cli::profile_from_args().is_some() || cli::pick_profile_from_args();
+    let legacy_profile_flag = cli::profile_from_args().is_some() || cli::pick_profile_from_args();
     if !wants_root_picker(
         explicit_root,
         automated_launch || legacy_profile_flag,
