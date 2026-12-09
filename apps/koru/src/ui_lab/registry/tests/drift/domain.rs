@@ -2353,6 +2353,12 @@ pub(super) const CRATES: &[Crate] = &[
                 Module::Excluded("io: loads image blobs off the event loop on a worker pool"),
             ),
             (
+                "import_failed",
+                Module::Excluded(
+                    "data: builds the FAILED note an import leaves, each note's title with what went wrong under it; draws nothing",
+                ),
+            ),
+            (
                 "import_log",
                 Module::Excluded(
                     "io: what a content import writes to the process log, and the guard that turns a panicking import worker into an error; draws nothing",

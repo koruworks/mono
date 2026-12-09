@@ -246,9 +246,9 @@ batch's counts.
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
 | domain crate source files | 373 |
-| domain crate lib.rs modules | 282 |
+| domain crate lib.rs modules | 283 |
 | domain crate lib.rs public modules | 126 |
-| domain crate modules excluded | 97 |
+| domain crate modules excluded | 98 |
 | app crates baselined | 5 |
 | app source files | 370 |
 | app files baselined | 24 |
@@ -1225,7 +1225,7 @@ Every module of the seven roots is in its baseline in
 | `koru-window` | `desktop_preferences`, `search_geometry` | Data: a read of `desktop-v1.json`; the global-search row's schema |
 | `koru-window` | `window_geometry` | IO: machine-local paths and the window-geometry row store, which the Lab must never touch |
 | `koru-workspace-host` | `binding_markers`, `clipboard_html`, `clipboard_rtf`, `diagram`, `environment`, `events_host`, `export`, `image_import`, `images`, `import_log`, `attachdebug`, `macos_urls`, `preferences`, `profile_activation`, `reveal`, `searchdebug`, `spelling`, `telemetry_consent`, `voice_devices`, `voice_install` | IO: files, the clipboard, workers, telemetry, diagnostics, downloads and OS hand-offs |
-| `koru-workspace-host` | `clipboard_markdown`, `formats`, `profile_names`, `runpill`, `schedulepill`, `settings`, `url_file`, `voice_prefs` | Data: parsers, registries, books and the session file a surface reads |
+| `koru-workspace-host` | `clipboard_markdown`, `formats`, `import_failed`, `profile_names`, `runpill`, `schedulepill`, `settings`, `url_file`, `voice_prefs` | Data: parsers, registries, books and the session file a surface reads |
 | `koru-workspace-host` | `cli`, `profile_lifecycle_decision`, `profile_runtime`, `profile_wait`, `startup`, `tasks` | Orchestration: the command line, Profile lifecycle and startup, task scheduling |
 
 Symbols left out of a record on purpose: re-exports of another crate's
