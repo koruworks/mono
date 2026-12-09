@@ -491,8 +491,29 @@ struct ImageSpec {
     alt: String,
 }
 
+/// What draws in a web link's reserved icon slot: the decoded favicon once
+/// loaded, a same-size placeholder while the page head or favicon is still in
+/// flight (so the link never shifts or flashes a globe), or the default globe
+/// icon when the site has no usable icon.
 #[derive(Clone)]
-struct LoadedImage {
+pub(crate) enum IconSlot {
+    Ready(LoadedImage),
+    Loading,
+    Fallback,
+}
+
+/// Paint-time link decoration state for Markdown block leaves (`managed_review`
+/// and `managed_navigation::reply`) so card links match main-chat links:
+/// hover underline contrast and site favicons.
+#[derive(Clone, Default)]
+pub(crate) struct CardLinkPaint {
+    pub pointer: Option<(f32, f32)>,
+    pub link_previews: bool,
+    pub icons: std::rc::Rc<HashMap<String, IconSlot>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LoadedImage {
     brush: vello::peniko::ImageBrush,
     width: u32,
     height: u32,
@@ -1249,6 +1270,7 @@ impl ChatSurface {
         }
         self.link_previews = on;
         self.messages_dirty = true;
+        self.invalidate_review_words();
         self.link_card.hide();
         true
     }
@@ -1260,8 +1282,13 @@ impl ChatSurface {
             return false;
         }
         let mut changed = false;
-        if link_preview::generation() != self.link_previews_seen && !self.messages_dirty {
+        let generation = link_preview::generation();
+        if generation != self.link_previews_seen && !self.messages_dirty {
             self.messages_dirty = true;
+            changed = true;
+        }
+        if self.review_words_stale(generation) {
+            self.invalidate_review_words();
             changed = true;
         }
         if let Some(image) = self
@@ -2343,6 +2370,15 @@ impl ChatSurface {
             return CursorIcon::Default;
         }
         let p = self.pointer;
+        // A link's card floats over the transcript and any open review card
+        // (D95): the arrow on it, never an I-beam or resize grip underneath.
+        if self
+            .link_card
+            .card_rect(Instant::now())
+            .is_some_and(|rect| rect.contains(p.0, p.1))
+        {
+            return CursorIcon::Default;
+        }
         // The Routine card's menu lies over the card's words and the
         // composer: the arrow on its rows (2026-11-24).
         if self
@@ -2395,14 +2431,6 @@ impl ChatSurface {
         if self
             .add_pill
             .rect()
-            .is_some_and(|rect| rect.contains(p.0, p.1))
-        {
-            return CursorIcon::Default;
-        }
-        // So does a link's card (D95).
-        if self
-            .link_card
-            .card_rect(Instant::now())
             .is_some_and(|rect| rect.contains(p.0, p.1))
         {
             return CursorIcon::Default;
@@ -3629,7 +3657,7 @@ impl ChatSurface {
     /// person's own message — with what it reads as and the line box it is
     /// drawn in, for its card. Every block is asked through the same
     /// [`BlockLayout::link_at`] that lights and follows it.
-    fn conversation_link_at(&self, x: f32, y: f32) -> Option<link_card::ConversationLink> {
+    fn conversation_link_at(&mut self, x: f32, y: f32) -> Option<link_card::ConversationLink> {
         let area = self.conversation_hit_rect;
         if !area.contains(x, y) {
             return None;
@@ -3676,7 +3704,7 @@ impl ChatSurface {
                 _ => {}
             }
         }
-        None
+        self.managed_navigation_conversation_link_at(x, y)
     }
 
     /// A press on a link's card (D95): **copy** puts the address on the
@@ -3911,19 +3939,22 @@ impl ChatSurface {
         let response_dragged = self.drag_response_selection(x, y);
         // The review card's hover and its words' drag repaint at once.
         let review_changed = self.review_pointer(old_pointer, x, y);
-        // A link under the Routine card is not under the pointer.
-        let under = (!self.showing_setup() && !self.review_covers(x, y))
-            .then(|| self.conversation_link_at(x, y))
-            .flatten();
+        // A link under the Routine card is not under the pointer, while one
+        // inside the card's own words gets the same hover card as chat.
+        let under = if self.showing_setup() {
+            None
+        } else if self.review_covers(x, y) {
+            self.review_conversation_link_at(x, y)
+        } else {
+            self.conversation_link_at(x, y)
+        };
         let link_changed = self.link_card.track(under, (x, y), Instant::now());
-        let mode_opened = !self.showing_setup() && self.approval_mode_hover_open(old_pointer, x, y);
         let queue_changed = !self.showing_setup() && self.queue_hover(x, y);
         let queue_hover_changed = !self.showing_setup()
             && self.queue_hit_at(old_pointer.0, old_pointer.1) != self.queue_hit_at(x, y);
         dragged
             || queue_changed
             || queue_hover_changed
-            || mode_opened
             || pill_changed
             || response_dragged
             || review_changed
@@ -4061,6 +4092,9 @@ impl ChatSurface {
             return self.bot_work_scroll(delta);
         }
         if let Some(handled) = self.review_scroll(delta) {
+            if handled {
+                self.link_card.hide();
+            }
             return handled;
         }
         if let Some(changed) = self.viewer_scroll(delta) {
@@ -7286,12 +7320,7 @@ impl ChatSurface {
     }
 
     fn content_rect(&self) -> Rect {
-        let max = if self.bot_chat_flow() {
-            CONTENT_MAX_W * bot_presentation::COLUMN_FRACTION
-        } else {
-            CONTENT_MAX_W
-        };
-        let width = (self.viewport.w - PAD * 2.0).max(1.0).min(max);
+        let width = (self.viewport.w - PAD * 2.0).max(1.0).min(CONTENT_MAX_W);
         Rect::new(
             self.viewport.x + (self.viewport.w - width) * 0.5,
             self.viewport.y,
@@ -9518,7 +9547,7 @@ impl ChatSurface {
                 }
                 for (_, markdown) in &mut input.blocks {
                     if let std::borrow::Cow::Owned(titled) =
-                        link_preview::project(markdown, &mut |url| link_preview::lookup(url))
+                        link_preview::project(markdown, &mut |url| link_preview::lookup_status(url))
                     {
                         *markdown = titled;
                     }
@@ -11578,19 +11607,49 @@ impl ChatSurface {
         ox: f32,
         oy: f32,
     ) {
-        let Some(link) = block.link_at(self.pointer.0 - ox, self.pointer.1 - oy) else {
+        draw_block_link_hover_underline(canvas, root, block, ox, oy, Some(self.pointer));
+    }
+
+    pub(crate) fn card_link_icons<'a>(
+        &self,
+        blocks: impl IntoIterator<Item = &'a BlockLayout>,
+    ) -> std::rc::Rc<HashMap<String, IconSlot>> {
+        let mut icons = HashMap::new();
+        if self.link_previews {
+            for block in blocks {
+                for link in &block.links {
+                    if !has_preview_lead(&block.text, link) {
+                        continue;
+                    }
+                    icons
+                        .entry(link.url.clone())
+                        .or_insert_with(|| link_icon_slot(&link.url, &self.images));
+                }
+            }
+        }
+        std::rc::Rc::new(icons)
+    }
+
+    pub(crate) fn ensure_block_link_icons<'a>(
+        &mut self,
+        blocks: impl IntoIterator<Item = &'a BlockLayout>,
+    ) {
+        if !self.link_previews {
             return;
-        };
-        let (ox, oy) = (ox + link.origin.0, oy + link.origin.1);
-        draw_link_underline(
-            canvas,
-            root,
-            link.layout,
-            link.range,
-            ox,
-            oy,
-            theme::p().accent,
-        );
+        }
+        let icons: Vec<String> = blocks
+            .into_iter()
+            .flat_map(|block| {
+                block
+                    .links
+                    .iter()
+                    .filter(|link| has_preview_lead(&block.text, link))
+            })
+            .filter_map(|link| link_preview::lookup(&link.url)?.icon)
+            .collect();
+        for icon in icons {
+            self.ensure_remote_image(&icon);
+        }
     }
 
     fn ensure_remote_image(&mut self, url: &str) {
@@ -12587,6 +12646,34 @@ pub(crate) fn draw_code_panel(
     scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &panel);
 }
 
+/// Raise a hovered link's underline from its resting contrast back to full
+/// accent contrast at Parley's exact decoration metrics.
+pub(crate) fn draw_block_link_hover_underline(
+    canvas: &mut Scene,
+    root: Affine,
+    block: &BlockLayout,
+    ox: f32,
+    oy: f32,
+    pointer: Option<(f32, f32)>,
+) {
+    let Some((px, py)) = pointer else {
+        return;
+    };
+    let Some(link) = block.link_at(px - ox, py - oy) else {
+        return;
+    };
+    let (ox, oy) = (ox + link.origin.0, oy + link.origin.1);
+    draw_link_underline(
+        canvas,
+        root,
+        link.layout,
+        link.range,
+        ox,
+        oy,
+        theme::p().accent,
+    );
+}
+
 fn draw_link_underline(
     canvas: &mut Scene,
     root: Affine,
@@ -12673,9 +12760,28 @@ fn has_preview_lead(text: &str, link: &koru_markdown::LinkSpan) -> bool {
         && doc_links::is_web(link)
 }
 
+/// Resolve what draws in `url`'s reserved icon slot: a same-size loading
+/// placeholder while metadata or favicon bytes are in flight, the site's
+/// favicon once decoded, or the fallback globe icon when no usable icon exists.
+fn link_icon_slot(url: &str, images: &HashMap<String, ImageLoad>) -> IconSlot {
+    match link_preview::lookup_status(url) {
+        link_preview::Lookup::Pending => IconSlot::Loading,
+        link_preview::Lookup::Ready(preview) => match preview.icon {
+            Some(icon) if is_web_url(&icon) => match images.get(&icon) {
+                Some(load) if load.ready.is_some() => IconSlot::Ready(load.ready.clone().unwrap()),
+                Some(load) if load.failed => IconSlot::Fallback,
+                _ => IconSlot::Loading,
+            },
+            _ => IconSlot::Fallback,
+        },
+        link_preview::Lookup::Failed | link_preview::Lookup::Skipped => IconSlot::Fallback,
+    }
+}
+
 /// **A web link's site icon**, over the room its text keeps for it
-/// (2026-11-27): the page's icon once it has loaded, a globe until then
-/// or when the site has none that can be drawn. It sits at the room's
+/// (2026-11-27): a same-size placeholder while loading so the link neither
+/// shifts nor flashes a globe, the page's icon once it has loaded, and a
+/// globe when the site has no icon that can be drawn. It sits at the room's
 /// start; the rest of the room is the gap before the title.
 fn draw_link_icons(
     canvas: &mut Scene,
@@ -12685,6 +12791,20 @@ fn draw_link_icons(
     block: &BlockLayout,
     ox: f32,
     oy: f32,
+) {
+    draw_link_icons_with(canvas, root, engine, block, ox, oy, |url| {
+        link_icon_slot(url, images)
+    });
+}
+
+pub(crate) fn draw_link_icons_with(
+    canvas: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    block: &BlockLayout,
+    ox: f32,
+    oy: f32,
+    mut slot_for: impl FnMut(&str) -> IconSlot,
 ) {
     for link in &block.links {
         if !has_preview_lead(&block.text, link) {
@@ -12709,12 +12829,15 @@ fn draw_link_icons(
             side,
             side,
         );
-        let loaded = link_preview::lookup(&link.url)
-            .and_then(|preview| preview.icon)
-            .and_then(|icon| images.get(&icon)?.ready.as_ref());
-        match loaded {
-            Some(loaded) => draw_image_fitted(canvas, root, loaded, rect),
-            None => {
+        match slot_for(&link.url) {
+            IconSlot::Ready(loaded) => draw_image_fitted(canvas, root, &loaded, rect),
+            IconSlot::Loading => {
+                let p = theme::p();
+                let placeholder = scene::rrect(rect.x, rect.y, rect.w, rect.h, 3.0);
+                scene::fill(canvas, root, p.code_bg, &placeholder);
+                scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &placeholder);
+            }
+            IconSlot::Fallback => {
                 let globe = engine.icon_layout(icons::GLOBE, side);
                 scene::draw_layout(
                     canvas,

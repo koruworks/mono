@@ -233,6 +233,11 @@ impl LinkCard {
     }
 
     /// What of the card is under `(x, y)`, and the link it is for.
+    ///
+    /// Only the drawn URL bar and the OpenGraph preview panel claim clicks:
+    /// when the preview sits above the link and the URL bar below it, the
+    /// link itself sits in the gap between them and must still open when
+    /// clicked.
     pub fn hit(&self, x: f32, y: f32, now: Instant) -> Option<(LinkCardHit, &ConversationLink)> {
         if !self.visible(now) {
             return None;
@@ -243,9 +248,6 @@ impl LinkCard {
             return Some((LinkCardHit::Action, &hovered.link));
         }
         let hit = hovered.drawn?.hit(x, y);
-        if hit == LinkCardHit::None && self.card_rect(now).is_some_and(|all| all.contains(x, y)) {
-            return Some((LinkCardHit::Body, &hovered.link));
-        }
         (hit != LinkCardHit::None).then_some((hit, &hovered.link))
     }
 

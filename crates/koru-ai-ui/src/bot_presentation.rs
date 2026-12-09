@@ -21,7 +21,6 @@ pub(crate) use activity::opened_terminal;
 pub(crate) const STATUS_H: f32 = Space::S8.px(Profile::Desktop);
 pub(crate) const PROSE_PAD: f32 = Space::S4.px(Profile::Desktop);
 pub(crate) const PROSE_PAD_Y: f32 = Space::S2_5.px(Profile::Desktop);
-pub(crate) const COLUMN_FRACTION: f32 = 0.8;
 pub(crate) const BUBBLE_FRACTION: f32 = 0.8;
 const FACE: f32 = Space::S5.px(Profile::Desktop);
 const GAP: f32 = Space::S2.px(Profile::Desktop);

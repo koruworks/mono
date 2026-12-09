@@ -158,12 +158,16 @@ fn ordinary_chat_has_no_bot_modal_and_bot_navigation_closes_it() {
 }
 
 #[test]
-fn both_bot_roles_share_narrow_cap_and_hug_while_ordinary_layout_is_unchanged() {
+fn both_bot_roles_share_full_column_width_and_bubble_cap_while_ordinary_layout_is_unchanged() {
     let (mut surface, _, _) = bot_surface();
     for viewport in [240.0, 1400.0] {
         surface.set_viewport(Rect::new(0.0, 0.0, viewport, 600.0));
         let area = surface.conversation_rect();
-        assert!(area.w <= CONTENT_MAX_W * 0.8);
+        assert!(area.w <= CONTENT_MAX_W);
+        if viewport >= CONTENT_MAX_W + PAD * 2.0 {
+            assert_eq!(surface.content_rect().w, CONTENT_MAX_W);
+            assert_eq!(surface.composer_rect().w, CONTENT_MAX_W);
+        }
         surface.rebuild_messages(area.w);
         for message in &surface.message_layouts {
             let card = message_card(area, 0.0, 100.0, message);
