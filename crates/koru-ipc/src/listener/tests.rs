@@ -138,11 +138,13 @@ fn a_server_learns_the_peers_pid_from_the_transport() {
 
     let (pid, same) = serving.join().unwrap();
     assert!(same, "a connection from this process is this user's");
-    // Both platforms answer today — Unix through `SO_PEERCRED`, Windows through
-    // `GetNamedPipeClientProcessId` — and the client here *is* this process.
-    // `None` is a legal answer on a platform that will not say, so the
-    // assertion is on the value when there is one rather than on there being
-    // one.
+    // The client here *is* this process. Windows, Linux and macOS must each
+    // answer — a first-party grant is refused without a pid, and macOS went
+    // unasserted here while `interprocess` returned `None` for it, which is
+    // how every grant on a Mac came to be refused. Elsewhere `None` is a legal
+    // answer, so the assertion is on the value when there is one.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    assert!(pid.is_some(), "this platform reports the peer's pid");
     if let Some(pid) = pid {
         assert_eq!(pid, std::process::id());
     }
