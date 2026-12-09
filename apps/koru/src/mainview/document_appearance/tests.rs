@@ -130,20 +130,36 @@ fn an_answered_reader_asks_nothing_until_the_store_says_something_changed() {
     reader.maintain(true, true, start + Duration::from_secs(3600));
     assert_eq!(reader.next_refresh, None);
 
-    // The Store says the workspace changed: ask now.
+    // The Store says the workspace changed: ask once it has been quiet.
     let later = start + Duration::from_secs(3600);
     reader.changed(later);
-    assert_eq!(reader.next_refresh, Some(later));
+    assert_eq!(reader.due(), Some(later + SETTLE));
 }
 
 #[test]
-fn a_burst_of_changes_asks_at_most_once_a_second() {
+fn changes_are_asked_about_once_they_go_quiet() {
     let start = Instant::now();
     let (mut reader, _) = settled(start);
-    reader.asked_at = Some(start);
-    reader.changed(start + Duration::from_millis(100));
-    reader.changed(start + Duration::from_millis(200));
-    assert_eq!(reader.next_refresh, Some(start + SETTLE));
+    // Typing: the Store speaks several times a second.
+    for tenth in 0..30 {
+        reader.changed(start + Duration::from_millis(100 * tenth));
+    }
+    let last = start + Duration::from_millis(2900);
+    assert_eq!(reader.due(), Some(last + SETTLE));
+
+    // The question is sent once, and nothing is owed after it.
+    reader.maintain(true, true, last + SETTLE);
+    assert_eq!(reader.due(), None);
+}
+
+#[test]
+fn changes_that_never_go_quiet_are_asked_about_every_ten_seconds() {
+    let start = Instant::now();
+    let (mut reader, _) = settled(start);
+    for tenth in 0..200 {
+        reader.changed(start + Duration::from_millis(100 * tenth));
+    }
+    assert_eq!(reader.due(), Some(start + UNSETTLED_CEILING));
 }
 
 #[test]
