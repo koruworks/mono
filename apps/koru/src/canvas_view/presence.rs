@@ -139,7 +139,7 @@ impl CanvasPresence {
             }
             let member = peer.metadata().member.as_ref();
             let style = context.appearance(peer);
-            let color = peer_color(Some(style.color));
+            let color = peer_color(Some(context.cursor_color(peer)));
             let Some(ring) = surface.draw_remote_selection(scene, root, &keys, color) else {
                 continue;
             };
@@ -183,8 +183,7 @@ impl CanvasPresence {
             }
             let member = peer.metadata().member.as_ref();
             let icon = member.and_then(|member| member.icon.as_deref());
-            let style = context.appearance(peer);
-            let color = peer_color(Some(style.color));
+            let color = peer_color(Some(context.cursor_color(peer)));
             let label = self.labels.entry(peer.key().bytes()).or_default();
             draw_named_pointer(scene, root, engine, label, at, icon, color, bounds);
         }

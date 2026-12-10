@@ -25,6 +25,7 @@ fn share_preview(shared: bool) -> (MainView, koru_workspaces_ui::links::Workspac
                     MemberRole::Editor
                 },
                 display_name: Some(format!("Confirmed public member {index}")),
+                icon: None,
                 color: Some("blue".into()),
             })
             .collect()

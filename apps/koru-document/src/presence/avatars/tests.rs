@@ -358,3 +358,41 @@ fn signed_emoji_and_color_replace_the_initials_after_metadata_refresh() {
     assert_eq!(strip.people[0].icon.as_deref(), Some("🐻"));
     assert_eq!(strip.people[0].color.as_deref(), Some("orange"));
 }
+
+#[test]
+fn top_bubble_uses_profile_bg_color_until_overridden() {
+    let scope = scope();
+    let owner = window();
+    let me = presence_member(scope, 1, 10, Some(("Me", None)));
+    let snapshot = presence_snapshot(
+        scope,
+        vec![
+            (
+                1,
+                1,
+                presence_member(scope, 2, 20, Some(("Nico", Some("teal")))),
+                Arc::new(PresenceV1::OnlineOnly.into()),
+            ),
+            (
+                2,
+                2,
+                presence_member(scope, 3, 30, Some(("Steven", None))),
+                Arc::new(PresenceV1::OnlineOnly.into()),
+            ),
+        ],
+    );
+    let mut styles = crate::presence::CollaboratorStyles::default();
+    styles.join(2);
+    styles.join(3);
+    let mut strip = AvatarStrip::default();
+    let base = context(&owner, scope, me, snapshot);
+    strip.update(Some(&base.clone().with_styles(Arc::new(styles.clone()))));
+    assert_eq!(strip.people[0].color.as_deref(), Some("teal"));
+    assert_eq!(strip.people[1].color, None);
+
+    styles.set_color(2, "pink");
+    styles.set_color(3, "blue");
+    strip.update(Some(&base.with_styles(Arc::new(styles))));
+    assert_eq!(strip.people[0].color.as_deref(), Some("pink"));
+    assert_eq!(strip.people[1].color.as_deref(), Some("blue"));
+}

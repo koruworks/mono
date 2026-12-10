@@ -309,15 +309,19 @@ pub fn pointer_position(
     Some((x + view.content_x, y))
 }
 
-/// A collaboration color from the existing base palette. The host assigns it
-/// independently of signed Profile appearance; no peer controls local preferences.
+/// A collaboration color from the workspace/profile palette or base accents.
+/// Profile bg color is used by default unless the viewer overrides it locally.
 pub fn peer_color(token: Option<&str>) -> peniko::Color {
     let palette = koru_draw::theme::p();
     match token {
         None => palette.text,
-        Some(name) => {
-            koru_draw::theme::accent_tone(name).map_or(palette.chip_bg, |tone| tone.swatch)
-        }
+        Some(name) => palette
+            .workspace_colors
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, color)| *color)
+            .or_else(|| koru_draw::theme::accent_tone(name).map(|tone| tone.swatch))
+            .unwrap_or(palette.chip_bg),
     }
 }
 

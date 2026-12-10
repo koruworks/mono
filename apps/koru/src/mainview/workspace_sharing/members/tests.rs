@@ -19,6 +19,7 @@ fn status(local: MemberRole, members: &[(ProfileId, MemberRole)]) -> WorkspaceSh
                 profile: *profile,
                 role: *role,
                 display_name: None,
+                icon: None,
                 color: None,
             })
             .collect(),

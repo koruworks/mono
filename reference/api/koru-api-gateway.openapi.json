@@ -34273,6 +34273,10 @@
             "nullable": true,
             "type": "string"
           },
+          "icon": {
+            "nullable": true,
+            "type": "string"
+          },
           "profile": {
             "$ref": "#/components/schemas/ProfileId"
           },

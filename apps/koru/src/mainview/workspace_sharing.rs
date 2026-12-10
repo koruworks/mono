@@ -852,6 +852,7 @@ impl SharePanel {
                     engine,
                     node.rect,
                     &preview,
+                    draft.icon.as_deref(),
                     draft.color.as_deref(),
                     words(Words::SharingPublicName),
                 );
@@ -872,6 +873,7 @@ impl SharePanel {
                         engine,
                         node.rect,
                         member.display_name.as_deref().unwrap_or(""),
+                        member.icon.as_deref(),
                         member.color.as_deref(),
                         role(member.role).map(words).unwrap_or(""),
                     );
@@ -883,25 +885,34 @@ impl SharePanel {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_person(
     canvas: &mut Scene,
     root: Affine,
     engine: &mut TextEngine,
     rect: Rect,
     name: &str,
+    icon: Option<&str>,
     color: Option<&str>,
     detail: &str,
 ) {
     let _ = detail;
     let clean = public_text(name);
     let clean = clean.trim_matches(['\u{2068}', '\u{2069}']);
-    let initials = koru_ui::profile_picker::initials(clean);
-    koru_draw::tile::Tile {
-        icon: Some(&initials),
-        color,
-        name: clean,
-    }
-    .draw(canvas, root, engine, rect);
+    koru_ui::profile_picker::draw_identity(
+        canvas,
+        root,
+        engine,
+        rect,
+        koru_ui::profile_picker::ProfileIdentity {
+            avatar: None,
+            name: clean,
+            icon,
+            color,
+        },
+        theme::role::row(),
+        theme::p(),
+    );
 }
 
 fn person(name: &str, detail: Option<Words>, id: el::Key, avatar: el::Key) -> El {

@@ -25,7 +25,7 @@ fn blocked_status_and_shared_members_never_read_optional_private_identity() {
                 "blocked status read private identity/profile endpoints"
             ))
             .unwrap(),
-            (None, None)
+            PublicIdentity::default()
         );
         let mut model = Sharing::default();
         let workspace = WorkspaceId::new();
@@ -50,6 +50,7 @@ fn blocked_status_and_shared_members_never_read_optional_private_identity() {
         profile,
         role: koru_api_client::MemberRole::Owner,
         display_name: Some("Signed public person".into()),
+        icon: Some("🦊".into()),
         color: Some("red".into()),
     });
     assert_eq!(
@@ -57,16 +58,25 @@ fn blocked_status_and_shared_members_never_read_optional_private_identity() {
             "shared identity read a private Profile"
         ))
         .unwrap(),
-        (Some("Signed public person".into()), Some("red".into()))
+        PublicIdentity {
+            name: Some("Signed public person".into()),
+            icon: Some("🦊".into()),
+            color: Some("red".into()),
+        }
     );
     let ready = observation(profile).status;
     assert_eq!(
-        public_identity(&ready, profile, || Ok((
-            Some("Confirmed person".into()),
-            None
-        )))
+        public_identity(&ready, profile, || Ok(PublicIdentity {
+            name: Some("Confirmed person".into()),
+            icon: Some("🦉".into()),
+            color: None,
+        }))
         .unwrap(),
-        (Some("Confirmed person".into()), None)
+        PublicIdentity {
+            name: Some("Confirmed person".into()),
+            icon: Some("🦉".into()),
+            color: None,
+        }
     );
 }
 
@@ -108,6 +118,7 @@ fn observation(profile: ProfileId) -> Observation {
             members: vec![],
         },
         name: Some("Public person".into()),
+        icon: None,
         color: Some("blue".into()),
         capable: true,
         change: None,

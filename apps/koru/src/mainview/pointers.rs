@@ -649,7 +649,12 @@ impl MainView {
             let style = self
                 .collaborator_styles
                 .get(peer.metadata().actor.profile.as_uuid().as_u128());
-            let color = peer_color(Some(style.color));
+            let profile_color = peer
+                .metadata()
+                .member
+                .as_ref()
+                .and_then(|member| member.color.as_deref());
+            let color = peer_color(Some(style.cursor_color(profile_color)));
             cursor.source = Some(peer);
             let at = cursor.motion.update(Some(target), now, snap);
             if !cursor.motion.animating() {

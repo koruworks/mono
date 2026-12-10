@@ -553,6 +553,7 @@ fn inspect(state: &AppState, local: &LocalAuthority, workspace: WorkspaceId) -> 
                 profile: member.profile,
                 role: role(member.role),
                 display_name: member.name,
+                icon: member.icon,
                 color: member.color,
             })
             .collect();

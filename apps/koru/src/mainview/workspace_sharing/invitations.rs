@@ -396,6 +396,7 @@ impl SharePanel {
                         engine,
                         node.rect,
                         member.display_name.as_deref().unwrap_or(""),
+                        member.icon.as_deref(),
                         member.color.as_deref(),
                         role(member.role).map(words).unwrap_or(""),
                     );

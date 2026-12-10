@@ -187,6 +187,7 @@ fn the_panels_answer_reaches_the_mark_and_an_older_poll_never_undoes_it() {
         profile: me,
         role: MemberRole::Editor,
         display_name: None,
+        icon: None,
         color: None,
     }];
     assert!(model.receive(Reply {

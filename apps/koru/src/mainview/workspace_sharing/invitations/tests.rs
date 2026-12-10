@@ -47,6 +47,7 @@ fn preview(
                 profile,
                 role,
                 display_name: Some("Public name".into()),
+                icon: None,
                 color: Some("blue".into()),
             }],
         }),

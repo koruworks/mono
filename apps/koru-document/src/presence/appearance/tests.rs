@@ -26,9 +26,30 @@ fn local_choices_do_not_mutate_an_existing_context_or_another_person() {
         1,
         CollaboratorStyle {
             color: "blue",
+            color_overridden: true,
             show_name: true,
         },
     );
     assert_ne!(old.get(1), styles.get(1));
     assert_eq!(old.get(2), styles.get(2));
+}
+
+#[test]
+fn profile_bg_color_is_used_until_viewer_overrides_it() {
+    let mut styles = CollaboratorStyles::default();
+    styles.join(1);
+    let default_style = styles.get(1);
+    assert!(!default_style.color_overridden);
+    assert_eq!(default_style.cursor_color(Some("teal")), "teal");
+    assert_eq!(default_style.cursor_color(Some("olive")), "olive");
+    assert_eq!(default_style.bubble_color(Some("teal")), Some("teal"));
+    assert_eq!(default_style.bubble_color(None), None);
+    assert_eq!(default_style.cursor_color(None), default_style.color);
+
+    styles.set_color(1, "pink");
+    let overridden = styles.get(1);
+    assert!(overridden.color_overridden);
+    assert_eq!(overridden.cursor_color(Some("teal")), "pink");
+    assert_eq!(overridden.bubble_color(Some("teal")), Some("pink"));
+    assert_eq!(overridden.bubble_color(None), Some("pink"));
 }

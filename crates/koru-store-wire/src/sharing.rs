@@ -47,6 +47,8 @@ pub struct WorkspaceMember {
     pub profile: ProfileId,
     pub role: MemberRole,
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub color: Option<String>,
 }
 impl std::fmt::Debug for WorkspaceMember {

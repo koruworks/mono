@@ -89,7 +89,12 @@ impl MainView {
             let style = self
                 .collaborator_styles
                 .get(peer.metadata().actor.profile.as_uuid().as_u128());
-            let color = peer_color(Some(style.color));
+            let profile_color = peer
+                .metadata()
+                .member
+                .as_ref()
+                .and_then(|member| member.color.as_deref());
+            let color = peer_color(Some(style.cursor_color(profile_color)));
             let name = super::super::follow::member_name(&peer);
             let painted = self
                 .remote_pointers

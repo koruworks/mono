@@ -492,6 +492,7 @@ impl MainView {
                         &mut self.engine,
                         node.rect,
                         &member.name,
+                        member.icon.as_deref(),
                         member.color.as_deref(),
                         words(Words::SharingPublicName),
                     );

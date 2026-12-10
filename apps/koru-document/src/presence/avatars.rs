@@ -112,6 +112,7 @@ impl AvatarStrip {
             (Some(old), Some(new)) => {
                 !old.witness.same_owner(&new.witness)
                     || old.scope != new.scope
+                    || !old.same_styles(new)
                     || !std::sync::Arc::ptr_eq(&old.own, &new.own)
                     || old.snapshot.peers().len() != new.snapshot.peers().len()
                     || old
@@ -153,6 +154,17 @@ impl AvatarStrip {
                     koru_ui::profile_picker::initials(name.trim_matches(['\u{2068}', '\u{2069}']))
                 },
             );
+            let profile_color = metadata
+                .member
+                .as_ref()
+                .and_then(|member| member.color.as_deref());
+            let color = context
+                .styles
+                .as_deref()
+                .map_or(profile_color, |styles| {
+                    styles.get(profile).bubble_color(profile_color)
+                })
+                .map(str::to_owned);
             self.people.push(Person {
                 profile,
                 name,
@@ -161,10 +173,7 @@ impl AvatarStrip {
                     .member
                     .as_ref()
                     .and_then(|member| member.icon.clone()),
-                color: metadata
-                    .member
-                    .as_ref()
-                    .and_then(|member| member.color.clone()),
+                color,
             });
         }
     }

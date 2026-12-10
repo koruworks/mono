@@ -15,6 +15,7 @@ fn member(profile: ProfileId, role: MemberRole) -> WorkspaceMember {
         profile,
         role,
         display_name: None,
+        icon: None,
         color: None,
     }
 }

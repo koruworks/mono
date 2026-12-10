@@ -83,6 +83,7 @@ impl MainView {
                 }
             }
         }
+        let context = context.map(|context| context.with_styles(self.collaborator_styles.clone()));
         self.workspace_avatars.update(context.as_ref());
         // One window header, independent of the active document or view kind.
         self.presence_headers = if context.is_some() {

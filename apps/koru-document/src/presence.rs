@@ -53,6 +53,15 @@ impl Context {
         )
     }
 
+    pub fn cursor_color<'a>(&'a self, peer: &'a PeerView) -> &'a str {
+        let profile_color = peer
+            .metadata()
+            .member
+            .as_ref()
+            .and_then(|member| member.color.as_deref());
+        self.appearance(peer).cursor_color(profile_color)
+    }
+
     fn same_styles(&self, other: &Self) -> bool {
         match (&self.styles, &other.styles) {
             (None, None) => true,
@@ -223,7 +232,7 @@ impl PresenceView {
                 if appearance_changed {
                     let member = peer.metadata().member.as_ref();
                     let name = member.map(|member| member.name.clone());
-                    let color = Some(style.color.to_owned());
+                    let color = Some(context.cursor_color(peer).to_owned());
                     let icon = member.and_then(|member| member.icon.clone());
                     if fresh {
                         self.layer.set_peer(

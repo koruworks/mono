@@ -46,6 +46,7 @@ impl Api for FakeApi {
                 profile: self.profile,
                 role: MemberRole::Owner,
                 display_name: Some("Public name".into()),
+                icon: None,
                 color: None,
             }],
         })

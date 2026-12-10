@@ -46,7 +46,9 @@ fn appearance(color: Option<&str>, p: &theme::Palette) -> (Color, bool) {
             p.workspace_colors
                 .iter()
                 .find(|(n, _)| *n == name)
-                .map_or(p.chip_bg, |(_, c)| *c),
+                .map(|(_, c)| *c)
+                .or_else(|| theme::accent_tone(name).map(|tone| tone.swatch))
+                .unwrap_or(p.chip_bg),
             false,
         ),
     }

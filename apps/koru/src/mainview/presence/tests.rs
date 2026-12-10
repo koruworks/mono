@@ -450,6 +450,14 @@ fn collaborator_controls_update_document_cursors_without_changing_signed_profile
     assert!(view.collaborator_action(room, 2, super::super::MenuAction::CollaboratorName(true)));
     assert!(!view.collaborator_styles.get(2).show_name);
     assert!(view.collaborator_action(room, 2, super::super::MenuAction::CollaboratorName(false)));
+    let before = view
+        .presence_context(&workspace, &PanePath::root())
+        .unwrap();
+    assert_eq!(
+        before.cursor_color(&before.peers()[0]),
+        "purple",
+        "before a viewer override, cursor color uses the profile bg color"
+    );
     assert!(view.collaborator_action(
         room,
         2,
@@ -466,9 +474,11 @@ fn collaborator_controls_update_document_cursors_without_changing_signed_profile
         context.appearance(peer),
         koru_document::presence::CollaboratorStyle {
             color: "teal",
+            color_overridden: true,
             show_name: true
         }
     );
+    assert_eq!(context.cursor_color(peer), "teal");
     assert_eq!(
         peer.metadata().member.as_ref().unwrap().color.as_deref(),
         Some("purple")

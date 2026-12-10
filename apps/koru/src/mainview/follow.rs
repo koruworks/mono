@@ -627,6 +627,28 @@ impl MainView {
             return false;
         }
         let style = self.collaborator_styles.get(profile);
+        let profile_color = self
+            .presence
+            .as_ref()
+            .and_then(|owner| owner.snapshot(room))
+            .and_then(|snapshot| {
+                snapshot
+                    .peers()
+                    .iter()
+                    .find(|peer| peer.metadata().actor.profile.as_uuid().as_u128() == profile)
+            })
+            .and_then(|peer| peer.metadata().member.as_ref())
+            .and_then(|member| member.color.as_deref());
+        let active_color = if style.color_overridden {
+            style.color
+        } else if let Some(color) = profile_color {
+            koru_draw::theme::ACCENT_TOKENS
+                .into_iter()
+                .find(|token| *token == color)
+                .unwrap_or("")
+        } else {
+            style.color
+        };
         let follow = self
             .follow
             .as_ref()
@@ -639,7 +661,7 @@ impl MainView {
             super::MenuAction::CollaboratorGoToLocation,
             super::MenuAction::Divider,
             super::MenuAction::CollaboratorName(style.show_name),
-            super::MenuAction::CollaboratorColor(style.color),
+            super::MenuAction::CollaboratorColor(active_color),
         ];
         // *Role*, for a member who manages someone: its flyout holds the
         // roles they may give and Remove.
@@ -733,9 +755,7 @@ impl MainView {
                 if !koru_draw::theme::ACCENT_TOKENS.contains(&color) {
                     return false;
                 }
-                let mut style = self.collaborator_styles.get(profile);
-                style.color = color;
-                std::sync::Arc::make_mut(&mut self.collaborator_styles).set(profile, style);
+                std::sync::Arc::make_mut(&mut self.collaborator_styles).set_color(profile, color);
             }
             super::MenuAction::CollaboratorFollow { .. } => {
                 self.location_jump = None;

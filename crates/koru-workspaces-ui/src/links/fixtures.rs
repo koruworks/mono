@@ -137,6 +137,7 @@ impl WorkspaceFixture {
         let result = result.map(|status| crate::sharing::Observation {
             status,
             name,
+            icon: None,
             color,
             capable,
             change: None,
@@ -181,6 +182,7 @@ impl WorkspaceFixture {
                 result: Ok(crate::sharing::Observation {
                     status: sharing,
                     name: None,
+                    icon: None,
                     color: None,
                     capable: true,
                     change: Some((change.action, outcome)),

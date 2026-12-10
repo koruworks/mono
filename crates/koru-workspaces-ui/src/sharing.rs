@@ -16,6 +16,7 @@ pub struct ShareDraft {
     pub profile: ProfileId,
     pub status: Option<WorkspaceSharing>,
     pub display_name: Option<String>,
+    pub icon: Option<String>,
     pub color: Option<String>,
     pub capable: bool,
     pub busy: bool,
@@ -326,7 +327,12 @@ pub fn member_actions_open(status: &WorkspaceSharing) -> bool {
         && (status.complete || status.pending_attempt.is_none())
 }
 
-type PublicIdentity = (Option<String>, Option<String>);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PublicIdentity {
+    name: Option<String>,
+    icon: Option<String>,
+    color: Option<String>,
+}
 
 /// Blocked status is useful independently of optional private identity reads.
 /// Shared identity always comes from the server's verified member projection.
@@ -340,7 +346,11 @@ fn public_identity(
             .members
             .iter()
             .find(|member| member.profile == profile)
-            .map(|member| (member.display_name.clone(), member.color.clone()))
+            .map(|member| PublicIdentity {
+                name: member.display_name.clone(),
+                icon: member.icon.clone(),
+                color: member.color.clone(),
+            })
             .unwrap_or_default())
     } else if eligible_private(status) {
         read_private()
@@ -405,6 +415,7 @@ pub(crate) struct Reply {
 pub(crate) struct Observation {
     pub status: WorkspaceSharing,
     pub name: Option<String>,
+    pub icon: Option<String>,
     pub color: Option<String>,
     pub capable: bool,
     /// A member change's own answer, with the action it answers.
@@ -487,6 +498,7 @@ impl Sharing {
             profile,
             status: None,
             display_name: None,
+            icon: None,
             color: None,
             capable: false,
             busy: false,
@@ -647,6 +659,7 @@ impl Sharing {
                     draft.attempt = Some(attempt.clone());
                 }
                 draft.display_name = observation.name;
+                draft.icon = observation.icon;
                 draft.color = observation.color;
                 draft.capable = observation.capable;
                 let member = observation.status.local_role.is_some();
@@ -965,6 +978,7 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
                 return Ok(Observation {
                     status,
                     name: None,
+                    icon: None,
                     color: None,
                     capable,
                     change: None,
@@ -1001,24 +1015,26 @@ pub(crate) fn run(client: &koru_api_client::Client, command: Command) -> Reply {
         } else {
             None
         };
-        let (name, color) = public_identity(&status, profile, || {
-            Ok((
-                client
+        let identity = public_identity(&status, profile, || {
+            let row = client
+                .store()
+                .profiles()?
+                .into_iter()
+                .find(|row| row.id == profile);
+            Ok(PublicIdentity {
+                name: client
                     .store()
                     .profile_collaboration_display_name(profile)?
                     .display_name,
-                client
-                    .store()
-                    .profiles()?
-                    .into_iter()
-                    .find(|row| row.id == profile)
-                    .and_then(|row| row.color),
-            ))
+                icon: row.as_ref().and_then(|row| row.icon.clone()),
+                color: row.and_then(|row| row.color),
+            })
         })?;
         Ok(Observation {
             status,
-            name,
-            color,
+            name: identity.name,
+            icon: identity.icon,
+            color: identity.color,
             capable,
             change: None,
             absent,
@@ -1050,12 +1066,13 @@ pub(crate) fn run_delivery(
 /// What a member change's reply tells the draft: the shared identity comes
 /// from the Store's verified member projection, as for a read.
 fn observation(status: &WorkspaceSharing, profile: ProfileId, capable: bool) -> Observation {
-    let (name, color) =
+    let identity =
         public_identity(status, profile, || Ok(PublicIdentity::default())).unwrap_or_default();
     Observation {
         status: status.clone(),
-        name,
-        color,
+        name: identity.name,
+        icon: identity.icon,
+        color: identity.color,
         capable,
         change: None,
         absent: None,
