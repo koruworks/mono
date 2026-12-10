@@ -237,18 +237,37 @@ fn instance(action: &Action) -> Result<AdmissionInvitationId> {
         _ => Err(refused()),
     }
 }
-fn read(context: &Context, id: AdmissionInvitationId) -> Result<WorkspaceInvitation> {
-    let state = context
+fn read(
+    state: &AppState,
+    context: &Context,
+    workspace: WorkspaceId,
+    id: AdmissionInvitationId,
+) -> Result<WorkspaceInvitation> {
+    let inv = context
         .projection
         .invitations
         .get(&id)
         .ok_or_else(refused)?;
     let facts = context.held.facts()?;
+    let one_off = inv
+        .issued
+        .iter()
+        .any(|issued| issued.policy.mode == koru_store_core::admission::Mode::OneOff);
+    let consumed = if one_off {
+        state
+            .store
+            .lock()
+            .map_err(|_| refused())?
+            .is_one_off_invitation_consumed(workspace, id)?
+    } else {
+        false
+    };
     Ok(WorkspaceInvitation {
         instance: id,
-        cancelled: state.cancelled,
-        conflicted: state.issued.len() > 1,
-        definitions: state
+        cancelled: inv.cancelled,
+        consumed,
+        conflicted: inv.issued.len() > 1,
+        definitions: inv
             .issued
             .iter()
             .map(|issued| {
@@ -1203,7 +1222,8 @@ impl InvitationService for Host {
             let state = self.state()?;
             let local = self.local.clone();
             tokio::task::spawn_blocking(move || {
-                read(&context(&state, &local, workspace, None, false)?, id)
+                let ctx = context(&state, &local, workspace, None, false)?;
+                read(&state, &ctx, workspace, id)
             })
             .await
             .map_err(|_| Error::bare(Code::Internal))?
@@ -1248,7 +1268,7 @@ impl InvitationService for Host {
                     if fact.body != *body {
                         return Err(conflict());
                     }
-                    return Ok(Some(read(&context, id)?));
+                    return Ok(Some(read(&check_state, &context, workspace, id)?));
                 }
                 if body.dependencies != facts.keys().copied().collect() {
                     return Err(conflict());

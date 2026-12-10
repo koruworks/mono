@@ -104,3 +104,30 @@ fn a_scoped_reply_stops_at_the_inline_limit() {
     assert_eq!(error.code(), Code::PayloadTooLarge);
     assert_eq!(asked.len(), 1);
 }
+
+#[test]
+fn transient_idempotency_conflict_is_retried_and_bounded() {
+    let picture = b"shared picture bytes after join".to_vec();
+    let mut calls = 0;
+    let read = read_whole_scoped(&address(&picture), LIMIT, |offset, length| {
+        calls += 1;
+        if calls <= 2 {
+            return Err(Error::bare(Code::IdempotencyConflict));
+        }
+        let start = (offset as usize).min(picture.len());
+        let end = start.saturating_add(length).min(picture.len());
+        Ok(picture[start..end].to_vec())
+    })
+    .unwrap();
+    assert_eq!(read, picture);
+    assert_eq!(calls, 3);
+
+    let mut always_conflict_calls = 0;
+    let error = read_whole_scoped(&address(&picture), LIMIT, |_, _| {
+        always_conflict_calls += 1;
+        Err(Error::bare(Code::IdempotencyConflict))
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), Code::IdempotencyConflict);
+    assert_eq!(always_conflict_calls, 4);
+}

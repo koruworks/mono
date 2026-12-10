@@ -2261,6 +2261,10 @@ impl StoreBlobs {
 /// Bounded by the caller before each range is appended.
 ///
 /// [`MAX_RANGE`]: koru_store_core::shared_blobs::MAX_RANGE
+/// Bounded retries when a scoped range read races with a concurrent governance,
+/// manifest, or document cut advance (`409 idempotency_conflict`).
+const MAX_SCOPED_CONFLICT_RETRIES: usize = 3;
+
 pub(crate) fn read_whole_scoped(
     hash: &koru_store_core::model::BlobHash,
     max_bytes: usize,
@@ -2270,7 +2274,19 @@ pub(crate) fn read_whole_scoped(
     let step = koru_store_core::shared_blobs::MAX_RANGE;
     let mut bytes = Vec::new();
     loop {
-        let chunk = range(bytes.len() as u64, step)?;
+        let mut attempts = 0;
+        let chunk = loop {
+            match range(bytes.len() as u64, step) {
+                Ok(chunk) => break chunk,
+                Err(error)
+                    if error.code() == Code::IdempotencyConflict
+                        && attempts < MAX_SCOPED_CONFLICT_RETRIES =>
+                {
+                    attempts += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         if chunk.len() > step {
             return Err(Error::bare(Code::CorruptState));
         }

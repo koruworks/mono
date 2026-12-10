@@ -133,11 +133,53 @@ impl MainView {
         }
     }
 
+    /// Resolve the Manifest presence room for the workspace the focused tab
+    /// actually belongs to, rather than always following `workspace.current()`.
+    /// That way a tab retained from workspace B after switching the sidebar to
+    /// workspace C keeps B's collaborator bubbles (and keeps this window online
+    /// in B for peers editing that document), and a tab from a private
+    /// workspace shows no shared bubbles.
+    fn active_workspace_presence_scope(
+        &self,
+        workspace: &Workspace,
+    ) -> Option<koru_workspace::presence::PresenceScope> {
+        let tab = self
+            .panes
+            .group(self.panes.focused_path())
+            .map(|group| group.active_tab());
+        if let Some(tab) = tab {
+            if let Some(document) = tab.document
+                && disposition(tab) == ViewDisposition::AcceptedDocument
+            {
+                if let Some(doc_scope) = workspace.presence_scope_for_document(document) {
+                    return workspace.workspace_presence_scope_for(
+                        koru_core::WorkspaceId::from_uuid(doc_scope.workspace),
+                    );
+                }
+                if let Some(home) = tab.home_workspace()
+                    && workspace.current() != Some(home)
+                {
+                    return workspace.workspace_presence_scope_for(home);
+                }
+            } else if let Some(home) = tab.home_workspace()
+                && workspace.current() != Some(home)
+            {
+                return workspace.workspace_presence_scope_for(home);
+            }
+        }
+        workspace.workspace_presence_scope()
+    }
+
     fn steer_presence(&mut self, workspace: &Workspace) {
         let documents = if self.profile_wait_visible() {
             Vec::new()
         } else {
             self.presence_documents()
+        };
+        let workspace_room = if self.profile_wait_visible() {
+            None
+        } else {
+            self.active_workspace_presence_scope(workspace)
         };
         let media = self.shared_media_destination(workspace);
         let blocked = self.presence_input_blocked() && media.is_none();
@@ -151,7 +193,7 @@ impl MainView {
         let Some(owner) = &mut self.presence else {
             return;
         };
-        let _ = owner.reconcile(workspace, documents);
+        let _ = owner.reconcile_with_workspace(workspace, workspace_room, documents);
         let Some(tab) = tab else {
             owner.focus(0, None, None, None, ViewDisposition::Unsupported);
             owner.set_navigator(None);

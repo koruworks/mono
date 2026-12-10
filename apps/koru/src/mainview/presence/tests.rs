@@ -593,3 +593,43 @@ fn go_to_location_captures_a_task_destination_once_without_following() {
         ))
     );
 }
+
+#[test]
+fn cross_workspace_document_tab_keeps_its_own_workspace_presence_room() {
+    use koru_workspace::presence::WindowPresence;
+    use koru_workspace::testing::{share_documents, share_workspace_presence};
+    use std::sync::Arc;
+
+    let (mut view, mut workspace) = on_document();
+    view.set_viewport(1200., 600.);
+    let ws_b = workspace.ws.id().unwrap();
+    let doc_b = DocumentId::new();
+    let manifest_b = DocumentId::new();
+    share_documents(&mut workspace, ws_b, &[doc_b]);
+    let room_b = share_workspace_presence(&mut workspace, ws_b, manifest_b);
+
+    // Point the focused tab at workspace B's document, then switch the
+    // sidebar (`workspace.current()`) to another shared workspace C.
+    {
+        let tab = view
+            .panes
+            .group_mut(&PanePath::root())
+            .unwrap()
+            .active_mut();
+        tab.document = Some(doc_b);
+    }
+    let ws_c = koru_core::WorkspaceId::new();
+    let doc_c = DocumentId::new();
+    let manifest_c = DocumentId::new();
+    share_documents(&mut workspace, ws_c, &[doc_c]);
+    let room_c = share_workspace_presence(&mut workspace, ws_c, manifest_c);
+    assert_eq!(workspace.workspace_presence_scope(), Some(room_c));
+
+    view.presence = Some(WindowPresence::new(uuid::Uuid::new_v4(), Arc::new(|| {})));
+    view.refresh_presence(&workspace);
+    assert_eq!(
+        view.presence.as_ref().unwrap().workspace_scope(),
+        Some(room_b),
+        "title-bar bubbles and workspace room stay on the focused tab's workspace B, not C"
+    );
+}

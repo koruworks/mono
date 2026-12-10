@@ -157,6 +157,7 @@ impl InvitationDraft {
         if !self.matches(&attempt.body, attempt.expected_profile)
             || committed.instance != policy.instance
             || committed.cancelled
+            || committed.consumed
             || committed.conflicted
             || committed.definitions.as_slice() != [attempt.body.clone()]
             || policy.expires_at_ms <= koru_store_core::Timestamp::now().millis()

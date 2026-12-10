@@ -525,6 +525,17 @@ impl WindowPresence {
         workspace: &Workspace,
         documents: impl IntoIterator<Item = DocumentId>,
     ) -> Result<(), Refused> {
+        self.reconcile_with_workspace(workspace, workspace.workspace_presence_scope(), documents)
+    }
+
+    /// Same as [`reconcile`](Self::reconcile), with an explicit Manifest room
+    /// resolved from the focused tab's own workspace rather than `workspace.current()`.
+    pub fn reconcile_with_workspace(
+        &mut self,
+        workspace: &Workspace,
+        workspace_room: Option<PresenceScope>,
+        documents: impl IntoIterator<Item = DocumentId>,
+    ) -> Result<(), Refused> {
         if !self.witness().is_current() {
             return Err(Refused::UnknownSource);
         }
@@ -534,7 +545,7 @@ impl WindowPresence {
         {
             self.replace_owner();
         }
-        self.workspace_room = workspace.workspace_presence_scope();
+        self.workspace_room = workspace_room;
         let mut shown: HashSet<_> = self.workspace_room.into_iter().collect();
         for scope in documents
             .into_iter()

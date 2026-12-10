@@ -957,6 +957,7 @@ pub enum Key {
     InvitationCopied,
     InvitationCancel,
     InvitationCancelled,
+    InvitationUsed,
     InvitationNew,
     InvitationForwarding,
     InvitationRecovery,
@@ -6275,7 +6276,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4574] = [
+    pub const ALL: [Key; 4575] = [
         Key::CreationRetryLost,
         Key::CreationFailed,
         Key::CreationBeforePost,
@@ -7004,6 +7005,7 @@ impl Key {
         Key::InvitationCopied,
         Key::InvitationCancel,
         Key::InvitationCancelled,
+        Key::InvitationUsed,
         Key::InvitationNew,
         Key::InvitationForwarding,
         Key::InvitationRecovery,
@@ -15919,6 +15921,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::InvitationCopied, en: "Invitation copied.", es: "Invitación copiada.", pt_br: "Convite copiado.", de: "Einladung kopiert.", fr: "Invitation copiée.", ar: "تم نسخ الدعوة.", zh_hans: "邀请已复制。", ja: "招待をコピーしました。" },
     Row { key: Key::InvitationCancel, en: "Cancel invitation", es: "Cancelar invitación", pt_br: "Cancelar convite", de: "Einladung aufheben", fr: "Annuler l’invitation", ar: "إلغاء الدعوة", zh_hans: "取消邀请", ja: "招待をキャンセル" },
     Row { key: Key::InvitationCancelled, en: "Invitation cancelled. Existing members keep their access.", es: "Invitación cancelada. Los miembros actuales conservan su acceso.", pt_br: "Convite cancelado. Os membros atuais mantêm o acesso.", de: "Einladung aufgehoben. Bestehende Mitglieder behalten ihren Zugriff.", fr: "Invitation annulée. Les membres actuels gardent leur accès.", ar: "أُلغيت الدعوة. يحتفظ الأعضاء الحاليون بإمكانية الوصول.", zh_hans: "邀请已取消。现有成员仍保留访问权限。", ja: "招待をキャンセルしました。既存メンバーのアクセス権は維持されます。" },
+    Row { key: Key::InvitationUsed, en: "This one-off invitation has already been used.", es: "Esta invitación de un solo uso ya se ha utilizado.", pt_br: "Este convite único já foi usado.", de: "Diese einmalige Einladung wurde bereits verwendet.", fr: "Cette invitation à usage unique a déjà été utilisée.", ar: "تم استخدام هذه الدعوة ذات الاستخدام الواحد بالفعل.", zh_hans: "此一次性邀请已被使用。", ja: "この1回限りの招待はすでに使用されています。" },
     Row { key: Key::InvitationNew, en: "Create another invitation", es: "Crear otra invitación", pt_br: "Criar outro convite", de: "Weitere Einladung erstellen", fr: "Créer une autre invitation", ar: "إنشاء دعوة أخرى", zh_hans: "创建另一个邀请", ja: "別の招待を作成" },
     Row { key: Key::InvitationForwarding, en: "Anyone with this code can use or forward it until it expires or is cancelled. Separately restricted AI chats are not included.", es: "Quien tenga este código puede usarlo o reenviarlo hasta que caduque o se cancele. No incluye chats de IA restringidos por separado.", pt_br: "Quem tiver este código pode usá-lo ou encaminhá-lo até expirar ou ser cancelado. Chats de IA com restrições próprias não estão incluídos.", de: "Wer den Code hat, kann ihn bis zum Ablauf oder zur Aufhebung nutzen oder weitergeben. Separat beschränkte KI-Chats sind nicht enthalten.", fr: "Toute personne ayant ce code peut l’utiliser ou le transmettre jusqu’à son expiration ou annulation. Les conversations IA restreintes séparément sont exclues.", ar: "يمكن لمن لديه الرمز استخدامه أو إعادة توجيهه حتى تنتهي صلاحيته أو يُلغى. محادثات الذكاء الاصطناعي المقيدة بشكل منفصل غير مشمولة.", zh_hans: "持有代码的人可在到期或取消前使用或转发它。不包含另行限制的 AI 聊天。", ja: "コードを持つ人は期限切れまたはキャンセルまで使用・転送できます。別途制限されたAIチャットは含まれません。" },
     Row { key: Key::InvitationRecovery, en: "You are the only Owner. You can invite people now.", es: "Eres el único propietario. Ya puedes invitar a personas.", pt_br: "Você é o único proprietário. Já pode convidar pessoas.", de: "Du bist der einzige Eigentümer. Einladungen sind jetzt möglich.", fr: "Vous êtes l’unique propriétaire. Vous pouvez déjà inviter.", ar: "أنت المالك الوحيد. يمكنك دعوة الأشخاص الآن.", zh_hans: "您是唯一的所有者。现在即可邀请成员。", ja: "所有者はあなた1人です。招待は今すぐ作成できます。" },

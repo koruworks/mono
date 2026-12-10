@@ -90,6 +90,7 @@ fn invitation_draft_releases_code_only_for_exact_committed_intent_and_retains_it
     let mut committed = WorkspaceInvitation {
         instance: policy.instance,
         cancelled: false,
+        consumed: false,
         conflicted: false,
         definitions: vec![body.clone()],
     };
@@ -110,6 +111,9 @@ fn invitation_draft_releases_code_only_for_exact_committed_intent_and_retains_it
         policy.role = Role::Viewer;
     }
     assert!(draft.retain_preparation(changed).is_err());
+    committed.consumed = true;
+    assert!(draft.code(&committed).is_err());
+    committed.consumed = false;
     committed.cancelled = true;
     assert!(draft.code(&committed).is_err());
     assert_eq!(format!("{draft:?}"), "InvitationDraft(<redacted>)");
@@ -156,6 +160,7 @@ fn invitation_draft_refuses_substituted_context_and_unavailable_routes() {
     let committed = WorkspaceInvitation {
         instance,
         cancelled: false,
+        consumed: false,
         conflicted: false,
         definitions: vec![unavailable.attempt.body.clone()],
     };

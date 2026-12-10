@@ -47,6 +47,7 @@ pub enum Phase {
     Form,
     Pending,
     Ready,
+    Consumed,
     Cancelled,
 }
 
@@ -207,6 +208,14 @@ impl Invitations {
     pub fn open(&mut self, workspace: WorkspaceId, profile: ProfileId) {
         self.active = Some(workspace);
         self.active_profile = Some(profile);
+        if self
+            .drafts
+            .get(&workspace)
+            .is_some_and(|draft| draft.profile == profile && draft.phase == Phase::Consumed)
+        {
+            let old = self.drafts.remove(&workspace).unwrap();
+            self.retained.insert(old.id, old);
+        }
         if !self.drafts.contains_key(&workspace) {
             self.next_id += 1;
         }
@@ -271,7 +280,8 @@ impl Invitations {
             || draft.context_mismatch
             || (action != Action::Inspect
                 && draft.operation.is_some_and(|pending| pending != action))
-            || (action != Action::Inspect && draft.phase == Phase::Cancelled)
+            || (action != Action::Inspect
+                && matches!(draft.phase, Phase::Cancelled | Phase::Consumed))
             || (matches!(action, Action::Issue) && draft.phase == Phase::Ready)
             || (matches!(action, Action::Cancel) && draft.phase == Phase::Form)
         {
@@ -448,6 +458,8 @@ fn run_with(client: &impl Api, command: Command) -> Reply {
                 }
                 let phase = if current.cancelled {
                     Phase::Cancelled
+                } else if current.consumed {
+                    Phase::Consumed
                 } else {
                     if command.pending == Some(Action::Cancel) {
                         return Ok(Phase::Pending);

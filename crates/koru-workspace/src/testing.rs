@@ -73,6 +73,10 @@ pub fn share_workspace_presence(
     );
     owner.current = Some(workspace);
     owner.manifest_session = Some(session);
+    owner.remember_manifest_for_tests(
+        explore::store_workspace(workspace),
+        explore::store_document(manifest),
+    );
     owner
         .workspace_presence_scope()
         .expect("fixture already has shared standing")

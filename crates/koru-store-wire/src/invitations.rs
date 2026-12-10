@@ -69,6 +69,8 @@ impl std::fmt::Debug for InvitationRedeemer {
 pub struct WorkspaceInvitation {
     pub instance: AdmissionInvitationId,
     pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub consumed: bool,
     pub conflicted: bool,
     /// Exact retained definitions, visible only to a current workspace member.
     pub definitions: Vec<FactBody>,

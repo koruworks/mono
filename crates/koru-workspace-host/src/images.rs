@@ -774,11 +774,12 @@ fn scope_epoch(workspace: &Workspace, scope: ImageViewScope) -> Option<u64> {
 }
 
 /// Whether a scoped read's refusal stands however often it is asked: every
-/// answer but a Store that could not be reached or failed for a moment.
+/// answer but a Store that could not be reached, failed for a moment, or
+/// raced with a concurrent workspace/document cut.
 fn scoped_refusal_is_final(code: Code) -> bool {
     !matches!(
         code,
-        Code::StoreUnreachable | Code::StorageFailed | Code::Internal
+        Code::StoreUnreachable | Code::StorageFailed | Code::Internal | Code::IdempotencyConflict
     )
 }
 

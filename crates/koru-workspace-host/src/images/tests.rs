@@ -158,15 +158,21 @@ fn a_refused_scoped_read_is_not_retried_and_the_placeholder_stays() {
     }
 }
 
-/// A Store that could not be answered is still asked again, scoped or not.
+/// A Store that could not be answered or raced with a concurrent cut is still
+/// asked again, scoped or not.
 #[test]
 fn an_unreachable_store_is_retried_for_a_scoped_read_too() {
-    let mut loader = ImageLoader::for_test();
-    let mut images = ImageCache::new();
-    let workspace = WorkspaceId::new();
-    let error = koru_store_core::errors::Error::bare(Code::StoreUnreachable);
-    loader.receive_scoped_for_test(workspace, "h", true, Err(error), workspace, &mut images);
-    assert!(loader.retry.contains(&(workspace, "h".to_string())));
+    for code in [Code::StoreUnreachable, Code::IdempotencyConflict] {
+        let mut loader = ImageLoader::for_test();
+        let mut images = ImageCache::new();
+        let workspace = WorkspaceId::new();
+        let error = koru_store_core::errors::Error::bare(code);
+        loader.receive_scoped_for_test(workspace, "h", true, Err(error), workspace, &mut images);
+        assert!(
+            loader.retry.contains(&(workspace, "h".to_string())),
+            "{code:?} should schedule a retry"
+        );
+    }
 }
 
 /// A private workspace's read is unchanged: a miss is remembered for the

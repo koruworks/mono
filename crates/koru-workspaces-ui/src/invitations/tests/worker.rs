@@ -156,6 +156,7 @@ impl Api for FakeApi {
                     *remote = Some(WorkspaceInvitation {
                         instance: policy.instance,
                         cancelled: false,
+                        consumed: false,
                         conflicted: false,
                         definitions: vec![request.body.clone()],
                     });
@@ -255,4 +256,41 @@ fn lost_issue_and_cancel_replies_keep_the_exact_worker_draft_secret_and_bodies()
     );
     assert_eq!(api.commits.borrow()[2].body, api.commits.borrow()[3].body);
     assert!(model.active().unwrap().with_code(|_| ()).is_none());
+}
+
+#[test]
+fn consumed_one_off_invitation_hides_code_on_inspect_and_opens_fresh_form_next_time() {
+    let workspace = WorkspaceId::new();
+    let profile = ProfileId::new();
+    let api = FakeApi {
+        workspace,
+        profile,
+        lose_issue: Cell::new(false),
+        lose_cancel: Cell::new(false),
+        prepares: RefCell::new(Vec::new()),
+        commits: RefCell::new(Vec::new()),
+        remote: RefCell::new(None),
+    };
+    let mut model = Invitations::default();
+    model.open(workspace, profile);
+    let issue = model.issue().unwrap();
+    model.receive(run_with(&api, issue));
+    assert_eq!(model.active().unwrap().phase, Phase::Ready);
+    assert!(model.active().unwrap().with_code(|_| ()).is_some());
+
+    // Another member redeems the one-off invitation.
+    api.remote.borrow_mut().as_mut().unwrap().consumed = true;
+    model.close();
+    model.open(workspace, profile);
+    let inspect = model.inspect().unwrap();
+    model.receive(run_with(&api, inspect));
+    assert_eq!(model.active().unwrap().phase, Phase::Consumed);
+    assert!(model.active().unwrap().with_code(|_| ()).is_none());
+    assert!(model.cancel().is_none());
+
+    // Reopening again archives the consumed attempt and starts a fresh form.
+    model.close();
+    model.open(workspace, profile);
+    assert_eq!(model.active().unwrap().phase, Phase::Form);
+    assert_eq!(model.retained_count(), 1);
 }

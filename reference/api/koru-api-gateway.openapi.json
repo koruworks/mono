@@ -33645,6 +33645,9 @@
           "conflicted": {
             "type": "boolean"
           },
+          "consumed": {
+            "type": "boolean"
+          },
           "definitions": {
             "description": "Exact retained definitions, visible only to a current workspace member.",
             "items": {

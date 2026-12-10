@@ -295,6 +295,24 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok((token, availability))
     }
 
+    /// Whether a one-off invitation on `workspace` already has a completed
+    /// admission claim in the local catalog.
+    pub fn is_one_off_invitation_consumed(
+        &self,
+        workspace: WorkspaceId,
+        instance: crate::ids::AdmissionInvitationId,
+    ) -> Result<bool> {
+        let key = admission::ClaimKey {
+            target: admission::Target::Workspace(workspace),
+            invitation: instance,
+            slot: admission::Slot::OneOff,
+        };
+        Ok(self
+            .catalog
+            .admission_read(&key)?
+            .is_some_and(|claim| claim.outcome.is_some()))
+    }
+
     /// Local Issue/Cancel fence, used before signing and again immediately
     /// before commit under the same Store serialization. A retained exact body
     /// is replay without a second key request. Caller Profile only compares;

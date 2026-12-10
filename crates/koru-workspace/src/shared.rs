@@ -286,6 +286,7 @@ pub(crate) enum Known {
 /// the Store about it. Kept for the window's life.
 pub(crate) struct Standing {
     pub(crate) known: Known,
+    manifest: Option<StoreDocumentId>,
     private_image_confirmed: bool,
     unavailable_resources: HashSet<StoreDocumentId>,
     listing_probe_pending: bool,
@@ -349,6 +350,7 @@ impl Standing {
     fn new(known: Known, client: koru_api_client::Client) -> Self {
         Self {
             known,
+            manifest: None,
             private_image_confirmed: false,
             unavailable_resources: HashSet::new(),
             listing_probe_pending: false,
@@ -526,6 +528,17 @@ impl Workspace {
             .insert(workspace, Standing::new(Known::Shared(shared), client));
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn remember_manifest_for_tests(
+        &mut self,
+        workspace: StoreWorkspaceId,
+        manifest: StoreDocumentId,
+    ) {
+        if let Some(standing) = self.standings.get_mut(&workspace) {
+            standing.manifest = Some(manifest);
+        }
+    }
+
     /// Whether this window has asked the Store about `workspace` again: a
     /// probe in flight or one scheduled. For host tests.
     #[cfg(feature = "test-support")]
@@ -549,6 +562,17 @@ impl Workspace {
         self.standings
             .get(&explore::store_workspace(workspace))
             .and_then(Standing::shared)
+    }
+
+    /// The last known manifest document id for `workspace`, remembered across
+    /// workspace switches so a retained tab can keep its workspace presence room.
+    pub(crate) fn shared_manifest_id(
+        &self,
+        workspace: koru_core::WorkspaceId,
+    ) -> Option<koru_store_core::ids::DocumentId> {
+        self.standings
+            .get(&explore::store_workspace(workspace))
+            .and_then(|standing| standing.manifest)
     }
 
     /// The statement for this document's actual workspace, including a tab
@@ -851,10 +875,18 @@ impl Workspace {
             .and_then(Standing::shared)
             .map(|shared| shared.state.clone());
         let next = shared.as_ref().map(|shared| shared.state.clone());
+        let manifest = self
+            .manifest_session
+            .as_ref()
+            .filter(|session| session.workspace() == workspace)
+            .map(|session| session.document());
         let standing = self
             .standings
             .entry(workspace)
             .or_insert_with(|| Standing::new(Known::Pending, client.clone()));
+        if let Some(manifest) = manifest {
+            standing.manifest = Some(manifest);
+        }
         standing.private_image_confirmed = shared.is_none() && stated.is_none();
         standing.unavailable_resources = stated
             .into_iter()

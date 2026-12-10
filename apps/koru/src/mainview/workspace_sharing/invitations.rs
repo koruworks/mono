@@ -91,6 +91,7 @@ fn status(draft: &InviteDraft, copied: bool, scope_refused: bool) -> Words {
         Phase::Form => Words::InvitationCreate,
         Phase::Pending => Words::InvitationUnknown,
         Phase::Cancelled => Words::InvitationCancelled,
+        Phase::Consumed => Words::InvitationUsed,
         Phase::Ready
             if draft
                 .expires_at_ms()
@@ -195,7 +196,7 @@ fn actions(draft: &InviteDraft, retained: usize) -> Vec<Control> {
             ));
             controls.push(control("invite-new", Words::InvitationNew, disabled, false));
         }
-        Phase::Cancelled => {
+        Phase::Cancelled | Phase::Consumed => {
             controls.push(control("invite-new", Words::InvitationNew, disabled, false))
         }
     }

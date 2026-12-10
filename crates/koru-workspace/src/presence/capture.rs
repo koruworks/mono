@@ -78,15 +78,31 @@ impl Workspace {
     /// It carries online state and destinations, never document selections.
     pub fn workspace_presence_scope(&self) -> Option<PresenceScope> {
         let session = self.manifest_session.as_ref()?;
-        let shared = self.shared_in(koru_core::WorkspaceId::from_uuid(
+        self.workspace_presence_scope_for(koru_core::WorkspaceId::from_uuid(
             session.workspace().as_uuid(),
-        ))?;
+        ))
+    }
+
+    /// The Manifest presence room for `workspace` when this window holds
+    /// positive shared standing and knows its manifest id (including a
+    /// cross-workspace tab kept across a workspace switch).
+    pub fn workspace_presence_scope_for(
+        &self,
+        workspace: koru_core::WorkspaceId,
+    ) -> Option<PresenceScope> {
+        let shared = self.shared_in(workspace)?;
         if !matches!(shared.state, SharedState::Writable | SharedState::ReadOnly) {
             return None;
         }
+        let manifest = self
+            .manifest_session
+            .as_ref()
+            .filter(|session| session.workspace().as_uuid() == workspace.as_uuid())
+            .map(|session| session.document().as_uuid())
+            .or_else(|| self.shared_manifest_id(workspace).map(|id| id.as_uuid()))?;
         Some(PresenceScope {
-            workspace: session.workspace().as_uuid(),
-            document: session.document().as_uuid(),
+            workspace: workspace.as_uuid(),
+            document: manifest,
         })
     }
 
