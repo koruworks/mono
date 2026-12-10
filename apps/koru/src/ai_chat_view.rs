@@ -673,9 +673,9 @@ impl AiChatView {
         self.surface.take_account_request()
     }
 
-    /// Whether the model picker is open.
-    pub fn model_picker_open(&self) -> bool {
-        self.surface.model_picker_open()
+    /// The `(agent_kind, account_id)` currently displayed in the open picker.
+    pub fn model_picker_shown_account(&self) -> Option<(String, Option<String>)> {
+        self.surface.model_picker_shown_account()
     }
 
     pub fn take_agent_settings_request(&mut self) -> bool {

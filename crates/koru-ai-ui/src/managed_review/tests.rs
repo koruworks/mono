@@ -1585,6 +1585,47 @@ fn failed_start_card_offers_retry_open_conversation_and_stop() {
     assert_eq!(view.review.count, 0);
 }
 
+#[test]
+fn run_ended_review_card_says_stopped_unexpectedly_not_could_not_start() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let thread = ChatId::new();
+    let turn = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    let stalled = wire::ReviewItem {
+        occurrence: turn,
+        routine: Uuid::nil(),
+        name: "Chief of Staff".into(),
+        card: Uuid::nil(),
+        reply: Uuid::nil(),
+        published_at_ms: 1,
+        review: Some("failed_start".into()),
+        preview: String::new(),
+        truncated: false,
+        revision: 0,
+        shown_card: None,
+        question: None,
+        failed_start: Some(wire::FailedStart {
+            turn,
+            generation: 1,
+            worker: Some(worker),
+            session: None,
+            thread,
+            reason: "run_ended".into(),
+            peer: Some("Chief of Staff".into()),
+            thread_kind: Some("between_bots".into()),
+        }),
+    };
+    view.review.pending = None;
+    view.review.items = vec![stalled];
+    view.review.count = 1;
+    assert!(view.open_routine_result(bot, turn));
+    assert_eq!(
+        view.review_words().1,
+        "This Bot stopped unexpectedly in its conversation with Chief of Staff."
+    );
+}
+
 fn share(
     routine: Uuid,
     name: &str,
@@ -3018,4 +3059,40 @@ fn review_card_links_project_previews_hover_and_open_og_card() {
     view.pointer = (lx, ly);
     assert!(view.scroll_by(winit::event::MouseScrollDelta::LineDelta(0.0, -1.0)));
     assert_eq!(view.link_card.shown_url(later), None);
+}
+
+/// Completing a routine review response clears `waiting` so an idle Bot tab
+/// does not leave `ai:poll` waking the event loop at 62.5 Hz forever.
+#[test]
+fn review_response_clears_waiting_so_idle_bot_stops_polling() {
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let _ = commands.try_iter().count();
+    view.review.pending = None;
+    view.review.stamp = None;
+    view.refresh_reviews();
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let Command::RoutineReview { request, .. } = commands.try_recv().unwrap() else {
+        panic!("review read was queued");
+    };
+    assert!(view.waiting, "in-flight review read sets waiting");
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                count: 0,
+                items: Vec::new(),
+                next: None,
+                routines: Vec::new(),
+            },
+        }),
+    ));
+    assert!(!view.waiting, "completed review read clears waiting");
+    assert_ne!(
+        view.maintenance_clock().map(|(_, name)| name),
+        Some("ai:poll"),
+        "idle Bot tab must not stay on the 16 ms ai:poll clock"
+    );
 }

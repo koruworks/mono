@@ -114,6 +114,7 @@ impl ChatSurface {
         if !failure.retryable {
             state.save = None;
         }
+        self.waiting = false;
         self.status = Some(words);
         true
     }

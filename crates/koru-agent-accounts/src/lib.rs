@@ -33,6 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 mod home;
+pub mod live_usage;
 #[cfg(feature = "usage")]
 pub mod usage;
 
@@ -418,6 +419,16 @@ impl Accounts {
 
     pub fn registry_path(&self) -> PathBuf {
         self.sessions.join(REGISTRY_FILE)
+    }
+
+    /// The sessions directory holding `accounts.json` and `account-usage-cache.json`.
+    pub fn sessions_dir(&self) -> &Path {
+        &self.sessions
+    }
+
+    /// Path to the shared non-secret usage & rate-limit cooldown cache.
+    pub fn usage_cache_path(&self) -> PathBuf {
+        live_usage::cache_path(&self.sessions)
     }
 
     fn lock_path(&self) -> PathBuf {

@@ -245,3 +245,37 @@ fn auth_required_failure_shows_needs_sign_in_banner_and_opens_settings() {
             if stopped.id == turn.id
     ));
 }
+
+#[test]
+fn run_ended_mid_turn_shows_stopped_unexpectedly_and_offers_retry_and_stop() {
+    let (mut view, commands, _) = surface();
+    let turn = fail(&mut view, "needs_you");
+    let managed = view.managed.as_mut().unwrap();
+    managed.snapshot.turns[0].details = serde_json::json!({"setup_failure": "run_ended"});
+
+    assert!(view.failed_start().is_some());
+    assert_eq!(
+        view.footer_line(),
+        Some(koru_i18n::t(view.lang, koru_i18n::Key::BotsEngineRunEnded))
+    );
+    assert_eq!(
+        view.footer_link_kinds(),
+        vec![
+            FooterLink::Failure(FailureAction::Retry),
+            FooterLink::Failure(FailureAction::Stop),
+        ]
+    );
+    while commands.try_recv().is_ok() {}
+    assert!(view.run_failure_action(FailureAction::Retry));
+    assert!(matches!(
+        commands.try_iter().last(),
+        Some(Command::Engine { command: C::Retry { turn: retried, fresh: false, .. }, .. })
+            if retried == turn.id
+    ));
+    assert!(view.run_failure_action(FailureAction::Stop));
+    assert!(matches!(
+        commands.try_iter().last(),
+        Some(Command::Engine { command: C::Stop { turn: stopped, .. }, .. })
+            if stopped.id == turn.id
+    ));
+}

@@ -60,8 +60,11 @@ mod tokens;
 const PANEL_RADIUS: f32 = 8.0;
 /// The rows shown at once; the keyboard and the wheel move through the rest.
 pub(crate) const VISIBLE_ROWS: usize = 8;
-/// A list older than this is asked for again when a new `$` is typed.
-pub(crate) const STALE_AFTER: Duration = Duration::from_secs(5);
+/// A list older than this is asked for again when a new `$` or `/` is typed.
+/// Kept at 60 s because each `DiscoverCommands` spawns a fresh agent CLI/ACP
+/// process (`codex app-server`, `claude-agent-acp`, etc.); switching folders or
+/// providers still refreshes immediately because `source` includes both.
+pub(crate) const STALE_AFTER: Duration = Duration::from_secs(60);
 /// How long an ask that has not been answered holds off another.
 const ASK_PATIENCE: Duration = Duration::from_secs(30);
 

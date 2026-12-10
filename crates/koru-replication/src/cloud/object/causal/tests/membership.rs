@@ -241,3 +241,52 @@ fn strict_manifest_traversal_budgets_fail_without_partial_rows() {
         );
     }
 }
+
+fn restored(doc: &LoroDoc) -> RestoredContent {
+    let raw = snapshot_object(0, doc);
+    let bound = bind_fixture(&raw);
+    restore_chain(
+        bound,
+        CheckpointOrigin::FirstCloudCheckpoint,
+        &[],
+        head(bound),
+        limits(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_workspace_name_comes_from_the_verified_manifest_meta() {
+    let doc = manifest(2);
+    assert_eq!(
+        restored(&doc).workspace_name().as_deref(),
+        Some("Private workspace")
+    );
+    let meta = doc.get_map("meta");
+    meta.insert("name", "Ünïcode 工作区").unwrap();
+    assert_eq!(
+        restored(&doc).workspace_name().as_deref(),
+        Some("Ünïcode 工作区")
+    );
+    let longest = "é".repeat(MAX_WORKSPACE_NAME_CHARS);
+    meta.insert("name", longest.as_str()).unwrap();
+    assert_eq!(restored(&doc).workspace_name(), Some(longest));
+}
+
+/// No name is better than a wrong one: the surfaces fall back to "Workspace".
+#[test]
+fn a_blank_overlong_or_missing_workspace_name_is_none() {
+    let doc = manifest(2);
+    let meta = doc.get_map("meta");
+    for blank in ["", "   "] {
+        meta.insert("name", blank).unwrap();
+        assert_eq!(restored(&doc).workspace_name(), None, "{blank:?}");
+    }
+    meta.insert("name", "a".repeat(MAX_WORKSPACE_NAME_CHARS + 1).as_str())
+        .unwrap();
+    assert_eq!(restored(&doc).workspace_name(), None);
+    meta.insert("name", 7).unwrap();
+    assert_eq!(restored(&doc).workspace_name(), None);
+    meta.delete("name").unwrap();
+    assert_eq!(restored(&doc).workspace_name(), None);
+}

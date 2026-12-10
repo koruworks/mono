@@ -269,7 +269,12 @@ impl ManagedProviderFactory for CodexFactory {
         .with_selection(request.selection)
         .with_mcp_servers(request.mcp_servers)
         .with_questions(request.questions)
-        .with_account(request.account);
+        .with_account(request.account)
+        .with_accounts_sessions_dir(
+            self.accounts
+                .as_ref()
+                .map(|accounts| accounts.sessions_dir().to_path_buf()),
+        );
         let wake: Arc<dyn ProviderWake> = config.wake.clone();
         Ok(ManagedProvider {
             control: Box::new(CodexControl::new(config)),

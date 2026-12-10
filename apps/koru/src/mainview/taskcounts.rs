@@ -57,6 +57,8 @@ use koru_store_wire::tasks::{BucketWindows, LifecycleFilter, TaskQuery, TaskQuer
 /// document imported in another window (`mainview::task_events`). This
 /// interval is what is left for a Store that publishes no events.
 const REFRESH_EVERY: Duration = Duration::from_secs(30);
+/// How often the window checks an in-flight worker channel without spinning.
+const IN_FLIGHT_POLL: Duration = Duration::from_millis(50);
 
 /// The corpus-wide count and overdue share of one list, keyed by its stored id.
 type Groups = HashMap<String, (usize, usize)>;
@@ -90,6 +92,10 @@ pub struct TaskCountsPanel {
     told: bool,
     generation: u64,
     receiver: Option<Receiver<Stamped>>,
+    /// Next bounded wake to check an in-flight worker answer. Kept separate
+    /// from `next_refresh` so an invalidation arriving mid-fetch does not make
+    /// `deadline()` return an already-expired `Instant` (`no_sleep` spin).
+    poll_at: Option<Instant>,
     next_refresh: Option<Instant>,
     counts: TaskCounts,
     groups: Groups,
@@ -288,9 +294,13 @@ impl TaskCountsPanel {
     /// The only clock this panel contributes to the event loop. A hidden rail
     /// has no deadline and therefore no background traffic.
     pub fn deadline(&self) -> Option<Instant> {
-        (self.visible && self.workspace.is_some())
-            .then_some(self.next_refresh)
-            .flatten()
+        if !self.visible || self.workspace.is_none() {
+            return None;
+        }
+        if self.receiver.is_some() {
+            return self.poll_at;
+        }
+        self.next_refresh
     }
 
     /// Answers whether anything the rail draws changed.
@@ -329,14 +339,26 @@ impl TaskCountsPanel {
         // copy that used to live here could not fire until the first answer had
         // set the day it kept, and read the clock a second time on every tick.
 
-        if let Some(receiver) = &self.receiver
-            && let Ok(stamped) = receiver.try_recv()
-        {
-            self.receiver = None;
-            let current =
-                Some(stamped.workspace) == self.workspace && stamped.generation == self.generation;
-            if current {
-                changed |= self.apply(stamped.answer, &stamped.carried, now);
+        if let Some(receiver) = &self.receiver {
+            match receiver.try_recv() {
+                Ok(stamped) => {
+                    self.receiver = None;
+                    self.poll_at = None;
+                    let current = Some(stamped.workspace) == self.workspace
+                        && stamped.generation == self.generation;
+                    if current {
+                        changed |= self.apply(stamped.answer, &stamped.carried, now);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if self.poll_at.is_none_or(|at| at <= now) {
+                        self.poll_at = Some(now + IN_FLIGHT_POLL);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.receiver = None;
+                    self.poll_at = None;
+                }
             }
         }
 
@@ -345,7 +367,7 @@ impl TaskCountsPanel {
             && self.next_refresh.is_some_and(|due| due <= now)
         {
             self.next_refresh = Some(now + self.refresh_every());
-            changed |= self.start();
+            changed |= self.start(now);
         }
         changed
     }
@@ -423,7 +445,7 @@ impl TaskCountsPanel {
 
     /// Start one refresh. Answers whether the *drawn* state changed, which for
     /// a start is only ever "we have no client and have not said so yet".
-    fn start(&mut self) -> bool {
+    fn start(&mut self, now: Instant) -> bool {
         let Some(workspace) = self.workspace else {
             return false;
         };
@@ -451,6 +473,7 @@ impl TaskCountsPanel {
             }) {
             Ok(_) => {
                 self.receiver = Some(receive);
+                self.poll_at = Some(now + IN_FLIGHT_POLL);
                 false
             }
             Err(error) => {

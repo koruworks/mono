@@ -13,7 +13,7 @@ use crate::{
 };
 use koru_session_runtime::providers::{
     ManagedProvider, ManagedProviderFactory, ManagedProviderRegistry, ManagedProviderRequest,
-    ProviderDiagnostic, ProviderFailure, ProviderStage, builtin_providers,
+    ProviderDiagnostic, ProviderFailure, ProviderStage, builtin_providers_with_accounts,
 };
 use std::{
     collections::BTreeMap,
@@ -154,7 +154,8 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         {
             SetupFailure::AuthenticationRequired
         }
-        sessions::Failure::Provider(_) | sessions::Failure::ProviderEnded => SetupFailure::Provider,
+        sessions::Failure::Provider(_) => SetupFailure::Provider,
+        sessions::Failure::ProviderEnded => SetupFailure::RunEnded,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,
         sessions::Failure::Engine(Error::MemoryInTrash) => SetupFailure::MemoryInTrash,
@@ -196,7 +197,10 @@ pub(super) fn run(
         })
         .unwrap_or_default();
     let factory: Arc<dyn ManagedProviderFactory> = Arc::new(Factory {
-        registry: builtin_providers(paths.clone()),
+        registry: builtin_providers_with_accounts(
+            paths.clone(),
+            koru_agent_accounts::Accounts::in_root(&bootstrap.root),
+        ),
         root: bootstrap.root.clone(),
         bot: bootstrap.bot,
     });

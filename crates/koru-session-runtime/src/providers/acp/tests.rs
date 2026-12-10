@@ -917,8 +917,8 @@ fn ten_one_mebibyte_pictures_fit_the_prompt_frame_while_reads_stay_bounded() {
     let mut h = harness(FakeAcpConfig::default(), None, None);
     h.control.config.attachment_paths = Arc::new(ImagePath);
     h.control.image_reader = Box::new(MebibyteImages);
-    // What the agent sends Koru keeps its small bound; only Koru's own
-    // prompt frame grew (chat-attachments D6).
+    // Inbound and outbound frames both use bounded limits; inbound accommodates
+    // base64 images returned by Read tools and `session/load` history replay.
     assert_eq!(
         h.control.config.maximum_inbound_frame_bytes,
         crate::providers::DEFAULT_PROVIDER_FRAME_BYTES

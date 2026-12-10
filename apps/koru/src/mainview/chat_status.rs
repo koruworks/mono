@@ -291,11 +291,10 @@ impl MainView {
             let now = Instant::now();
             let due = self.chat_status_frame_at.is_none_or(|at| now >= at);
             if due || changed {
-                // Share the exact step instant with `first_bot.faces` when a
-                // bot face is also swaying so both tick on one GPU frame.
-                let next = self
-                    .bot_faces_deadline_at(now)
-                    .unwrap_or_else(|| now + koru_chats_ui::status::FRAME);
+                // Share the process-wide cadence grid with `FaceClock` and
+                // `ChatSurface::work_tick` so every working animation lands on
+                // one GPU frame.
+                let next = koru_draw::anim::next_cadence_step(now, koru_chats_ui::status::FRAME);
                 self.chat_status_frame_at = Some(next);
             }
             due
@@ -336,8 +335,9 @@ impl MainView {
             let at = self
                 .chat_status_frame_at
                 .filter(|at| *at > now)
-                .or_else(|| self.bot_faces_deadline_at(now))
-                .unwrap_or_else(|| now + koru_chats_ui::status::FRAME);
+                .unwrap_or_else(|| {
+                    koru_draw::anim::next_cadence_step(now, koru_chats_ui::status::FRAME)
+                });
             deadline = Some(deadline.map_or(at, |was| was.min(at)));
         }
         deadline

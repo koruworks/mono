@@ -458,7 +458,20 @@ fn observe(
             steer_at = std::time::Instant::now() + Duration::from_millis(200);
             steering = steer(start, database, control, turn, saved)?;
         }
-        let Some(event) = control.next_event(Duration::from_millis(100))? else {
+        let Some(event) = control
+            .next_event(Duration::from_millis(100))
+            .map_err(|error| {
+                if accepted
+                    && error.code != koru_session_protocol::ErrorCode::CapabilityNotNegotiated
+                    && error.diagnostic
+                        != koru_session_runtime::providers::ProviderDiagnostic::AuthenticationRequired
+                {
+                    Failure::ProviderEnded
+                } else {
+                    Failure::Provider(error)
+                }
+            })?
+        else {
             continue;
         };
         let bytes = encode(&event)?;

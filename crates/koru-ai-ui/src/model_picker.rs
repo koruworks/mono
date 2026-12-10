@@ -616,6 +616,21 @@ impl crate::ChatSurface {
         self.chat_model_open
     }
 
+    /// The `(agent_kind, account_id)` currently shown in the open model
+    /// picker's account header, or `None` when closed, on *Favorites*, or on a
+    /// provider without managed accounts. Used to scope usage queries to the
+    /// single account on screen instead of polling every account of every agent.
+    pub fn model_picker_shown_account(&self) -> Option<(String, Option<String>)> {
+        if !self.chat_model_open {
+            return None;
+        }
+        let entry = self.picker_read(|picker| picker.entry())?;
+        let provider = entry.provider()?;
+        let key = agent_key(provider)?;
+        let account = self.active_account_id(provider)?;
+        Some((key.to_owned(), account))
+    }
+
     pub fn take_agent_settings_request(&mut self) -> bool {
         std::mem::take(&mut self.agent_settings_request)
     }

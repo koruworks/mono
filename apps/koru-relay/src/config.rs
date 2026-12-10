@@ -155,12 +155,12 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             config.http_port
         )));
     }
-    if let Some(contact) = &config.acme_contact {
-        if !contact.contains('@') {
-            return Err(ConfigError::Invalid(format!(
-                "acme_contact `{contact}` is not an email address"
-            )));
-        }
+    if let Some(contact) = &config.acme_contact
+        && !contact.contains('@')
+    {
+        return Err(ConfigError::Invalid(format!(
+            "acme_contact `{contact}` is not an email address"
+        )));
     }
     Ok(())
 }
@@ -177,7 +177,12 @@ impl Config {
     /// with one ACME certificate naming every hostname, QAD on UDP sharing
     /// that certificate, and a private metrics server.
     pub fn server_config(&self) -> ServerConfig {
-        let mut relay = RelayConfig::new(SocketAddr::new(PUBLIC, self.http_port));
+        // With TLS the library serves only its captive-portal service on
+        // this address, and serves it with no deadline, which let internet
+        // scanners exhaust the relay's descriptors. `captive` answers the
+        // public port instead; the library's listener goes where nobody can
+        // reach it.
+        let mut relay = RelayConfig::new(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
         relay.key_cache_capacity = Some(KEY_CACHE_CAPACITY);
 
         // The builder iroh-relay wants from us; the ACME resolver is
@@ -215,6 +220,12 @@ impl Config {
         server.quic = Some(quic);
         server.metrics_addr = Some(self.metrics_bind);
         server
+    }
+
+    /// The public port-80 address, answered by [`koru_relay::captive`] rather
+    /// than by the library (see [`Config::server_config`]).
+    pub fn captive_portal_addr(&self) -> SocketAddr {
+        SocketAddr::new(PUBLIC, self.http_port)
     }
 }
 

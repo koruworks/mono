@@ -88,3 +88,11 @@ fn provider_auth_required_maps_to_authentication_required_setup_failure() {
         SetupFailure::AuthenticationRequired
     ));
 }
+
+#[test]
+fn provider_ended_mid_turn_maps_to_run_ended_not_provider_start_failure() {
+    assert!(matches!(
+        failure(&sessions::Failure::ProviderEnded),
+        SetupFailure::RunEnded
+    ));
+}

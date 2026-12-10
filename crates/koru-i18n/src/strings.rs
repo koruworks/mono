@@ -1889,6 +1889,8 @@ pub enum Key {
     BotsEngineWaiting,
     /// The line above the composer when the Bot's turn could not start; Retry, Start new and Stop follow it. Non-English columns machine-written, awaiting a native read.
     BotsEngineCouldNotStart,
+    /// The line above the composer when the Bot started working and then stopped unexpectedly before finishing; Retry and Stop follow it. Non-English columns machine-written, awaiting a native read.
+    BotsEngineRunEnded,
     /// The line above the composer when the Bot's selected account needs sign-in; Sign in, Retry and Stop follow it. Non-English columns machine-written, awaiting a native read.
     BotsEngineAuthRequired,
     /// Action link after an auth-required Bot failure: open Agent providers settings to sign in again. Non-English columns machine-written, awaiting a native read.
@@ -1952,6 +1954,10 @@ pub enum Key {
     BotsReviewCouldNotStartWith,
     /// Review card body when a Bot couldn't start in another named conversation. Non-English columns machine-written, awaiting a native read.
     BotsReviewCouldNotStartIn,
+    /// Review card body when a Bot stopped unexpectedly mid-turn in a Bot-to-Bot conversation. Non-English columns machine-written, awaiting a native read.
+    BotsReviewRunEndedWith,
+    /// Review card body when a Bot stopped unexpectedly mid-turn in another named conversation. Non-English columns machine-written, awaiting a native read.
+    BotsReviewRunEndedIn,
     /// A Bot tab's header while the Bot is read for the first time. Never a Bot claimed early.
     BotsBotLoading,
     /// The Bot service did not answer a Bot tab. Shown **over what the header showed before**, never as an empty tab.
@@ -6027,7 +6033,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4361] = [
+    pub const ALL: [Key; 4364] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7367,6 +7373,7 @@ impl Key {
         Key::BotsConversationUnavailable,
         Key::BotsEngineWaiting,
         Key::BotsEngineCouldNotStart,
+        Key::BotsEngineRunEnded,
         Key::BotsEngineAuthRequired,
         Key::BotsEngineSignIn,
         Key::BotsEngineAgentUnsupported,
@@ -7412,6 +7419,8 @@ impl Key {
         Key::BotsReviewWaitingIn,
         Key::BotsReviewCouldNotStartWith,
         Key::BotsReviewCouldNotStartIn,
+        Key::BotsReviewRunEndedWith,
+        Key::BotsReviewRunEndedIn,
         Key::BotsBotLoading,
         Key::BotsBotUnavailable,
         Key::BotsBotNoAccess,
@@ -19878,6 +19887,7 @@ pub const ROWS: &[Row] = &[
         ja: "開始を待っています…",
     },
     Row { key: Key::BotsEngineCouldNotStart, en: "This Bot couldn't start.", es: "Este bot no pudo iniciarse.", pt_br: "Este bot não conseguiu iniciar.", de: "Dieser Bot konnte nicht starten.", fr: "Ce bot n'a pas pu démarrer.", ar: "تعذّر بدء هذا البوت.", zh_hans: "此机器人无法启动。", ja: "このボットを開始できませんでした。" },
+    Row { key: Key::BotsEngineRunEnded, en: "This Bot stopped unexpectedly.", es: "Este bot se detuvo inesperadamente.", pt_br: "Este bot parou inesperadamente.", de: "Dieser Bot wurde unerwartet beendet.", fr: "Ce bot s'est arrêté de manière inattendue.", ar: "توقف هذا البوت بشكل غير متوقع.", zh_hans: "此机器人意外停止。", ja: "このボットは予期せず停止しました。" },
     Row { key: Key::BotsEngineAuthRequired, en: "This Bot's account needs sign-in.", es: "La cuenta de este bot requiere iniciar sesión.", pt_br: "A conta deste bot precisa entrar novamente.", de: "Das Konto dieses Bots erfordert eine Anmeldung.", fr: "Le compte de ce bot nécessite une connexion.", ar: "يتطلب حساب هذا البوت تسجيل الدخول.", zh_hans: "此机器人的账户需要重新登录。", ja: "このボットのアカウントはサインインが必要です。" },
     Row { key: Key::BotsEngineSignIn, en: "Sign in", es: "Iniciar sesión", pt_br: "Entrar", de: "Anmelden", fr: "Se connecter", ar: "تسجيل الدخول", zh_hans: "登录", ja: "サインイン" },
     Row { key: Key::BotsEngineAgentUnsupported, en: "This agent refused to start with this chat's settings — its model, level or mode. Choose another model, or another agent.", es: "Este agente se negó a iniciar con la configuración de este chat: su modelo, nivel o modo. Elige otro modelo u otro agente.", pt_br: "Este agente se recusou a iniciar com as configurações deste chat: o modelo, o nível ou o modo. Escolha outro modelo ou outro agente.", de: "Dieser Agent hat den Start mit den Einstellungen dieses Chats abgelehnt – Modell, Stufe oder Modus. Wähle ein anderes Modell oder einen anderen Agenten.", fr: "Cet agent a refusé de démarrer avec les réglages de cette conversation : son modèle, son niveau ou son mode. Choisissez un autre modèle ou un autre agent.", ar: "رفض هذا الوكيل البدء بإعدادات هذه الدردشة: النموذج أو المستوى أو الوضع. اختر نموذجًا آخر أو وكيلًا آخر.", zh_hans: "此智能体拒绝以此对话的设置启动（模型、级别或模式）。请选择其他模型或其他智能体。", ja: "このエージェントは、このチャットの設定（モデル、レベル、モード）での起動を拒否しました。別のモデルか別のエージェントを選んでください。" },
@@ -20171,6 +20181,8 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::BotsReviewWaitingIn, en: "Waiting for you in {}.", es: "Esperándote en {}.", pt_br: "Aguardando você em {}.", de: "Wartet in {} auf dich.", fr: "Vous attend dans {}.", ar: "بانتظارك في \u{2068}{}\u{2069}.", zh_hans: "在 {} 中等待你。", ja: "{} であなたの対応を待っています。" },
     Row { key: Key::BotsReviewCouldNotStartWith, en: "This Bot couldn't start in its conversation with {}.", es: "Este bot no pudo iniciarse en su conversación con {}.", pt_br: "Este bot não conseguiu iniciar na conversa com {}.", de: "Dieser Bot konnte in der Unterhaltung mit {} nicht starten.", fr: "Ce bot n'a pas pu démarrer dans sa conversation avec {}.", ar: "تعذّر بدء هذا البوت في محادثته مع \u{2068}{}\u{2069}.", zh_hans: "此机器人无法在与 {} 的对话中启动。", ja: "このボットは {} との会話で開始できませんでした。" },
     Row { key: Key::BotsReviewCouldNotStartIn, en: "This Bot couldn't start in {}.", es: "Este bot no pudo iniciarse en {}.", pt_br: "Este bot não conseguiu iniciar em {}.", de: "Dieser Bot konnte in {} nicht starten.", fr: "Ce bot n'a pas pu démarrer dans {}.", ar: "تعذّر بدء هذا البوت في \u{2068}{}\u{2069}.", zh_hans: "此机器人无法在 {} 中启动。", ja: "このボットは {} で開始できませんでした。" },
+    Row { key: Key::BotsReviewRunEndedWith, en: "This Bot stopped unexpectedly in its conversation with {}.", es: "Este bot se detuvo inesperadamente en su conversación con {}.", pt_br: "Este bot parou inesperadamente na conversa com {}.", de: "Dieser Bot wurde in der Unterhaltung mit {} unerwartet beendet.", fr: "Ce bot s'est arrêté de manière inattendue dans sa conversation avec {}.", ar: "توقف هذا البوت بشكل غير متوقع في محادثته مع \u{2068}{}\u{2069}.", zh_hans: "此机器人在与 {} 的对话中意外停止。", ja: "このボットは {} との会話で予期せず停止しました。" },
+    Row { key: Key::BotsReviewRunEndedIn, en: "This Bot stopped unexpectedly in {}.", es: "Este bot se detuvo inesperadamente en {}.", pt_br: "Este bot parou inesperadamente em {}.", de: "Dieser Bot wurde in {} unerwartet beendet.", fr: "Ce bot s'est arrêté de manière inattendue dans {}.", ar: "توقف هذا البوت بشكل غير متوقع في \u{2068}{}\u{2069}.", zh_hans: "此机器人在 {} 中意外停止。", ja: "このボットは {} で予期せず停止しました。" },
     Row {
         key: Key::BotsBotLoading,
         en: "Loading this bot…",

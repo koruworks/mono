@@ -312,6 +312,11 @@ impl ManagedProviderFactory for AcpFactory {
             self.attachment_paths.clone(),
         )?
         .with_account(request.account)
+        .with_accounts_sessions_dir(
+            self.accounts
+                .as_ref()
+                .map(|accounts| accounts.sessions_dir().to_path_buf()),
+        )
         .with_delegation(request.delegation)
         .with_selection(request.selection)
         .with_mcp_servers(request.mcp_servers)

@@ -98,6 +98,11 @@ pub(crate) const TEAM_LINE: Key = Key::surface(SURFACE, "team-pause-line");
 /// reply — moves nothing here, so an older read is not trusted to say
 /// nothing runs, and the question then defaults to Cancel.
 pub(crate) const ACTIVITY_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+/// While the shown roster holds any `Running` Bot activity — for example a
+/// scheduled Routine or a background conversation whose tab is not open — re-read
+/// activity on this slow cadence so finished work clears automatically instead of
+/// leaving the sidebar stuck animating at 20 FPS indefinitely.
+const ACTIVITY_RUNNING_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 /// The bounded clock an unanswered listing is asked again on: 250 ms,
 /// doubling to two seconds, the lifecycle UI's own.
 const LIST_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
@@ -346,6 +351,9 @@ pub(crate) struct BotsRoster {
     /// roster being hidden (nothing is read while hidden) and by a change
     /// of workspace.
     activity_read_at: Option<std::time::Instant>,
+    /// Next bounded re-read of activity while any Bot is reported `Running`
+    /// on a shown roster, so work that finishes outside an open tab clears.
+    activity_next: Option<std::time::Instant>,
     work: Cell<Work>,
     cache: RefCell<TextCache>,
     started: bool,
@@ -566,6 +574,7 @@ impl BotsRoster {
         self.activity_truncated = false;
         self.activity_in_flight = false;
         self.activity_read_at = None;
+        self.activity_next = None;
         self.activity_seq = self.activity_seq.wrapping_add(1);
         self.archived.clear();
         self.archived_load = Load::Cold;
@@ -616,6 +625,7 @@ impl BotsRoster {
             self.archived_fresh = false;
             // Nothing tells a hidden roster that work started or stopped.
             self.activity_read_at = None;
+            self.activity_next = None;
             self.focus = None;
             self.hover = None;
             // Nothing is listed while hidden: shown again, it lists once.
@@ -649,6 +659,15 @@ impl BotsRoster {
         {
             self.list_next = None;
             self.fresh = false;
+        }
+        // A running Bot's bounded activity re-read came due: ask again so
+        // finished background work (e.g. a Routine) clears.
+        if self
+            .activity_next
+            .is_some_and(|at| at <= std::time::Instant::now())
+        {
+            self.activity_next = None;
+            self.activity_owed = true;
         }
         let asked = !self.fresh && self.refresh();
         let archived = self.archived_open && !self.archived_fresh && self.ask_archived();
@@ -1029,6 +1048,7 @@ impl BotsRoster {
         self.activity_seq = seq;
         self.activity_owed = false;
         self.activity_in_flight = true;
+        self.activity_next = None;
         let mut work = self.work.get();
         work.commands += 1;
         self.work.set(work);
@@ -1319,16 +1339,23 @@ impl BotsRoster {
             return false;
         }
         self.activity_in_flight = false;
+        let now = std::time::Instant::now();
         match result {
             Ok(page) => {
                 self.activity = page.entries;
                 self.activity_truncated = page.truncated;
-                self.activity_read_at = Some(std::time::Instant::now());
+                self.activity_read_at = Some(now);
             }
             // What was shown stays on the rows, but it is not what the
             // window knows is running now.
             Err(_) => self.activity_read_at = None,
         }
+        self.activity_next = (self.shown
+            && self
+                .activity
+                .iter()
+                .any(|entry| entry.state == BotActivityState::Running))
+        .then(|| now + ACTIVITY_RUNNING_POLL);
         true
     }
 
@@ -1351,6 +1378,12 @@ impl BotsRoster {
 
     fn has(&self, id: BotId) -> bool {
         self.row(id).is_some()
+    }
+
+    /// When the shown roster next wants a bounded activity re-read while a Bot
+    /// is reported `Running` (`None` whenever hidden or nothing runs).
+    pub(crate) fn activity_deadline(&self) -> Option<std::time::Instant> {
+        self.shown.then_some(self.activity_next).flatten()
     }
 
     /// Whether an answer is owed — the one reason the window keeps a wake

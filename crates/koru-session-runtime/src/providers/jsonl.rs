@@ -10,8 +10,10 @@ use serde_json::Value;
 use super::{ProviderDiagnostic, ProviderFailure, ProviderStage};
 
 /// The most one frame an agent sends Koru may carry. It protects Koru from
-/// a misbehaving agent, so it stays small whatever Koru sends.
-pub const DEFAULT_PROVIDER_FRAME_BYTES: usize = 1024 * 1024;
+/// a misbehaving agent while accommodating base64 images returned in tool
+/// results (e.g. `claude-agent-acp` embeds read images in both `content` and
+/// `rawOutput`) and `session/load` history replay.
+pub const DEFAULT_PROVIDER_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// The most one frame Koru sends an ACP agent may carry: a prompt with its
 /// pictures inline as base64. Ten 1 MiB sent copies and the text fit, under
@@ -95,6 +97,9 @@ impl<R: BufRead> JsonLineReader<R> {
             if self.pending.len() + content_without_cr.len() > self.maximum_frame_bytes {
                 self.reader.consume(take);
                 self.pending.clear();
+                if self.pending.capacity() > 64 * 1024 {
+                    self.pending.shrink_to(8 * 1024);
+                }
                 if newline.is_none() {
                     self.discard_oversized_tail()?;
                 }
@@ -115,6 +120,9 @@ impl<R: BufRead> JsonLineReader<R> {
         let byte_count = self.pending.len();
         let value = serde_json::from_slice(&self.pending);
         self.pending.clear();
+        if self.pending.capacity() > 64 * 1024 {
+            self.pending.shrink_to(8 * 1024);
+        }
         value
             .map(|value| Some(ProviderFrame { value, byte_count }))
             .map_err(|_| failure(ProviderDiagnostic::MalformedFrame))

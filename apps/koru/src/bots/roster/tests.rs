@@ -2232,3 +2232,50 @@ fn a_bot_revealed_before_the_listing_is_selected_when_it_arrives() {
     assert_eq!(f.roster.selected(), Some(b.id));
     assert_eq!(f.roster.focus(), Some(row_key(b.id)));
 }
+
+/// A shown roster with a `Running` Bot activity schedules a bounded re-read so
+/// background work (such as a scheduled Routine) clears automatically once it
+/// stops, and drops the timer again when nothing runs.
+#[test]
+fn running_activity_schedules_bounded_reread_until_work_stops() {
+    let mut f = fixture();
+    let bot = f.bot("Scout");
+    f.shown_with(vec![bot.clone()]);
+    let seq = f.activity_asked();
+    let workspace = f.roster.workspace.unwrap();
+    assert!(f.roster.take_activity(
+        seq,
+        workspace,
+        Ok(BotActivityPage {
+            entries: vec![BotActivity {
+                bot_id: bot.id,
+                chat_id: bot.main_chat,
+                state: BotActivityState::Running,
+            }],
+            truncated: false,
+            next_cursor: None,
+        }),
+    ));
+    assert!(
+        f.roster.activity_deadline().is_some(),
+        "running Bot arms a bounded re-read"
+    );
+    // Expire the bounded re-read clock: maintain asks for activity again.
+    f.roster.activity_next = Some(std::time::Instant::now());
+    assert!(f.roster.maintain());
+    let seq = f.activity_asked();
+    assert!(f.roster.take_activity(
+        seq,
+        workspace,
+        Ok(BotActivityPage {
+            entries: Vec::new(),
+            truncated: false,
+            next_cursor: None,
+        }),
+    ));
+    assert_eq!(
+        f.roster.activity_deadline(),
+        None,
+        "idle roster drops the activity re-read timer"
+    );
+}

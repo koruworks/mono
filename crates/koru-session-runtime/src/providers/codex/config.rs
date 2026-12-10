@@ -44,6 +44,9 @@ pub struct CodexConfig {
     pub(super) questions: bool,
     /// The account the agent runs on; `None` is System default.
     pub(super) account: Option<koru_agent_accounts::AccountEnv>,
+    /// The sessions directory (`<root>/agent/sessions`) for recording live
+    /// `account/rateLimits/updated` snapshots into the shared usage cache.
+    pub(super) accounts_sessions_dir: Option<PathBuf>,
 }
 
 impl CodexConfig {
@@ -77,6 +80,7 @@ impl CodexConfig {
             mcp_servers: Vec::new(),
             questions: false,
             account: None,
+            accounts_sessions_dir: None,
         })
     }
 
@@ -90,6 +94,12 @@ impl CodexConfig {
     /// The account the agent runs on (agent-accounts).
     pub fn with_account(mut self, account: Option<koru_agent_accounts::AccountEnv>) -> Self {
         self.account = account;
+        self
+    }
+
+    /// The sessions directory for recording live rate-limit updates.
+    pub fn with_accounts_sessions_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.accounts_sessions_dir = dir;
         self
     }
 

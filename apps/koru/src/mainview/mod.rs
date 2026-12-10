@@ -17722,7 +17722,7 @@ impl View for MainView {
                 .listing_deadline()
                 .map(|at| (at, "view:ai_listing"))
         };
-        let clocks: [Option<(Instant, &'static str)>; 38] = [
+        let clocks: [Option<(Instant, &'static str)>; 39] = [
             self.files_reader
                 .pending
                 .then(|| (Instant::now() + Duration::from_millis(50), "view:files")),
@@ -17830,6 +17830,14 @@ impl View for MainView {
                     "view:explore_bots",
                 )
             }),
+            // While the shown roster holds a running Bot (e.g. a Routine whose
+            // tab is not open), re-read activity on a slow cadence so finished
+            // work clears instead of animating forever.
+            self.explore
+                .showing_bots()
+                .then(|| self.explore.bots().activity_deadline())
+                .flatten()
+                .map(|at| (at, "view:explore_bots_activity")),
             // And while the window waits to learn whose a conversation it
             // was asked to open is (Bots P1.8, B1).
             self.bot_labels.awaiting().then(|| {

@@ -220,16 +220,11 @@ fn one_clock_gives_every_face_one_deadline_and_only_working_faces_move() {
     assert_eq!(clock.pose(3, true, later), FacePose::at(1730, 3));
     assert_ne!(clock.pose(3, true, later), FacePose::STILL);
     assert_eq!(clock.pose(3, false, later), FacePose::STILL);
-    // One deadline, on the frame grid, whichever face asks and however many.
-    assert_eq!(
-        clock.deadline(later),
-        Some(t0 + Duration::from_millis(1750))
-    );
-    let on_the_step = t0 + Duration::from_millis(1750);
-    assert_eq!(
-        clock.deadline(on_the_step),
-        Some(t0 + Duration::from_millis(1800))
-    );
+    // One deadline, on the shared cadence grid, whichever face asks and however many.
+    let step = Duration::from_millis(FACE_FRAME_MS);
+    let expected = crate::anim::next_cadence_step(later, step);
+    assert_eq!(clock.deadline(later), Some(expected));
+    assert_eq!(clock.deadline(expected), Some(expected + step));
     // A late frame still names a deadline in the future.
     let late = t0 + Duration::from_millis(60_010);
     assert!(clock.deadline(late).unwrap() > late);
