@@ -893,9 +893,11 @@ echo   font-test  open the font comparison editor with pixel zoom and rendering 
 echo   root       build and open an isolated root, or reuse binaries already running;
 echo              never stops processes; its Agent registers real global shortcuts
 echo              root [path] [--mcp] also builds the sibling MCP bridge;
-echo              --mcp registers it with agent CLIs as koru_^<branch^>
+echo              --mcp registers it with agent CLIs as koru_^<branch^>;
+echo              root a,b (or root a b) builds once and opens both roots
 echo   root-open  open an isolated root using built binaries, without rebuilding
-echo   root-stop  stop that root's Agent and services (close windows first)
+echo   root-stop  stop that root's windows, Agent and services;
+echo              root-open and root-stop also take several roots
 echo   build-root-signed  build/register a signed rooted Windows notification test
 echo   run-root-signed    launch the latest signed rooted Windows notification test
 echo   stop       stop every Koru process on this machine
@@ -952,7 +954,8 @@ echo.
 echo First clone? Just run "koru.bat run" - it fetches the fonts for you.
 echo.
 echo Isolated stack: "koru.bat root" uses .dev-data\root-mode. Set KORU_ROOT or
-echo pass one path to override it; use the exact same path with "root-stop".
+echo pass a path to override it; use the exact same path with "root-stop".
+echo Two roots for a collaboration pass: koru.bat root .dev-data\new-a,.dev-data\new-b
 echo.
 echo Diagnostics: scripts\dev\capture-stalls.ps1 records a stall trace, and
 echo "python scripts\dev\read-events.py" reads a build's events journal read-only.

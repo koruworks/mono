@@ -155,9 +155,9 @@ class RootArguments(unittest.TestCase):
     def test_unknown_duplicate_extra_and_empty_arguments_have_no_effects(self):
         for args in [
             ("root", "--invalid"), ("root", "--mcp", "--invalid"),
-            ("root", "", "--invalid"), ("root", "one", "two"),
-            ("root", "--mcp", "--mcp"), ("root-stop", "--mcp"),
-            ("root-open", "one", "two"), ("mcp-add", "unsafe&name"),
+            ("root", "", "--invalid"), ("root", "one", "two", "--mcp"),
+            ("root", "one,,two"), ("root", "--mcp", "--mcp"),
+            ("root-stop", "--mcp"), ("mcp-add", "unsafe&name"),
             ("mcp-add", "one", "two"),
         ]:
             with self.subTest(args=args):
@@ -166,6 +166,20 @@ class RootArguments(unittest.TestCase):
                 self.assertNotIn("TEST_SETUP", result.stdout)
                 self.assertNotIn("TEST_STOP", result.stdout)
                 self.assertFalse(self.log.exists())
+
+    def test_multi_root_commands_handle_multiple_roots(self):
+        one = str(self.repo / "one")
+        two = str(self.repo / "two")
+        result = self.run_launcher("root", "one", "two")
+        self.assert_ok(result)
+        self.assertIn(f"TEST_ACTION=Open;ROOT={one}", result.stdout)
+        self.assertIn(f"TEST_ACTION=Open;ROOT={two}", result.stdout)
+        self.assertEqual(len(self.calls("cargo")), 1, "build runs once for all roots")
+
+        result = self.run_launcher("root-stop", "one,two")
+        self.assert_ok(result)
+        self.assertIn(f"TEST_ACTION=Stop;ROOT={one}", result.stdout)
+        self.assertIn(f"TEST_ACTION=Stop;ROOT={two}", result.stdout)
 
     def test_open_and_stop_keep_the_supplied_path(self):
         path = str(self.repo / "another root") + "\\"

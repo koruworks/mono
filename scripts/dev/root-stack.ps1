@@ -37,6 +37,12 @@ $ErrorActionPreference = "Stop"
 
 # Parse before dotenv imports, setup, stopping processes, or resolving a root.
 # A leading dash is always an option; use .\--mcp for a literal directory.
+#
+# root, root-open and root-stop take any number of roots, as separate
+# arguments or joined by commas (`root .dev-data\a,.dev-data\b`; cmd.exe
+# splits an unquoted comma into two arguments before this script sees them,
+# and a quoted one arrives whole). mcp-add takes at most one name.
+$roots = New-Object System.Collections.Generic.List[string]
 try {
     $mcpName = 'koru'
     if ($LauncherCommand) {
@@ -51,13 +57,20 @@ try {
                 $flagSeen = $true
             } elseif ($value.StartsWith('-')) {
                 throw "${LauncherCommand}: unknown option '$value'."
-            } elseif ($pathSeen) {
-                throw "${LauncherCommand}: takes at most one $(if ($LauncherCommand -eq 'mcp-add') { 'name' } else { 'path' })."
-            } else {
-                if ($LauncherCommand -eq 'mcp-add') { $mcpName = $value }
-                else { $Root = $value }
+            } elseif ($LauncherCommand -eq 'mcp-add') {
+                if ($pathSeen) { throw 'mcp-add: takes at most one name.' }
+                $mcpName = $value
                 $pathSeen = $true
+            } else {
+                foreach ($part in $value.Split(',')) {
+                    if ([string]::IsNullOrWhiteSpace($part)) { throw "${LauncherCommand}: empty root in '$value'." }
+                    $roots.Add($part.Trim())
+                }
             }
+        }
+        if ($roots.Count -eq 1) { $Root = $roots[0] }
+        if ($RegisterMcp -and $roots.Count -gt 1) {
+            throw 'root: --mcp registers one root; name a single root with it.'
         }
         switch ($LauncherCommand) {
             'root-open' { $Action = 'Open' }
@@ -214,6 +227,50 @@ function Build-RootBinaries([string] $Repo, [string[]] $Executables) {
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
+# **Several roots: build once, then each root in a process of its own.** A
+# child runs this script for one root (root-open for a start, so it never
+# builds again), which keeps one root's `.env.local` out of the next root's
+# environment: the dotenv rule above lets anything already in the process
+# win, so a second root in this process would inherit the first one's values.
+# One root that fails does not stop the others; the exit code says some did.
+if ($roots.Count -gt 1) {
+    Push-Location -LiteralPath $repo
+    try {
+        $bin = Get-DevelopmentBin $repo
+        if ($Action -eq 'Start') {
+            $desktopPath = Join-Path $repo ".env.production"
+            if (Test-Path -LiteralPath $desktopPath) {
+                Import-DotenvFile $desktopPath "desktop settings" | Out-Null
+            }
+            Build-RootBinaries $repo @(
+                (Join-Path $bin "koru.exe"),
+                (Join-Path $bin "koru-agent.exe"),
+                (Join-Path $bin "koru-read-worker.exe"),
+                (Join-Path $bin "koru-mcp.exe"))
+        }
+    } catch {
+        Write-Error $_
+        exit 1
+    } finally {
+        Pop-Location
+    }
+    $child = if ($Action -eq 'Stop') { 'root-stop' } else { 'root-open' }
+    $failed = @()
+    foreach ($one in $roots) {
+        Write-Host ""
+        Write-Host "[Koru] ${child}: $one"
+        [Environment]::SetEnvironmentVariable('ROOT_COMMAND_COUNT', '1', 'Process')
+        [Environment]::SetEnvironmentVariable('ROOT_COMMAND_ARG_0', $one, 'Process')
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -LauncherCommand $child
+        if ($LASTEXITCODE -ne 0) { $failed += $one }
+    }
+    if ($failed.Count -gt 0) {
+        [Console]::Error.WriteLine("koru: ${LauncherCommand} did not finish for: $($failed -join ', ')")
+        exit 1
+    }
+    exit 0
+}
+
 Push-Location -LiteralPath $repo
 try {
     if ($RegisterMcp) { $mcpName = Get-BranchMcpName $repo }
@@ -255,6 +312,134 @@ try {
         }
     }
 
+    function Normalize-RootPath([string] $Path) {
+        if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+        try {
+            $full = [System.IO.Path]::GetFullPath($Path)
+            if ($full.Length -gt 3) { $full = $full.TrimEnd('\', '/') }
+            return $full
+        } catch {
+            return $null
+        }
+    }
+
+    function Split-WindowsCommandLine([string] $CommandLine) {
+        $tokens = New-Object System.Collections.Generic.List[string]
+        if ([string]::IsNullOrWhiteSpace($CommandLine)) { return @() }
+        $length = $CommandLine.Length
+        $index = 0
+        while ($index -lt $length) {
+            while ($index -lt $length -and [char]::IsWhiteSpace($CommandLine[$index])) {
+                $index++
+            }
+            if ($index -ge $length) { break }
+            $builder = New-Object System.Text.StringBuilder
+            $inQuotes = $false
+            while ($index -lt $length) {
+                $ch = $CommandLine[$index]
+                if ($ch -eq '\') {
+                    $slashes = 0
+                    while ($index -lt $length -and $CommandLine[$index] -eq '\') {
+                        $slashes++
+                        $index++
+                    }
+                    if ($index -lt $length -and $CommandLine[$index] -eq '"') {
+                        if ($slashes -ge 2) {
+                            [void] $builder.Append('\', [int][Math]::Floor($slashes / 2))
+                        }
+                        if (($slashes % 2) -eq 1) {
+                            [void] $builder.Append('"')
+                        } else {
+                            $inQuotes = -not $inQuotes
+                        }
+                        $index++
+                    } else {
+                        [void] $builder.Append('\', $slashes)
+                    }
+                } elseif ($ch -eq '"') {
+                    $inQuotes = -not $inQuotes
+                    $index++
+                } elseif (-not $inQuotes -and [char]::IsWhiteSpace($ch)) {
+                    break
+                } else {
+                    [void] $builder.Append($ch)
+                    $index++
+                }
+            }
+            $tokens.Add($builder.ToString())
+        }
+        return $tokens.ToArray()
+    }
+
+    function Get-CommandLineRoot([string] $CommandLine) {
+        $tokens = @(Split-WindowsCommandLine $CommandLine)
+        for ($i = 0; $i -lt $tokens.Count; $i++) {
+            $token = $tokens[$i]
+            if ($token -ceq '--root' -and ($i + 1) -lt $tokens.Count) {
+                return $tokens[$i + 1]
+            }
+            if ($token.StartsWith('--root=', [System.StringComparison]::Ordinal)) {
+                return $token.Substring(7)
+            }
+        }
+        return $null
+    }
+
+    # Match only Koru windows from this checkout whose explicit --root equals
+    # this exact root; other roots, other worktrees and installed builds stay untouched.
+    function Get-RootWindowPids([string] $Executable, [string] $TargetRoot) {
+        $targetExe = Normalize-RootPath $Executable
+        $targetRootNorm = Normalize-RootPath $TargetRoot
+        if (-not $targetExe -or -not $targetRootNorm) { return @() }
+        $matched = New-Object System.Collections.Generic.List[int]
+        $entries = @(Get-CimInstance Win32_Process -Filter "Name='koru.exe'" -ErrorAction SilentlyContinue)
+        foreach ($entry in $entries) {
+            $candidateExe = Normalize-RootPath $entry.ExecutablePath
+            if (-not $candidateExe -or -not [string]::Equals($candidateExe, $targetExe, [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            $candidateRoot = Normalize-RootPath (Get-CommandLineRoot $entry.CommandLine)
+            if ($candidateRoot -and [string]::Equals($candidateRoot, $targetRootNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $matched.Add([int]$entry.ProcessId)
+            }
+        }
+        return $matched.ToArray()
+    }
+
+    function Stop-RootWindows([string] $Executable, [string] $TargetRoot) {
+        $windowPids = @(Get-RootWindowPids $Executable $TargetRoot)
+        if ($windowPids.Count -eq 0) { return 0 }
+
+        # Give each window its ordinary close path first while the root's Store
+        # is still running so settings and pending snapshots can flush cleanly.
+        foreach ($windowPid in $windowPids) {
+            $proc = Get-Process -Id $windowPid -ErrorAction SilentlyContinue
+            if ($proc -and -not $proc.HasExited) {
+                [void] $proc.CloseMainWindow()
+            }
+        }
+
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(2500)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $alive = @($windowPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+            if ($alive.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 100
+        }
+
+        $survivors = @($windowPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+        foreach ($windowPid in $survivors) {
+            try {
+                Stop-Process -Id $windowPid -Force -ErrorAction Stop
+                Wait-Process -Id $windowPid -Timeout 5 -ErrorAction SilentlyContinue
+            } catch {
+                if (Get-Process -Id $windowPid -ErrorAction SilentlyContinue) {
+                    throw "[Koru] could not stop Koru window pid ${windowPid} for ${TargetRoot}: $($_.Exception.Message)"
+                }
+            }
+        }
+        return $windowPids.Count
+    }
+
     if ($Action -eq "Open") {
         if (-not (Test-Path -LiteralPath $agent) -or -not (Test-Path -LiteralPath $app) -or -not (Test-Path -LiteralPath $reader)) {
             throw "Koru is not built; run koru.bat root `"$Root`" first"
@@ -271,9 +456,13 @@ try {
     }
 
     if ($Action -eq "Stop") {
+        $closed = Stop-RootWindows $app $Root
         Stop-RootServices
-        Write-Host "[Koru] stopped root services: $Root"
-        Write-Host "[Koru] close any Koru windows on that root separately."
+        if ($closed -gt 0) {
+            Write-Host "[Koru] stopped $closed Koru window(s) and root services: $Root"
+        } else {
+            Write-Host "[Koru] stopped root services: $Root"
+        }
         exit 0
     }
 
