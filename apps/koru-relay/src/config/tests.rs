@@ -157,8 +157,12 @@ metrics_bind = "127.0.0.1:9999"
     .unwrap();
     let server = config.server_config();
     let relay = server.relay.expect("a relay is configured");
-    assert_eq!(relay.http_bind_addr.port(), 8080);
-    assert!(relay.http_bind_addr.ip().is_unspecified());
+    // Port 80 is ours (`captive`); the library's own port-80 listener gets
+    // a loopback port nobody can reach.
+    assert_eq!(config.captive_portal_addr().port(), 8080);
+    assert!(config.captive_portal_addr().ip().is_unspecified());
+    assert!(relay.http_bind_addr.ip().is_loopback());
+    assert_eq!(relay.http_bind_addr.port(), 0);
     let tls = relay.tls.expect("production config always has TLS");
     assert_eq!(tls.https_bind_addr.port(), 8443);
     assert!(tls.https_bind_addr.ip().is_unspecified());
