@@ -20,41 +20,16 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+pub use crate::live_usage::{
+    CachedUsage, Reading, UsageWindow, WindowKind, cache_key, cache_path, claude_live_window,
+    codex_windows, forget_account, merge_windows, prune_expired, read_cache, record_cooldown,
+    record_live, record_polled,
+};
 use crate::{CLAUDE, CODEX};
 
-/// Which window a figure is for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WindowKind {
-    /// The short window: Claude's five hours, Codex's 300 minutes.
-    Session,
-    /// The week.
-    Weekly,
-    /// A week for one model family (Claude's Opus or Sonnet week).
-    WeeklyModel(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UsageWindow {
-    pub kind: WindowKind,
-    /// How much of the window is used, 0 to 100.
-    pub used_percent: f32,
-    /// When it resets, in Unix milliseconds.
-    pub resets_at_ms: Option<i64>,
-}
-
-impl UsageWindow {
-    /// How much is left, 0 to 100: what the person reads ("66% left").
-    pub fn left_percent(&self) -> f32 {
-        (100.0 - self.used_percent).clamp(0.0, 100.0)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Reading {
-    pub windows: Vec<UsageWindow>,
-    /// When it was read, Unix milliseconds.
-    pub read_at_ms: i64,
-}
+/// Upper bound on an honored `Retry-After` header so a malformed or extreme
+/// server value cannot lock out refreshes indefinitely.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(6 * 3600);
 
 /// Why there is no reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +37,13 @@ pub enum NoReading {
     /// Not signed in to a subscription, or the token has expired: the CLI
     /// renews it on its next run.
     NotSignedIn,
+    /// The service rate-limited the request (e.g. HTTP 429). `retry_after`
+    /// carries the parsed `Retry-After` duration when supplied, which outranks
+    /// all local backoff/floor waits (§7).
+    RateLimited {
+        retry_after: Option<Duration>,
+        detail: String,
+    },
     /// The service refused or failed; try later.
     Unavailable(String),
 }
@@ -70,9 +52,28 @@ impl std::fmt::Display for NoReading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotSignedIn => f.write_str("not signed in"),
+            Self::RateLimited {
+                retry_after: Some(wait),
+                detail,
+            } => write!(
+                f,
+                "rate limited ({detail}, retry after {}s)",
+                wait.as_secs()
+            ),
+            Self::RateLimited {
+                retry_after: None,
+                detail,
+            } => write!(f, "rate limited ({detail})"),
             Self::Unavailable(why) => write!(f, "unavailable: {why}"),
         }
     }
+}
+
+/// Parse an HTTP `Retry-After` header value (delta-seconds), clamped to
+/// `[1s, MAX_RETRY_AFTER]`.
+pub fn parse_retry_after(value: &str) -> Option<Duration> {
+    let secs: u64 = value.trim().parse().ok()?;
+    Some(Duration::from_secs(secs.max(1)).min(MAX_RETRY_AFTER))
 }
 
 /// Read `kind`'s usage for the home at `home`.
@@ -135,6 +136,19 @@ pub fn claude(home: &Path) -> Result<Reading, NoReading> {
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err(NoReading::NotSignedIn);
     }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+    {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_retry_after);
+        return Err(NoReading::RateLimited {
+            retry_after,
+            detail: format!("HTTP {}", status.as_u16()),
+        });
+    }
     if !status.is_success() {
         return Err(NoReading::Unavailable(format!("HTTP {}", status.as_u16())));
     }
@@ -169,65 +183,20 @@ pub fn claude_windows(body: &serde_json::Value) -> Vec<UsageWindow> {
         windows.push(UsageWindow {
             kind,
             used_percent: used as f32,
-            resets_at_ms: window.get("resets_at").and_then(time_ms),
+            resets_at_ms: window.get("resets_at").and_then(crate::live_usage::time_ms),
         });
     }
     windows
 }
 
-/// A time as the services spell it: ISO text, epoch seconds or epoch
-/// milliseconds.
-fn time_ms(value: &serde_json::Value) -> Option<i64> {
-    if let Some(number) = value.as_i64() {
-        return Some(if number > 10_000_000_000 {
-            number
-        } else {
-            number * 1000
-        });
-    }
-    parse_rfc3339_ms(value.as_str()?)
-}
-
-/// `2026-11-30T05:00:00.123456+00:00` or `…Z`, to Unix milliseconds.
-fn parse_rfc3339_ms(text: &str) -> Option<i64> {
-    let (date, rest) = text.split_once('T')?;
-    let mut date = date.split('-').map(|part| part.parse::<i64>().ok());
-    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
-    let (clock, offset_ms) = if let Some(clock) = rest.strip_suffix('Z') {
-        (clock, 0)
-    } else if let Some(at) = rest.rfind(['+', '-']) {
-        let (clock, offset) = rest.split_at(at);
-        let sign = if offset.starts_with('-') { -1 } else { 1 };
-        let mut parts = offset[1..].split(':').map(|part| part.parse::<i64>().ok());
-        let hours = parts.next()??;
-        let minutes = parts.next().flatten().unwrap_or(0);
-        (clock, sign * (hours * 3600 + minutes * 60) * 1000)
-    } else {
-        (rest, 0)
-    };
-    let mut clock = clock.split(':');
-    let hour: i64 = clock.next()?.parse().ok()?;
-    let minute: i64 = clock.next()?.parse().ok()?;
-    let seconds: f64 = clock.next().unwrap_or("0").parse().ok()?;
-    let days = days_from_civil(year, month, day);
-    Some(
-        days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + (seconds * 1000.0) as i64
-            - offset_ms,
-    )
-}
-
-/// Days since 1970-01-01 (Howard Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// `account/rateLimits/read` on Codex's app-server started on `home`.
+/// Serialized through a process-wide mutex so multiple accounts never spawn
+/// concurrent `codex app-server` subprocesses.
 pub fn codex(home: &Path) -> Result<Reading, NoReading> {
+    static CODEX_USAGE_PACER: Mutex<()> = Mutex::new(());
+    let _guard = CODEX_USAGE_PACER
+        .lock()
+        .unwrap_or_else(|held| held.into_inner());
     let answer = codex_call(home, "account/rateLimits/read", serde_json::Value::Null)?;
     let limits = answer
         .get("rateLimits")
@@ -236,37 +205,6 @@ pub fn codex(home: &Path) -> Result<Reading, NoReading> {
         windows: codex_windows(limits),
         read_at_ms: crate::now_ms(),
     })
-}
-
-/// The windows in a Codex `RateLimitSnapshot`, classed by length: 300
-/// minutes is the session window, 10080 the weekly one (§7).
-pub fn codex_windows(limits: &serde_json::Value) -> Vec<UsageWindow> {
-    let mut windows = Vec::new();
-    for key in ["primary", "secondary"] {
-        let Some(window) = limits.get(key).filter(|w| w.is_object()) else {
-            continue;
-        };
-        let Some(used) = window
-            .get("usedPercent")
-            .and_then(|v| v.as_f64())
-            .filter(|used| (0.0..=100.0).contains(used))
-        else {
-            continue;
-        };
-        let minutes = window.get("windowDurationMins").and_then(|v| v.as_i64());
-        let kind = match minutes {
-            Some(minutes) if minutes >= 7 * 24 * 60 => WindowKind::Weekly,
-            Some(_) => WindowKind::Session,
-            None if key == "primary" => WindowKind::Session,
-            None => WindowKind::Weekly,
-        };
-        windows.push(UsageWindow {
-            kind,
-            used_percent: used as f32,
-            resets_at_ms: window.get("resetsAt").and_then(time_ms),
-        });
-    }
-    windows
 }
 
 /// One request to a fresh `codex app-server` on `home`, after its
@@ -409,5 +347,13 @@ mod tests {
         assert_eq!(windows[0].resets_at_ms, Some(1_796_014_800_000));
         assert_eq!(windows[1].kind, WindowKind::Weekly);
         assert_eq!(windows[1].left_percent(), 30.0);
+    }
+
+    #[test]
+    fn retry_after_parses_seconds_and_clamps_bounds() {
+        assert_eq!(parse_retry_after("3600"), Some(Duration::from_secs(3600)));
+        assert_eq!(parse_retry_after(" 0 "), Some(Duration::from_secs(1)));
+        assert_eq!(parse_retry_after("999999"), Some(MAX_RETRY_AFTER));
+        assert_eq!(parse_retry_after("not-a-number"), None);
     }
 }

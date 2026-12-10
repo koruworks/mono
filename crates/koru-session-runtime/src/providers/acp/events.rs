@@ -134,6 +134,21 @@ impl AcpControl {
         // mode once its plan is approved, or answering a set (koru-ai D7).
         match update["sessionUpdate"].as_str() {
             Some("usage_update") => {
+                if self.config.route.is_claude()
+                    && let Some(dir) = &self.config.accounts_sessions_dir
+                    && let Some(info) = update
+                        .get("_meta")
+                        .and_then(|meta| meta.get("_claude/rateLimit"))
+                    && let Some(window) = koru_agent_accounts::live_usage::claude_live_window(info)
+                {
+                    let account_id = self.config.account.as_ref().map(|a| a.account.as_str());
+                    koru_agent_accounts::live_usage::record_live(
+                        dir,
+                        koru_agent_accounts::CLAUDE,
+                        account_id,
+                        &[window],
+                    );
+                }
                 let used = update["used"].as_u64().ok_or_else(malformed)?;
                 let size = update["size"]
                     .as_u64()

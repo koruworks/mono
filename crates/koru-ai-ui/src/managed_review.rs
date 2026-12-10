@@ -592,20 +592,32 @@ impl ChatSurface {
         result: Result<wire::Response, koru_ai_wire::Failure>,
     ) -> bool {
         let Some((bot, current, _)) = self.review_subject() else {
+            if self.review.pending.is_none() && self.attempt.is_none() {
+                self.waiting = false;
+            }
             return false;
         };
         if thread != current || self.review.pending.as_ref().is_none_or(|p| p.0 != request) {
+            if self.review.pending.is_none() && self.attempt.is_none() {
+                self.waiting = false;
+            }
             return false;
         }
         let response = match result {
             Ok(value) => value,
             Err(failure) => {
+                self.waiting = self.attempt.is_some();
                 self.review.failed = true;
                 self.status = Some(self.failure_words(&failure));
                 return true;
             }
         };
         let (_, command) = self.review.pending.take().unwrap();
+        // `queue_command` sets `self.waiting = true` for `Command::RoutineReview`.
+        // Clear it here before handling the response so a completed review read
+        // does not leave `ai:poll` waking the event loop at 62.5 Hz forever; any
+        // follow-up review request queued below re-arms `self.waiting`.
+        self.waiting = self.attempt.is_some();
         match (command, response) {
             // A page read for another filter than the one shown now: read
             // again for this one.

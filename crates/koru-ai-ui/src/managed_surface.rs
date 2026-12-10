@@ -44,6 +44,7 @@ impl ChatSurface {
             state.handoff = None;
             self.status = Some(words);
         }
+        self.waiting = false;
         self.refresh_handoff_line();
         true
     }

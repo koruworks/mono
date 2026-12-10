@@ -652,6 +652,14 @@ impl SettingsSurface {
         moved
     }
 
+    /// Which agent's expanded accounts drawer is currently open on the Agent
+    /// providers page, if any.
+    pub fn open_agent_accounts_kind(&self) -> Option<&str> {
+        (self.page == PageId::AgentProviders)
+            .then_some(self.accounts_open.as_deref())
+            .flatten()
+    }
+
     /// The rows as this surface holds them — the host's, with any press
     /// already applied.
     pub fn agent_providers(&self) -> &[AgentProviderRow] {

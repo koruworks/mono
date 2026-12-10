@@ -367,12 +367,15 @@ impl FaceClock {
     }
 
     /// **When the faces next change**: the start of the next
-    /// [`FACE_FRAME_MS`] step, the same instant for every face. `None` while
+    /// [`FACE_FRAME_MS`] step on the process-wide cadence grid, the same
+    /// instant for every face and every other working animation. `None` while
     /// nothing moves, so the window loop sleeps.
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
-        let started = self.started.filter(|_| !self.reduced_motion)?;
-        let next = (elapsed_ms(started, now) / FACE_FRAME_MS + 1) * FACE_FRAME_MS;
-        started.checked_add(Duration::from_millis(next))
+        let _started = self.started.filter(|_| !self.reduced_motion)?;
+        Some(crate::anim::next_cadence_step(
+            now,
+            Duration::from_millis(FACE_FRAME_MS),
+        ))
     }
 }
 

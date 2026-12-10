@@ -136,15 +136,27 @@ impl MainView {
     /// window: the page and the popovers read again. Called on every
     /// maintenance pass; costs a comparison when nothing moved.
     pub(super) fn maintain_agent_accounts(&mut self) -> bool {
-        // A Settings tab shows every account's usage: ask for what it shows,
-        // at most once in five minutes per account (`want_usage`'s floor).
-        if agent_accounts::available()
-            && self
-                .panes
-                .iter_groups()
-                .any(|(_, group)| matches!(group.tabs().active_tab().view, TabView::Settings(_)))
-        {
-            want_every_usage();
+        if agent_accounts::available() {
+            // Pick up live rate-limit updates written by `koru-session-host`
+            // or `koru-bot` workers (one `fs::metadata` stat when unchanged).
+            agent_accounts::sync_cached_usage();
+            // Poll usage only when Settings is actually showing the Agent
+            // providers page — active account per agent, plus every account of
+            // an agent whose accounts drawer is explicitly expanded.
+            for (_, group) in self.panes.iter_groups() {
+                if let TabView::Settings(settings) = &group.tabs().active_tab().view
+                    && settings.page() == koru_settings_ui::PageId::AgentProviders
+                {
+                    let expanded = settings.open_agent_accounts_kind();
+                    for kind in koru_agent_accounts::KINDS {
+                        if expanded == Some(kind) {
+                            agent_accounts::want_kind_usage(kind, false);
+                        } else {
+                            agent_accounts::want_active_usage(kind, false);
+                        }
+                    }
+                }
+            }
         }
         let seen = Some((
             agent_accounts::generation(),
@@ -228,10 +240,17 @@ impl MainView {
     /// the **+** pressed there is carried out. Answers whether anything
     /// changed.
     pub(super) fn maintain_chat_accounts(&mut self) -> bool {
-        let mut open = self.ai_chat.model_picker_open();
-        let mut requests: Vec<(Option<String>, koru_ai_ui::AccountRequest)> = Vec::new();
+        let mut shown_accounts: Vec<(String, Option<String>)> = Vec::new();
+        if let Some(shown) = self.ai_chat.model_picker_shown_account() {
+            shown_accounts.push(shown);
+        }
+        let mut requests: Vec<(
+            Option<String>,
+            Option<(String, Option<String>)>,
+            koru_ai_ui::AccountRequest,
+        )> = Vec::new();
         if let Some(request) = self.ai_chat.take_account_request() {
-            requests.push((None, request));
+            requests.push((None, self.ai_chat.model_picker_shown_account(), request));
         }
         self.each_tab_mut(|tab| {
             let bot = match &tab.view {
@@ -239,23 +258,26 @@ impl MainView {
                 _ => None,
             };
             if let Some(view) = tab.view.chat_view_mut() {
-                open |= view.model_picker_open();
+                let shown = view.model_picker_shown_account();
+                if let Some(shown) = &shown {
+                    shown_accounts.push(shown.clone());
+                }
                 if let Some(request) = view.take_account_request() {
-                    requests.push((bot, request));
+                    requests.push((bot, shown, request));
                 }
             }
             // *Sign in to …* in a Bot's *Agent and model* card.
             if let TabView::Bot(view) = &mut tab.view
                 && let Some(key) = view.take_sign_in_request()
             {
-                requests.push((None, koru_ai_ui::AccountRequest::SignIn(key)));
+                requests.push((None, None, koru_ai_ui::AccountRequest::SignIn(key)));
             }
             false
         });
         // **Signing in needs no accounts service**: an agent without
         // accounts signs in through its own command.
         let mut changed = false;
-        requests.retain(|(_, request)| match request {
+        requests.retain(|(_, _, request)| match request {
             koru_ai_ui::AccountRequest::SignIn(key) => {
                 changed |= self.sign_in_agent(key);
                 false
@@ -265,11 +287,11 @@ impl MainView {
         if !agent_accounts::available() {
             return changed;
         }
-        if open {
-            want_every_usage();
+        for shown in shown_accounts {
+            agent_accounts::want_usage(&shown, false);
         }
         let mut switched = false;
-        for (bot, request) in requests {
+        for (bot, shown, request) in requests {
             let applied = match request {
                 // A Bot's conversation switches its Bot (`Holder::Bot`),
                 // matching the Bot worker and *Agent and model* card; a made
@@ -284,7 +306,14 @@ impl MainView {
                 koru_ai_ui::AccountRequest::Add(key) => self.add_agent_account(&key),
                 koru_ai_ui::AccountRequest::SignIn(_) => false,
                 koru_ai_ui::AccountRequest::RefreshUsage(key) => {
-                    agent_accounts::want_kind_usage(&key, true);
+                    // Refresh only the account currently shown for `key`
+                    // (respecting any active `Retry-After` cooldown), not
+                    // every account of `key`.
+                    if let Some((_, account)) = shown.filter(|(k, _)| k == &key) {
+                        agent_accounts::want_usage(&(key, account), true);
+                    } else {
+                        agent_accounts::want_active_usage(&key, true);
+                    }
                     true
                 }
             };
@@ -337,14 +366,6 @@ impl MainView {
     /// A name typed for an account.
     pub(super) fn rename_agent_account(&mut self, id: &str, name: &str) -> bool {
         agent_accounts::rename(id, name)
-    }
-}
-
-/// Ask for the usage of every account the window can show, at most once in
-/// five minutes each.
-fn want_every_usage() {
-    for kind in koru_agent_accounts::KINDS {
-        agent_accounts::want_kind_usage(kind, false);
     }
 }
 

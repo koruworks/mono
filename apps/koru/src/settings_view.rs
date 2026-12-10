@@ -325,6 +325,11 @@ impl SettingsView {
         self.surface.set_agent_accounts(accounts)
     }
 
+    /// Which agent's accounts drawer is currently open on *Agent providers*.
+    pub fn open_agent_accounts_kind(&self) -> Option<&str> {
+        self.surface.open_agent_accounts_kind()
+    }
+
     pub fn set_bots_capacity(&mut self, value: Option<u32>) -> bool {
         self.surface.set_bots_capacity(value)
     }

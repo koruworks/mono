@@ -2307,6 +2307,10 @@ struct Pane<V> {
     /// minutes ago — so the shell tracks the press itself and closes it when
     /// the OS says the button is no longer down. See [`press_ended_unseen`].
     pressed: bool,
+    /// Whether the OS reported this window fully occluded by others (e.g.
+    /// another desktop/fullscreen window). Cleared on `Occluded(false)`,
+    /// `Focused(true)`, and `reveal_pane`.
+    occluded: bool,
     /// Whether anything has asked for a frame since the last one was presented.
     ///
     /// **macOS sends `RedrawRequested` on its own, tens of times a second**, and
@@ -7103,7 +7107,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn request_redraw_all(&self) {
         for pane in self.panes.values() {
             pane.needs_frame.set(true);
-            pane.window.request_redraw();
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
         }
     }
 
@@ -8749,6 +8755,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 recording: None,
                 last_click: None,
                 pressed: false,
+                occluded: false,
                 drag: None,
                 press_origin: None,
                 // The first frame is always owed.
@@ -16525,7 +16532,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn repaint_everywhere(&self) {
         for pane in self.panes.values() {
             pane.needs_frame.set(true);
-            pane.window.request_redraw();
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
         }
     }
 
@@ -17508,10 +17517,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.request_redraw(id);
     }
 
+    /// Whether `pane` is not currently on screen — occluded, minimized, or
+    /// hidden in the tray — so GPU rendering and visual-only animations should
+    /// pause until it comes back. Note: a newly created window being revealed
+    /// for its first frame (`reveal_pane`) has `in_tray == false` and is NOT
+    /// skipped, so its first frame still paints before `set_visible(true)`.
+    fn pane_unshown(&self, pane: &Pane<H::V>) -> bool {
+        pane.occluded
+            || pane.window.is_minimized() == Some(true)
+            || (self.in_tray && pane.window.is_visible() == Some(false))
+    }
+
     fn request_redraw(&self, id: WindowId) {
         if let Some(pane) = self.panes.get(&id) {
             pane.needs_frame.set(true);
-            pane.window.request_redraw();
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
         }
     }
 
@@ -18180,6 +18202,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// an already-visible pane costs nothing: the frame guard skips the draw
     /// and the visibility calls are no-ops.
     fn reveal_pane(&mut self, id: WindowId) {
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.occluded = false;
+        }
         self.redraw(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
@@ -18465,6 +18490,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // screen. Safe because every source of change already asks for its own
         // redraw, which is the rule `AGENTS.md` states — this makes the rule
         // load-bearing rather than advisory.
+        if self.panes.get(&id).is_some_and(|p| self.pane_unshown(p)) {
+            return;
+        }
         if self
             .panes
             .get(&id)
@@ -20020,6 +20048,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // — delivered after this event — sees the window as unfocused.
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.focused = focused;
+                    if focused {
+                        pane.occluded = false;
+                    }
                     pane.view.set_window_focused(focused);
                 }
                 if focused {
@@ -21169,7 +21200,24 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 }
             }
 
+            WindowEvent::Occluded(occluded) => {
+                let was = self.panes.get(&id).is_some_and(|p| p.occluded);
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.occluded = occluded;
+                }
+                if was && !occluded {
+                    self.request_redraw(id);
+                }
+            }
+
             WindowEvent::RedrawRequested => {
+                if self
+                    .panes
+                    .get(&id)
+                    .is_some_and(|pane| self.pane_unshown(pane))
+                {
+                    return;
+                }
                 let began = Instant::now();
                 self.redraw(id);
                 self.loop_watch.frame(began.elapsed());
@@ -21917,6 +21965,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.perform_window_request(event_loop, id, request);
             }
         }
+        let any_visible = self.panes.values().any(|p| !self.pane_unshown(p));
         // A scrollbar fading in or out (koru_draw::scrollbar::reveal) is an
         // animation of its window's.
         let fading = |id: &WindowId| {
@@ -21926,16 +21975,20 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         let animating: Vec<WindowId> = self
             .panes
             .iter()
-            .filter(|(id, p)| p.view.animating() || fading(id))
+            .filter(|(id, p)| !self.pane_unshown(p) && (p.view.animating() || fading(id)))
             .map(|(id, _)| *id)
             .collect();
         // Each clock is offered by name, so a loop that does not rest can
         // say which one kept it awake (`loop_watch`).
-        let mut earliest = if animating.is_empty() {
+        let mut earliest = if !animating.is_empty() {
+            crate::loop_watch::Earliest::new(now + ANIMATION_FRAME, "animation")
+        } else if any_visible {
             // Wake on a slow timer so the caret can blink, instead of spinning.
             crate::loop_watch::Earliest::new(now + CARET_BLINK / 3, "caret")
         } else {
-            crate::loop_watch::Earliest::new(now + ANIMATION_FRAME, "animation")
+            // Every window is minimized, occluded, or in the tray: no caret
+            // blink needed; wake only for non-visual clocks or a slow fallback.
+            crate::loop_watch::Earliest::new(now + Duration::from_secs(5), "hidden")
         };
         // **And no later than the document needs.** The caret's timer used to be
         // the only clock, so a 300 ms poll checked on a 177 ms wake really ran
@@ -21956,11 +22009,26 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // woken by this feature.
         earliest.offer(self.dictation.deadline(), "dictation");
         for (id, pane) in &self.panes {
+            let unshown = self.pane_unshown(pane);
             if let Some((at, name)) = pane.view.maintenance_clock() {
-                earliest.offer(Some(at), name);
+                // Visual-only animation clocks (`view:bot_faces`, `view:chat_status`,
+                // `ai:work_tick`) do not need to wake the process while this window
+                // is hidden/minimized/occluded.
+                let visual_only =
+                    matches!(name, "view:bot_faces" | "view:chat_status" | "ai:work_tick");
+                if !(unshown && visual_only) {
+                    earliest.offer(Some(at), name);
+                }
             }
-            // A bar shown while the pointer moved fades once it stops.
-            earliest.offer(koru_draw::scrollbar::due(u64::from(*id)), "scrollbar");
+            // A bar shown while the pointer moved fades once it stops. Only
+            // offer future idle-fade deadlines here: any `due <= now + ANIMATION_FRAME`
+            // is already covered by `animating` above, whereas offering a past
+            // `due` before `WM_PAINT` delivers would spin with `no_sleep`.
+            if !unshown {
+                let future_bar = koru_draw::scrollbar::due(u64::from(*id))
+                    .filter(|due| *due > now + ANIMATION_FRAME);
+                earliest.offer(future_bar, "scrollbar");
+            }
             earliest.offer(
                 pane.moved_at.map(|moved_at| moved_at + WINDOW_MOVE_SETTLE),
                 "window move",
@@ -22002,7 +22070,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // keystroke arriving behind one waits for it to go out first. Every
         // *other* source of change asks for its own redraw, so the only ones
         // left here are the caret changing phase and an image just decoded.
-        if !images_decoded && self.caret_phase == Some(self.caret_on()) {
+        if !any_visible || (!images_decoded && self.caret_phase == Some(self.caret_on())) {
             return;
         }
         let ids: Vec<WindowId> = self.panes.keys().copied().collect();

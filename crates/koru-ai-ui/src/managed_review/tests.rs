@@ -3019,3 +3019,39 @@ fn review_card_links_project_previews_hover_and_open_og_card() {
     assert!(view.scroll_by(winit::event::MouseScrollDelta::LineDelta(0.0, -1.0)));
     assert_eq!(view.link_card.shown_url(later), None);
 }
+
+/// Completing a routine review response clears `waiting` so an idle Bot tab
+/// does not leave `ai:poll` waking the event loop at 62.5 Hz forever.
+#[test]
+fn review_response_clears_waiting_so_idle_bot_stops_polling() {
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let _ = commands.try_iter().count();
+    view.review.pending = None;
+    view.review.stamp = None;
+    view.refresh_reviews();
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let Command::RoutineReview { request, .. } = commands.try_recv().unwrap() else {
+        panic!("review read was queued");
+    };
+    assert!(view.waiting, "in-flight review read sets waiting");
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                count: 0,
+                items: Vec::new(),
+                next: None,
+                routines: Vec::new(),
+            },
+        }),
+    ));
+    assert!(!view.waiting, "completed review read clears waiting");
+    assert_ne!(
+        view.maintenance_clock().map(|(_, name)| name),
+        Some("ai:poll"),
+        "idle Bot tab must not stay on the 16 ms ai:poll clock"
+    );
+}

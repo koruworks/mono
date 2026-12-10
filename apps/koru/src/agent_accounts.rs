@@ -33,8 +33,23 @@ pub(crate) use koru_agent_accounts::{Account, Registry, State};
 
 /// The floor between two readings of one account's usage (§7).
 const USAGE_FLOOR: Duration = Duration::from_secs(5 * 60);
-/// After a failed reading, wait this long before trying again by itself.
-const FAILURE_BACKOFF: Duration = Duration::from_secs(60);
+/// Minimum gap for an explicit user refresh when no `Retry-After` is active.
+const EXPLICIT_REFRESH_FLOOR: Duration = Duration::from_secs(30);
+/// Exponential failure backoff bounds (§7: 30 seconds doubling to 15 minutes).
+const FAILURE_BACKOFF_BASE: Duration = Duration::from_secs(30);
+const FAILURE_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+
+fn failure_backoff(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(5);
+    let secs = FAILURE_BACKOFF_BASE.as_secs().saturating_mul(1u64 << shift);
+    Duration::from_secs(secs).min(FAILURE_BACKOFF_MAX)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
 
 /// One account of one agent: its id, `None` for System default.
 pub(crate) type Who = (String, Option<String>);
@@ -62,12 +77,25 @@ impl Usage {
     }
 }
 
+#[derive(Clone, Debug)]
+struct UsageEntry {
+    usage: Usage,
+    recorded_at: Instant,
+    credentials_stamp: Option<std::time::SystemTime>,
+    failures: u32,
+    retry_at: Option<Instant>,
+    cooldown_until_ms: Option<i64>,
+}
+
 #[derive(Default)]
 struct Shared {
-    /// Cached usage reading, when it was recorded, and the account's
-    /// credentials mtime at that moment (so a refreshed token immediately
-    /// invalidates an earlier failure).
-    usage: HashMap<Who, (Usage, Instant, Option<std::time::SystemTime>)>,
+    /// Cached usage reading, backoff state, and persisted `Retry-After`
+    /// cooldown per account.
+    usage: HashMap<Who, UsageEntry>,
+    /// Last modification time observed on `account-usage-cache.json`.
+    cache_stamp: Option<std::time::SystemTime>,
+    /// Whether `account-usage-cache.json` has been loaded at least once.
+    cache_loaded: bool,
     /// Accounts whose sign-in check is running.
     checking: HashSet<String>,
     /// Sign-ins running in the background, by account.
@@ -123,6 +151,115 @@ pub(crate) fn registry_stamp() -> Option<std::time::SystemTime> {
         .ok()
 }
 
+/// When `account-usage-cache.json` last changed (live turn updates from
+/// `koru-session-host` or `koru-bot`), or `None` while there is no file.
+/// One metadata stat.
+pub(crate) fn usage_cache_stamp() -> Option<std::time::SystemTime> {
+    let accounts = service().accounts.as_ref()?;
+    std::fs::metadata(accounts.usage_cache_path())
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+/// Fold any newer live readings or persisted `Retry-After` cooldowns from
+/// `account-usage-cache.json` into memory. Cheap when unchanged (one stat).
+pub(crate) fn sync_cached_usage() -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
+    let stamp = usage_cache_stamp();
+    {
+        let guard = shared();
+        if guard.cache_loaded && guard.cache_stamp == stamp {
+            return false;
+        }
+    }
+    let disk = koru_agent_accounts::live_usage::read_cache(accounts.sessions_dir());
+    let now = Instant::now();
+    let now_wall = now_ms();
+    let mut guard = shared();
+    guard.cache_loaded = true;
+    guard.cache_stamp = stamp;
+    let mut changed = false;
+    for (key, cached) in disk {
+        let Some((kind, id_part)) = key.split_once(':') else {
+            continue;
+        };
+        let who = (
+            kind.to_owned(),
+            (id_part != "default").then(|| id_part.to_owned()),
+        );
+        let live_windows =
+            koru_agent_accounts::live_usage::prune_expired(&cached.windows, now_wall);
+        let active_cooldown = cached.cooldown_until_ms.filter(|until| *until > now_wall);
+        if live_windows.is_empty() && active_cooldown.is_none() {
+            continue;
+        }
+        match guard.usage.get_mut(&who) {
+            Some(entry) => {
+                if let Some(until) = active_cooldown
+                    && entry.cooldown_until_ms.is_none_or(|cur| until > cur)
+                {
+                    entry.cooldown_until_ms = Some(until);
+                }
+                if !live_windows.is_empty() {
+                    let existing_windows = entry
+                        .usage
+                        .reading()
+                        .map(|r| r.windows.as_slice())
+                        .unwrap_or(&[]);
+                    let merged = koru_agent_accounts::live_usage::merge_windows(
+                        existing_windows,
+                        &live_windows,
+                        now_wall,
+                    );
+                    let prev_at = entry.usage.reading().map_or(0, |r| r.read_at_ms);
+                    if !merged.is_empty()
+                        && (merged != existing_windows || cached.read_at_ms > prev_at)
+                    {
+                        let reading = Reading {
+                            windows: merged,
+                            read_at_ms: cached.read_at_ms.max(prev_at),
+                        };
+                        entry.usage = match &entry.usage {
+                            Usage::Reading(_) => Usage::Reading(Some(reading)),
+                            _ => Usage::Read(reading),
+                        };
+                        entry.recorded_at = now;
+                        changed = true;
+                    }
+                }
+            }
+            None => {
+                let usage = if !live_windows.is_empty() {
+                    Usage::Read(Reading {
+                        windows: live_windows,
+                        read_at_ms: cached.read_at_ms,
+                    })
+                } else {
+                    Usage::Failed
+                };
+                guard.usage.insert(
+                    who,
+                    UsageEntry {
+                        usage,
+                        recorded_at: now,
+                        credentials_stamp: None,
+                        failures: 0,
+                        retry_at: None,
+                        cooldown_until_ms: active_cooldown,
+                    },
+                );
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        bump();
+    }
+    changed
+}
+
 /// **When the window should look again**: soon while a reading, a sign-in
 /// or its check is on its way, so what lands is shown without waiting for
 /// the next event; `None` otherwise — an idle window is never woken here.
@@ -133,7 +270,7 @@ pub(crate) fn deadline() -> Option<Instant> {
         || shared
             .usage
             .values()
-            .any(|(usage, _, _)| matches!(usage, Usage::Reading(_)));
+            .any(|entry| matches!(entry.usage, Usage::Reading(_)));
     pending.then(|| Instant::now() + Duration::from_millis(250))
 }
 
@@ -191,9 +328,10 @@ fn credentials_stamp(who: &Who) -> Option<std::time::SystemTime> {
         .ok()
 }
 
-/// The usage of `who` as held now, if any was asked for.
+/// The usage of `who` as held now, if any was asked for or received live.
 pub(crate) fn usage(who: &Who) -> Option<Usage> {
-    shared().usage.get(who).map(|(usage, _, _)| usage.clone())
+    sync_cached_usage();
+    shared().usage.get(who).map(|entry| entry.usage.clone())
 }
 
 /// Ask for the usage of every active (non-hidden, ready) account of `kind`.
@@ -209,32 +347,105 @@ pub(crate) fn want_kind_usage(kind: &str, again: bool) {
     }
 }
 
-/// **Ask for `who`'s usage**, unless it was read in the last five minutes
-/// (or failed in the last minute without newer credentials) and `again` is not
-/// set. Returns at once; the reading lands on a thread of its own.
+/// Ask for usage of only the active (selected) account of `kind`.
+pub(crate) fn want_active_usage(kind: &str, again: bool) {
+    let reg = registry();
+    let chosen = reg.active.get(kind).cloned();
+    if chosen.is_none() && reg.own_hidden(kind) {
+        return;
+    }
+    if let Some(id) = &chosen
+        && !reg
+            .account(id)
+            .is_some_and(|account| account.state == State::Ready)
+    {
+        return;
+    }
+    want_usage(&(kind.to_owned(), chosen), again);
+}
+
+/// **Ask for `who`'s usage**, respecting §7 wait precedence:
+/// 1. An active server `Retry-After` cooldown outranks everything (including
+///    explicit refresh and restarts).
+/// 2. Exponential failure backoff (`30 s` doubling to `15 min`), cleared
+///    immediately if the account's credentials file changed on disk.
+/// 3. Five-minute floor between polled/live readings for one account
+///    (explicit refresh uses a `30 s` floor when no `Retry-After` is active).
 pub(crate) fn want_usage(who: &Who, again: bool) {
+    sync_cached_usage();
     let now = Instant::now();
+    let now_wall = now_ms();
     let stamp = credentials_stamp(who);
-    let previous = {
+    let (previous, prior_failures) = {
         let mut shared = shared();
         let last = shared.usage.get(who).cloned();
-        let fresh = match &last {
-            Some((Usage::Reading(_), _, _)) => true,
-            Some((Usage::Read(_), at, _)) => !again && now.duration_since(*at) < USAGE_FLOOR,
-            Some((Usage::Failed, at, failed_stamp)) => {
-                let creds_refreshed = stamp.is_some() && stamp != *failed_stamp;
-                !again && !creds_refreshed && now.duration_since(*at) < FAILURE_BACKOFF
+        let creds_refreshed = last
+            .as_ref()
+            .is_some_and(|entry| stamp.is_some() && stamp != entry.credentials_stamp);
+        let skip = match &last {
+            Some(entry) if matches!(entry.usage, Usage::Reading(_)) => true,
+            Some(entry)
+                if entry
+                    .cooldown_until_ms
+                    .is_some_and(|until| until > now_wall) =>
+            {
+                // Server `Retry-After` outranks everything (§7).
+                true
+            }
+            Some(entry) if matches!(entry.usage, Usage::Read(_)) => {
+                let reading = entry.usage.reading();
+                let live_fresh = reading.is_some_and(|r| {
+                    let non_empty =
+                        !koru_agent_accounts::live_usage::prune_expired(&r.windows, now_wall)
+                            .is_empty();
+                    non_empty
+                        && now_wall.saturating_sub(r.read_at_ms) < USAGE_FLOOR.as_millis() as i64
+                });
+                let retry_wait = !creds_refreshed && entry.retry_at.is_some_and(|at| now < at);
+                if again {
+                    now.duration_since(entry.recorded_at) < EXPLICIT_REFRESH_FLOOR
+                } else {
+                    live_fresh || retry_wait || now.duration_since(entry.recorded_at) < USAGE_FLOOR
+                }
+            }
+            Some(entry) => {
+                // `Usage::Failed`
+                if again {
+                    !creds_refreshed
+                        && now.duration_since(entry.recorded_at) < EXPLICIT_REFRESH_FLOOR
+                } else {
+                    !creds_refreshed && entry.retry_at.is_some_and(|at| now < at)
+                }
             }
             None => false,
         };
-        if fresh {
+        if skip {
             return;
         }
-        let previous = last.and_then(|(usage, _, _)| usage.reading().cloned());
-        shared
-            .usage
-            .insert(who.clone(), (Usage::Reading(previous.clone()), now, stamp));
-        previous
+        let failures = if creds_refreshed {
+            0
+        } else {
+            last.as_ref().map_or(0, |entry| entry.failures)
+        };
+        let previous = last
+            .and_then(|entry| entry.usage.reading().cloned())
+            .map(|r| Reading {
+                windows: koru_agent_accounts::live_usage::prune_expired(&r.windows, now_wall),
+                read_at_ms: r.read_at_ms,
+            })
+            .filter(|r| !r.windows.is_empty());
+        shared.usage.insert(
+            who.clone(),
+            UsageEntry {
+                usage: Usage::Reading(previous.clone()),
+                recorded_at: now,
+                credentials_stamp: stamp,
+                failures,
+                retry_at: None,
+                cooldown_until_ms: None,
+            },
+        );
+        (previous, failures)
     };
     let who = who.clone();
     let _ = std::thread::Builder::new()
@@ -245,8 +456,28 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
                 Some(home) => koru_agent_accounts::usage::read(&who.0, home),
                 None => Err(NoReading::NotSignedIn),
             };
-            let usage = match result {
-                Ok(reading) => Usage::Read(reading),
+            let finished = Instant::now();
+            let finished_ms = now_ms();
+            let sessions_dir = service().accounts.as_ref().map(|a| a.sessions_dir().to_path_buf());
+            let (usage, failures, retry_at, cooldown_until_ms) = match result {
+                Ok(mut reading) => {
+                    if let Some(prev) = &previous {
+                        reading.windows = koru_agent_accounts::live_usage::merge_windows(
+                            &prev.windows,
+                            &reading.windows,
+                            finished_ms,
+                        );
+                    }
+                    if let Some(dir) = &sessions_dir {
+                        koru_agent_accounts::live_usage::record_polled(
+                            dir,
+                            &who.0,
+                            who.1.as_deref(),
+                            &reading,
+                        );
+                    }
+                    (Usage::Read(reading), 0, None, None)
+                }
                 Err(why) => {
                     tracing::info!(target: "koru::accounts", kind = %who.0, %why, "no usage reading");
                     if matches!(why, NoReading::NotSignedIn)
@@ -256,19 +487,51 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
                     {
                         let _ = accounts.mark_needs_sign_in(id);
                     }
+                    let next_failures = prior_failures.saturating_add(1);
+                    let (retry_at, cooldown_until_ms) = match &why {
+                        NoReading::RateLimited { retry_after, .. } => {
+                            let wait = retry_after.unwrap_or_else(|| failure_backoff(next_failures));
+                            let until_ms = finished_ms.saturating_add(wait.as_millis() as i64);
+                            if let Some(dir) = &sessions_dir {
+                                koru_agent_accounts::live_usage::record_cooldown(
+                                    dir,
+                                    &who.0,
+                                    who.1.as_deref(),
+                                    until_ms,
+                                );
+                            }
+                            (Some(finished + wait), Some(until_ms))
+                        }
+                        NoReading::Unavailable(_) | NoReading::NotSignedIn => {
+                            let wait = failure_backoff(next_failures);
+                            (Some(finished + wait), None)
+                        }
+                    };
                     // Keep a previous valid reading on transient failures (such
                     // as HTTP 429 rate limits) rather than flashing "Usage
                     // unavailable" while the user is actively chatting.
-                    match (&why, previous) {
-                        (NoReading::Unavailable(_), Some(last_good)) => Usage::Read(last_good),
+                    let usage = match (&why, previous) {
+                        (
+                            NoReading::RateLimited { .. } | NoReading::Unavailable(_),
+                            Some(last_good),
+                        ) => Usage::Read(last_good),
                         _ => Usage::Failed,
-                    }
+                    };
+                    (usage, next_failures, retry_at, cooldown_until_ms)
                 }
             };
             let after_stamp = credentials_stamp(&who).or(stamp);
-            shared()
-                .usage
-                .insert(who, (usage, Instant::now(), after_stamp));
+            shared().usage.insert(
+                who,
+                UsageEntry {
+                    usage,
+                    recorded_at: finished,
+                    credentials_stamp: after_stamp,
+                    failures,
+                    retry_at,
+                    cooldown_until_ms,
+                },
+            );
             bump();
         });
 }
@@ -388,6 +651,11 @@ pub(crate) fn check_sign_in(id: &str) {
                 Ok(Some(account)) => {
                     tracing::info!(target: "koru::accounts", kind = %account.kind, state = ?account.state, "account sign-in checked");
                     let who = (account.kind.clone(), Some(account.id.clone()));
+                    koru_agent_accounts::live_usage::forget_account(
+                        accounts.sessions_dir(),
+                        &account.kind,
+                        Some(&account.id),
+                    );
                     let mut guard = shared();
                     guard.usage.remove(&who);
                     guard.needs_provider_refresh.insert(account.kind);
@@ -532,7 +800,14 @@ pub(crate) fn remove(id: &str) {
             match accounts.remove(&id) {
                 Ok(_) => {
                     if let Some(kind) = kind {
-                        shared().needs_provider_refresh.insert(kind);
+                        koru_agent_accounts::live_usage::forget_account(
+                            accounts.sessions_dir(),
+                            &kind,
+                            Some(&id),
+                        );
+                        let mut guard = shared();
+                        guard.usage.remove(&(kind.clone(), Some(id.clone())));
+                        guard.needs_provider_refresh.insert(kind);
                     }
                 }
                 Err(error) => {
@@ -715,10 +990,30 @@ pub(crate) fn limits(who: &Who) -> (Vec<Limit>, Option<String>) {
     let Some(usage) = usage(who) else {
         return (Vec::new(), None);
     };
+    let now_wall = now_ms();
     match usage.reading() {
-        Some(reading) if !reading.windows.is_empty() => {
-            let limits = reading
-                .windows
+        Some(reading) => {
+            let active_windows =
+                koru_agent_accounts::live_usage::prune_expired(&reading.windows, now_wall);
+            if active_windows.is_empty() {
+                return if matches!(usage, Usage::Reading(_)) {
+                    (
+                        Vec::new(),
+                        Some(
+                            koru_i18n::t(lang, koru_i18n::Key::AgentAccountUsageReading).to_owned(),
+                        ),
+                    )
+                } else {
+                    (
+                        Vec::new(),
+                        Some(
+                            koru_i18n::t(lang, koru_i18n::Key::AgentAccountUsageUnavailable)
+                                .to_owned(),
+                        ),
+                    )
+                };
+            }
+            let limits = active_windows
                 .iter()
                 .map(|window| {
                     let left = (window.left_percent() / 100.0).clamp(0.0, 1.0) as f32;

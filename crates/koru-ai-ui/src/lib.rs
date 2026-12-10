@@ -4766,6 +4766,7 @@ impl ChatSurface {
                     && state.thread() == thread
                 {
                     state.settled(Instant::now());
+                    self.waiting = false;
                     self.status = Some(self.failure_words(&failure));
                 }
                 return true;
@@ -4930,6 +4931,7 @@ impl ChatSurface {
                 self.status = Some(self.failure_words(&failure));
             }
             Update::Listed(chats) => {
+                self.waiting = self.reply_streaming() || self.message_on_its_way();
                 self.chats = chats;
                 self.keep_profile_chats();
             }
@@ -11085,7 +11087,18 @@ impl ChatSurface {
                     && message.blocks.is_empty()
                     && message.display.is_empty()
             });
-        (live_work || pending_bot_thinking).then(|| self.work_ticked_at.map_or(now, |at| at + step))
+        (live_work || pending_bot_thinking).then(|| {
+            self.work_ticked_at.map_or(now, |at| {
+                if self.reduced_motion {
+                    at + step
+                } else {
+                    // Align the sweep onto the same process-wide cadence grid as
+                    // `FaceClock` and `status_mark` so all working animations share
+                    // one GPU frame instead of interleaving into 30-40 FPS redraws.
+                    koru_draw::anim::next_cadence_step(at, step)
+                }
+            })
+        })
     }
 
     /// Part 0 is the card, 1 is Approve, 2 is Deny, and an agent's choices
@@ -20651,7 +20664,10 @@ mod tests {
         surface.work_ticked_at = Some(now);
         assert_eq!(
             surface.work_tick_deadline(),
-            Some(now + koru_chats_ui::status::FRAME)
+            Some(koru_draw::anim::next_cadence_step(
+                now,
+                koru_chats_ui::status::FRAME
+            ))
         );
         surface.set_reduced_motion(true);
         assert_eq!(

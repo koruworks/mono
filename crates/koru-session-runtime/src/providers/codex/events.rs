@@ -128,8 +128,22 @@ impl CodexControl {
             | "mcpServer/startupStatus/updated"
             | "hook/started"
             | "hook/completed"
-            | "account/rateLimits/updated"
             | "remoteControl/status/changed" => Ok(()),
+            "account/rateLimits/updated" => {
+                if let Some(dir) = &self.config.accounts_sessions_dir
+                    && let Some(limits) = params.get("rateLimits")
+                {
+                    let windows = koru_agent_accounts::live_usage::codex_windows(limits);
+                    let account_id = self.config.account.as_ref().map(|a| a.account.as_str());
+                    koru_agent_accounts::live_usage::record_live(
+                        dir,
+                        koru_agent_accounts::CODEX,
+                        account_id,
+                        &windows,
+                    );
+                }
+                Ok(())
+            }
             // The listing the session's skills were resolved from is out of
             // date (koru-ai D121): the next turn that names one lists again.
             super::skills::CHANGED_NOTIFICATION => {
