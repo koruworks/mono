@@ -3054,12 +3054,9 @@ impl ChatSurface {
                 .map(FooterLink::Failure)
                 .collect();
         }
-        let failed = self.failed_start().is_some()
-            && self.footer_line()
-                == Some(koru_i18n::t(
-                    self.lang,
-                    koru_i18n::Key::BotsEngineCouldNotStart,
-                ));
+        let failed = self
+            .failed_start_line_key()
+            .is_some_and(|key| self.footer_line() == Some(koru_i18n::t(self.lang, key)));
         if failed {
             return managed_failure::FailureAction::ALL
                 .into_iter()
@@ -3132,6 +3129,7 @@ impl ChatSurface {
     /// The failed-start action under `(x, y)`, as last drawn.
     fn failure_link_at(&self, x: f32, y: f32) -> Option<managed_failure::FailureAction> {
         self.memory_in_trash_start()
+            .or_else(|| self.auth_required_start())
             .or_else(|| self.failed_start())
             .or_else(|| self.unsupported_start())?;
         self.failure_links

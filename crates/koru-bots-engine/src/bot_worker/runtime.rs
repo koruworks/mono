@@ -154,7 +154,8 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         {
             SetupFailure::AuthenticationRequired
         }
-        sessions::Failure::Provider(_) | sessions::Failure::ProviderEnded => SetupFailure::Provider,
+        sessions::Failure::Provider(_) => SetupFailure::Provider,
+        sessions::Failure::ProviderEnded => SetupFailure::RunEnded,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,
         sessions::Failure::Engine(Error::MemoryInTrash) => SetupFailure::MemoryInTrash,

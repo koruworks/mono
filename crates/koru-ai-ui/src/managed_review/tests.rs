@@ -1585,6 +1585,47 @@ fn failed_start_card_offers_retry_open_conversation_and_stop() {
     assert_eq!(view.review.count, 0);
 }
 
+#[test]
+fn run_ended_review_card_says_stopped_unexpectedly_not_could_not_start() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let thread = ChatId::new();
+    let turn = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    let stalled = wire::ReviewItem {
+        occurrence: turn,
+        routine: Uuid::nil(),
+        name: "Chief of Staff".into(),
+        card: Uuid::nil(),
+        reply: Uuid::nil(),
+        published_at_ms: 1,
+        review: Some("failed_start".into()),
+        preview: String::new(),
+        truncated: false,
+        revision: 0,
+        shown_card: None,
+        question: None,
+        failed_start: Some(wire::FailedStart {
+            turn,
+            generation: 1,
+            worker: Some(worker),
+            session: None,
+            thread,
+            reason: "run_ended".into(),
+            peer: Some("Chief of Staff".into()),
+            thread_kind: Some("between_bots".into()),
+        }),
+    };
+    view.review.pending = None;
+    view.review.items = vec![stalled];
+    view.review.count = 1;
+    assert!(view.open_routine_result(bot, turn));
+    assert_eq!(
+        view.review_words().1,
+        "This Bot stopped unexpectedly in its conversation with Chief of Staff."
+    );
+}
+
 fn share(
     routine: Uuid,
     name: &str,

@@ -82,8 +82,8 @@ impl ChatSurface {
             koru_i18n::Key::BotsEngineMemoryInTrash
         } else if self.auth_required_start().is_some() {
             koru_i18n::Key::BotsEngineAuthRequired
-        } else if self.failed_start().is_some() {
-            koru_i18n::Key::BotsEngineCouldNotStart
+        } else if let Some(key) = self.failed_start_line_key() {
+            key
         } else if self.unsupported_start().is_some() {
             koru_i18n::Key::BotsEngineAgentUnsupported
         } else if state.retry_send {

@@ -173,6 +173,11 @@ pub enum SetupFailure {
     /// **The Bot's selected account needs sign-in** (either cleared/expired
     /// credentials locally or `AuthenticationRequired` from the provider).
     AuthenticationRequired,
+    /// **The agent started the turn and then ended unexpectedly before
+    /// answering** (e.g. a transport error, crash, or failed turn after the
+    /// session was already running). Retry or Stop still recover, but the UI
+    /// should not claim the Bot could not start.
+    RunEnded,
 }
 impl Database {
     pub fn configuration(&self, who: Worker, thread: uuid::Uuid) -> Result<Configuration, Error> {

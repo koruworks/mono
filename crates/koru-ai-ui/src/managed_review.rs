@@ -2977,14 +2977,30 @@ fn review_failed_start_markdown(
     item: &wire::ReviewItem,
     failed: &wire::FailedStart,
 ) -> String {
+    let run_ended = failed.reason == "run_ended";
     if let Some(peer) = failed.peer.as_deref().filter(|p| !p.trim().is_empty()) {
-        return koru_i18n::fill(t(lang, Words::BotsReviewCouldNotStartWith), &[peer.trim()]);
+        let key = if run_ended {
+            Words::BotsReviewRunEndedWith
+        } else {
+            Words::BotsReviewCouldNotStartWith
+        };
+        return koru_i18n::fill(t(lang, key), &[peer.trim()]);
     }
     let trimmed = item.name.trim();
     if !trimmed.is_empty() && trimmed != koru_ai_core::NEW_CHAT_TITLE {
-        return koru_i18n::fill(t(lang, Words::BotsReviewCouldNotStartIn), &[trimmed]);
+        let key = if run_ended {
+            Words::BotsReviewRunEndedIn
+        } else {
+            Words::BotsReviewCouldNotStartIn
+        };
+        return koru_i18n::fill(t(lang, key), &[trimmed]);
     }
-    t(lang, Words::BotsEngineCouldNotStart).to_owned()
+    let key = if run_ended {
+        Words::BotsEngineRunEnded
+    } else {
+        Words::BotsEngineCouldNotStart
+    };
+    t(lang, key).to_owned()
 }
 
 fn question_markdown_localized(lang: koru_i18n::Lang, question: &wire::WaitingQuestion) -> String {
