@@ -503,6 +503,19 @@ impl BotView {
         Some(handled)
     }
 
+    /// A right-click on the Bot tab: a conversation row's menu when on the
+    /// list, or the active conversation's composer/selection menu otherwise.
+    pub(crate) fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.list_context_menu(x, y) {
+            return true;
+        }
+        if !self.shows_conversation() || self.list_covers() || !self.on_conversation(x, y) {
+            return false;
+        }
+        self.conversation_mut()
+            .is_some_and(|conversation| conversation.context_menu(x, y))
+    }
+
     /// **A right-click on a row** asks for the row's menu — the one its ⋯
     /// opens — as a right-click in the Chats view does; the window drains
     /// it ([`take_conversation_menu`](Self::take_conversation_menu)).

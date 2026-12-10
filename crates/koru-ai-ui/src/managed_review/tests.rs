@@ -2676,11 +2676,8 @@ fn a_press_on_the_review_page_shuts_the_permission_list() {
     view.draw_review(&mut Scene::new(), Affine::IDENTITY);
     let chip = view
         .approval_mode_button()
-        .expect("a Bot's chat shows its permission chip");
-    assert_eq!(
-        view.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0),
-        Some(true)
-    );
+        .expect("a Bot's chat exposes approval modes on send");
+    assert!(view.context_menu(chip.x + 2.0, chip.y + 2.0));
     let panel = view.approval_mode_panel().expect("the list is open");
 
     // Beside the list, on the review page's words.
@@ -2692,7 +2689,7 @@ fn a_press_on_the_review_page_shuts_the_permission_list() {
     assert!(view.review.open, "and the page stays");
 
     // A row is the list's, before the page is asked.
-    view.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0);
+    assert!(view.context_menu(chip.x + 2.0, chip.y + 2.0));
     let row = view.approval_mode_row_rect(1).expect("a second row");
     view.mouse_down(row.x + 20.0, row.y + 10.0);
     assert!(

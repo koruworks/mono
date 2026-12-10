@@ -1,19 +1,17 @@
 # keys, a chat not made yet
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-Enter -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(1) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(2) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(3) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowUp -> true [] | open=true row=Some(2) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-Tab -> true [] | open=true row=Some(6) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(0) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(1) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(1) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(2) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(3) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowUp -> true [] | open=true row=Some(2) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+Tab -> true [] | open=true row=Some(6) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(0) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(1) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
 Enter -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 Space -> false [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 ArrowUp -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 Shift+Tab -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Shift+Tab -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
 Shift+Tab -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("dontAsk"), "agent-claude")) current=Some("dontAsk") note=None settings=false
@@ -22,33 +20,29 @@ Shift+Tab -> true [] | open=false row=None focus=Composer model_open=false | cha
 Shift+Tab -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Shift+Tab -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
-Space -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
-ArrowUp -> true [] | open=true row=Some(2) focus=ModeChevron model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
+ArrowUp -> true [] | open=true row=Some(2) focus=SendArrow model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
 Enter -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Enter -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Escape -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Enter -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Tab -> true [] | open=true row=Some(6) focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+Escape -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+Tab -> true [] | open=true row=Some(6) focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Enter -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=true
 # keys, a made chat
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-Enter -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(1) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(2) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(3) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowUp -> true [] | open=true row=Some(2) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-Tab -> true [] | open=true row=Some(6) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(0) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
-ArrowDown -> true [] | open=true row=Some(1) focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(1) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(2) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(3) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowUp -> true [] | open=true row=Some(2) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+Tab -> true [] | open=true row=Some(6) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(0) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+ArrowDown -> true [] | open=true row=Some(1) focus=SendArrow model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
 Enter -> true [update_agent_settings mode=Some("acceptEdits") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 Space -> false [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 ArrowUp -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 Shift+Tab -> true [update_agent_settings mode=Some("plan") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Shift+Tab -> true [update_agent_settings mode=Some("auto") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
 Shift+Tab -> true [update_agent_settings mode=Some("dontAsk") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("dontAsk"), "agent-claude")) current=Some("dontAsk") note=None settings=false
@@ -57,42 +51,40 @@ Shift+Tab -> true [update_agent_settings mode=Some("acceptEdits") fast=None] | o
 Shift+Tab -> true [update_agent_settings mode=Some("plan") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Shift+Tab -> true [update_agent_settings mode=Some("auto") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
-Space -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
-ArrowUp -> true [] | open=true row=Some(2) focus=ModeChevron model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
+ArrowUp -> true [] | open=true row=Some(2) focus=SendArrow model_open=false | chat=Some((Some("auto"), "agent-claude")) current=Some("auto") note=None settings=false
 Enter -> true [update_agent_settings mode=Some("plan") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Tab -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Tab -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Enter -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Escape -> true [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Enter -> true [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
-Tab -> true [] | open=true row=Some(6) focus=ModeChevron model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+Escape -> true [] | open=false row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+ArrowDown -> true [] | open=true row=None focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
+Tab -> true [] | open=true row=Some(6) focus=SendArrow model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=false
 Enter -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("plan"), "agent-claude")) current=Some("plan") note=None settings=true
 # presses, a chat not made yet
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
 row 1 @[558.00 99.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 row 4 @[558.00 237.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
 row 0 @[558.00 53.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip again @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-outside @[494.00 49.00 0.00 0.00] -> None [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip again @[861.00 380.00 0.00 0.00] -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+outside @[494.00 49.00 0.00 0.00] -> None [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 change default @[789.00 342.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=true
 # presses, a made chat
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((None, "agent-claude")) current=Some("default") note=None settings=false
 row 1 @[558.00 99.00 0.00 0.00] -> Some(true) [update_agent_settings mode=Some("acceptEdits") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("acceptEdits"), "agent-claude")) current=Some("acceptEdits") note=None settings=false
 row 4 @[558.00 237.00 0.00 0.00] -> Some(true) [update_agent_settings mode=Some("bypassPermissions") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
 row 0 @[558.00 53.00 0.00 0.00] -> Some(true) [update_agent_settings mode=Some("default") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip again @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-outside @[494.00 49.00 0.00 0.00] -> None [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip again @[861.00 380.00 0.00 0.00] -> true [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+outside @[494.00 49.00 0.00 0.00] -> None [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip @[861.00 380.00 0.00 0.00] -> true [] | open=true row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 change default @[789.00 342.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=true
 # Shift+Tab, a made chat with a reply running
 chip None

@@ -256,6 +256,33 @@ impl Action {
         )
     }
 
+    /// Whether a cross-row text selection (`Policy::Composer`) survives into
+    /// the action handler so the handler can extend, collapse, copy, or
+    /// replace it.
+    pub fn keeps_cross_row_text_selection(self) -> bool {
+        matches!(
+            self,
+            Self::MoveLeft { .. }
+                | Self::MoveRight { .. }
+                | Self::MoveUp { .. }
+                | Self::MoveDown { .. }
+                | Self::PageUp { .. }
+                | Self::PageDown { .. }
+                | Self::LineStart { .. }
+                | Self::LineEnd { .. }
+                | Self::SelectAll
+                | Self::DeleteBack { .. }
+                | Self::DeleteForward { .. }
+                | Self::DeleteRows
+                | Self::SplitLine
+                | Self::InsertTab
+                | Self::Copy
+                | Self::Cut
+                | Self::Paste
+                | Self::PastePlain
+        )
+    }
+
     /// Whether this still applies with no active line.
     ///
     /// Clicking empty space drops the caret, and most actions have nothing to

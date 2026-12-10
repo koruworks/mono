@@ -13141,7 +13141,9 @@ impl View for MainView {
             self.menu = None;
             self.submenu = None;
             self.nested = None;
-            return self.ai_chat.context_menu(x, y);
+            let handled = self.ai_chat.context_menu(x, y);
+            let microphones = self.serve_chat_microphones();
+            return handled || microphones;
         }
         self.sync_bot_context();
         if self.bot_context_current()
@@ -13250,10 +13252,12 @@ impl View for MainView {
                     TabView::Settings(_) | TabView::Feedback(_) | TabView::Home(_) => false,
                     TabView::Diff(_) => false,
                     // The AI surface draws and handles its own popovers.
-                    TabView::AiChat(_) => false,
+                    TabView::AiChat(chat) => chat.context_menu(lx, ly),
                     // A Bot tab's conversation row asks for the row menu its
-                    // ⋯ opens (Rename, Move to Trash), drained just below.
-                    TabView::Bot(bot) => bot.list_context_menu(lx, ly),
+                    // ⋯ opens (Rename, Move to Trash), drained just below; a
+                    // right-click on its conversation opens the chat's own
+                    // composer or selection popover.
+                    TabView::Bot(bot) => bot.context_menu(lx, ly),
                     TabView::Socials(_) => false,
                     // A session grid opens no context menu in W4.1.
                     TabView::Session(_) => false,
@@ -13292,6 +13296,7 @@ impl View for MainView {
                 }
                 handled
                     | acted
+                    | self.serve_chat_microphones()
                     | self.drain_bot_lifecycle_asks()
                     | self.drain_run_pill_menu((x, y))
                     | self.drain_schedule_pill_menu((x, y))
@@ -18380,6 +18385,7 @@ impl View for MainView {
             let (view, doc) = group.tabs_mut().active_mut().doc(ws);
             view_changed |= view.maintain(doc, now);
         }
+        view_changed |= self.serve_chat_microphones();
         // A Routine's note saves by itself, in front or not: one left right
         // after typing still saves (2026-11-24).
         for (_, group) in self.panes.iter_groups_mut() {

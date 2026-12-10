@@ -76,6 +76,11 @@ pub struct Body {
     /// escalation performs would otherwise destroy it. Shrinking back to the
     /// anchor row restores it, and the move picker prefills from it.
     pub anchor_text: Option<(NodeId, usize, usize)>,
+    /// Cross-row text selection anchor `(row_id, byte_offset)` used when
+    /// `Policy::Composer` selects text continuously across paragraphs rather
+    /// than escalating to whole-row block chips. The focus end is always
+    /// `(rows[focus].id, rows[focus].caret())`.
+    pub text_anchor: Option<(NodeId, usize)>,
     /// Canonical members of the block selection, by stable node id.
     ///
     /// `anchor` describes a range while Shift or a drag is extending it; this
@@ -1065,13 +1070,62 @@ impl Body {
         }
     }
 
-    /// Drop the selection back to the focused row alone.
-    pub fn clear_selection(&mut self) {
+    /// Drop whole-row block marks without touching a cross-row text anchor.
+    pub fn clear_row_selection(&mut self) {
         self.anchor = None;
         self.anchor_text = None;
         self.selected.clear();
         for row in &mut self.rows {
             row.selected = false;
+        }
+    }
+
+    /// Drop the selection back to the focused row alone.
+    pub fn clear_selection(&mut self) {
+        self.clear_row_selection();
+        self.text_anchor = None;
+    }
+
+    /// Ordered `((start_row, start_byte), (end_row, end_byte))` for an active
+    /// cross-row text selection (`Policy::Composer`), or `None` when no
+    /// cross-row text selection is active.
+    pub fn text_selection_span(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (anchor_id, anchor_byte) = self.text_anchor?;
+        let anchor_i = self.index_of(anchor_id)?;
+        let focus_i = self.focus;
+        let anchor_row = self.rows.get(anchor_i)?;
+        let focus_row = self.rows.get(focus_i)?;
+        if anchor_i == focus_i {
+            return None;
+        }
+        let a = anchor_byte.min(anchor_row.text.len());
+        let f = focus_row.caret().min(focus_row.text.len());
+        if anchor_i < focus_i {
+            Some(((anchor_i, a), (focus_i, f)))
+        } else {
+            Some(((focus_i, f), (anchor_i, a)))
+        }
+    }
+
+    /// Whether a cross-row text selection is currently active.
+    pub fn has_cross_row_text_selection(&self) -> bool {
+        self.text_selection_span().is_some()
+    }
+
+    /// Selected byte range for row `index` under an active cross-row text
+    /// selection, or `None` if `index` is outside the span.
+    pub fn row_text_selection(&self, index: usize) -> Option<std::ops::Range<usize>> {
+        let ((start_i, start_byte), (end_i, end_byte)) = self.text_selection_span()?;
+        if index < start_i || index > end_i {
+            return None;
+        }
+        let len = self.rows.get(index)?.text.len();
+        if index == start_i {
+            Some(start_byte.min(len)..len)
+        } else if index == end_i {
+            Some(0..end_byte.min(len))
+        } else {
+            Some(0..len)
         }
     }
 

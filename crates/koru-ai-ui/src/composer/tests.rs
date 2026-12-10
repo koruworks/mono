@@ -1153,3 +1153,53 @@ fn the_line_being_typed_stays_inside_a_scrolling_composer() {
     }
     assert!(scrolled, "the message outgrew the box and scrolled");
 }
+
+#[test]
+fn composer_select_all_and_ctrl_c_copy_multi_line_text_without_block_selection() {
+    let mut surface = crate::ChatSurface::new();
+    let (reader, _commands, _updates) = crate::reader::Reader::test_pair();
+    surface.reader = Some(reader);
+    surface.setup_open = false;
+    surface.validated_ready = true;
+    surface.focus = crate::Focus::Composer;
+    surface.set_viewport(Rect::new(0.0, 0.0, 640.0, 600.0));
+    surface.draw_with_caret_phase(&mut Scene::new(), Affine::IDENTITY, true);
+
+    typed(&mut surface.composer, "first line");
+    assert!(surface.composer.insert_break());
+    typed(&mut surface.composer, "second line");
+    assert!(surface.composer.insert_break());
+    assert!(surface.composer.insert_break());
+    typed(&mut surface.composer, "fourth line");
+    assert_eq!(
+        surface.composer.text(),
+        "first line\nsecond line\n\nfourth line"
+    );
+
+    // Ctrl+A selects continuous text across all rows, never block chips.
+    assert!(surface.key(&Key::Character("a".into()), None, koru_keys::PRIMARY));
+    assert!(!surface.composer.editor.body.has_row_selection());
+    assert!(surface.composer.has_selection());
+    assert_eq!(
+        surface.composer.editor.body.text_selection_span(),
+        Some(((0, 0), (3, "fourth line".len())))
+    );
+
+    // Ctrl+C reaches the composer (not swallowed by empty response selection)
+    // and populates the clipboard directly.
+    assert!(surface.key(&Key::Character("c".into()), None, koru_keys::PRIMARY));
+    assert!(surface.composer.editor.view.wants_copy_html.is_none());
+
+    // Delete + Ctrl+V proves the copied multi-line text landed on the clipboard.
+    assert!(surface.key(
+        &Key::Named(NamedKey::Backspace),
+        None,
+        ModifiersState::empty()
+    ));
+    assert!(surface.composer.is_blank());
+    assert!(surface.key(&Key::Character("v".into()), None, koru_keys::PRIMARY));
+    assert_eq!(
+        surface.composer.text(),
+        "first line\nsecond line\n\nfourth line"
+    );
+}

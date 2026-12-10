@@ -2345,11 +2345,136 @@ pub trait Editing {
     /// is what stops the formatting bubble offering Bold for a selection the
     /// model cannot bold.
     fn has_text_selection(&self) -> bool {
-        !self.body().has_row_selection()
-            && self
-                .body()
-                .focused()
-                .is_some_and(|row| !row.selection.is_collapsed())
+        self.body().has_cross_row_text_selection()
+            || (!self.body().has_row_selection()
+                && self
+                    .body()
+                    .focused()
+                    .is_some_and(|row| !row.selection.is_collapsed()))
+    }
+
+    fn is_composer(&self) -> bool {
+        self.view().policy == crate::policy::Policy::Composer
+    }
+
+    fn byte_at_point(&self, row_index: usize, cx: f32, doc_y: f32) -> usize {
+        let Some(row) = self.body().rows.get(row_index) else {
+            return 0;
+        };
+        let lx = cx - row.text_x();
+        let ly = (doc_y - row.y).clamp(0.0, row.height.max(1.0) - 0.5);
+        row.byte_at_point(lx, ly)
+    }
+
+    /// Extend a continuous text selection (`Policy::Composer`) to
+    /// `(target, target_byte)` without ever promoting to whole-row block chips.
+    fn extend_text_selection_to(&mut self, target: usize, target_byte: usize) {
+        let Some(target_row) = self.body().rows.get(target) else {
+            return;
+        };
+        let target_id = target_row.id;
+        let target_byte = target_byte.min(target_row.text.len());
+        let (anchor_id, anchor_byte) = if let Some(anchor) = self.body().text_anchor {
+            anchor
+        } else if let Some(cur) = self.body().focused() {
+            let anchor = cur
+                .directed_range()
+                .map(|(a, _)| a)
+                .unwrap_or_else(|| cur.caret());
+            (cur.id, anchor)
+        } else {
+            (target_id, target_byte)
+        };
+        self.body_mut().clear_row_selection();
+        if anchor_id == target_id {
+            self.body_mut().text_anchor = None;
+            self.body_mut().focus = target;
+            if let Some(row) = self.body_mut().rows.get_mut(target) {
+                row.select_range_now(anchor_byte, target_byte);
+            }
+            return;
+        }
+        if let Some(prev) = self.body_mut().focused_mut() {
+            prev.collapse_text_selection();
+        }
+        self.body_mut().text_anchor = Some((anchor_id, anchor_byte));
+        self.body_mut().focus = target;
+        if let Some(row) = self.body_mut().rows.get_mut(target) {
+            row.select_range_now(target_byte, target_byte);
+        }
+    }
+
+    /// Collapse an active cross-row text selection to its start (`!to_end`) or
+    /// end (`to_end`), placing the caret there. Returns `true` if one was active.
+    fn collapse_cross_row_text_selection(&mut self, to_end: bool) -> bool {
+        let Some(((start_i, start_byte), (end_i, end_byte))) = self.body().text_selection_span()
+        else {
+            return false;
+        };
+        self.body_mut().text_anchor = None;
+        let (row_i, byte) = if to_end {
+            (end_i, end_byte)
+        } else {
+            (start_i, start_byte)
+        };
+        self.body_mut().focus = row_i;
+        if let Some(row) = self.body_mut().rows.get_mut(row_i) {
+            row.select_range_now(byte, byte);
+        }
+        true
+    }
+
+    /// Delete an active cross-row text selection in one undo group, joining the
+    /// surviving prefix of the first row with the surviving suffix (including
+    /// any inline pills) of the last row.
+    fn delete_cross_row_text_selection(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        let Some(((start_i, start_byte), (end_i, end_byte))) = self.body().text_selection_span()
+        else {
+            return false;
+        };
+        let start_id = self.body().rows[start_i].id;
+        let start_len = self.body().rows[start_i].text.len();
+        let end_id = self.body().rows[end_i].id;
+        let end_len = self.body().rows[end_i].text.len();
+        let remove_ids: Vec<NodeId> = self.body().rows[start_i + 1..=end_i]
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        let tail_range = end_byte..end_len;
+        let tail_runs = if !tail_range.is_empty() {
+            crate::clipboard::runs_in(&ws.runs(end_id).unwrap_or_default(), &tail_range)
+        } else {
+            Vec::new()
+        };
+        let tail_attrs = if tail_runs.is_empty() {
+            Vec::new()
+        } else {
+            ws.read(end_id)
+                .ok()
+                .map(|n| n.content.attrs().to_vec())
+                .unwrap_or_default()
+        };
+
+        ws.checkpoint();
+        ws.begin_group();
+        if start_byte < start_len {
+            let _ = ws.delete_text(start_id, start_byte..start_len);
+        }
+        if !tail_runs.is_empty() {
+            ws.insert_runs(start_id, start_byte, &tail_runs, &tail_attrs);
+        }
+        for id in remove_ids {
+            let _ = ws.delete(id);
+        }
+        ws.checkpoint();
+
+        self.body_mut().clear_selection();
+        self.body_mut().rebuild(ws);
+        self.body_mut().focus_on(start_id);
+        self.place_caret(start_byte);
+        self.view_mut().desired_x = None;
+        self.reflow();
+        true
     }
 
     /// The rects the focused row's text selection covers, in **window**
@@ -2412,6 +2537,9 @@ pub trait Editing {
         if self.body_mut().is_empty() {
             return;
         }
+        if !extend && self.collapse_cross_row_text_selection(dir > 0) {
+            self.view_mut().desired_x = None;
+        }
         let x = self.view_mut().desired_x.unwrap_or_else(|| self.caret_x());
         self.view_mut().desired_x = Some(x);
 
@@ -2419,6 +2547,48 @@ pub trait Editing {
         let line = self.body_mut().rows[i].line_index();
         let lines = self.body_mut().rows[i].line_count();
         let step: isize = if dir < 0 { -1 } else { 1 };
+
+        if extend && self.is_composer() {
+            let can_stay = if dir < 0 { line > 0 } else { line + 1 < lines };
+            if can_stay {
+                let next_byte = {
+                    let row = &self.body().rows[i];
+                    let collapsed =
+                        Selection::from_byte_index(&row.layout, row.caret(), Affinity::Downstream);
+                    let next = if dir < 0 {
+                        collapsed.previous_line(&row.layout, false)
+                    } else {
+                        collapsed.next_line(&row.layout, false)
+                    };
+                    next.focus().index().min(row.text.len())
+                };
+                self.extend_text_selection_to(i, next_byte);
+            } else if let Some(target) = i
+                .checked_add_signed(step)
+                .filter(|&n| n < self.body().rows.len())
+            {
+                let target_byte = {
+                    let row = &self.body().rows[target];
+                    let y = if dir < 0 {
+                        (row.height - 1.0).max(0.0)
+                    } else {
+                        1.0
+                    };
+                    let local_x = (x - row.text_x()).max(0.0);
+                    row.byte_at_point(local_x, y)
+                };
+                self.extend_text_selection_to(target, target_byte);
+            } else {
+                let edge = if dir < 0 {
+                    0
+                } else {
+                    self.body().rows[i].text.len()
+                };
+                self.extend_text_selection_to(i, edge);
+            }
+            self.view_mut().overlay = Overlay::None;
+            return;
+        }
 
         // Already in block selection: Shift+Up/Down always hops by whole row.
         if extend && self.body().has_row_selection() {
@@ -2576,7 +2746,18 @@ pub trait Editing {
         let target_y = (caret_y + dir as f32 * vh).clamp(0.0, content_h);
         let target = self.body().row_near_y(target_y);
 
-        if extend {
+        if !extend {
+            self.collapse_cross_row_text_selection(dir > 0);
+        }
+        if extend && self.is_composer() {
+            let target_byte = {
+                let row = &self.body().rows[target];
+                let local_y = (target_y - row.y).clamp(0.0, row.height);
+                let local_x = (x - row.text_x()).max(0.0);
+                row.byte_at_point(local_x, local_y)
+            };
+            self.extend_text_selection_to(target, target_byte);
+        } else if extend {
             self.body_mut().extend_selection_to(target);
         } else {
             self.body_mut().focus = target;
@@ -2596,6 +2777,7 @@ pub trait Editing {
     }
 
     fn split_line(&mut self, ws: &mut WorkspaceDoc) {
+        self.delete_cross_row_text_selection(ws);
         if let Some(row) = self.body().focused()
             && row.kind == Kind::Table
             && self.view().table_source == Some(row.id)
@@ -3580,8 +3762,44 @@ pub trait Editing {
     fn move_horizontal(&mut self, ws: &mut WorkspaceDoc, dir: i32, by_word: bool, extend: bool) {
         ws.checkpoint();
         self.view_mut().desired_x = None;
+        if !extend && self.collapse_cross_row_text_selection(dir > 0) {
+            return;
+        }
         let last = self.body_mut().rows.len().saturating_sub(1);
         let index = self.body_mut().focus;
+        if extend && self.is_composer() {
+            let at_edge = self.body().rows.get(index).is_some_and(|row| {
+                if dir < 0 {
+                    row.caret() == 0
+                } else {
+                    row.caret() >= row.text.len()
+                }
+            });
+            if at_edge {
+                let target = if dir < 0 {
+                    index.checked_sub(1)
+                } else {
+                    (index < last).then(|| index + 1)
+                };
+                if let Some(target) = target {
+                    let edge = if dir < 0 {
+                        self.body().rows[target].text.len()
+                    } else {
+                        0
+                    };
+                    self.extend_text_selection_to(target, edge);
+                }
+                return;
+            }
+            if self.body().has_cross_row_text_selection() {
+                if let Some(row) = self.body_mut().rows.get_mut(index) {
+                    row.move_within(dir, by_word, false);
+                    let next_byte = row.caret();
+                    self.extend_text_selection_to(index, next_byte);
+                }
+                return;
+            }
+        }
         let Some(row) = self.line() else {
             return;
         };
@@ -4848,7 +5066,7 @@ pub trait Editing {
                     {
                         return true;
                     }
-                    self.body_mut().clear_selection();
+                    self.body_mut().clear_row_selection();
                     self.type_text(ws, t);
                     true
                 }
@@ -4880,7 +5098,10 @@ pub trait Editing {
         // A row selection belongs to the caret that made it: anything neither
         // extending it nor acting on the whole of it ends it.
         if !action.keeps_row_selection() && !enter_on_selected_table {
-            self.body_mut().clear_selection();
+            self.body_mut().clear_row_selection();
+        }
+        if !action.keeps_cross_row_text_selection() {
+            self.body_mut().text_anchor = None;
         }
         // A notice answers the thing that just happened, so the next thing the
         // user does replaces it. Undo and redo are excepted because they are
@@ -4947,7 +5168,26 @@ pub trait Editing {
             }
             Action::LineStart { extend } => {
                 self.disarm();
-                if let Some(row) = self.body_mut().focused_mut() {
+                if !extend {
+                    self.collapse_cross_row_text_selection(false);
+                }
+                if extend && self.body().has_cross_row_text_selection() {
+                    let i = self.body().focus;
+                    let next_byte = {
+                        let row = &self.body().rows[i];
+                        let collapsed = Selection::from_byte_index(
+                            &row.layout,
+                            row.caret(),
+                            Affinity::Downstream,
+                        );
+                        collapsed
+                            .line_start(&row.layout, false)
+                            .focus()
+                            .index()
+                            .min(row.text.len())
+                    };
+                    self.extend_text_selection_to(i, next_byte);
+                } else if let Some(row) = self.body_mut().focused_mut() {
                     let sel = row.selection;
                     let next = sel.line_start(&row.layout, extend);
                     row.set_selection_from_layout(next);
@@ -4956,7 +5196,26 @@ pub trait Editing {
             }
             Action::LineEnd { extend } => {
                 self.disarm();
-                if let Some(row) = self.body_mut().focused_mut() {
+                if !extend {
+                    self.collapse_cross_row_text_selection(true);
+                }
+                if extend && self.body().has_cross_row_text_selection() {
+                    let i = self.body().focus;
+                    let next_byte = {
+                        let row = &self.body().rows[i];
+                        let collapsed = Selection::from_byte_index(
+                            &row.layout,
+                            row.caret(),
+                            Affinity::Downstream,
+                        );
+                        collapsed
+                            .line_end(&row.layout, false)
+                            .focus()
+                            .index()
+                            .min(row.text.len())
+                    };
+                    self.extend_text_selection_to(i, next_byte);
+                } else if let Some(row) = self.body_mut().focused_mut() {
                     let sel = row.selection;
                     let next = sel.line_end(&row.layout, extend);
                     row.set_selection_from_layout(next);
@@ -4964,14 +5223,34 @@ pub trait Editing {
                 self.view_mut().desired_x = None;
             }
             Action::SelectAll => {
-                let whole_block_is_selected = self.body().focused().is_some_and(|row| {
-                    let range = row.range();
-                    range.start == 0 && range.end == row.text.len()
-                });
-                if self.body().has_row_selection() || whole_block_is_selected {
-                    self.body_mut().select_all_rows();
-                } else if let Some(row) = self.body_mut().focused_mut() {
-                    row.select_all();
+                if self.is_composer() {
+                    self.body_mut().clear_selection();
+                    let len = self.body().rows.len();
+                    if len == 1 {
+                        if let Some(row) = self.body_mut().rows.get_mut(0) {
+                            row.select_all();
+                        }
+                    } else if len > 1 {
+                        let first_id = self.body().rows[0].id;
+                        let last_i = len - 1;
+                        let last_end = self.body().rows[last_i].text.len();
+                        for row in &mut self.body_mut().rows {
+                            row.collapse_text_selection();
+                        }
+                        self.body_mut().text_anchor = Some((first_id, 0));
+                        self.body_mut().focus = last_i;
+                        self.body_mut().rows[last_i].select_range_now(last_end, last_end);
+                    }
+                } else {
+                    let whole_block_is_selected = self.body().focused().is_some_and(|row| {
+                        let range = row.range();
+                        range.start == 0 && range.end == row.text.len()
+                    });
+                    if self.body().has_row_selection() || whole_block_is_selected {
+                        self.body_mut().select_all_rows();
+                    } else if let Some(row) = self.body_mut().focused_mut() {
+                        row.select_all();
+                    }
                 }
             }
             Action::CollapseSelection => {
@@ -5005,6 +5284,11 @@ pub trait Editing {
             // rather than clearing the marks and deleting a character in the
             // focused row.
             Action::DeleteBack { .. } | Action::DeleteForward { .. }
+                if self.body().has_cross_row_text_selection() =>
+            {
+                return self.delete_cross_row_text_selection(ws);
+            }
+            Action::DeleteBack { .. } | Action::DeleteForward { .. }
                 if self.body().has_row_selection() =>
             {
                 return self.delete_rows(ws, true);
@@ -5012,7 +5296,12 @@ pub trait Editing {
             Action::DeleteBack { by_word } => self.delete_selection_or(ws, true, by_word),
             Action::DeleteForward { by_word } => self.delete_selection_or(ws, false, by_word),
             Action::InsertTab => self.type_text(ws, "\t"),
-            Action::DeleteRows => return self.delete_rows(ws, true),
+            Action::DeleteRows => {
+                if self.delete_cross_row_text_selection(ws) {
+                    return true;
+                }
+                return self.delete_rows(ws, true);
+            }
 
             // --------------------------------------------------- clipboard
             Action::Copy => {
@@ -5571,6 +5860,7 @@ pub trait Editing {
 
     /// Insert typed text, then arm an overlay if it was a trigger character.
     fn type_text(&mut self, ws: &mut WorkspaceDoc, text: &str) {
+        self.delete_cross_row_text_selection(ws);
         // A document name never takes a literal tab (Tab is swallowed in the
         // document keymap; this covers InsertTab and any other path).
         if text == "\t" && self.title_focused() {
@@ -9065,19 +9355,25 @@ pub trait Editing {
         // that is a character selection; across rows it becomes the same block
         // range a drag or Shift+Arrow creates.
         if self.view().mods.shift_key() {
-            let same_text_row = i == prior_focus
-                && !self.body().has_row_selection()
-                && self.body().rows[i].image.is_none()
-                && self.body().rows[i].kind.shape() == koru_core::node::Shape::Text;
-            if same_text_row {
-                let row = &mut self.body_mut().rows[i];
-                let lx = cx - row.text_x();
-                let ly = (doc_y - row.y).clamp(0.0, row.height.max(1.0) - 0.5);
-                row.selection = row.selection.extend_to_point(&row.layout, lx, ly);
-                row.snap_selection_to_graphemes();
-            } else {
+            if self.is_composer() {
                 self.body_mut().focus = prior_focus;
-                self.body_mut().extend_selection_to(i);
+                let target_byte = self.byte_at_point(i, cx, doc_y);
+                self.extend_text_selection_to(i, target_byte);
+            } else {
+                let same_text_row = i == prior_focus
+                    && !self.body().has_row_selection()
+                    && self.body().rows[i].image.is_none()
+                    && self.body().rows[i].kind.shape() == koru_core::node::Shape::Text;
+                if same_text_row {
+                    let row = &mut self.body_mut().rows[i];
+                    let lx = cx - row.text_x();
+                    let ly = (doc_y - row.y).clamp(0.0, row.height.max(1.0) - 0.5);
+                    row.selection = row.selection.extend_to_point(&row.layout, lx, ly);
+                    row.snap_selection_to_graphemes();
+                } else {
+                    self.body_mut().focus = prior_focus;
+                    self.body_mut().extend_selection_to(i);
+                }
             }
             let view = self.view_mut();
             view.active = true;
@@ -9088,7 +9384,7 @@ pub trait Editing {
 
         // Ctrl toggles whole blocks. URL pills keep their established
         // Ctrl+click-to-open behavior because they were handled above.
-        if ctrl && !self.body().is_title_row(i) {
+        if ctrl && !self.is_composer() && !self.body().is_title_row(i) {
             koru_ui::keys::debug::write(format_args!(
                 "[Koru][input] editor press hit=block-toggle row={i}"
             ));
@@ -9101,6 +9397,7 @@ pub trait Editing {
             return true;
         }
 
+        self.body_mut().clear_selection();
         self.body_mut().focus = i;
 
         // A table exposes its source/grid projection directly on the block. Its
@@ -9882,6 +10179,12 @@ pub trait Editing {
     /// Dragging back collapses it again, which is what makes overshooting by a
     /// row harmless.
     fn drag_selection_to(&mut self, x: f32, doc_y: f32) -> bool {
+        if self.is_composer() {
+            let over = self.body().row_near_y(doc_y);
+            let target_byte = self.byte_at_point(over, x, doc_y);
+            self.extend_text_selection_to(over, target_byte);
+            return true;
+        }
         let press = self.press_row();
         // Clamped rather than optional: a drag that runs off the top or the
         // bottom keeps selecting to that end instead of stopping dead in the
@@ -12155,6 +12458,97 @@ mod tests {
             !e.body.rows[0].selection.is_collapsed(),
             "some text is selected"
         );
+    }
+
+    #[test]
+    fn composer_selects_text_continuously_across_rows_instead_of_blocks() {
+        let (mut ws, mut e) = editor_over(&["alpha", "beta", "", "gamma"]);
+        e.view.apply_policy(crate::policy::Policy::Composer);
+        e.view.active = true;
+
+        // Ctrl+A selects all text across all four rows in one press, never as blocks.
+        assert!(e.act(&mut ws, Action::SelectAll));
+        assert!(
+            !e.body.has_row_selection(),
+            "never escalates to block chips"
+        );
+        assert_eq!(e.body.text_selection_span(), Some(((0, 0), (3, 5))));
+
+        // Copying writes plain text directly (never deferred to wants_copy_html).
+        assert!(e.act(&mut ws, Action::Copy));
+        assert!(e.view.wants_copy_html.is_none());
+
+        // Plain Left collapses to the start of the span.
+        assert!(e.act(
+            &mut ws,
+            Action::MoveLeft {
+                by_word: false,
+                extend: false
+            }
+        ));
+        assert_eq!(e.body.text_selection_span(), None);
+        assert_eq!(e.body.focus, 0);
+        assert_eq!(e.body.rows[0].caret(), 0);
+
+        // Dragging from inside row 0 to inside row 3 selects partial text across rows.
+        let tx = e.body.rows[0].text_x();
+        e.mouse_down(&mut ws, tx + 12.0, middle_of(&e, 0), false);
+        let start_byte = e.body.rows[0].caret();
+        assert!(start_byte > 0 && start_byte < 5);
+        e.mouse_move(tx + 12.0, middle_of(&e, 3));
+        e.mouse_up(&mut ws);
+        assert!(!e.body.has_row_selection());
+        let Some(((start_i, s_b), (end_i, e_b))) = e.body.text_selection_span() else {
+            panic!("expected cross-row text selection");
+        };
+        assert_eq!((start_i, s_b), (0, start_byte));
+        assert_eq!(end_i, 3);
+        assert!(e_b > 0 && e_b < 5);
+
+        // Ctrl+click does not toggle block selection in a composer.
+        e.mouse_down(&mut ws, tx + 4.0, middle_of(&e, 1), true);
+        assert!(!e.body.has_row_selection());
+
+        // Shift+Down extends text selection across rows; typing replaces only the selected range.
+        e.body.focus = 0;
+        e.body.rows[0].select_range_now(2, 2);
+        assert!(e.act(&mut ws, Action::MoveDown { extend: true }));
+        assert!(!e.body.has_row_selection());
+        assert!(e.body.has_cross_row_text_selection());
+        e.key(
+            &mut ws,
+            &Key::Character("X".into()),
+            Some("X"),
+            ModifiersState::empty(),
+        );
+        assert!(!e.body.has_cross_row_text_selection());
+        assert_eq!(e.body.rows.len(), 3, "rows 0 and 1 merged at the cut");
+        assert!(e.body.rows[0].text.starts_with("alX"));
+    }
+
+    #[test]
+    fn composer_cut_and_paste_replace_cross_row_text_selection() {
+        let (mut ws, mut e) = editor_over(&["hello world", "second line", "tail end"]);
+        e.view.apply_policy(crate::policy::Policy::Composer);
+        e.view.active = true;
+
+        // Select from "world" on row 0 through "tail" on row 2.
+        e.body.focus = 0;
+        e.body.rows[0].select_range_now(6, 6);
+        e.extend_text_selection_to(2, 4);
+        assert_eq!(e.body.text_selection_span(), Some(((0, 6), (2, 4))));
+
+        // Cut removes the exact span and joins surviving prefix + suffix.
+        assert!(e.act(&mut ws, Action::Cut));
+        assert!(e.view.wants_copy_html.is_none());
+        assert_eq!(e.body.rows.len(), 1);
+        assert_eq!(e.body.rows[0].text, "hello  end");
+
+        // SelectAll + Paste restores the cut multi-line text in place of all rows.
+        assert!(e.act(&mut ws, Action::SelectAll));
+        assert!(e.act(&mut ws, Action::Paste));
+        let lines: Vec<&str> = e.body.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(lines, vec!["world", "second line", "tail"]);
     }
 
     /// A press starts a new selection. Leaving the old one marked was visible

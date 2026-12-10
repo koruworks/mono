@@ -54,7 +54,8 @@ use koru_ui::context_chip::{ContextChip, ContextState};
 use koru_ui::icon_button::{IconButton, State as IconButtonState};
 use koru_ui::logo::KoruLogo;
 use koru_ui::popover::{PopoverAlign, PopoverShell};
-use koru_ui::split_button::SplitButton;
+use koru_ui::progress_ring::ProgressRing;
+use koru_ui::split_button::SplitTone;
 use koru_ui::text_input::{InputStyle, TextInput};
 use koru_ui::tooltip::{Tooltip, TooltipContent};
 use koru_ui::{Menu, PulsingDots, TextArea, Typed};
@@ -223,6 +224,9 @@ const CODE_BLOCK_PAD_X: f32 = 12.0;
 const CODE_BLOCK_PAD_Y: f32 = 8.0;
 /// How long a Bot's *Waiting to start…* stays above the composer.
 const WAITING_LINE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long the pointer rests on the microphone or send button before its
+/// settings/mode popover opens automatically.
+const COMPOSER_DWELL_OPEN: std::time::Duration = std::time::Duration::from_secs(3);
 /// How deep the band inside the transcript's top and bottom edges is where
 /// a dragged selection starts to scroll it.
 const SELECTION_SCROLL_EDGE: f32 = 24.0;
@@ -404,10 +408,8 @@ enum Focus {
     None,
     Composer,
     DismissNotice,
-    /// The send half of an agent chat's split button.
+    /// The send button when reached by Tab from the composer.
     SendArrow,
-    /// The send button's independently enabled approval-mode menu target.
-    ModeChevron,
     /// A reply's *Worked for …* header: Enter or Space opens it.
     Work(MessageId),
     /// A visible control within the reply's opened work.
@@ -426,6 +428,20 @@ enum Focus {
     OllamaEndpoint,
     OllamaModel,
     SystemPrompt,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ComposerDwellTarget {
+    Microphone,
+    ApprovalMode,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct ComposerDwell {
+    target: ComposerDwellTarget,
+    /// `Some(deadline)` while waiting to open; `None` once fired or suppressed
+    /// until the pointer leaves `target`.
+    fire_at: Option<Instant>,
 }
 
 /// A folder pick the host performs for an agent chat.
@@ -909,7 +925,9 @@ pub struct ChatSurface {
     chat_model_open: bool,
     context_window_usage: HashMap<ChatId, (u64, u64)>,
     model_chevron: Tween,
-    microphone_chevron: Tween,
+    /// Hover dwell timer for opening the mic settings or approval-mode popover
+    /// after resting on its button for [`COMPOSER_DWELL_OPEN`].
+    composer_dwell: Option<ComposerDwell>,
     /// The review pill's chevron: turned up while its card is open.
     review_chevron: Tween,
     /// The review page's run facts' chevron (2026-12-03).
@@ -1532,7 +1550,7 @@ impl ChatSurface {
             chat_model_open: false,
             context_window_usage: HashMap::new(),
             model_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
-            microphone_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
+            composer_dwell: None,
             review_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             run_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             picker,
@@ -2099,7 +2117,7 @@ impl ChatSurface {
         let stop_hint = self
             .stop_armed_at
             .and_then(|at| at.checked_add(STOP_ESCAPE_WINDOW));
-        let clocks: [(Option<Instant>, &'static str); 25] = [
+        let clocks: [(Option<Instant>, &'static str); 26] = [
             (poll, "ai:poll"),
             (preview, "ai:preview"),
             (
@@ -2152,6 +2170,10 @@ impl ChatSurface {
             (self.skill_tooltip().maintenance_deadline(), "ai:tooltip"),
             (self.composer.maintenance_deadline(), "ai:composer"),
             (self.dictation_deadline(), "ai:dictation"),
+            (
+                self.composer_dwell.and_then(|dwell| dwell.fire_at),
+                "ai:composer_dwell",
+            ),
             (self.new_divider_deadline(), "ai:new_divider"),
             (self.attachment_deadline(), "ai:attachment"),
             (self.work_tick_deadline(), "ai:work_tick"),
@@ -2215,9 +2237,9 @@ impl ChatSurface {
         changed |= self.maintain_waiting_line(_now);
         changed |= self.copy_feedback.maintain(_now);
         changed |= self.model_chevron.advance(_now);
-        changed |= self.microphone_chevron.advance(_now);
         changed |= self.review_chevron.advance(_now);
         changed |= self.run_chevron.advance(_now);
+        changed |= self.maintain_composer_dwell(_now);
         changed |= self.link_card.maintain(_now);
         changed |= self.web_search_tooltip.maintain(_now);
         changed |= self.reply_tooltip.maintain(_now);
@@ -2370,7 +2392,6 @@ impl ChatSurface {
             || self.stream_pacing_active()
             || self.follow_tail_scroll_active()
             || self.model_chevron.animating()
-            || self.microphone_chevron.animating()
             || self.review_chevron.animating()
             || self.run_chevron.animating()
             || self.web_search_tooltip.animating(Instant::now())
@@ -2526,6 +2547,20 @@ impl ChatSurface {
         // A key may send the transcript somewhere; a glide must not carry
         // it on from there.
         self.conversation_glide.stop();
+        if !matches!(
+            key,
+            Key::Named(
+                NamedKey::Control
+                    | NamedKey::Shift
+                    | NamedKey::Alt
+                    | NamedKey::AltGraph
+                    | NamedKey::Super
+                    | NamedKey::Meta
+                    | NamedKey::Hyper
+            )
+        ) {
+            self.disarm_composer_dwell();
+        }
         if self.bot_work_open() {
             return self.bot_work_key(key, mods);
         }
@@ -2631,6 +2666,8 @@ impl ChatSurface {
         }
         if koru_keys::is_chord(mods)
             && matches!(key, Key::Character(value) if value.eq_ignore_ascii_case("c"))
+            && !(self.focus == Focus::Composer && self.composer.has_selection())
+            && (self.selected_response_text().is_some() || self.review_selected_text().is_some())
         {
             return self.copy_response_selection();
         }
@@ -2727,26 +2764,20 @@ impl ChatSurface {
         if let Some(handled) = self.footer_key(key, mods) {
             return handled;
         }
-        if matches!(self.focus, Focus::SendArrow | Focus::ModeChevron) {
+        if self.focus == Focus::SendArrow {
             if self.approval_mode_button().is_none() {
                 self.focus = Focus::Composer;
             } else if mods.is_empty() {
                 match key {
                     Key::Named(NamedKey::Tab) => {
-                        self.focus = if self.focus == Focus::SendArrow {
-                            Focus::ModeChevron
-                        } else {
-                            Focus::Composer
-                        };
+                        self.focus = Focus::Composer;
                         return true;
                     }
                     Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                        if self.focus == Focus::SendArrow {
-                            return self.activate_send_button();
-                        }
-                        self.approval_mode_open = true;
-                        self.approval_mode_focus = None;
-                        return true;
+                        return self.activate_send_button();
+                    }
+                    Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
+                        return self.open_approval_modes();
                     }
                     Key::Named(NamedKey::Escape) => {
                         self.focus = Focus::Composer;
@@ -3312,6 +3343,7 @@ impl ChatSurface {
 
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
         self.reply_tooltip.clear();
+        self.disarm_composer_dwell();
         // What was pressed stays under the pointer.
         self.conversation_glide.stop();
         if self.bot_work_open() {
@@ -3857,16 +3889,20 @@ impl ChatSurface {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         if self.bot_work_open() {
+            self.composer_dwell = None;
             let (x, y) = self.bot_work_point(x, y);
             return self.bot_work_pointer(x, y, false);
         }
         if let Some(changed) = self.viewer_mouse_move(x, y) {
+            self.composer_dwell = None;
             return changed;
         }
         if let Some(changed) = self.find_mouse_move(x, y) {
+            self.composer_dwell = None;
             return changed;
         }
         if let Some((_, choice)) = &mut self.computer_file_choice {
+            self.composer_dwell = None;
             self.pointer = (x, y);
             return choice.mouse_move(
                 &mut self.engine,
@@ -3879,6 +3915,7 @@ impl ChatSurface {
         let old_control_hover = self.control_hover_at(self.pointer.0, self.pointer.1);
         let old_pointer = self.pointer;
         self.pointer = (x, y);
+        self.update_composer_dwell(x, y, Instant::now());
         let search_tooltip_changed = self.web_search_tooltip.set_hover(
             self.web_search_button()
                 .filter(|button| button.contains(x, y))
@@ -7468,10 +7505,6 @@ impl ChatSurface {
         self.chip_band =
             composer_band::ChipBand::layout_sizes(&chip_sizes, available, self.chip_scroll);
         self.chip_scroll = self.chip_band.scroll;
-        let mode_name = (self.send_mode() != queue::SendMode::Stop)
-            .then(|| self.approval_presentation())
-            .flatten()
-            .map(|(row, _)| row.title);
         let review_label = self.review_label();
         let review_name = review_label.as_ref().map(|label| {
             format!(
@@ -7484,11 +7517,7 @@ impl ChatSurface {
             .map_or(0.0, |label| self.review_control_width(label));
         let compact_width = available
             - review_width
-            - composer_shell::controls_width(
-                mode_name.is_some(),
-                self.dictation.offered,
-                self.dictation.microphone.offered,
-            )
+            - composer_shell::controls_width(self.dictation.offered)
             - COMPOSER_PAD_X * 2.0;
         let inline = self.transcript.as_ref().is_some_and(|transcript| {
             agents::is_agent_provider(&transcript.chat.current_model.provider)
@@ -7535,14 +7564,9 @@ impl ChatSurface {
             inline,
             koru_i18n::t(self.lang, koru_i18n::Key::AiComposerAddContext),
             self.send_button_name(),
-            mode_name.as_deref(),
             self.dictation
                 .offered
                 .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiDictate)),
-            self.dictation
-                .microphone
-                .offered
-                .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiMicrophoneChoose)),
             review_name
                 .as_ref()
                 .map(|label| (label.as_str(), review_width)),
@@ -7799,7 +7823,6 @@ impl ChatSurface {
         model
     }
 
-    #[cfg(test)]
     fn context_progress(&self) -> Option<f32> {
         let (used, size) = self.reported_context_usage()?;
         Some(used as f32 / size as f32)
@@ -8050,7 +8073,6 @@ impl ChatSurface {
         // agent's approval mode — or the model chip where there is neither.
         let next_x = self
             .tool_mode_button()
-            .or_else(|| self.approval_mode_button())
             .unwrap_or_else(|| self.chat_model_button())
             .x;
         let x = self
@@ -8482,12 +8504,6 @@ impl ChatSurface {
             if let Some(part) = self.skill_hover_at(x, y) {
                 return Some(part);
             }
-            if self
-                .mic_chooser_button()
-                .is_some_and(|chevron| chevron.contains(x, y))
-            {
-                return Some((5, 14));
-            }
             if self.tool_mode_open {
                 if let Some(modes) = self.tool_mode_buttons() {
                     for (index, rect) in modes.into_iter().enumerate() {
@@ -8642,6 +8658,7 @@ impl ChatSurface {
         }
         self.draw_reasoning_drawer(canvas, root, composer);
         if let Some(transcript) = &self.transcript {
+            let progress = self.context_progress();
             let _model = koru_draw::inspect::scope(
                 "ComposerModel",
                 "element",
@@ -8652,7 +8669,16 @@ impl ChatSurface {
                     model_button.w,
                     model_button.h,
                 ),
-                |record| record.property("action", "open models and context usage", "button"),
+                |record| {
+                    record.property("action", "open models and context usage", "button");
+                    if let Some(fraction) = progress {
+                        record.property(
+                            "context_progress",
+                            format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0),
+                            "reported_context_usage",
+                        );
+                    }
+                },
             );
             let hot = model_button.contains(self.pointer.0, self.pointer.1);
             if hot || self.chat_model_open {
@@ -8669,11 +8695,13 @@ impl ChatSurface {
                     ),
                 );
             }
+            ProgressRing::new(progress).draw(canvas, root, model_button);
+            let mark_size = theme::IconSize::S.px(theme::Profile::Desktop);
             let mark = Rect::new(
-                model_button.x + (model_button.w - COMPOSER_ICON_SIZE) * 0.5,
-                model_button.y + (model_button.h - COMPOSER_ICON_SIZE) * 0.5,
-                COMPOSER_ICON_SIZE,
-                COMPOSER_ICON_SIZE,
+                model_button.x + (model_button.w - mark_size) * 0.5,
+                model_button.y + (model_button.h - mark_size) * 0.5,
+                mark_size,
+                mark_size,
             );
             model_picker::draw_provider_mark(
                 canvas,
@@ -8802,54 +8830,157 @@ impl ChatSurface {
             queue::SendMode::Queue => self.composer_has_content(),
             queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
         };
+        let tone = (mode != queue::SendMode::Stop)
+            .then(|| self.approval_presentation().map(|(_, tone)| tone))
+            .flatten();
         draw_composer_action(
             canvas,
             root,
             &mut self.engine,
             send,
             mode,
+            tone,
             enabled,
             send.contains(self.pointer.0, self.pointer.1),
+            self.focus == Focus::SendArrow,
         );
     }
 
-    fn paint_composer_split(&mut self, canvas: &mut Scene, root: Affine, rect: Rect) {
-        let Some((row, tone)) = self.approval_presentation() else {
+    pub(crate) fn composer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.showing_setup() || self.observing_bot_thread() || self.unavailable.is_some() {
+            return false;
+        }
+        self.composer_rect();
+        if self.dictation.microphone.offered
+            && !self.dictating()
+            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
+        {
+            self.response_menu = None;
+            self.response_menu_anchor = None;
+            self.suppress_composer_dwell(ComposerDwellTarget::Microphone);
+            self.dictation.tooltip_clear();
+            return if self.microphone_panel_open() {
+                self.close_microphones()
+            } else {
+                self.open_microphones()
+            };
+        }
+        if self
+            .approval_mode_button()
+            .is_some_and(|send| send.contains(x, y))
+        {
+            self.response_menu = None;
+            self.response_menu_anchor = None;
+            self.suppress_composer_dwell(ComposerDwellTarget::ApprovalMode);
+            return if self.approval_mode_open {
+                self.close_approval_modes()
+            } else {
+                self.open_approval_modes()
+            };
+        }
+        false
+    }
+
+    fn composer_dwell_target_at(&self, x: f32, y: f32) -> Option<ComposerDwellTarget> {
+        if self.showing_setup()
+            || self.observing_bot_thread()
+            || self.unavailable.is_some()
+            || self.dictating()
+        {
+            return None;
+        }
+        if self.plus_menu.is_some()
+            || self.response_menu.is_some()
+            || self.confirm.is_some()
+            || self.computer_file_choice.is_some()
+            || self.chat_model_open
+            || self.tool_access_open
+            || self.tool_mode_open
+            || self.destination_open.is_some()
+        {
+            return None;
+        }
+        if self.dictation.microphone.offered
+            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
+        {
+            return Some(ComposerDwellTarget::Microphone);
+        }
+        if self
+            .approval_mode_button()
+            .is_some_and(|send| send.contains(x, y))
+        {
+            return Some(ComposerDwellTarget::ApprovalMode);
+        }
+        None
+    }
+
+    fn update_composer_dwell(&mut self, x: f32, y: f32, now: Instant) {
+        let Some(target) = self.composer_dwell_target_at(x, y) else {
+            self.composer_dwell = None;
             return;
         };
-        let mode = self.send_mode();
-        let enabled = match mode {
-            queue::SendMode::Stop => true,
-            queue::SendMode::Queue => self.composer_has_content(),
-            queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
+        if self
+            .composer_dwell
+            .is_some_and(|existing| existing.target == target)
+        {
+            return;
+        }
+        let already_open = match target {
+            ComposerDwellTarget::Microphone => self.microphone_panel_open(),
+            ComposerDwellTarget::ApprovalMode => self.approval_mode_open,
         };
-        let mut button = SplitButton {
-            rect,
-            tone,
-            action_enabled: enabled,
-            action_hot: false,
-            action_focused: self.focus == Focus::SendArrow,
-            menu_hot: false,
-            menu_focused: self.focus == Focus::ModeChevron,
-            menu_open: self.approval_mode_open,
-            reveal: 0.0,
-            chevron_turn: 0.0,
+        self.composer_dwell = Some(ComposerDwell {
+            target,
+            fire_at: (!already_open).then(|| now + COMPOSER_DWELL_OPEN),
+        });
+    }
+
+    fn disarm_composer_dwell(&mut self) {
+        if let Some(dwell) = &mut self.composer_dwell {
+            dwell.fire_at = None;
+        }
+    }
+
+    fn suppress_composer_dwell(&mut self, target: ComposerDwellTarget) {
+        self.composer_dwell = Some(ComposerDwell {
+            target,
+            fire_at: None,
+        });
+    }
+
+    fn maintain_composer_dwell(&mut self, now: Instant) -> bool {
+        let Some(dwell) = self.composer_dwell else {
+            return false;
         };
-        button.action_hot = button
-            .action_rect()
-            .contains(self.pointer.0, self.pointer.1);
-        button.menu_hot = button.menu_rect().contains(self.pointer.0, self.pointer.1);
-        button.draw(
-            canvas,
-            root,
-            &mut self.engine,
-            if mode == queue::SendMode::Queue {
-                icons::CLOCK
-            } else {
-                icons::ARROW_UP
-            },
-            row.icon,
-        );
+        let Some(fire_at) = dwell.fire_at else {
+            return false;
+        };
+        if now < fire_at {
+            return false;
+        }
+        if self.composer_dwell_target_at(self.pointer.0, self.pointer.1) != Some(dwell.target) {
+            self.composer_dwell = None;
+            return false;
+        }
+        self.composer_dwell = Some(ComposerDwell {
+            target: dwell.target,
+            fire_at: None,
+        });
+        match dwell.target {
+            ComposerDwellTarget::Microphone => {
+                if self.microphone_panel_open() {
+                    return false;
+                }
+                self.dictation.tooltip_clear();
+                self.open_microphones()
+            }
+            ComposerDwellTarget::ApprovalMode => {
+                if self.approval_mode_open {
+                    return false;
+                }
+                self.open_approval_modes()
+            }
+        }
     }
 
     fn draw_chat(
@@ -8888,7 +9019,6 @@ impl ChatSurface {
         self.chip_label_w = self.engine.simple_layout(&chip_label, role::row()).width();
         let model_button = self.chat_model_button();
         let mode_button = self.tool_mode_button();
-        let microphone_choice_shown = self.mic_chooser_button().is_some();
         let shell = self.composer_shell.take().expect("composer was laid out");
         let mut recording = false;
         shell
@@ -8907,18 +9037,12 @@ impl ChatSurface {
                             mode_button,
                         );
                     }
-                    "ComposerMicrophoneChoice" if !recording => {
-                        self.draw_mic_chooser(canvas, root, node.rect, microphone_choice_shown);
-                    }
                     "ComposerMicrophone" if !recording => self.draw_mic(canvas, root, node.rect),
                     "ComposerAddContext" if !recording => {
                         self.paint_composer_plus(canvas, root, node.rect);
                     }
                     "ComposerReview" => self.draw_review_control(canvas, root, node.rect),
-                    "ComposerSplitButton" if !recording => {
-                        self.paint_composer_split(canvas, root, node.rect);
-                    }
-                    "ComposerSend" if !recording && shell.mode().is_none() => {
+                    "ComposerSend" if !recording => {
                         self.paint_composer_send(canvas, root, node.rect);
                     }
                     _ => {}
@@ -12484,32 +12608,37 @@ fn draw_composer_action(
     engine: &mut TextEngine,
     rect: Rect,
     mode: queue::SendMode,
+    tone: Option<SplitTone>,
     enabled: bool,
     hovered: bool,
+    focused: bool,
 ) {
     let p = theme::p();
     let stop = mode == queue::SendMode::Stop;
-    let fill = if stop {
-        if hovered { p.hover_tint } else { p.panel_bg }
+    let (fill, ink) = if stop {
+        (if hovered { p.hover_tint } else { p.panel_bg }, p.text)
+    } else if let Some(tone) = tone {
+        match tone {
+            SplitTone::Accent => (p.accent, p.on_accent),
+            SplitTone::Success => (p.success, p.on_accent),
+            SplitTone::Neutral => (p.row_selected, p.text),
+            SplitTone::Warning => (p.notice_fg, p.on_accent),
+        }
     } else if enabled {
-        theme::chat_user_colors().0
+        theme::chat_user_colors()
     } else {
-        p.row_selected
+        (p.row_selected, p.text_dim)
     };
-    scene::fill(
-        canvas,
-        root,
-        fill,
-        &scene::rrect(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5),
-    );
+    let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5);
+    scene::fill(canvas, root, fill, &shape);
+    if !stop && hovered && enabled {
+        scene::fill(canvas, root, p.hover_tint, &shape);
+    }
     if stop {
-        scene::stroke(
-            canvas,
-            root,
-            p.panel_border,
-            theme::BORDER_W,
-            &scene::rrect(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5),
-        );
+        scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &shape);
+    }
+    if focused && koru_draw::focus::shown() {
+        scene::stroke(canvas, root, p.focus_ring, theme::BORDER_W * 2.0, &shape);
     }
     let glyph = engine.icon_layout(
         match mode {
@@ -12526,13 +12655,7 @@ fn draw_composer_action(
         &glyph,
         rect.x + (rect.w - glyph.width()) * 0.5,
         rect.y + (rect.h - glyph.height()) * 0.5,
-        Some(if stop {
-            p.text
-        } else if enabled {
-            theme::chat_user_colors().1
-        } else {
-            p.text_dim
-        }),
+        Some(ink),
     );
 }
 

@@ -418,8 +418,6 @@ fn the_picker_follows_the_composers_empty_and_begun_positions() {
         "Add context",
         "Send",
         None,
-        None,
-        None,
     ));
     open(&mut surface);
     let low = surface.picker_geometry().unwrap().panel;

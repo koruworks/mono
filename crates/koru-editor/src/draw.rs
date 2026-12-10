@@ -422,7 +422,38 @@ pub fn draw_document(
 
         // Text selection is suppressed on block-selected rows — the gray chip
         // is the selection; purple range on top of it is a second mode.
-        if focused && active && !row.selected {
+        let cross_sel = outline.text_selection_span();
+        if active
+            && let Some((_, (end_i, _))) = cross_sel
+            && let Some(range) = outline.row_text_selection(i)
+        {
+            if !range.is_empty() {
+                let sel =
+                    Selection::from_byte_index(&row.layout, range.start, Affinity::Downstream)
+                        .extend(Cursor::from_byte_index(
+                            &row.layout,
+                            range.end,
+                            Affinity::Upstream,
+                        ));
+                sel.geometry_with(&row.layout, |bb, _| {
+                    let r = Rect::new(
+                        bb.x0 + ox as f64,
+                        bb.y0 + oy as f64,
+                        bb.x1 + ox as f64,
+                        bb.y1 + oy as f64,
+                    );
+                    scene.fill(Fill::NonZero, root, theme::selection_color(), None, &r);
+                });
+            } else if i < end_i && row.text.is_empty() {
+                let r = Rect::new(
+                    ox as f64,
+                    oy as f64,
+                    (ox + 6.0) as f64,
+                    (oy + row.height) as f64,
+                );
+                scene.fill(Fill::NonZero, root, theme::selection_color(), None, &r);
+            }
+        } else if focused && active && !row.selected {
             row.selection.geometry_with(&row.layout, |bb, _| {
                 let r = Rect::new(
                     bb.x0 + ox as f64,
@@ -592,6 +623,7 @@ pub fn draw_document(
             && !row.ime_caret_hidden
             && selected_pill.is_none()
             && !row.selected
+            && cross_sel.is_none()
             && row.selection.is_collapsed()
         {
             let bb = rowlayout::caret_geometry(row, &engine.pills, theme::caret_w());

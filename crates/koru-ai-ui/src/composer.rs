@@ -350,14 +350,17 @@ impl ChatComposer {
         self.name_token('/')
     }
 
+    /// Whether the composer currently has a text selection (within one line or
+    /// across multiple lines).
+    pub(crate) fn has_selection(&self) -> bool {
+        self.editor.has_text_selection()
+    }
+
     fn name_token(&self, marker: char) -> Option<DollarToken> {
-        if self.composing() {
+        if self.composing() || self.has_selection() {
             return None;
         }
         let paragraph = self.editor.body.focused()?;
-        if !paragraph.selection.is_collapsed() {
-            return None;
-        }
         let caret = paragraph.caret();
         let (start, query) = trigger_before(&paragraph.text, caret, marker)?;
         Some(DollarToken {

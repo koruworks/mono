@@ -701,6 +701,12 @@ impl AiChatView {
         self.surface.viewer_context_menu(x, y)
     }
 
+    /// A right-click anywhere on this chat: its composer popovers (microphone
+    /// settings, approval modes) or response-selection menu.
+    pub fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        self.surface.context_menu(x, y)
+    }
+
     /// The models starred in the picker (D46), as the roaming setting holds
     /// them.
     pub fn set_favorite_models(&mut self, favorites: Vec<koru_ai_ui::FavoriteModel>) -> bool {

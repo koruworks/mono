@@ -48,18 +48,11 @@ fn key(surface: &mut ChatSurface, named: NamedKey) -> bool {
     surface.key(&Key::Named(named), None, ModifiersState::empty())
 }
 
-/// Open the panel the way a person does: onto the microphone, then the
-/// chevron that shows, then a press on it.
+/// Open the panel the way a person does: right-click the microphone button.
 fn open(surface: &mut ChatSurface) {
     let mic = surface.mic_button().unwrap();
     let (x, y) = centre(mic);
-    surface.mouse_move(x, y);
-    let chevron = surface
-        .mic_chooser_button()
-        .expect("shown on the microphone");
-    let (x, y) = centre(chevron);
-    surface.mouse_move(x, y);
-    assert!(surface.mouse_down(x, y));
+    assert!(surface.context_menu(x, y));
     assert!(surface.microphone_panel_open());
 }
 
@@ -81,33 +74,82 @@ fn checked(surface: &ChatSurface) -> Vec<bool> {
         .collect()
 }
 
-/// The chevron stays beside the fixed microphone without requiring hover.
-/// Recording and hosts that offer no device choice still hide it.
+/// The composer shows no chevron beside the microphone; right-clicking the
+/// microphone or hovering it for 3 seconds opens the settings panel.
 #[test]
-fn the_chevron_stays_visible_right_of_the_microphone() {
+fn microphone_has_no_chevron_and_opens_on_right_click_or_three_second_dwell() {
     let mut surface = surface();
     let mic = surface.mic_button().unwrap();
-    let slot = surface.mic_chooser_slot().unwrap();
-    assert_eq!(mic.x + mic.w, slot.x, "right of the microphone");
-    assert_eq!((slot.y, slot.h), (mic.y, mic.h));
-    near(slot.w, crate::BUTTON_H, "the full-height button's width");
+    let send = surface.send_button();
+    assert!(
+        surface
+            .composer_shell
+            .as_ref()
+            .unwrap()
+            .frame
+            .rect_of("ComposerMicrophoneChoice")
+            .is_none(),
+        "no chevron is shown next to the microphone"
+    );
+    near(
+        send.x - (mic.x + mic.w),
+        koru_draw::theme::Space::S2.px(koru_draw::theme::Profile::Desktop),
+        "microphone sits directly before send",
+    );
     let toolbar = surface.composer_toolbar_rect();
     assert!(toolbar.x + toolbar.w <= mic.x, "the toolbar gives way");
 
-    assert_eq!(surface.mic_chooser_button(), Some(slot), "before hover");
+    // Hovering for less than 3 seconds does not open the panel; 3 seconds does.
     let (x, y) = centre(mic);
     surface.mouse_move(x, y);
-    assert_eq!(surface.mic_chooser_button(), Some(slot));
-    assert_eq!(surface.mic_button(), Some(mic), "hover keeps the mic fixed");
-    let (x, y) = centre(slot);
-    surface.mouse_move(x, y);
-    assert_eq!(surface.mic_chooser_button(), Some(slot), "still on it");
-    surface.mouse_move(10.0, 10.0);
-    assert_eq!(surface.mic_chooser_button(), Some(slot), "after hover");
+    let dwell_deadline = surface
+        .composer_dwell
+        .and_then(|dwell| dwell.fire_at)
+        .expect("dwell schedules a 3s deadline");
+    assert!(
+        surface
+            .maintenance_deadline()
+            .is_some_and(|next| next <= dwell_deadline),
+        "maintenance_deadline wakes in time for the dwell"
+    );
+    assert!(!surface.microphone_panel_open());
+    surface.maintain(dwell_deadline - std::time::Duration::from_millis(100));
+    assert!(
+        !surface.microphone_panel_open(),
+        "panel stays closed before 3s"
+    );
+    surface.maintain(dwell_deadline);
+    assert!(
+        surface.microphone_panel_open(),
+        "panel opens after 3s dwell on microphone"
+    );
 
-    // Recording: the footer is the recording row, and there is no chevron.
-    let (x, y) = centre(mic);
+    // Right-clicking toggles it closed and does not immediately re-arm dwell.
+    assert!(surface.context_menu(x, y));
+    assert!(!surface.microphone_panel_open());
+    surface.maintain(dwell_deadline + std::time::Duration::from_secs(10));
+    assert!(
+        !surface.microphone_panel_open(),
+        "dwell stays suppressed until pointer leaves and re-enters"
+    );
+
+    // Leaving before 3 seconds cancels the dwell timer.
+    surface.mouse_move(10.0, 10.0);
     surface.mouse_move(x, y);
+    let second_deadline = surface
+        .composer_dwell
+        .and_then(|dwell| dwell.fire_at)
+        .expect("re-entering arms dwell again");
+    surface.mouse_move(10.0, 10.0);
+    surface.maintain(second_deadline + std::time::Duration::from_secs(1));
+    assert!(
+        !surface.microphone_panel_open(),
+        "leaving before 3s cancels opening"
+    );
+
+    // Recording closes the panel and suppresses right-click opening.
+    assert!(surface.context_menu(x, y));
+    assert!(surface.microphone_panel_open());
     surface.show_dictation(
         Some(DictationShown {
             level: 0,
@@ -116,20 +158,17 @@ fn the_chevron_stays_visible_right_of_the_microphone() {
         }),
         Instant::now(),
     );
-    assert!(
-        surface.mic_chooser_button().is_none(),
-        "none while recording"
-    );
+    assert!(!surface.microphone_panel_open());
+    assert!(!surface.context_menu(x, y));
 
-    // A host that keeps no choice: the microphone alone.
+    // A host that offers no microphone choice does not open on right-click or dwell.
     let mut bare = ChatSurface::new();
     bare.offer_dictation(true);
     bare.composer_rect();
-    assert!(bare.mic_button().is_some());
-    assert!(bare.mic_chooser_slot().is_none());
-    let mic = bare.mic_button().unwrap();
-    let toolbar = bare.composer_toolbar_rect();
-    assert!(toolbar.x + toolbar.w <= mic.x);
+    let bare_mic = bare.mic_button().unwrap();
+    let (bx, by) = centre(bare_mic);
+    assert!(!bare.context_menu(bx, by));
+    assert!(!bare.microphone_panel_open());
 }
 
 fn near(a: f32, b: f32, what: &str) {
@@ -156,17 +195,17 @@ fn the_chevron_opens_the_devices_with_default_first() {
     assert_eq!(checked(&surface), [true, false, false]);
 
     let panel = surface.microphone_panel().unwrap();
-    let chooser = surface.mic_chooser_slot().unwrap();
+    let mic = surface.mic_button().unwrap();
     near(
         panel.x + panel.w,
-        chooser.x + chooser.w,
-        "right edge on the chooser's",
+        mic.x + mic.w,
+        "right edge on the microphone's",
     );
     let gap = koru_draw::theme::overlay::popover().anchor_gap;
     assert!(
-        (panel.y - chooser.y - chooser.h - gap).abs() < 0.5
-            || (chooser.y - panel.y - panel.h - gap).abs() < 0.5,
-        "panel stays beside the chooser on the side with room"
+        (panel.y - mic.y - mic.h - gap).abs() < 0.5
+            || (mic.y - panel.y - panel.h - gap).abs() < 0.5,
+        "panel stays beside the microphone on the side with room"
     );
 
     let (_, _, frame) = surface.microphone_frame().unwrap();

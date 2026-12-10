@@ -652,16 +652,24 @@ enum What {
     Rows,
     /// Part of one row.
     Inline(usize, std::ops::Range<usize>),
+    /// Continuous text selection across multiple rows (`Policy::Composer`).
+    TextSpan((usize, usize), (usize, usize)),
 }
 
 fn what_to_copy<E: Editing + ?Sized>(e: &E) -> Option<What> {
     let body = e.body();
+    if let Some((start, end)) = body.text_selection_span() {
+        return Some(What::TextSpan(start, end));
+    }
     if body.has_row_selection() {
         return Some(What::Rows);
     }
     let row = body.focused()?;
     let range = row.range();
     if range.is_empty() {
+        if e.view().policy == crate::policy::Policy::Composer {
+            return None;
+        }
         // No selection at all: Ctrl+C takes the whole task, which is the point
         // of "copy a task" — nobody selects a line before copying it.
         return Some(What::Rows);
@@ -900,7 +908,9 @@ pub fn copy<E: Editing + ?Sized>(e: &mut E, ws: &WorkspaceDoc) -> bool {
     // Arm CF_HTML + plain for the shell to write in one OpenClipboard session
     // (embedding image blobs first). Internal payload still goes on `put` so
     // Koru→Koru paste keeps structure without re-parsing HTML.
-    if let Some(html) = cf_html(ws, &payload) {
+    if e.view().policy != crate::policy::Policy::Composer
+        && let Some(html) = cf_html(ws, &payload)
+    {
         e.view_mut().wants_copy_html = Some((html, text.clone()));
         // Internal only — system text waits for the shell so HTML Format is not
         // missing when Notion/OneNote read the clipboard.
@@ -920,6 +930,7 @@ fn put_internal(payload: Payload, text: String) {
 }
 
 fn capture<E: Editing + ?Sized>(e: &E, ws: &WorkspaceDoc) -> Option<Payload> {
+    let composer = e.view().policy == crate::policy::Policy::Composer;
     match what_to_copy(e)? {
         What::Rows => {
             let rows = rows_to_copy(e, ws);
@@ -936,7 +947,58 @@ fn capture<E: Editing + ?Sized>(e: &E, ws: &WorkspaceDoc) -> Option<Payload> {
                 .ok()
                 .map(|n| n.content.attrs().to_vec())
                 .unwrap_or_default();
-            Some(Payload::Inline(runs, attrs))
+            let payload = Payload::Inline(runs, attrs);
+            if composer {
+                // Composer holds plain text and has no CF_HTML drain in its
+                // host; writing `Payload::Text` populates both the internal
+                // and OS clipboards directly.
+                Some(Payload::Text(render(ws, &payload)))
+            } else {
+                Some(payload)
+            }
+        }
+        What::TextSpan((start_i, start_byte), (end_i, end_byte)) => {
+            let label = |attr: &Attr| pillinfo::info_for(ws, attr).label;
+            let mut lines = Vec::with_capacity(end_i - start_i + 1);
+            for i in start_i..=end_i {
+                let row = e.body().rows.get(i)?;
+                let len = row.text.len();
+                let range = if i == start_i {
+                    start_byte.min(len)..len
+                } else if i == end_i {
+                    0..end_byte.min(len)
+                } else {
+                    0..len
+                };
+                if range.is_empty() {
+                    lines.push(String::new());
+                    continue;
+                }
+                let runs = runs_in(&ws.runs(row.id).unwrap_or_default(), &range);
+                let attrs = ws
+                    .read(row.id)
+                    .ok()
+                    .map(|n| n.content.attrs().to_vec())
+                    .unwrap_or_default();
+                let one = CopiedRow {
+                    runs,
+                    attrs,
+                    node_attrs: Vec::new(),
+                    kind: Kind::Paragraph,
+                    done: false,
+                    level_name: None,
+                    callout: None,
+                    align: None,
+                    heading: None,
+                    table_layout: None,
+                    language: None,
+                    depth: 0,
+                    image: None,
+                    list: None,
+                };
+                lines.push(one.to_text(&label));
+            }
+            Some(Payload::Text(lines.join("\n")))
         }
     }
 }
@@ -1356,6 +1418,7 @@ pub fn cut<E: Editing + ?Sized>(e: &mut E, ws: &mut WorkspaceDoc) -> bool {
             e.settle();
             true
         }
+        What::TextSpan(..) => e.delete_cross_row_text_selection(ws),
     }
 }
 
@@ -1760,6 +1823,7 @@ pub fn insert_lines<E: Editing + ?Sized>(e: &mut E, ws: &mut WorkspaceDoc, text:
     if normalized.is_empty() {
         return false;
     }
+    e.delete_cross_row_text_selection(ws);
     let Some((mut node, range)) = e.target() else {
         return false;
     };

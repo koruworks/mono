@@ -68,34 +68,69 @@ fn shift_tab(surface: &mut ChatSurface) -> bool {
 }
 
 #[test]
-fn hovering_the_badge_does_not_open_the_panel_and_click_toggles_it() {
+fn hovering_send_opens_after_three_seconds_and_right_click_toggles_it() {
     let (mut surface, commands) = surface();
-    let mode = surface.approval_mode_button().unwrap();
-    surface.mouse_move(mode.x + 1.0, mode.y + 1.0);
+    let send = surface.approval_mode_button().unwrap();
+    assert_eq!(send, surface.send_button());
+
+    // Hovering does not open immediately, only after 3 seconds.
+    surface.mouse_move(send.x + 2.0, send.y + 2.0);
+    let dwell_deadline = surface
+        .composer_dwell
+        .and_then(|dwell| dwell.fire_at)
+        .expect("dwell schedules a 3s deadline");
+    assert!(
+        surface
+            .maintenance_deadline()
+            .is_some_and(|next| next <= dwell_deadline),
+        "maintenance_deadline wakes in time for the dwell"
+    );
     assert!(
         surface.approval_mode_panel().is_none(),
-        "hovering the approval mode badge must not open its popover"
+        "hovering send must not open the popover immediately"
     );
-    assert_eq!(
-        surface.approval_mode_mouse_down(mode.x + 1.0, mode.y + 1.0),
-        Some(true)
-    );
+    surface.maintain(dwell_deadline - Duration::from_millis(100));
+    assert!(surface.approval_mode_panel().is_none());
+    surface.maintain(dwell_deadline);
     assert!(
         surface.approval_mode_panel().is_some(),
-        "clicking the badge opens the popover"
+        "staying on send for 3s opens the popover"
     );
     assert!(
         commands.try_recv().is_err(),
         "opening the panel cannot change permission mode"
     );
-    assert_eq!(
-        surface.approval_mode_mouse_down(mode.x + 1.0, mode.y + 1.0),
-        Some(true)
-    );
+
+    // Right-clicking toggles it closed and suppresses immediate re-arming.
+    assert!(surface.context_menu(send.x + 2.0, send.y + 2.0));
     assert!(
         surface.approval_mode_panel().is_none(),
-        "clicking the badge again closes the popover"
+        "right-clicking send again closes the popover"
     );
+    surface.maintain(dwell_deadline + Duration::from_secs(10));
+    assert!(surface.approval_mode_panel().is_none());
+
+    // Leaving before 3 seconds cancels the dwell timer.
+    surface.mouse_move(10.0, 10.0);
+    surface.mouse_move(send.x + 2.0, send.y + 2.0);
+    let second_deadline = surface
+        .composer_dwell
+        .and_then(|dwell| dwell.fire_at)
+        .expect("re-entering send arms dwell again");
+    surface.mouse_move(10.0, 10.0);
+    surface.maintain(second_deadline + Duration::from_secs(1));
+    assert!(surface.approval_mode_panel().is_none());
+
+    // Right-clicking opens the popover; left-clicking send does not open it.
+    assert!(surface.context_menu(send.x + 2.0, send.y + 2.0));
+    assert!(surface.approval_mode_panel().is_some());
+    assert!(surface.context_menu(send.x + 2.0, send.y + 2.0));
+    assert!(surface.approval_mode_panel().is_none());
+    assert_eq!(
+        surface.approval_mode_mouse_down(send.x + 2.0, send.y + 2.0),
+        None
+    );
+    assert!(surface.approval_mode_panel().is_none());
 }
 
 fn chosen(commands: &std::sync::mpsc::Receiver<Command>) -> Option<String> {
@@ -298,10 +333,7 @@ fn the_list_opens_upward_and_a_press_chooses() {
     let (mut surface, commands) = surface();
     surface.unmade_chat = None;
     let chip = surface.approval_mode_button().unwrap();
-    assert_eq!(
-        surface.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0),
-        Some(true)
-    );
+    assert!(surface.context_menu(chip.x + 2.0, chip.y + 2.0));
     let panel = surface.approval_mode_panel().expect("open");
     assert!(
         panel.y + panel.h <= chip.y,
@@ -320,7 +352,7 @@ fn the_list_opens_upward_and_a_press_chooses() {
     assert_eq!(chosen(&commands).as_deref(), Some("bypassPermissions"));
     assert!(surface.approval_mode_panel().is_none());
 
-    surface.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0);
+    assert!(surface.context_menu(chip.x + 2.0, chip.y + 2.0));
     assert!(surface.key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()));
     assert!(surface.approval_mode_panel().is_none());
 }
@@ -368,14 +400,20 @@ fn keyboard_reaches_mode_menu_with_an_empty_draft_and_footer_opens_settings() {
     assert!(!surface.composer_has_content());
     assert!(surface.key(&Key::Named(NamedKey::Tab), None, ModifiersState::empty()));
     assert_eq!(surface.focus, Focus::SendArrow);
-    assert!(surface.key(&Key::Named(NamedKey::Tab), None, ModifiersState::empty()));
-    assert_eq!(surface.focus, Focus::ModeChevron);
-    assert!(surface.key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty()));
+    assert!(surface.key(
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        ModifiersState::empty()
+    ));
     assert!(surface.approval_mode_open);
     assert!(surface.key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()));
     assert!(!surface.approval_mode_open);
-    assert_eq!(surface.focus, Focus::ModeChevron);
-    assert!(surface.key(&Key::Named(NamedKey::Space), None, ModifiersState::empty()));
+    assert_eq!(surface.focus, Focus::SendArrow);
+    assert!(surface.key(
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        ModifiersState::empty()
+    ));
     surface.approval_mode_focus = Some(surface.approval_mode_rows().len());
     assert!(surface.key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty()));
     assert!(surface.take_agent_settings_request());
@@ -385,11 +423,19 @@ fn keyboard_reaches_mode_menu_with_an_empty_draft_and_footer_opens_settings() {
 #[test]
 fn stop_and_non_agent_chats_keep_the_plain_action() {
     let (mut surface, _commands) = surface();
-    assert!(surface.composer_shell.as_ref().unwrap().mode().is_some());
+    assert_eq!(surface.approval_mode_button(), Some(surface.send_button()));
+    assert!(
+        surface
+            .composer_shell
+            .as_ref()
+            .unwrap()
+            .frame
+            .rect_of("ComposerModeChevron")
+            .is_none()
+    );
     surface.attempt = Some(InferenceAttemptId::new());
     surface.composer_rect();
     assert_eq!(surface.send_mode(), crate::queue::SendMode::Stop);
-    assert!(surface.composer_shell.as_ref().unwrap().mode().is_none());
     assert!(surface.approval_mode_button().is_none());
 
     surface.attempt = None;
@@ -401,7 +447,7 @@ fn stop_and_non_agent_chats_keep_the_plain_action() {
         .current_model
         .provider = AiProviderId::parse(AiProviderId::OPENAI).unwrap();
     surface.composer_rect();
-    assert!(surface.composer_shell.as_ref().unwrap().mode().is_none());
+    assert!(surface.approval_mode_button().is_none());
 }
 
 fn opencode_modes() -> ListedModes {
@@ -859,11 +905,12 @@ fn a_claude_chats_toolbar_holds_spaces_mode_model_and_send() {
     let model = surface.chat_model_button();
     let send = surface.send_button();
     assert_eq!(plus.x, toolbar.x, "the context button starts the row");
-    for (left, right) in [(plus, model), (model, send), (send, mode)] {
+    for (left, right) in [(plus, model), (model, send)] {
         assert!(left.w > 0.0 && right.w > 0.0);
         assert!(left.x + left.w <= right.x, "{left:?} runs into {right:?}");
     }
-    assert_eq!(mode.w, koru_ui::split_button::SplitButton::RESTING_MENU_W);
+    assert_eq!(mode, send);
+    assert_eq!(send.w, crate::BUTTON_H);
 }
 
 /// The open list with the pointer on *Ask first* and the keyboard on

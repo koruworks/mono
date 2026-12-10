@@ -439,10 +439,35 @@ mod tests {
     #[test]
     fn reported_context_updates_the_ring_without_changing_turn_usage() {
         let mut surface = ChatSurface::new();
+        surface.set_viewport(koru_draw::geometry::Rect::new(0.0, 0.0, 900.0, 600.0));
         surface.transcript = Some(transcript());
         let chat = surface.current_chat_id().unwrap();
         let attempt_id = koru_ai_core::InferenceAttemptId::new();
         surface.attempt = Some(attempt_id);
+
+        let inspect_progress = |surface: &mut ChatSurface| -> Option<String> {
+            let capture = koru_draw::inspect::Frame::begin(
+                1,
+                vello::kurbo::Affine::IDENTITY,
+                vello::kurbo::Rect::new(0.0, 0.0, 900.0, 600.0),
+            );
+            let mut scene = vello::Scene::new();
+            surface.draw(&mut scene, vello::kurbo::Affine::IDENTITY);
+            let snapshot = capture.finish();
+            snapshot
+                .records
+                .iter()
+                .find(|record| record.name == "ComposerModel")
+                .and_then(|record| {
+                    record
+                        .properties
+                        .iter()
+                        .find(|prop| prop.name == "context_progress")
+                        .map(|prop| prop.value.clone())
+                })
+        };
+        assert_eq!(inspect_progress(&mut surface), None);
+
         surface.apply_update(event(PublicAiEvent::ContextUsage {
             attempt_id,
             used: 48_000,
@@ -453,7 +478,15 @@ mod tests {
             Some(&(48_000, 475_000))
         );
         assert!((surface.context_progress().unwrap() - 0.101).abs() < 0.001);
+        assert_eq!(inspect_progress(&mut surface).as_deref(), Some("10%"));
         assert_eq!(surface.live_usage, None);
+
+        surface.apply_update(event(PublicAiEvent::ContextUsage {
+            attempt_id,
+            used: 174_000,
+            size: 1_000_000,
+        }));
+        assert_eq!(inspect_progress(&mut surface).as_deref(), Some("17%"));
     }
 
     #[test]
