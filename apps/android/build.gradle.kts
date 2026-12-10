@@ -6,5 +6,5 @@ plugins {
     // a module. Declaring it here only pins the Kotlin it uses to 2.4.21,
     // above the 2.2.10 AGP 9.5.0 brings.
     id("org.jetbrains.kotlin.android") version "2.4.21" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0" apply false
 }
