@@ -2426,6 +2426,13 @@ pub trait View {
         None
     }
 
+    /// The view's earliest maintenance deadline together with a short static
+    /// sub-clock name (e.g. `"view:chat_status"`) so `loop_watch` can pinpoint
+    /// which timer kept the window awake. Defaults to `"view"`.
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        self.maintenance_deadline().map(|at| (at, "view"))
+    }
+
     /// Perform due background work. Return true only when visible view state
     /// changed and therefore needs a redraw.
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, _now: std::time::Instant) -> bool {

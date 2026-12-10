@@ -967,6 +967,10 @@ impl View for AiChatView {
         self.surface.maintenance_deadline()
     }
 
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        self.surface.maintenance_clock()
+    }
+
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {
         let changed = self.surface.maintain(now);
         self.diagrams.maintain(&mut self.surface) || changed

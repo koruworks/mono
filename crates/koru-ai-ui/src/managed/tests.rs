@@ -531,3 +531,54 @@ fn running_bot_thread_uses_fast_observe_polls_between_full_refreshes() {
         .expect("periodic full refresh");
     assert!(full_again.full);
 }
+
+#[test]
+fn idle_polling_backs_off_to_two_seconds_and_resets_on_activity() {
+    let mut now = Instant::now();
+    let mut initial = opened();
+    initial.snapshot.turns.clear();
+    let boot = Uuid::new_v4();
+    let mut state = State::new(&mut initial, now);
+
+    let empty_refresh = |snapshot: wire::Snapshot| Refreshed {
+        navigation: Default::default(),
+        snapshot,
+        messages: vec![],
+        attention: Default::default(),
+        questions: vec![],
+        after: 0,
+        feed: Feed {
+            boot,
+            cursor: 0,
+            gap: false,
+            entries: vec![],
+        },
+    };
+
+    // First unchanged idle refresh: still at 500 ms (REFRESH_INTERVAL).
+    assert!(state.poll(now).is_some());
+    let snap = state.snapshot.clone();
+    state.refresh(empty_refresh(snap.clone()), now);
+    assert!(state.poll(now + Duration::from_millis(499)).is_none());
+    now += REFRESH_INTERVAL;
+    assert!(state.poll(now).is_some());
+
+    // Second unchanged idle refresh: steps to 1 s.
+    state.refresh(empty_refresh(snap.clone()), now);
+    assert!(state.poll(now + REFRESH_INTERVAL).is_none());
+    now += Duration::from_secs(1);
+    assert!(state.poll(now).is_some());
+
+    // Third unchanged idle refresh: steps to IDLE_REFRESH_MAX (2 s).
+    state.refresh(empty_refresh(snap.clone()), now);
+    assert!(state.poll(now + Duration::from_secs(1)).is_none());
+    now += IDLE_REFRESH_MAX;
+    assert!(state.poll(now).is_some());
+
+    // Requesting a refresh immediately resets backoff and polls now.
+    state.refresh(empty_refresh(snap.clone()), now);
+    state.request_full_refresh(now);
+    assert!(state.poll(now).is_some());
+    state.refresh(empty_refresh(snap), now);
+    assert!(state.poll(now + REFRESH_INTERVAL).is_some());
+}

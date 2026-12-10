@@ -245,6 +245,13 @@ pub struct Workspace {
     /// rail redraws on a list rename, and the tag chooser does not. One flag
     /// would make each of them repaint for the other's news.
     lists_changed: bool,
+    /// Cached `KIND_SYSTEM` document IDs from `self.manifest`, keyed by
+    /// workspace + Loro frontiers so unchanged ticks skip a full tree walk.
+    system_ids_cache: Option<(
+        Option<koru_core::WorkspaceId>,
+        loro::Frontiers,
+        Vec<koru_core::DocumentId>,
+    )>,
     /// The page documents of Tasks pages this process is making exist, and
     /// the writing on disk the store has not confirmed for them. See
     /// [`pages`].
@@ -386,6 +393,7 @@ impl Workspace {
             pages: pages::PageRegistry::default(),
             document_purges: document_purge::Reconciliation::default(),
             system: None,
+            system_ids_cache: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -436,6 +444,7 @@ impl Workspace {
             pages: pages::PageRegistry::default(),
             document_purges: document_purge::Reconciliation::default(),
             system: None,
+            system_ids_cache: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -2505,11 +2514,7 @@ impl Workspace {
         let Some(manifest) = &mut self.manifest else {
             return changed;
         };
-        let listed = manifest
-            .entries()
-            .into_iter()
-            .find(|e| explore::koru_document(e.id) == active)
-            .map(|e| e.title);
+        let listed = manifest.title_of(explore::store_document(active));
         if listed.as_deref() == Some(title.as_str()) {
             return changed;
         }

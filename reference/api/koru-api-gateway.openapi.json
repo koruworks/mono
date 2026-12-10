@@ -17442,6 +17442,20 @@
             "nullable": true,
             "type": "number"
           },
+          "text_rendering_backends": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackends"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Per-GPU-backend text rendering overrides, written whole when changed."
+          },
           "theme": {
             "anyOf": [
               {
@@ -17774,7 +17788,7 @@
                 "$ref": "#/components/schemas/TextAntialiasing"
               }
             ],
-            "default": "msaa16"
+            "default": "area"
           },
           "text_antialiasing_dark": {
             "allOf": [
@@ -17782,7 +17796,7 @@
                 "$ref": "#/components/schemas/TextAntialiasing"
               }
             ],
-            "default": "msaa16"
+            "default": "area"
           },
           "text_cutoff": {
             "default": 0.05000000074505806,
@@ -17790,17 +17804,17 @@
             "type": "number"
           },
           "text_cutoff_dark": {
-            "default": 0.15000000596046448,
+            "default": 0.0,
             "format": "float",
             "type": "number"
           },
           "text_gamma": {
-            "default": 1.75,
+            "default": 1.0,
             "format": "float",
             "type": "number"
           },
           "text_gamma_dark": {
-            "default": 0.75,
+            "default": 1.0,
             "format": "float",
             "type": "number"
           },
@@ -17821,6 +17835,15 @@
             "default": 0.0,
             "format": "float",
             "type": "number"
+          },
+          "text_rendering_backends": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackends"
+              }
+            ],
+            "default": {},
+            "description": "Per-GPU-backend text rendering overrides (`dx12`, `vulkan`, `gl`, `metal`),\nstored device-locally because DX12 and Vulkan rasterize coverage differently."
           },
           "theme": {
             "$ref": "#/components/schemas/ThemeChoice"
@@ -30584,6 +30607,130 @@
           "msaa16"
         ],
         "type": "string"
+      },
+      "TextRendering": {
+        "properties": {
+          "antialiasing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TextAntialiasing"
+              }
+            ],
+            "default": "area"
+          },
+          "cutoff": {
+            "default": 0.05000000074505806,
+            "description": "Fraction of geometric pixel coverage, before brush opacity.",
+            "format": "float",
+            "type": "number"
+          },
+          "gamma": {
+            "default": 1.0,
+            "format": "float",
+            "type": "number"
+          },
+          "hinting": {
+            "default": true,
+            "type": "boolean"
+          },
+          "offset": {
+            "default": 0.0,
+            "description": "Physical pixels, in both axes, applied after DPI and document zoom.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "TextRenderingBackendPrefs": {
+        "description": "Optional per-theme overrides for one GPU backend. Absent themes follow\n[`TextRendering::defaults_for`] for that backend.",
+        "properties": {
+          "dark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRendering"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "light": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRendering"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TextRenderingBackends": {
+        "description": "Per-GPU-backend text rendering overrides, stored device-locally in\n`desktop-v1.json`. Absent entries follow each backend's built-in defaults.",
+        "properties": {
+          "dx12": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "gl": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "metal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "vulkan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "type": "object"
       },
       "TextRole": {
         "enum": [

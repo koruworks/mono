@@ -11,6 +11,9 @@ use koru_ai_wire::{ChatTranscript, ProviderSettingsResponse, bot_threads as wire
 use uuid::Uuid;
 
 pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+/// Upper bound on idle refresh backoff once consecutive full refreshes return
+/// no changes, keeping idle Bot tabs light on `koru-bots` and thread spawns.
+pub(crate) const IDLE_REFRESH_MAX: Duration = Duration::from_secs(2);
 /// Fast `Observe`-only poll cadence while a Bot turn is actively running so
 /// streaming tokens arrive continuously instead of in 500ms bursts.
 pub(crate) const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(65);
@@ -92,6 +95,10 @@ pub(crate) struct State {
     pub poll_at: Instant,
     pub full_refresh_at: Instant,
     pub polling: bool,
+    /// Consecutive idle full refreshes that observed no change; backs off the
+    /// idle poll cadence up to [`IDLE_REFRESH_MAX`] and resets to 0 on any
+    /// activity or explicit refresh request.
+    idle_unchanged: u8,
     pub history_changed: bool,
     pub pending_send: Option<wire::Command>,
     pub retry_send: bool,
@@ -190,6 +197,7 @@ impl State {
             poll_at: now,
             full_refresh_at: now,
             polling: false,
+            idle_unchanged: 0,
             history_changed: true,
             pending_send: None,
             retry_send: false,
@@ -216,15 +224,22 @@ impl State {
         })
     }
     pub fn request_full_refresh(&mut self, now: Instant) {
+        self.idle_unchanged = 0;
         self.poll_at = now;
         self.full_refresh_at = now;
     }
     pub fn settled(&mut self, now: Instant) {
         self.polling = false;
         if self.running() {
+            self.idle_unchanged = 0;
             self.poll_at = now + STREAM_POLL_INTERVAL;
         } else {
-            self.poll_at = now + REFRESH_INTERVAL;
+            let interval = match self.idle_unchanged {
+                0..=1 => REFRESH_INTERVAL,
+                2 => Duration::from_secs(1),
+                _ => IDLE_REFRESH_MAX,
+            };
+            self.poll_at = now + interval;
             self.full_refresh_at = self.poll_at;
         }
     }
@@ -267,8 +282,6 @@ impl State {
         if update.snapshot.conversation.chat.id != self.thread() {
             return false;
         }
-        self.full_refresh_at = now + REFRESH_INTERVAL;
-        self.settled(now);
         // A read already in flight may finish after a settings receipt.
         // It cannot roll the accepted model/mode revision back.
         if update.snapshot.settings_revision < self.snapshot.settings_revision {
@@ -333,10 +346,6 @@ impl State {
             }
         }
         self.snapshot = update.snapshot;
-        // Recompute next poll interval using the newly refreshed turn states
-        // so starting a running turn immediately switches to the fast cadence
-        // and finishing one immediately drops back to the idle cadence.
-        self.settled(now);
         changed |= self.navigation.ingest(update.navigation);
         changed |= self.attention.ingest(update.attention);
         self.requests_dirty |= self.questions != update.questions;
@@ -358,6 +367,17 @@ impl State {
             }) && !self.messages.values().any(|m| m.id == live.reply.as_uuid())
         });
         changed |= count != self.live.len();
+        let had_live_entries = !update.feed.entries.is_empty() || update.feed.gap;
+        if changed || had_live_entries || self.running() {
+            self.idle_unchanged = 0;
+        } else {
+            self.idle_unchanged = self.idle_unchanged.saturating_add(1);
+        }
+        // Recompute next poll interval using the newly refreshed turn states
+        // and idle streak so starting a running turn immediately switches to
+        // the fast cadence and an idle unchanged thread backs off cleanly.
+        self.full_refresh_at = now + REFRESH_INTERVAL;
+        self.settled(now);
         changed |= self.observe_live(update.feed);
         changed
     }

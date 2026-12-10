@@ -149,19 +149,55 @@ impl RendererBackend {
 /// already open would be absurd. Both halves are opaque strings here: what a
 /// *vendor* is, and which vendors are worth telling apart, is knowledge
 /// about a product, and this crate holds none.
-static ADAPTER: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+static ADAPTER: std::sync::RwLock<Option<(String, String)>> = std::sync::RwLock::new(None);
+
+/// Map a `wgpu::Backends` bitset to the resolved [`koru_settings::TextRenderingBackend`].
+pub fn text_backend_for_wgpu(backends: wgpu::Backends) -> koru_settings::TextRenderingBackend {
+    if backends.contains(wgpu::Backends::DX12) && !backends.contains(wgpu::Backends::VULKAN) {
+        koru_settings::TextRenderingBackend::Dx12
+    } else if backends.contains(wgpu::Backends::VULKAN) && !backends.contains(wgpu::Backends::DX12)
+    {
+        koru_settings::TextRenderingBackend::Vulkan
+    } else if backends.contains(wgpu::Backends::METAL) {
+        koru_settings::TextRenderingBackend::Metal
+    } else if backends.contains(wgpu::Backends::GL)
+        && !backends.contains(wgpu::Backends::DX12)
+        && !backends.contains(wgpu::Backends::VULKAN)
+    {
+        koru_settings::TextRenderingBackend::Gl
+    } else {
+        koru_settings::TextRenderingBackend::platform_default()
+    }
+}
+
+/// The resolved GPU backend used to pick per-backend text rendering defaults
+/// and overrides: the live adapter's backend once created, else the launch-time
+/// configured/default backend.
+pub fn resolved_text_backend() -> koru_settings::TextRenderingBackend {
+    if let Some((_, backend)) = adapter_description()
+        && let Some(parsed) = koru_settings::TextRenderingBackend::parse(&backend)
+    {
+        return parsed;
+    }
+    text_backend_for_wgpu(configured_backends().unwrap_or_else(default_backends))
+}
 
 /// Both loops build devices — this crate's single-window one and
-/// `koru-workspace-host`'s multi-window one — so both record, and whichever gets
-/// there first wins. Public for the second one.
+/// `koru-workspace-host`'s multi-window one — so both record; GPU recovery
+/// updates it if a window falls back to another backend mid-session.
 pub fn record_adapter(name: &str, backend: &str) {
-    let _ = ADAPTER.set((name.to_owned(), backend.to_owned()));
+    if let Ok(mut guard) = ADAPTER.write() {
+        *guard = Some((name.to_owned(), backend.to_owned()));
+    }
+    if let Some(parsed) = koru_settings::TextRenderingBackend::parse(backend) {
+        koru_draw::text_rendering::set_backend(parsed);
+    }
 }
 
 /// `None` before any device has been created — a window that has not drawn
 /// yet, or a build whose adapter never answered.
 pub fn adapter_description() -> Option<(String, String)> {
-    ADAPTER.get().cloned()
+    ADAPTER.read().ok().and_then(|guard| guard.clone())
 }
 
 pub fn configured_backends() -> Option<wgpu::Backends> {
@@ -189,6 +225,7 @@ pub fn default_backends() -> wgpu::Backends {
 
 /// A `RenderContext` on `backends`.
 pub fn context_with(backends: wgpu::Backends) -> vello::util::RenderContext {
+    koru_draw::text_rendering::set_backend(text_backend_for_wgpu(backends));
     vello::util::RenderContext {
         instance: wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends,

@@ -212,9 +212,11 @@ impl crate::ChatSurface {
         )
     }
 
-    /// The shown chat's agent, while its modes are owed: not known, no ask
-    /// out for them, and asks left.
+    /// The shown chat's agent, while its modes are owed: a reader is
+    /// connected, the modes are not known, no ask is out for them, and asks
+    /// remain.
     fn modes_owed(&self) -> Option<AiProviderId> {
+        self.reader.as_ref()?;
         let agent = self.shown_agent()?;
         let owed = !self.agent_modes.contains_key(agent)
             && !self.agent_models_asked.contains(agent)

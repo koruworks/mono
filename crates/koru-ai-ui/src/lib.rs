@@ -2048,6 +2048,10 @@ impl ChatSurface {
     }
 
     pub fn maintenance_deadline(&self) -> Option<Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    pub fn maintenance_clock(&self) -> Option<(Instant, &'static str)> {
         let poll = self.waiting.then(|| {
             Instant::now()
                 .checked_add(POLL_INTERVAL)
@@ -2068,52 +2072,74 @@ impl ChatSurface {
         let stop_hint = self
             .stop_armed_at
             .and_then(|at| at.checked_add(STOP_ESCAPE_WINDOW));
-        [
-            poll,
-            preview,
-            self.stream_pacing_active()
-                .then(|| Instant::now() + stream_pacer::FRAME),
-            self.follow_tail_scroll_active()
-                .then(|| Instant::now() + stream_pacer::FRAME),
-            self.managed
-                .as_ref()
-                .filter(|_| self.reader.is_some())
-                .map(|state| {
-                    if state.polling {
-                        Instant::now() + POLL_INTERVAL
-                    } else {
-                        state.poll_at
-                    }
-                }),
-            highlight,
-            image,
-            stop_hint,
-            self.copy_feedback.maintenance_deadline(),
-            self.observe_retry_at,
-            self.selection_scroll
-                .map(|(_, at)| at + SELECTION_SCROLL_TICK),
-            self.managed_waiting_since
-                .map(|since| since + WAITING_LINE_FOR)
-                .filter(|until| *until > Instant::now()),
-            self.reply_tooltip.maintenance_deadline(),
-            self.link_card.deadline(),
-            self.web_search_tooltip.maintenance_deadline(),
-            self.picker_tooltip.maintenance_deadline(),
-            self.queue_tooltip.maintenance_deadline(),
-            self.skill_tooltip().maintenance_deadline(),
-            self.composer.maintenance_deadline(),
-            self.dictation_deadline(),
-            self.new_divider_deadline(),
-            self.attachment_deadline(),
-            self.work_tick_deadline(),
-            self.modes_deadline(),
-            self.viewer
-                .as_ref()
-                .and_then(|open| open.viewer.maintenance_deadline()),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        let clocks: [(Option<Instant>, &'static str); 25] = [
+            (poll, "ai:poll"),
+            (preview, "ai:preview"),
+            (
+                self.stream_pacing_active()
+                    .then(|| Instant::now() + stream_pacer::FRAME),
+                "ai:stream_pacing",
+            ),
+            (
+                self.follow_tail_scroll_active()
+                    .then(|| Instant::now() + stream_pacer::FRAME),
+                "ai:follow_tail",
+            ),
+            (
+                self.managed
+                    .as_ref()
+                    .filter(|_| self.reader.is_some())
+                    .map(|state| {
+                        if state.polling {
+                            Instant::now() + POLL_INTERVAL
+                        } else {
+                            state.poll_at
+                        }
+                    }),
+                "ai:managed_poll",
+            ),
+            (highlight, "ai:highlight"),
+            (image, "ai:image"),
+            (stop_hint, "ai:stop_hint"),
+            (
+                self.copy_feedback.maintenance_deadline(),
+                "ai:copy_feedback",
+            ),
+            (self.observe_retry_at, "ai:observe_retry"),
+            (
+                self.selection_scroll
+                    .map(|(_, at)| at + SELECTION_SCROLL_TICK),
+                "ai:selection_scroll",
+            ),
+            (
+                self.managed_waiting_since
+                    .map(|since| since + WAITING_LINE_FOR)
+                    .filter(|until| *until > Instant::now()),
+                "ai:waiting_line",
+            ),
+            (self.reply_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.link_card.deadline(), "ai:link_card"),
+            (self.web_search_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.picker_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.queue_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.skill_tooltip().maintenance_deadline(), "ai:tooltip"),
+            (self.composer.maintenance_deadline(), "ai:composer"),
+            (self.dictation_deadline(), "ai:dictation"),
+            (self.new_divider_deadline(), "ai:new_divider"),
+            (self.attachment_deadline(), "ai:attachment"),
+            (self.work_tick_deadline(), "ai:work_tick"),
+            (self.modes_deadline(), "ai:modes"),
+            (
+                self.viewer
+                    .as_ref()
+                    .and_then(|open| open.viewer.maintenance_deadline()),
+                "ai:viewer",
+            ),
+        ];
+        clocks
+            .into_iter()
+            .filter_map(|(at, name)| at.map(|t| (t, name)))
+            .min_by_key(|(at, _)| *at)
     }
 
     pub fn maintain(&mut self, _now: Instant) -> bool {
@@ -2142,13 +2168,19 @@ impl ChatSurface {
         changed |= self.maintain_link_previews(_now);
         changed |= self.maintain_new_divider(_now);
         // A running reply's *Working for 6s* moves on once a second, and
-        // its light sweeps at the status frame (D83).
-        if self
-            .work_tick_deadline()
-            .is_some_and(|deadline| _now >= deadline)
-        {
-            self.work_ticked_at = Some(_now);
-            changed = true;
+        // its light sweeps at the status frame (D83). Pass `_now` rather than
+        // calling `Instant::now()` inside `work_tick_deadline()`: when
+        // `work_ticked_at` is `None`, comparing `_now >= Instant::now()` was
+        // always false and left the event loop spinning at `no_sleep`.
+        match self.work_tick_deadline_at(_now) {
+            Some(deadline) if _now >= deadline => {
+                self.work_ticked_at = Some(_now);
+                changed = true;
+            }
+            None => {
+                self.work_ticked_at = None;
+            }
+            Some(_) => {}
         }
         changed |= self.maintain_selection_scroll(_now);
         changed |= self.maintain_conversation_glide(_now);
@@ -6487,6 +6519,7 @@ impl ChatSurface {
             return true;
         }
         // A reply's or a forward's bar goes into the message as its quote.
+        let had_quote_bar = self.quoted_here().is_some();
         self.fold_quoted_into_composer();
         let message = self.composer.message();
         let typed = message.markdown;
@@ -6634,9 +6667,15 @@ impl ChatSurface {
         self.question_navigation_anchor = None;
         // Bot chats flow from the bottom like a conversation. Ordinary AI
         // chats retain their deliberate navigation to the submitted question.
-        self.scroll_to_pending_question = !self.bot_chat_flow();
-        if self.bot_chat_flow() {
-            self.follow_tail = true;
+        // When replying to an earlier message (quote bar or quoted reply),
+        // keep the person's scroll position instead of jumping to the bottom.
+        let replying = had_quote_bar
+            || !quote_pills::quoted_lines(&quote_pills::quote_bars(&markdown)).is_empty();
+        if !replying {
+            self.scroll_to_pending_question = !self.bot_chat_flow();
+            if self.bot_chat_flow() {
+                self.follow_tail = true;
+            }
         }
         self.pending_question_anchor = None;
         self.clear_draft();
@@ -10873,6 +10912,10 @@ impl ChatSurface {
     /// for its count, or at the status frame while its light sweeps
     /// (koru-ai D83) — never while no reply runs.
     fn work_tick_deadline(&self) -> Option<Instant> {
+        self.work_tick_deadline_at(Instant::now())
+    }
+
+    fn work_tick_deadline_at(&self, now: Instant) -> Option<Instant> {
         let step = if self.reduced_motion {
             Duration::from_secs(1)
         } else {
@@ -10889,10 +10932,7 @@ impl ChatSurface {
                     && message.blocks.is_empty()
                     && message.display.is_empty()
             });
-        (live_work || pending_bot_thinking).then(|| {
-            self.work_ticked_at
-                .map_or_else(Instant::now, |at| at + step)
-        })
+        (live_work || pending_bot_thinking).then(|| self.work_ticked_at.map_or(now, |at| at + step))
     }
 
     /// Part 0 is the card, 1 is Approve, 2 is Deny, and an agent's choices

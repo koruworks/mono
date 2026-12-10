@@ -497,6 +497,7 @@ pub(crate) const OWNED_DESKTOP_KEYS: &[&str] = &[
     "default_permission_other",
     "default_agent",
     "agent_order",
+    "text_rendering_backends",
 ];
 
 /// What a read of `desktop-v1.json` recovered, plus what it must carry back.
@@ -623,6 +624,13 @@ pub fn apply_desktop(bytes: &[u8], into: &mut GlobalSettings) -> DesktopFile {
                     into.agent_order = crate::sections::ordered_agents(order);
                 }
             }
+            "text_rendering_backends" => {
+                if let Ok(backends) = serde_json::from_value::<crate::TextRenderingBackends>(value)
+                    && backends.validate().is_ok()
+                {
+                    into.text_rendering_backends = backends.normalized();
+                }
+            }
             // A key that is not an agent key's shape reads as *Auto*.
             "default_agent" => {
                 if let Some(key) = value.as_str()
@@ -724,6 +732,14 @@ pub fn render_desktop(settings: &GlobalSettings, file: &DesktopFile) -> Vec<u8> 
     // Written only once an agent is chosen: absent is *Auto*.
     if let Some(agent) = &settings.default_agent {
         object.insert("default_agent".into(), agent.as_str().into());
+    }
+    // Written only while a backend carries a non-default text rendering override.
+    let backends = settings.text_rendering_backends.normalized();
+    if !backends.is_empty() {
+        object.insert(
+            "text_rendering_backends".into(),
+            serde_json::to_value(backends).expect("text rendering backends always serialize"),
+        );
     }
     serde_json::to_vec_pretty(&serde_json::Value::Object(object))
         .expect("a settings object always serializes")

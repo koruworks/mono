@@ -316,6 +316,10 @@ pub struct GlobalSettings {
     /// the named ones in the built-in order. Each key once.
     #[serde(default)]
     pub agent_order: Vec<String>,
+    /// Per-GPU-backend text rendering overrides (`dx12`, `vulkan`, `gl`, `metal`),
+    /// stored device-locally because DX12 and Vulkan rasterize coverage differently.
+    #[serde(default)]
+    pub text_rendering_backends: crate::TextRenderingBackends,
 }
 
 impl Default for GlobalSettings {
@@ -398,6 +402,7 @@ impl Default for GlobalSettings {
             default_agent: None,
             // The built-in order.
             agent_order: Vec::new(),
+            text_rendering_backends: crate::TextRenderingBackends::default(),
         }
     }
 }
@@ -551,6 +556,9 @@ pub struct GlobalPatch {
     /// built-in order. Absent leaves the stored order alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_order: Option<Vec<String>>,
+    /// Per-GPU-backend text rendering overrides, written whole when changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_rendering_backends: Option<crate::TextRenderingBackends>,
 }
 
 impl GlobalPatch {
@@ -624,6 +632,7 @@ impl GlobalPatch {
             || self.default_permission_other.is_some()
             || !self.default_agent.is_unchanged()
             || self.agent_order.is_some()
+            || self.text_rendering_backends.is_some()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -788,6 +797,9 @@ impl GlobalPatch {
                 }
             }
         }
+        if let Some(backends) = &self.text_rendering_backends {
+            backends.validate()?;
+        }
         Ok(())
     }
 
@@ -885,6 +897,9 @@ impl GlobalPatch {
         self.default_agent.apply(&mut current.default_agent);
         if let Some(order) = self.agent_order {
             current.agent_order = ordered_agents(order);
+        }
+        if let Some(backends) = self.text_rendering_backends {
+            current.text_rendering_backends = backends.normalized();
         }
         if let Some(favorites) = self.favorite_models {
             current.favorite_models = ordered_favorites(favorites);

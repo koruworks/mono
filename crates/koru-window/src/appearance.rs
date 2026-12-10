@@ -115,7 +115,10 @@ impl Appearance {
             }
         };
         Self {
-            text_rendering: koru_settings::TextRenderingPreferences::from_section(section),
+            text_rendering: koru_settings::TextRenderingPreferences::from_section_for(
+                section,
+                crate::renderer::resolved_text_backend(),
+            ),
             heading_weight: section.heading_weight,
             theme: ThemePreference::parse(section.theme.token()),
             icon_pack: section

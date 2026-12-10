@@ -2639,15 +2639,22 @@ impl View for BotView {
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         let now = std::time::Instant::now();
-        let read = self.in_flight.then(|| {
-            now.checked_add(std::time::Duration::from_millis(50))
-                .unwrap_or(now)
+        let in_flight = self.in_flight.then(|| {
+            (
+                now.checked_add(std::time::Duration::from_millis(50))
+                    .unwrap_or(now),
+                "bot:in_flight",
+            )
         });
         // A change on its way, or an operation the owner holds as pending:
         // asked about only while the tab is shown, which is the only time the
         // window asks this. The list's page on its way too (S8).
-        let read = read.or_else(|| {
+        let read = in_flight.or_else(|| {
             (self.conversations.awaiting()
                 || self.trash_awaiting()
                 || (!self.stale
@@ -2664,41 +2671,57 @@ impl View for BotView {
                         || self.routines.detail.loading()
                         || self.routines.control_busy())))
             .then(|| {
-                now.checked_add(std::time::Duration::from_millis(50))
-                    .unwrap_or(now)
+                (
+                    now.checked_add(std::time::Duration::from_millis(50))
+                        .unwrap_or(now),
+                    "bot:read",
+                )
             })
         });
         // A create tab's creation, moving and shown (S8).
-        let creating = (!self.stale).then(|| self.create_deadline(now)).flatten();
+        let creating = (!self.stale)
+            .then(|| self.create_deadline(now))
+            .flatten()
+            .map(|at| (at, "bot:create"));
         // A Bot read owed again on its clock, shown only.
-        let reread = self.bot_read_next.filter(|_| !self.stale);
+        let reread = self
+            .bot_read_next
+            .filter(|_| !self.stale)
+            .map(|at| (at, "bot:reread"));
         // An agent's readiness still being checked, asked again on its
         // clock while the form that shows it is (S6, finding 3).
         let checking = (!self.stale && self.form_open())
             .then(|| self.catalog.deadline())
-            .flatten();
+            .flatten()
+            .map(|at| (at, "bot:catalog"));
         let mine = [
             read,
             // A Test's wait or minute ending, while its Routines are shown.
-            (!self.stale).then(|| self.routines_deadline(now)).flatten(),
+            (!self.stale)
+                .then(|| self.routines_deadline(now))
+                .flatten()
+                .map(|at| (at, "bot:routines")),
             // A request read on its way, owed, or come due (M6), shown only.
-            self.settings.deadline(now),
-            self.lifecycle_deadline(now),
+            self.settings.deadline(now).map(|at| (at, "bot:settings")),
+            self.lifecycle_deadline(now).map(|at| (at, "bot:lifecycle")),
             creating,
             reread,
             checking,
             // The Bots the `@` offers, asked for and not answered yet.
             (!self.stale && self.mentions.waiting(now)).then(|| {
-                now.checked_add(std::time::Duration::from_millis(50))
-                    .unwrap_or(now)
+                (
+                    now.checked_add(std::time::Duration::from_millis(50))
+                        .unwrap_or(now),
+                    "bot:mentions",
+                )
             }),
         ]
         .into_iter()
         .flatten()
-        .min();
-        let chat = self.conversation().and_then(View::maintenance_deadline);
+        .min_by_key(|(at, _)| *at);
+        let chat = self.conversation().and_then(View::maintenance_clock);
         match (mine, chat) {
-            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
             (a, b) => a.or(b),
         }
     }

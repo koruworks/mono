@@ -770,7 +770,9 @@ impl View for FeedbackView {
     /// this view, but the report belongs to the outbox the moment Send is
     /// pressed, and the shell ticks that whether or not this tab is open.
     fn maintenance_deadline(&self) -> Option<Instant> {
-        self.image_rx.is_some().then(Instant::now)
+        self.image_rx
+            .is_some()
+            .then(|| Instant::now() + std::time::Duration::from_millis(50))
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, _now: Instant) -> bool {

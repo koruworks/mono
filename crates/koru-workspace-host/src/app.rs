@@ -2938,6 +2938,9 @@ struct App<H: Host> {
     import_cancel_hide_due: Option<Instant>,
     /// What keeps the loop awake, written when it does not rest.
     loop_watch: crate::loop_watch::LoopWatch,
+    /// Tracks GPU surface/device failures so `SurfaceError::Other` or a lost
+    /// device recovers cleanly instead of freezing the window forever.
+    gpu_recovery: GpuRecovery,
     import_cancel_worker_done: bool,
     /// Whether a thread is already watching a download Turn on started from
     /// an import's summary, so a second press does not start a second watch
@@ -5712,10 +5715,87 @@ fn log_device_ready(context: &RenderContext, dev_id: usize) {
     );
 }
 
+static GPU_DEVICE_LOST_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Default)]
+struct GpuRecovery {
+    lost_epoch_seen: u64,
+    consecutive_surface_errors: u32,
+    last_rebuild_at: Option<Instant>,
+    surface_warn_total: u64,
+    surface_warn_suppressed: u64,
+    surface_warn_last: Option<Instant>,
+}
+
+impl GpuRecovery {
+    fn allow_surface_warn(&mut self, now: Instant) -> Option<u64> {
+        self.surface_warn_total += 1;
+        let allow = self.surface_warn_total <= 5
+            || self
+                .surface_warn_last
+                .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(5));
+        if allow {
+            let suppressed = std::mem::take(&mut self.surface_warn_suppressed);
+            self.surface_warn_last = Some(now);
+            Some(suppressed)
+        } else {
+            self.surface_warn_suppressed += 1;
+            None
+        }
+    }
+}
+
 fn watch_device_errors(device: &wgpu::Device) {
-    device.on_uncaptured_error(std::sync::Arc::new(|error| {
-        tracing::error!(target: "koru::gpu", "wgpu uncaptured error: {error}");
+    use std::sync::Mutex;
+    struct ErrorGate {
+        total: u64,
+        suppressed: u64,
+        last_logged: Option<Instant>,
+    }
+    let gate = std::sync::Arc::new(Mutex::new(ErrorGate {
+        total: 0,
+        suppressed: 0,
+        last_logged: None,
     }));
+    device.on_uncaptured_error(std::sync::Arc::new(move |error| {
+        let now = Instant::now();
+        let (should_log, suppressed) = match gate.lock() {
+            Ok(mut state) => {
+                state.total += 1;
+                let allow = state.total <= 5
+                    || state.last_logged.is_none_or(|at| {
+                        now.saturating_duration_since(at) >= Duration::from_secs(5)
+                    });
+                if allow {
+                    let s = std::mem::take(&mut state.suppressed);
+                    state.last_logged = Some(now);
+                    (true, s)
+                } else {
+                    state.suppressed += 1;
+                    (false, 0)
+                }
+            }
+            Err(_) => (true, 0),
+        };
+        if should_log {
+            tracing::error!(
+                target: "koru::gpu",
+                suppressed,
+                "wgpu uncaptured error: {error}"
+            );
+        }
+    }));
+    device.set_device_lost_callback(|reason, message| {
+        if reason != wgpu::DeviceLostReason::Destroyed {
+            GPU_DEVICE_LOST_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+            tracing::error!(
+                target: "koru::gpu",
+                ?reason,
+                %message,
+                "gpu device lost; scheduling context recovery"
+            );
+        }
+    });
 }
 
 struct Warmed {
@@ -6730,6 +6810,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             import_cancel: None,
             import_cancel_hide_due: None,
             loop_watch: Default::default(),
+            gpu_recovery: GpuRecovery {
+                lost_epoch_seen: GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire),
+                ..Default::default()
+            },
             import_cancel_worker_done: false,
             reader_watch: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pending_import: None,
@@ -18388,6 +18472,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
         {
             return;
         }
+        let lost_epoch = GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        if lost_epoch != self.gpu_recovery.lost_epoch_seen {
+            self.gpu_recovery.lost_epoch_seen = lost_epoch;
+            if self.recover_gpu_context(Instant::now()) {
+                return;
+            }
+        }
         let _stall = timing::Watch::start("redraw");
         let caret_on = self.caret_on();
         let mut timing = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -18494,6 +18585,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pane.flush,
             theme::p().panel_border,
         );
+        // Acquire the swapchain frame *before* running the Vello render pass so
+        // an unavailable/lost surface never wastes GPU work on a discarded frame
+        // and can trigger surface reconfiguration or full device recovery.
+        let t = framestats::Phase::start();
+        let acquired = {
+            let _phase = timing::Watch::start("redraw.acquire");
+            pane.surface.surface.get_current_texture()
+        };
+        timing.2 = t.stop();
+        let frame = match acquired {
+            Ok(f) => {
+                self.gpu_recovery.consecutive_surface_errors = 0;
+                f
+            }
+            Err(e) => {
+                let _ = pane;
+                self.handle_surface_error(id, width, height, e);
+                return;
+            }
+        };
+
         let device = &self.context.devices[pane.surface.dev_id];
         // Shared with every other window on this device — see `renderers`. A
         // window whose device has somehow gone has nothing to draw with, and
@@ -18524,22 +18636,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
             eprintln!("vello render failed: {e:?}");
             return;
         }
-
-        // **The number that matters for latency.** With a vsync'd surface and a
-        // frame already in flight, this is where the thread blocks.
-        let t = framestats::Phase::start();
-        let acquired = {
-            let _phase = timing::Watch::start("redraw.acquire");
-            pane.surface.surface.get_current_texture()
-        };
-        timing.2 = t.stop();
-        let frame = match acquired {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("surface texture unavailable: {e:?}");
-                return;
-            }
-        };
         let _present_phase = timing::Watch::start("redraw.present");
         let mut encoder = device
             .device
@@ -18589,6 +18685,156 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if !self.health_signaled {
             self.signal_update_health();
             self.health_signaled = true;
+        }
+    }
+
+    fn handle_surface_error(
+        &mut self,
+        id: WindowId,
+        width: u32,
+        height: u32,
+        error: wgpu::SurfaceError,
+    ) {
+        let now = Instant::now();
+        self.gpu_recovery.consecutive_surface_errors = self
+            .gpu_recovery
+            .consecutive_surface_errors
+            .saturating_add(1);
+        let attempts = self.gpu_recovery.consecutive_surface_errors;
+        if let Some(suppressed) = self.gpu_recovery.allow_surface_warn(now) {
+            tracing::warn!(
+                target: "koru::gpu",
+                ?error,
+                width,
+                height,
+                attempts,
+                suppressed,
+                "surface texture unavailable"
+            );
+        }
+        match error {
+            wgpu::SurfaceError::Timeout => {}
+            wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated if attempts <= 2 => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    self.context
+                        .resize_surface(&mut pane.surface, width, height);
+                }
+                self.request_redraw(id);
+            }
+            wgpu::SurfaceError::Other | wgpu::SurfaceError::OutOfMemory if attempts == 1 => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    self.context
+                        .resize_surface(&mut pane.surface, width, height);
+                }
+                self.request_redraw(id);
+            }
+            _ => {
+                let _ = self.recover_gpu_context(now);
+            }
+        }
+    }
+
+    /// Rebuild the GPU `RenderContext`, every open pane's `RenderSurface`, and
+    /// each device's Vello `Renderer` after a lost device or persisting
+    /// `SurfaceError::Other`. Backed off so a driver mid-reset cannot spin.
+    fn recover_gpu_context(&mut self, now: Instant) -> bool {
+        if self
+            .gpu_recovery
+            .last_rebuild_at
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.gpu_recovery.last_rebuild_at = Some(now);
+        let ids: Vec<WindowId> = self.panes.keys().copied().collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let configured_custom = koru_window::configured_backends().is_some();
+        let try_rebuild = |backends: wgpu::Backends| -> Result<
+            (
+                RenderContext,
+                HashMap<usize, Renderer>,
+                Vec<(WindowId, RenderSurface<'static>)>,
+            ),
+            String,
+        > {
+            let mut context = context_with(backends);
+            let mut surfaces = Vec::with_capacity(ids.len());
+            let mut renderers = HashMap::new();
+            for pane_id in &ids {
+                let Some(pane) = self.panes.get(pane_id) else {
+                    continue;
+                };
+                let size = pane.window.inner_size();
+                let mut surface = pollster::block_on(context.create_surface(
+                    pane.window.clone(),
+                    size.width.max(1),
+                    size.height.max(1),
+                    PRESENT_MODE,
+                ))
+                .map_err(|e| format!("create_surface failed: {e}"))?;
+                surface.config.desired_maximum_frame_latency = 1;
+                context.set_present_mode(&mut surface, PRESENT_MODE);
+                let dev_id = surface.dev_id;
+                if let std::collections::hash_map::Entry::Vacant(entry) = renderers.entry(dev_id) {
+                    watch_device_errors(&context.devices[dev_id].device);
+                    let renderer = koru_window::build_renderer(&context.devices[dev_id].device)?;
+                    entry.insert(renderer);
+                }
+                surfaces.push((*pane_id, surface));
+            }
+            Ok((context, renderers, surfaces))
+        };
+
+        let preferred = koru_window::configured_backends().unwrap_or_else(default_backends);
+        let rebuilt = try_rebuild(preferred).or_else(|err| {
+            if configured_custom && preferred != default_backends() {
+                tracing::warn!(
+                    target: "koru::gpu",
+                    error = %err,
+                    "gpu recovery on configured backend failed; falling back to default backend"
+                );
+                try_rebuild(default_backends())
+            } else {
+                Err(err)
+            }
+        });
+        match rebuilt {
+            Ok((context, renderers, surfaces)) => {
+                if let Some(dev) = context.devices.first() {
+                    let info = dev.adapter().get_info();
+                    koru_window::renderer::record_adapter(
+                        &info.name,
+                        &format!("{:?}", info.backend),
+                    );
+                }
+                self.context = context;
+                self.renderers = renderers;
+                for (pane_id, surface) in surfaces {
+                    if let Some(pane) = self.panes.get_mut(&pane_id) {
+                        pane.surface = surface;
+                    }
+                    self.request_redraw(pane_id);
+                }
+                self.gpu_recovery.consecutive_surface_errors = 0;
+                self.gpu_recovery.lost_epoch_seen =
+                    GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+                tracing::warn!(
+                    target: "koru::gpu",
+                    windows = ids.len(),
+                    "gpu context and surfaces recovered"
+                );
+                true
+            }
+            Err(error) => {
+                tracing::error!(
+                    target: "koru::gpu",
+                    error = %error,
+                    "gpu context recovery failed"
+                );
+                false
+            }
         }
     }
 
@@ -21710,7 +21956,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // woken by this feature.
         earliest.offer(self.dictation.deadline(), "dictation");
         for (id, pane) in &self.panes {
-            earliest.offer(pane.view.maintenance_deadline(), "view");
+            if let Some((at, name)) = pane.view.maintenance_clock() {
+                earliest.offer(Some(at), name);
+            }
             // A bar shown while the pointer moved fades once it stops.
             earliest.offer(koru_draw::scrollbar::due(u64::from(*id)), "scrollbar");
             earliest.offer(

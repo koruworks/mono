@@ -907,6 +907,9 @@ pub struct MainView {
     /// Clock, locale and device zone sampled by maintenance. Reminder input
     /// handlers only clone this value and add the target's due anchor.
     reminder_environment: ReminderEnvironment,
+    /// When the OS locale/timezone portion of `reminder_environment` was last
+    /// probed. `now_ms` updates every tick; OS syscalls refresh every 5 s.
+    reminder_env_refreshed_at: Instant,
     /// Transient reminder-only chrome over cached presentation data.
     reminder_shell: reminder_shell::Shell,
     /// Optimistic submissions waiting until their document is active, because
@@ -1346,6 +1349,10 @@ pub struct MainView {
     /// (`chat_status`, koru-ai D83): a look that began is marked seen, and
     /// so is one that ended.
     chats_looking: std::collections::HashSet<koru_ai_ui::ChatId>,
+    /// Next paced frame time while a chat or Bot status ring is turning, so
+    /// `maintain_chat_status` redraws at `koru_chats_ui::status::FRAME` instead
+    /// of triggering an immediate back-to-back redraw spin.
+    pub(super) chat_status_frame_at: Option<Instant>,
     /// How many times the window has been re-cut. The fold's contract is one
     /// reflow per toggle, and the layout tests count.
     #[cfg(test)]
@@ -2164,6 +2171,7 @@ impl MainView {
             reminders: reminders::Controller::default(),
             reminder_creation: reminder_creation::Surface::default(),
             reminder_environment: reminder_environment(),
+            reminder_env_refreshed_at: Instant::now(),
             reminder_shell: {
                 let mut shell = reminder_shell::Shell::default();
                 shell.set_edit_available(true);
@@ -2282,6 +2290,7 @@ impl MainView {
             fold: None,
             reduced_motion: koru_workspace_host::environment::reduced_motion().unwrap_or(false),
             chats_looking: std::collections::HashSet::new(),
+            chat_status_frame_at: None,
             #[cfg(test)]
             relayouts: 0,
             help_headlines: None,
@@ -17692,31 +17701,57 @@ impl View for MainView {
     }
 
     fn maintenance_deadline(&self) -> Option<Instant> {
-        [
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(Instant, &'static str)> {
+        let active_tab = self
+            .panes
+            .iter_groups()
+            .filter_map(|(_, group)| group.tabs().active_tab().view.maintenance_clock())
+            .min_by_key(|(at, _)| *at);
+        let ai_chat = if self.ai_visible() {
+            self.ai_chat.maintenance_clock()
+        } else {
+            self.ai_chat
+                .listing_deadline()
+                .map(|at| (at, "view:ai_listing"))
+        };
+        let clocks: [Option<(Instant, &'static str)>; 38] = [
             self.files_reader
                 .pending
-                .then(|| Instant::now() + Duration::from_millis(50)),
+                .then(|| (Instant::now() + Duration::from_millis(50), "view:files")),
             self.file_preview
                 .as_ref()
-                .and_then(file_preview::FilePreview::maintenance_deadline),
+                .and_then(file_preview::FilePreview::maintenance_deadline)
+                .map(|at| (at, "view:file_preview")),
             self.file_images
                 .viewer
                 .as_ref()
-                .and_then(koru_ui::media_viewer::MediaViewer::maintenance_deadline),
-            self.profile_wait_deadline(),
-            self.support.as_ref().and_then(|s| s.maintenance_deadline()),
-            self.tooltip.maintenance_deadline(),
-            self.explore_preview_deadline,
-            self.entity_search
-                .pending()
-                .then(|| Instant::now() + std::time::Duration::from_millis(16)),
+                .and_then(koru_ui::media_viewer::MediaViewer::maintenance_deadline)
+                .map(|at| (at, "view:media")),
+            self.profile_wait_deadline()
+                .map(|at| (at, "view:profile_wait")),
+            self.support
+                .as_ref()
+                .and_then(|s| s.maintenance_deadline())
+                .map(|at| (at, "view:support")),
+            self.tooltip
+                .maintenance_deadline()
+                .map(|at| (at, "view:tooltip")),
+            self.explore_preview_deadline
+                .map(|at| (at, "view:explore_preview")),
+            self.entity_search.pending().then(|| {
+                (
+                    Instant::now() + std::time::Duration::from_millis(16),
+                    "view:entity_search",
+                )
+            }),
             self.search
                 .as_ref()
-                .and_then(koru_workspace_host::View::maintenance_deadline),
-            self.panes
-                .iter_groups()
-                .filter_map(|(_, group)| group.tabs().active_tab().view.maintenance_deadline())
-                .min(),
+                .and_then(koru_workspace_host::View::maintenance_deadline)
+                .map(|at| (at, "view:search")),
+            active_tab,
             // A Routine's note saves by itself, in front or not.
             self.panes
                 .iter_groups()
@@ -17725,83 +17760,115 @@ impl View for MainView {
                     TabView::RoutineNote(note) => note.deadline(),
                     _ => None,
                 })
-                .min(),
+                .min()
+                .map(|at| (at, "view:routine_note")),
             // An open font picker waiting for the scan looks again soon.
-            self.font_picker_waiting()
-                .then(|| Instant::now() + std::time::Duration::from_millis(100)),
-            self.socials_navigation_deadline(),
-            self.document_history.deadline(),
+            self.font_picker_waiting().then(|| {
+                (
+                    Instant::now() + std::time::Duration::from_millis(100),
+                    "view:font_picker",
+                )
+            }),
+            self.socials_navigation_deadline()
+                .map(|at| (at, "view:socials")),
+            self.document_history
+                .deadline()
+                .map(|at| (at, "view:history")),
             // Only while the Cloud tab is the section showing — a hidden one
             // has no clock, which is the same bargain History keeps.
-            self.cloud_sync.deadline(),
-            self.task_counts.deadline(),
+            self.cloud_sync.deadline().map(|at| (at, "view:cloud_sync")),
+            self.task_counts
+                .deadline()
+                .map(|at| (at, "view:task_counts")),
             // A task from search is being read off-thread: look again soon.
-            self.search_landing
-                .pending()
-                .then(|| Instant::now() + std::time::Duration::from_millis(16)),
-            self.document_appearances.deadline(),
-            self.welcome_progress.deadline(),
-            self.task_pages_deadline(),
-            self.reminders.deadline(),
-            self.reminder_shell.maintenance_deadline(),
-            self.routine_startup.deadline(),
-            if self.ai_visible() {
-                self.ai_chat.maintenance_deadline()
-            } else {
-                self.ai_chat.listing_deadline()
-            },
+            self.search_landing.pending().then(|| {
+                (
+                    Instant::now() + std::time::Duration::from_millis(16),
+                    "view:search_landing",
+                )
+            }),
+            self.document_appearances
+                .deadline()
+                .map(|at| (at, "view:appearances")),
+            self.welcome_progress
+                .deadline()
+                .map(|at| (at, "view:welcome")),
+            self.task_pages_deadline().map(|at| (at, "view:task_pages")),
+            self.reminders.deadline().map(|at| (at, "view:reminders")),
+            self.reminder_shell
+                .maintenance_deadline()
+                .map(|at| (at, "view:reminder_shell")),
+            self.routine_startup
+                .deadline()
+                .map(|at| (at, "view:routine_startup")),
+            ai_chat,
             self.link_device
                 .as_ref()
-                .and_then(LinkDevice::maintenance_deadline),
-            self.workspaces_poll_due,
-            self.run_pill_deadline(),
+                .and_then(LinkDevice::maintenance_deadline)
+                .map(|at| (at, "view:link_device")),
+            self.workspaces_poll_due
+                .map(|at| (at, "view:workspaces_poll")),
+            self.run_pill_deadline().map(|at| (at, "view:run_pill")),
             // **Only while an answer is owed** to a Chats view that is
             // showing: an idle list is never a reason to wake.
-            (self.explore.showing_chats() && self.explore.chats_awaiting())
-                .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            (self.explore.showing_chats() && self.explore.chats_awaiting()).then(|| {
+                (
+                    Instant::now() + std::time::Duration::from_millis(50),
+                    "view:explore_chats",
+                )
+            }),
             // The same for the Bots roster: only while an answer is owed to
             // a roster that is showing.
-            (self.explore.showing_bots() && self.explore.bots_awaiting())
-                .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            (self.explore.showing_bots() && self.explore.bots_awaiting()).then(|| {
+                (
+                    Instant::now() + std::time::Duration::from_millis(50),
+                    "view:explore_bots",
+                )
+            }),
             // And while the window waits to learn whose a conversation it
             // was asked to open is (Bots P1.8, B1).
-            self.bot_labels
-                .awaiting()
-                .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            self.bot_labels.awaiting().then(|| {
+                (
+                    Instant::now() + std::time::Duration::from_millis(50),
+                    "view:bot_labels",
+                )
+            }),
             // And while the Trash in front waits for the Bot owner (S14).
-            self.bot_trash
-                .awaiting()
-                .then(|| Instant::now() + std::time::Duration::from_millis(50)),
+            self.bot_trash.awaiting().then(|| {
+                (
+                    Instant::now() + std::time::Duration::from_millis(50),
+                    "view:bot_trash",
+                )
+            }),
             // The New bot dialog's creation and agent reads, only while it
             // stands and one is on its way (O155).
-            self.new_bot_deadline(),
+            self.new_bot_deadline().map(|at| (at, "view:new_bot")),
             // **Every moving Bot face, at the one clock's next step**, and
             // `None` while no working Bot's face is on screen.
-            self.bot_faces_deadline(),
+            self.bot_faces_deadline().map(|at| (at, "view:bot_faces")),
             // **Not `tabs().active_tab()`, deliberately.** A feedback report is
             // sent by a worker that outlives the tab that wrote it, so the
             // window keeps ticking for it whatever is in front — otherwise a
             // failure would wait for the next click to be noticed, which is
             // exactly what the old in-view receiver did.
-            crate::feedback::outbox::deadline(),
+            crate::feedback::outbox::deadline().map(|at| (at, "view:feedback_outbox")),
             // **The meter's 10 Hz tick, and `None` whenever nothing is being
             // said.** Deliberately here and not in `animating`: that one is the
             // shell's 8 ms wake, and a level meter does not need 125 frames a
             // second — see `mainview::dictation`.
-            self.dictation_deadline(),
+            self.dictation_deadline().map(|at| (at, "view:dictation")),
             // **The countdown's four wakes, and `None` everywhere else** — an
             // idle window is never woken by the recorder.
-            self.recording_deadline(),
+            self.recording_deadline().map(|at| (at, "view:recording")),
             // **A chat's ring, at the status frame, only while one turns on
             // screen** — and a background chat tab's news only while its
             // reply is on its way (D83). An idle window asks for nothing.
-            self.chat_status_deadline(),
+            self.chat_status_deadline()
+                .map(|at| (at, "view:chat_status")),
             // An account's usage reading, sign-in or its check on its way.
-            crate::agent_accounts::deadline(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+            crate::agent_accounts::deadline().map(|at| (at, "view:agent_accounts")),
+        ];
+        clocks.into_iter().flatten().min_by_key(|(at, _)| *at)
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
@@ -17814,7 +17881,15 @@ impl View for MainView {
             // Serviced by the background pass, which runs in both loop paths.
             return false;
         }
-        self.reminder_environment = reminder_environment();
+        // Refresh OS locale/timezone at most every 5 s; update `now_ms` every
+        // tick so reminder parsing stays accurate without paying Win32 locale
+        // and IANA zone syscalls on every maintenance pass.
+        if now.saturating_duration_since(self.reminder_env_refreshed_at) >= Duration::from_secs(5) {
+            self.reminder_environment = reminder_environment();
+            self.reminder_env_refreshed_at = now;
+        } else {
+            self.reminder_environment.resolution.now_ms = chrono::Utc::now().timestamp_millis();
+        }
         poll_terminal_prefs();
         let fonts_arrived = self.font_picker_fill();
         // **Where a delegated run's own folder goes** (ADR-365). Polled here

@@ -770,27 +770,58 @@ impl Manifest {
         Ok(())
     }
 
+    /// O(1) lookup of one document's current title via the manifest index.
+    pub fn title_of(&self, id: DocumentId) -> Option<String> {
+        let tid = *self.index.get(&id)?;
+        let tree = self.doc.get_tree(C_DOCUMENTS);
+        if tree.is_node_deleted(&tid).unwrap_or(false) {
+            return None;
+        }
+        let meta = tree.get_meta(tid).ok()?;
+        Some(meta.get(K_TITLE).and_then(as_string).unwrap_or_default())
+    }
+
     /// Whether this document is in the trash — **its own stamp, or any
     /// ancestor's**.
     ///
     /// The inheritance lives here rather than in every caller, because every
     /// caller getting it right is not a thing that happens: `entries()` reports
     /// the raw field, and *this* is the question a listing actually asks.
+    ///
+    /// Walks only the document's own parent chain via `self.index` (O(depth))
+    /// rather than materializing every entry in the workspace.
     pub fn is_trashed(&self, id: DocumentId) -> bool {
-        let entries = self.entries();
-        let by_id: HashMap<DocumentId, &crate::model::DocumentEntry> =
-            entries.iter().map(|e| (e.id, e)).collect();
-        let mut at = Some(id);
-        // Bounded by the number of entries, so a parent chain that somehow
-        // cycles cannot spin here.
-        for _ in 0..entries.len().saturating_add(1) {
-            let Some(current) = at.and_then(|id| by_id.get(&id)) else {
+        let Some(mut cur) = self.index.get(&id).copied() else {
+            return false;
+        };
+        let tree = self.doc.get_tree(C_DOCUMENTS);
+        let mut trashed = false;
+        // Bounded by the index size so a cyclic parent chain cannot spin.
+        for _ in 0..self.index.len().saturating_add(1) {
+            if tree.is_node_deleted(&cur).unwrap_or(false) {
+                return false;
+            }
+            let Ok(meta) = tree.get_meta(cur) else {
                 return false;
             };
-            if current.trashed_at.is_some() {
-                return true;
+            let Some(cur_id) = meta
+                .get(K_DOC_ID)
+                .and_then(as_string)
+                .as_deref()
+                .and_then(DocumentId::parse)
+            else {
+                return false;
+            };
+            if self.index.get(&cur_id) != Some(&cur) {
+                return false;
             }
-            at = current.parent;
+            if trash_state(&meta).0.is_some() {
+                trashed = true;
+            }
+            match tree.parent(cur) {
+                Some(TreeParentId::Node(parent)) => cur = parent,
+                _ => return trashed,
+            }
         }
         false
     }

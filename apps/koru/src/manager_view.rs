@@ -424,12 +424,18 @@ impl View for DocumentPane {
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        let toast = self
-            .support_toast
-            .as_ref()
-            .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(250));
-        match (toast, View::maintenance_deadline(&self.doc)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        let toast = self.support_toast.as_ref().map(|_| {
+            (
+                std::time::Instant::now() + std::time::Duration::from_millis(250),
+                "view:support_toast",
+            )
+        });
+        match (toast, View::maintenance_clock(&self.doc)) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
             (a, b) => a.or(b),
         }
     }
@@ -2601,6 +2607,13 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.maintenance_deadline(),
             Self::Document(v) => v.maintenance_deadline(),
+        }
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        match self {
+            Self::Container(v) => v.maintenance_clock(),
+            Self::Document(v) => v.maintenance_clock(),
         }
     }
 

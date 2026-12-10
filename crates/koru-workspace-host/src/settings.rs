@@ -1594,7 +1594,9 @@ impl Default for Settings {
             code_font: FontSetting::FollowDefault,
             // The app font, whatever it is.
             chat_font: FontSetting::FollowDefault,
-            text_rendering: koru_settings::TextRenderingPreferences::default(),
+            text_rendering: koru_settings::TextRenderingPreferences::defaults_for(
+                koru_window::renderer::resolved_text_backend(),
+            ),
             heading_weight: koru_settings::text_rendering::DEFAULT_HEADING_WEIGHT,
             doc_text_size: None,
             app_text_size: None,
