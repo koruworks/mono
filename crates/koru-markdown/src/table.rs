@@ -743,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_table_links_use_20_percent_underline_and_horizontal_rules_draw() {
+    fn chat_table_links_use_muted_underline_and_horizontal_rules_draw() {
         let source = "| Feature | Link |\n| :--- | :--- |\n| Site | [Koru](https://www.koru.do) |";
         let mut engine = TextEngine::new();
         let grid = layout(&mut engine, source, 480.0, Sizing::Fit, &Styles::chat()).unwrap();

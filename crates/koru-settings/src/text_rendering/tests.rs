@@ -150,3 +150,86 @@ fn invalid_parameters_are_rejected_and_bad_file_values_keep_defaults() {
     assert_eq!(settings.text_gamma, 1.25);
     assert_eq!(settings.text_offset, TextRendering::DEFAULT.offset);
 }
+
+#[test]
+fn backend_defaults_and_overrides_are_independent_per_backend() {
+    #[cfg(target_os = "windows")]
+    {
+        let dx12_light = TextRendering::defaults_for(TextRenderingBackend::Dx12, false);
+        assert!(dx12_light.hinting);
+        assert_eq!(dx12_light.antialiasing, TextAntialiasing::Area);
+        assert_eq!(dx12_light.offset, 0.0);
+        assert_eq!(dx12_light.gamma, 1.0);
+        assert_eq!(dx12_light.cutoff, 0.05);
+
+        let dx12_dark = TextRendering::defaults_for(TextRenderingBackend::Dx12, true);
+        assert!(dx12_dark.hinting);
+        assert_eq!(dx12_dark.antialiasing, TextAntialiasing::Area);
+        assert_eq!(dx12_dark.offset, 0.0);
+        assert_eq!(dx12_dark.gamma, 1.0);
+        assert_eq!(dx12_dark.cutoff, 0.0);
+
+        let vulkan_light = TextRendering::defaults_for(TextRenderingBackend::Vulkan, false);
+        assert_eq!(vulkan_light.antialiasing, TextAntialiasing::Msaa16);
+        assert_eq!(vulkan_light.gamma, 1.75);
+        assert_eq!(vulkan_light.cutoff, 0.05);
+
+        let vulkan_dark = TextRendering::defaults_for(TextRenderingBackend::Vulkan, true);
+        assert_eq!(vulkan_dark.antialiasing, TextAntialiasing::Msaa16);
+        assert_eq!(vulkan_dark.gamma, 0.75);
+        assert_eq!(vulkan_dark.cutoff, 0.15);
+    }
+
+    let mut backends = TextRenderingBackends::default();
+    let dx12_custom = TextRenderingPreferences {
+        light: TextRendering {
+            gamma: 1.25,
+            ..TextRendering::defaults_for(TextRenderingBackend::Dx12, false)
+        },
+        dark: TextRendering::defaults_for(TextRenderingBackend::Dx12, true),
+    };
+    let vulkan_custom = TextRenderingPreferences {
+        light: TextRendering {
+            gamma: 2.0,
+            ..TextRendering::defaults_for(TextRenderingBackend::Vulkan, false)
+        },
+        dark: TextRendering {
+            cutoff: 0.1,
+            ..TextRendering::defaults_for(TextRenderingBackend::Vulkan, true)
+        },
+    };
+    backends.set(TextRenderingBackend::Dx12, dx12_custom);
+    backends.set(TextRenderingBackend::Vulkan, vulkan_custom);
+
+    let mut settings = GlobalSettings::default();
+    let patch = GlobalPatch {
+        text_rendering_backends: Some(backends),
+        ..Default::default()
+    };
+    assert!(patch.touches_device());
+    assert!(!patch.touches_roaming());
+    assert!(patch.validate().is_ok());
+    patch.apply(&mut settings);
+
+    let json = storage::render_desktop(&settings, &storage::DesktopFile::default());
+    let mut loaded = GlobalSettings::default();
+    storage::apply_desktop(&json, &mut loaded);
+    assert_eq!(
+        TextRenderingPreferences::from_section_for(&loaded, TextRenderingBackend::Dx12),
+        dx12_custom
+    );
+    assert_eq!(
+        TextRenderingPreferences::from_section_for(&loaded, TextRenderingBackend::Vulkan),
+        vulkan_custom
+    );
+    // Restoring DX12 to its defaults leaves Vulkan's overrides untouched.
+    loaded.text_rendering_backends.set(
+        TextRenderingBackend::Dx12,
+        TextRenderingPreferences::defaults_for(TextRenderingBackend::Dx12),
+    );
+    assert!(loaded.text_rendering_backends.dx12.is_none());
+    assert_eq!(
+        TextRenderingPreferences::from_section_for(&loaded, TextRenderingBackend::Vulkan),
+        vulkan_custom
+    );
+}

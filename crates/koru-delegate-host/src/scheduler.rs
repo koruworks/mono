@@ -729,6 +729,9 @@ fn run(
                             target: "koru::delegate",
                             port = error.port.name(),
                             code = error.code,
+                            // The Store's own words for the refusal: the
+                            // code names only which call it was.
+                            detail = %error.detail,
                             "schedule evaluation needs repair"
                         );
                     }
@@ -761,7 +764,7 @@ fn run(
                                         Err(format!("schedule watch refresh failed: {error}"));
                                 }
                                 if !watch_unhealthy {
-                                    tracing::warn!(target: "koru::delegate", port = error.port.name(), code = error.code, "schedule watch needs repair");
+                                    tracing::warn!(target: "koru::delegate", port = error.port.name(), code = error.code, detail = %error.detail, "schedule watch needs repair");
                                 }
                                 watch_failed = true;
                                 state.repair_at = Some(Instant::now() + REPAIR_BACKOFF);
@@ -775,7 +778,7 @@ fn run(
                         fixture_result = Err(format!("schedule discovery failed: {error}"));
                     }
                     if !watch_unhealthy {
-                        tracing::warn!(target: "koru::delegate", port = error.port.name(), code = error.code, "schedule watch needs repair");
+                        tracing::warn!(target: "koru::delegate", port = error.port.name(), code = error.code, detail = %error.detail, "schedule watch needs repair");
                     }
                     watch_failed = true;
                     state.repair_at = Some(Instant::now() + REPAIR_BACKOFF);

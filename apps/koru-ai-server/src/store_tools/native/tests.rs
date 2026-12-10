@@ -60,6 +60,7 @@ fn native_edit_checks_the_exact_fence_before_revision_or_update_validation() {
     let native = NativeStore {
         client: memory.client(),
         authority: authority.clone(),
+        task_writes: None,
     };
     let identity = NativeStoreIdentity {
         candidate: DocumentId::new(),
@@ -194,6 +195,7 @@ fn native_target_visibility_inherits_ancestor_trash_and_denies_other_owner() {
     let native = NativeStore {
         client: memory.client(),
         authority: authority.clone(),
+        task_writes: None,
     };
     assert!(native.document_entry(workspace, child).unwrap().is_some());
     let bot = crate::bots::BotAuthorityAdapter::from_device(
@@ -233,6 +235,7 @@ fn native_target_visibility_inherits_ancestor_trash_and_denies_other_owner() {
             owner_scope: UserScopeId::new(),
             ..authority
         },
+        task_writes: None,
     };
     assert!(stranger.workspace(workspace).is_err());
     assert!(native.persist_update(workspace, child, Vec::new()).is_err());
@@ -287,6 +290,7 @@ fn a_native_page_and_its_edit_are_told_to_the_open_rooms_once() {
     let native = NativeStore {
         client: memory.client(),
         authority,
+        task_writes: None,
     };
     let edit = NativeStoreIdentity {
         candidate: page,
@@ -464,6 +468,7 @@ fn native_task_reads_return_fixture_rows_and_enforce_workspace_and_pre_post_auth
     let native = NativeStore {
         client: memory.client(),
         authority: authority.clone(),
+        task_writes: None,
     };
     let page = native
         .query_tasks(TaskQuery {
@@ -650,6 +655,7 @@ fn native_file_reads_return_metadata_and_bytes_and_refuse_foreign_or_moved_acces
     let native = NativeStore {
         client: client.clone(),
         authority: authority.clone(),
+        task_writes: None,
     };
     assert_eq!(
         native.blobs(foreign_workspace).unwrap_err().code,
@@ -719,6 +725,7 @@ fn native_store_keeps_ordinary_write_and_history_escape_methods_unavailable() {
     let native = NativeStore {
         client: memory.client(),
         authority,
+        task_writes: None,
     };
 
     assert_eq!(
@@ -796,4 +803,196 @@ fn native_store_keeps_ordinary_write_and_history_escape_methods_unavailable() {
         native.status().unwrap_err().code,
         "native_operation_unsupported"
     );
+}
+
+#[test]
+fn native_task_store_supports_standalone_tasks_task_lists_and_enforces_page_scope() {
+    let (memory, authority, _) = setup();
+    let workspace = authority.workspace;
+    let ws = workspace.to_storage();
+
+    // Seed an unselected user page containing a task.
+    let (page_id, _) = memory
+        .with_store(move |store| {
+            store
+                .create_document(workspace, "Roadmap", "page", None, None, Timestamp::now())
+                .unwrap()
+        })
+        .unwrap();
+    let mut page_doc = koru_core::WorkspaceDoc::create(
+        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        "Roadmap",
+    )
+    .unwrap();
+    let root = page_doc
+        .insert(
+            koru_core::Parent::Root,
+            koru_core::Node::document("Roadmap").unwrap(),
+        )
+        .unwrap();
+    let page_task = page_doc
+        .insert(
+            koru_core::Parent::Node(root),
+            koru_core::Node::paragraph("Page task").unwrap(),
+        )
+        .unwrap();
+    koru_core::tasks::ensure_task(
+        &mut page_doc,
+        page_task,
+        koru_core::attributes::TaskReason::Explicit,
+    )
+    .unwrap();
+    memory
+        .client()
+        .apply_document_update(
+            workspace,
+            page_id,
+            page_doc.export_snapshot().unwrap(),
+            Timestamp::now(),
+        )
+        .unwrap()
+        .unwrap();
+
+    // Bot with Default access (no selected pages): can manage task lists and
+    // standalone tasks, but cannot mutate tasks inside an unselected user page.
+    let executor = WorkspaceToolExecutor::new(native_task_store_backend(
+        memory.client(),
+        authority.clone(),
+        NativePageEditScope::Selected(Default::default()),
+    ));
+    let ctx = koru_mcp_server::RequestContext::selected(
+        "local",
+        "koru-bots-engine",
+        [Scope::ReadDocuments, Scope::EditDocuments],
+        [workspace],
+    );
+
+    let list = executor
+        .invoke(
+            &ctx,
+            "create_task_list",
+            serde_json::json!({"workspace_id": ws, "name": "Ops", "color": "blue"}),
+        )
+        .expect("Bot creates task list");
+    let list_id = list["list"]["list_id"].as_str().unwrap().to_owned();
+    assert_eq!(list["list"]["name"], "Ops");
+    assert_eq!(list["list"]["color"], "blue");
+
+    let renamed = executor
+        .invoke(
+            &ctx,
+            "update_task_list",
+            serde_json::json!({"workspace_id": ws, "list_id": list_id, "name": "Operations", "color": "teal"}),
+        )
+        .expect("Bot renames task list");
+    assert_eq!(renamed["list"]["name"], "Operations");
+    assert_eq!(renamed["list"]["color"], "teal");
+
+    let listed = executor
+        .invoke(
+            &ctx,
+            "list_task_lists",
+            serde_json::json!({"workspace_id": ws}),
+        )
+        .expect("Bot lists task lists");
+    assert_eq!(listed["lists"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["lists"][0]["name"], "Operations");
+
+    let created = executor
+        .invoke(
+            &ctx,
+            "create_task",
+            serde_json::json!({
+                "workspace_id": ws,
+                "title": "Rotate keys",
+                "due": {"type": "date", "value": "2026-12-20"},
+                "priority": "high",
+                "list": list_id,
+                "color": "red",
+                "today": true,
+            }),
+        )
+        .expect("Bot creates standalone task in list");
+    let task_doc = created["task"]["document_id"].as_str().unwrap().to_owned();
+    let task_node = created["task"]["node_id"].as_str().unwrap().to_owned();
+    assert_ne!(task_doc, page_id.to_storage());
+    assert_eq!(created["task"]["list"], list_id);
+    assert_eq!(created["task"]["priority"], "high");
+
+    // Verify no extra user page was created (only the initial "Roadmap" page).
+    let pages: Vec<_> = memory
+        .with_store(move |store| store.documents(workspace).unwrap())
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == koru_core::explore::KIND_DOCUMENT)
+        .collect();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].id, page_id);
+
+    // Updating and deleting the standalone task succeed under Default access.
+    let updated = executor
+        .invoke(
+            &ctx,
+            "update_task",
+            serde_json::json!({
+                "workspace_id": ws,
+                "document_id": task_doc,
+                "node_id": task_node,
+                "expected": "Rotate keys",
+                "done": true,
+            }),
+        )
+        .expect("Bot updates standalone task");
+    assert_eq!(updated["task"]["lifecycle"], "completed");
+
+    let deleted = executor
+        .invoke(
+            &ctx,
+            "delete_task",
+            serde_json::json!({
+                "workspace_id": ws,
+                "document_id": task_doc,
+                "node_id": task_node,
+                "expected": "Rotate keys",
+            }),
+        )
+        .expect("Bot deletes standalone task");
+    assert_eq!(deleted["deleted"], true);
+
+    // Updating or deleting a task inside an unselected user page is refused.
+    let denied_update = executor
+        .invoke(
+            &ctx,
+            "update_task",
+            serde_json::json!({
+                "workspace_id": ws,
+                "document_id": page_id.to_storage(),
+                "node_id": page_task.to_storage(),
+                "expected": "Page task",
+                "done": true,
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(denied_update.code, "permission_denied");
+
+    // With Workspace page edit scope, updating the page task succeeds.
+    let workspace_exec = WorkspaceToolExecutor::new(native_task_store_backend(
+        memory.client(),
+        authority,
+        NativePageEditScope::Workspace,
+    ));
+    let allowed = workspace_exec
+        .invoke(
+            &ctx,
+            "update_task",
+            serde_json::json!({
+                "workspace_id": ws,
+                "document_id": page_id.to_storage(),
+                "node_id": page_task.to_storage(),
+                "expected": "Page task",
+                "done": true,
+            }),
+        )
+        .expect("Workspace-scoped Bot updates page task");
+    assert_eq!(allowed["task"]["lifecycle"], "completed");
 }

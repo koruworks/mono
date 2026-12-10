@@ -747,6 +747,27 @@ fn main() {
     // activation or Store work: two post-crash replays may race, and exactly
     // one is allowed to continue far enough to open a window.
     let reopen_claim = run.then(|| string_argument("--reopen-claim")).flatten();
+    // Holding Shift while launching Stable or Nightly (with no explicit
+    // `--root` and no taskbar/reopen hand-off) prompts for a channel root
+    // folder so test roots can be opened without touching the default channel
+    // store. Must run before logging, taskbar, Agent, and Store initialization.
+    if run {
+        let automated_launch = reopen_claim.is_some()
+            || std::env::args().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--search" | "--new-document" | "--open" | "--open-document" | "--open-trash"
+                ) || arg.starts_with("--open=")
+                    || arg.starts_with("--open-document=")
+                    || arg.starts_with("--open-trash=")
+            });
+        if matches!(
+            koru_workspace_host::startup::maybe_pick_root_on_startup(automated_launch),
+            koru_workspace_host::startup::RootPromptOutcome::Cancelled
+        ) {
+            return;
+        }
+    }
     if let Some(token) = reopen_claim.as_deref() {
         let Some(root) =
             koru_workspace_host::cli::root_from_args().or_else(koru_channel::channel_root)
@@ -856,8 +877,9 @@ fn main() {
         (_, _, _, Some(id)) => Some(taskbar::Activation::Open(id)),
         _ => None,
     };
+    let picked_root = koru_workspace_host::cli::selected_root().is_some();
     let span = koru_core::timing::Span::start("taskbar");
-    let handed_off = run && !force_new_window && taskbar::prepare(request);
+    let handed_off = run && !force_new_window && !picked_root && taskbar::prepare(request);
     tracing::info!(
         target: "koru::taskbar",
         handed_off,
@@ -871,7 +893,7 @@ fn main() {
     if handed_off {
         return;
     }
-    if run {
+    if run && !picked_root {
         taskbar::install_jump_list();
         // **After `prepare`, because that is what decides.** Winning the
         // activation pipe is what makes this the one process on the machine

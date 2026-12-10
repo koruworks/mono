@@ -16,6 +16,7 @@ pub fn handles(name: &str) -> bool {
             | "delete_routine"
             | "set_routine_attention"
             | "show_card"
+            | "clear_routine_reviews"
     )
 }
 
@@ -144,6 +145,25 @@ pub fn execute(
             args.id,
             args.occurrence,
             &card,
+            now,
+        );
+    }
+    if call.tool() == "clear_routine_reviews" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Arguments {
+            id: Uuid,
+            #[serde(default)]
+            routine: Option<Uuid>,
+        }
+        let args: Arguments =
+            serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
+        return review::clear_for_bot(
+            db,
+            &Person { owner, sender },
+            args.id,
+            identity.bot,
+            args.routine,
             now,
         );
     }

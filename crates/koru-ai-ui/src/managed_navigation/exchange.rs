@@ -187,6 +187,7 @@ pub(super) fn tree(
     engine: &mut TextEngine,
     faces: &HashMap<Uuid, u8>,
     width: f32,
+    links: &crate::CardLinkPaint,
 ) -> koru_draw::el::El {
     use koru_draw::el::{Action as ElAction, Length, Role, col, leaf, row, spacer, text};
     use koru_draw::theme::{Ink, Profile, Space, roles};
@@ -272,7 +273,14 @@ pub(super) fn tree(
             .child(spacer()),
     );
     for reply in &entry.replies {
-        lines = lines.child(reply::tree(reply, engine, faces, width, &entry.label));
+        lines = lines.child(reply::tree(
+            reply,
+            engine,
+            faces,
+            width,
+            &entry.label,
+            links,
+        ));
     }
     lines
 }

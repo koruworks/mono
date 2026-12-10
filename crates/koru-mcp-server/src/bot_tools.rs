@@ -57,7 +57,7 @@ pub const TERMINAL_PROGRAMS: &[&str] = &[
     "devin",
 ];
 
-/// The 17 Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
+/// The 18 Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
 /// Excludes `create_bot` (Person-only) and `read_bot_memory` (composite
 /// engine + Store read routed through `bots_workspace` for Bots and the
 /// gateway adapter for Persons).
@@ -70,6 +70,7 @@ pub const ENGINE_TOOLS: &[&str] = &[
     "set_routine_attention",
     "read_routine_result",
     "show_card",
+    "clear_routine_reviews",
     "list_seen",
     "mark_seen",
     "forget_seen",
@@ -111,7 +112,7 @@ pub trait BotTools: Send + Sync {
 /// required fields and compacted input schemas, without filtering by host
 /// capability or toolset — callers filter through [`registry::is_eligible`]).
 pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
-    let mut tools = Vec::with_capacity(19);
+    let mut tools = Vec::with_capacity(20);
 
     let push = |tools: &mut Vec<WorkspaceTool>,
                 name: &str,
@@ -209,7 +210,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_routine",
         "Create routine",
-        "Create an enabled Routine for yourself with narrow access. Get expected_bot_revision from list_routines. Omitted model/effort use the agent default. Explain task and timing to the person. Reuse id and identical arguments after uncertainty; do not broaden access or restart a paused Routine. Five-field cron forms, zones and invalid_schedule rules: get_documentation section native-bot-tools.",
+        "Create an enabled Routine for yourself with narrow access. Get expected_bot_revision from list_routines. Omitted model/effort use the agent default. Write objective in clean Markdown (short headings, bullet lists, blank lines — never one wall of text); the person reads and amends it in Edit routine. Explain task and timing to the person. Reuse id and identical arguments after uncertainty; do not broaden access or restart a paused Routine. Five-field cron forms, zones and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {
@@ -230,7 +231,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "edit_routine",
         "Edit routine",
-        "Update your Routine's name, objective, timing, and optional model/effort at its exact revision from list_routines; on/off state and access stay unchanged. Reuse id and identical arguments after uncertainty. Five-field cron forms and invalid_schedule rules: get_documentation section native-bot-tools.",
+        "Update your Routine's name, objective, timing, and optional model/effort at its exact revision from list_routines; on/off state and access stay unchanged. Write objective in clean Markdown (short headings, bullet lists, blank lines — never one wall of text); the person reads and amends it in Edit routine. Reuse id and identical arguments after uncertainty. Five-field cron forms and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {
@@ -311,6 +312,22 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "offset": {"type": "integer", "minimum": 0}
             },
             "required": ["occurrence"],
+            "additionalProperties": false
+        }),
+    );
+
+    push(
+        &mut tools,
+        "clear_routine_reviews",
+        "Clear routine reviews",
+        "Mark your pending Routine review cards read/cleared — all Routines when routine is omitted, or one Routine by UUID from list_routines. Open questions stay. Reuse id and identical arguments after uncertainty.",
+        json!({
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "format": "uuid"},
+                "routine": {"type": ["string", "null"], "format": "uuid"}
+            },
+            "required": ["id"],
             "additionalProperties": false
         }),
     );
@@ -493,7 +510,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_bot",
         "Create bot",
-        "Create a Bot in a workspace with the person's default agent, managed folder, Default access and optional Role Markdown. Reuse idempotency_key and intent to retry safely.",
+        "Create a Bot in a workspace with the default agent, managed folder, Default access and optional Role Markdown (also sent to start its main chat). Reuse idempotency_key and intent to retry safely.",
         json!({
             "type": "object",
             "properties": {

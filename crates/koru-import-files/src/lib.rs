@@ -179,6 +179,7 @@ impl PreparedImport for PreparedFiles {
             match result {
                 Ok(document) => documents.push(document),
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: path,
                     code: None,
                     arguments: Vec::new(),

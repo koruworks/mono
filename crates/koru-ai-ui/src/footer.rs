@@ -29,12 +29,12 @@ impl ChatSurface {
         }
     }
 
+    pub(super) fn footer_min_height() -> f32 {
+        METRICS.control_height()
+    }
+
     pub(super) fn footer_height(&self, text_height: f32) -> f32 {
-        if self.footer_dismissible() {
-            text_height.max(METRICS.control_height())
-        } else {
-            text_height
-        }
+        text_height.max(Self::footer_min_height())
     }
 
     pub(super) fn footer_dismiss_rect(&self) -> Option<Rect> {
@@ -48,6 +48,7 @@ impl ChatSurface {
     fn footer_notice_key(&self, line: &str) -> String {
         let failed = self
             .memory_in_trash_start()
+            .or_else(|| self.auth_required_start())
             .or_else(|| self.failed_start())
             .or_else(|| self.unsupported_start())
             .filter(|_| self.managed_line() == Some(line));

@@ -1185,17 +1185,13 @@ fn the_tab_lists_its_conversations_and_shows_the_one_chosen() {
 
     f.view.conversations.surface.ask_open(other);
     assert!(f.view.shown_pass(None));
-    assert_eq!(f.view.chat_id(), other, "found by the conversation shown");
-    let owned = f
-        .view
-        .conversation()
-        .and_then(AiChatView::owned_conversation)
-        .expect("bound");
-    assert_eq!(owned.chat, other);
-    assert!(
-        !f.view.with_frame(|_, frame| frame.contains(MAIN_MARK)),
-        "not the main one now"
-    );
+    // Decision 1: choosing a non-main conversation asks the window to open it
+    // in its own closable tab, leaving the Bot's main tab on its main chat.
+    assert_eq!(f.view.chat_id(), main, "main tab stays on main chat");
+    assert!(matches!(
+        f.view.take_open_request(),
+        Some(OpenRequest::Conversation(target)) if target.chat == other && target.bot == f.bot.id
+    ));
     // The main conversation is marked in the words its row shows.
     let named = f.view.conversation_name(main);
     let shown = koru_i18n::fill(
@@ -1317,7 +1313,11 @@ fn new_conversation_shows_what_the_owner_made() {
         }),
     );
     f.view.shown_pass(None);
-    assert_eq!(f.view.chat_id(), made);
+    assert_eq!(f.view.chat_id(), f.bot.main_chat, "main tab stays on main");
+    assert!(matches!(
+        f.view.take_open_request(),
+        Some(OpenRequest::Conversation(target)) if target.chat == made && target.bot == f.bot.id
+    ));
     f.listed();
 }
 
@@ -1802,5 +1802,68 @@ fn the_settings_keep_the_chat_columns_measure() {
     assert!(
         content.w > region.w - 24.0,
         "a narrow tab gives the settings its width: {content:?} in {region:?}"
+    );
+}
+
+#[test]
+fn conversation_tab_labels_are_short_and_tooltips_carry_full_details() {
+    let between_bots = koru_ai_ui::ManagedTabTitle {
+        is_main: false,
+        bot_name: "CTO".into(),
+        participants: vec!["CTO".into(), "Mina (Bookkeeper)".into()],
+        joined: false,
+        thread_title: String::new(),
+        origin_title: Some("I need around 10 bots, create them".into()),
+    };
+    assert_eq!(
+        short_conversation_tab_label(&between_bots, Lang::En, "CTO"),
+        "CTO, Mina"
+    );
+    assert_eq!(
+        full_conversation_tab_tooltip(&between_bots, Lang::En, "CTO"),
+        "CTO, Mina (Bookkeeper)\nStarted from: I need around 10 bots, create them"
+    );
+
+    let joined = koru_ai_ui::ManagedTabTitle {
+        joined: true,
+        ..between_bots
+    };
+    assert_eq!(
+        short_conversation_tab_label(&joined, Lang::En, "CTO"),
+        "CTO, Mina, you"
+    );
+    assert!(
+        full_conversation_tab_tooltip(&joined, Lang::En, "CTO")
+            .starts_with("CTO, Mina (Bookkeeper), you\n")
+    );
+
+    let private_untitled = koru_ai_ui::ManagedTabTitle {
+        is_main: false,
+        bot_name: "Mina (Bookkeeper)".into(),
+        participants: vec!["Mina (Bookkeeper)".into()],
+        joined: true,
+        thread_title: koru_ai_core::NEW_CHAT_TITLE.into(),
+        origin_title: None,
+    };
+    assert_eq!(
+        short_conversation_tab_label(&private_untitled, Lang::En, "Mina (Bookkeeper)"),
+        "Mina, you"
+    );
+    assert_eq!(
+        full_conversation_tab_tooltip(&private_untitled, Lang::En, "Mina (Bookkeeper)"),
+        "Mina (Bookkeeper), you"
+    );
+
+    let private_titled = koru_ai_ui::ManagedTabTitle {
+        thread_title: "November budget review".into(),
+        ..private_untitled
+    };
+    assert_eq!(
+        short_conversation_tab_label(&private_titled, Lang::En, "Mina (Bookkeeper)"),
+        "November budget review"
+    );
+    assert_eq!(
+        full_conversation_tab_tooltip(&private_titled, Lang::En, "Mina (Bookkeeper)"),
+        "Mina (Bookkeeper) · November budget review"
     );
 }

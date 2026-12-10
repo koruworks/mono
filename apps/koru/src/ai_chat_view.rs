@@ -604,6 +604,10 @@ impl AiChatView {
         self.surface.take_open_bot_conversation()
     }
 
+    pub(crate) fn managed_tab_title(&self) -> Option<koru_ai_ui::ManagedTabTitle> {
+        self.surface.managed_tab_title()
+    }
+
     pub(crate) fn take_memory_trash_action(&mut self) -> Option<koru_ai_ui::MemoryTrashAction> {
         self.surface.take_memory_trash_action()
     }
@@ -658,6 +662,12 @@ impl AiChatView {
         self.surface.set_agent_accounts(accounts)
     }
 
+    /// Re-read cached agent readiness from the service (e.g. after a managed
+    /// provider re-probe finishes).
+    pub fn refresh_agent_status(&mut self) {
+        self.surface.refresh_agent_status();
+    }
+
     /// An account chosen or *Add account…* pressed in the picker.
     pub fn take_account_request(&mut self) -> Option<koru_ai_ui::AccountRequest> {
         self.surface.take_account_request()
@@ -689,6 +699,12 @@ impl AiChatView {
     /// it is not.
     pub fn viewer_context_menu(&mut self, x: f32, y: f32) -> bool {
         self.surface.viewer_context_menu(x, y)
+    }
+
+    /// A right-click anywhere on this chat: its composer popovers (microphone
+    /// settings, approval modes) or response-selection menu.
+    pub fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        self.surface.context_menu(x, y)
     }
 
     /// The models starred in the picker (D46), as the roaming setting holds
@@ -967,6 +983,10 @@ impl View for AiChatView {
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
         self.surface.maintenance_deadline()
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        self.surface.maintenance_clock()
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {

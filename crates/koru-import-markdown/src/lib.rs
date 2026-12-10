@@ -75,6 +75,7 @@ impl Importer for MarkdownImporter {
             progress.update(ImportStage::Inspecting, index, Some(total));
             if !is_markdown(&path) {
                 warnings.push(ImportWarning {
+                    subject: None,
                     source: path.clone(),
                     code: None,
                     arguments: Vec::new(),
@@ -106,6 +107,7 @@ impl Importer for MarkdownImporter {
                     files.push(SourceFile { path, text });
                 }
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: path,
                     code: None,
                     arguments: Vec::new(),
@@ -193,6 +195,7 @@ impl PreparedImport for PreparedMarkdown {
                     });
                 }
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: file.path,
                     code: None,
                     arguments: Vec::new(),
@@ -1493,6 +1496,7 @@ fn build_document(
                             }
                             Err(error) => {
                                 warnings.push(ImportWarning {
+                                    subject: None,
                                     source: source.to_path_buf(),
                                     code: None,
                                     arguments: Vec::new(),
@@ -1721,6 +1725,7 @@ fn insert_image(
         Ok(stored) => stored,
         Err(error) => {
             warnings.push(ImportWarning {
+                subject: None,
                 source: source.to_path_buf(),
                 code: None,
                 arguments: Vec::new(),

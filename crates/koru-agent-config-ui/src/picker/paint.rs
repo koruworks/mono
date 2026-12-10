@@ -428,6 +428,7 @@ impl Leaf for InfoLeaf {
 pub struct ActionLeaf {
     pub label: String,
     pub style: koru_ui::button::ActionStyle,
+    pub trailing_icon: Option<char>,
     pub width: Option<f32>,
 }
 
@@ -448,13 +449,7 @@ impl Leaf for ActionLeaf {
         _cx: &FrameCx,
         state: ElState,
     ) {
-        koru_ui::button::ActionButton::new(&self.label, self.style, None).draw_focused(
-            canvas,
-            root,
-            engine,
-            at,
-            state.hovered,
-            state.focused,
-        );
+        koru_ui::button::ActionButton::new(&self.label, self.style, self.trailing_icon)
+            .draw_focused(canvas, root, engine, at, state.hovered, state.focused);
     }
 }

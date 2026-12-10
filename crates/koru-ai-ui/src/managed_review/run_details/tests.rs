@@ -96,6 +96,7 @@ fn shown(view: &mut ChatSurface, run: Option<RoutineRunReport>) -> Uuid {
         revision: 3,
         shown_card: None,
         question: None,
+        failed_start: None,
     };
     view.review.selected = Some(wire::ReviewDetail {
         replied: None,

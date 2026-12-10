@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! **A Bot turn that could not start** (Steven, 2026-11-23): the line above
-//! the composer says so, and after it the three ways on — *Retry* the same
-//! attempt, *Start new* in a fresh agent session, or *Stop*, which ends the
-//! attempt and cancels what was waiting behind it. What the person sent
-//! after the failure waits until they choose; nothing retries for ever.
+//! the composer says so, followed by *Retry* (which tries to resume the saved
+//! provider session and automatically falls back to a fresh provider session
+//! rebuilt from Koru's history if resume fails) and *Stop*, which ends the
+//! attempt and cancels what was waiting behind it. What the person sent after
+//! the failure waits until they choose; nothing retries for ever.
 use super::*;
 use koru_ai_wire::bot_threads::{self as wire, Command as C};
 
@@ -18,21 +19,22 @@ pub enum MemoryTrashAction {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FailureAction {
     Retry,
-    StartNew,
     Stop,
+    SignIn,
     RestoreMemory,
     ChooseMemory,
 }
 
 impl FailureAction {
-    pub(crate) const ALL: [Self; 3] = [Self::Retry, Self::StartNew, Self::Stop];
+    pub(crate) const ALL: [Self; 2] = [Self::Retry, Self::Stop];
+    pub(crate) const AUTH_REQUIRED: [Self; 3] = [Self::SignIn, Self::Retry, Self::Stop];
     pub(crate) const MEMORY_IN_TRASH: [Self; 2] = [Self::RestoreMemory, Self::ChooseMemory];
 
     pub(crate) fn words(self) -> koru_i18n::Key {
         match self {
             Self::Retry => koru_i18n::Key::BotsRetry,
-            Self::StartNew => koru_i18n::Key::BotsEngineStartNew,
             Self::Stop => koru_i18n::Key::BotsEngineStopWaiting,
+            Self::SignIn => koru_i18n::Key::BotsEngineSignIn,
             Self::RestoreMemory => koru_i18n::Key::BotsEngineRestoreMemory,
             Self::ChooseMemory => koru_i18n::Key::BotsEngineChooseAnotherMemory,
         }
@@ -56,7 +58,7 @@ impl ChatSurface {
         }
         if matches!(
             turn.details["setup_failure"].as_str(),
-            Some("unsupported" | "memory_in_trash")
+            Some("unsupported" | "memory_in_trash" | "authentication_required")
         ) {
             return None;
         }
@@ -67,6 +69,28 @@ impl ChatSurface {
             // A start that failed before it was granted a session has
             // none, and is named by the nil one (2026-11-25: "CFO is
             // blocked" — its line never showed, so its Retry never could).
+            session: turn.session.unwrap_or_default(),
+        })
+    }
+
+    /// **The conversation's Bot's selected account needs sign-in**: offers
+    /// *Sign in* (opens Agent providers settings), *Retry*, and *Stop*.
+    pub(crate) fn auth_required_start(&self) -> Option<wire::Turn> {
+        let state = self.managed.as_ref()?;
+        let bot = state.snapshot.conversation.label.bot_id.as_uuid();
+        let turn = state
+            .snapshot
+            .turns
+            .iter()
+            .filter(|turn| turn.bot == bot)
+            .max_by_key(|turn| turn.generation)?;
+        if turn.state != "needs_you" || turn.details["setup_failure"] != "authentication_required" {
+            return None;
+        }
+        Some(wire::Turn {
+            id: turn.id,
+            generation: turn.generation,
+            worker: turn.worker?,
             session: turn.session.unwrap_or_default(),
         })
     }
@@ -139,6 +163,13 @@ impl ChatSurface {
     /// turn waits.
     pub(crate) fn run_failure_action(&mut self, action: FailureAction) -> bool {
         match action {
+            FailureAction::SignIn => {
+                if self.auth_required_start().is_none() {
+                    return false;
+                }
+                self.agent_settings_request = true;
+                return true;
+            }
             FailureAction::RestoreMemory => {
                 if self.memory_in_trash_start().is_none() {
                     return false;
@@ -155,23 +186,32 @@ impl ChatSurface {
             }
             _ => {}
         }
-        let Some(turn) = self.failed_start().or_else(|| {
-            self.unsupported_start()
-                .filter(|_| action == FailureAction::Stop)
-        }) else {
+        let Some(turn) = self
+            .failed_start()
+            .or_else(|| {
+                self.auth_required_start()
+                    .filter(|_| matches!(action, FailureAction::Retry | FailureAction::Stop))
+            })
+            .or_else(|| {
+                self.unsupported_start()
+                    .filter(|_| action == FailureAction::Stop)
+            })
+        else {
             return false;
         };
         let thread = self.managed.as_ref().expect("a failed turn").thread();
         let id = uuid::Uuid::new_v4();
         let command = match action {
-            FailureAction::Retry | FailureAction::StartNew => C::Retry {
+            FailureAction::Retry => C::Retry {
                 id,
                 thread,
                 turn: turn.id,
-                fresh: action == FailureAction::StartNew,
+                fresh: false,
             },
             FailureAction::Stop => C::Stop { id, turn },
-            FailureAction::RestoreMemory | FailureAction::ChooseMemory => unreachable!(),
+            FailureAction::SignIn | FailureAction::RestoreMemory | FailureAction::ChooseMemory => {
+                unreachable!()
+            }
         };
         self.queue_command(Command::Engine { thread, command })
     }

@@ -80,28 +80,39 @@ captive-portal task on port 80 (`run_captive_portal_service` in
 and immediately retry**. When the process hits its open-file ceiling
 (`Too many open files` / `os error 24` / EMFILE), accept fails instantly,
 the listening socket stays readable, and the loop floods the log at
-line-rate. Closing the accepted sockets is not something a wrapper can
-do: we never see them.
+line-rate.
 
 Two properties of 1.1.0 make the ceiling reachable on a public host:
 
 - **Port 80 has no idle timeout.** Captive-portal connections are handed
   to hyper http1 with default keep-alive and no `header_read_timeout`.
   Internet scanners that complete a TCP handshake and stall hold an fd
-  until kernel TCP keepalive (hours, unless `SO_KEEPALIVE` is set — it is
-  not). Port 443 is better: a 30 s `establish_timeout` aborts connections
-  that never finish TLS + the relay WebSocket upgrade.
+  until the peer goes away, which a scanner never does (`SO_KEEPALIVE` is
+  not set). Port 443 is better: a 30 s `establish_timeout` aborts
+  connections that never finish TLS + the relay WebSocket upgrade.
+  **Measured in production, November–December 2026:** 65,548 stalled
+  connections on port 80 from about 50,000 addresses after three weeks,
+  against 10 on 443; a week after a restart, 13,672 on 80 and 18 on 443.
 - **A reconnect does not close the previous socket.** When the same
   endpoint id connects again, the old connection is moved to an
   `inactive` list and kept open (`clients.rs`, iroh#3921) until the
   client drops it or a ping times out. A flapping client therefore holds
   more than one fd.
 
-`apps/koru-relay` raises `RLIMIT_NOFILE` at start; in a container the hard
-ceiling must be raised too (`ulimits.nofile` 65535, say — Docker's default is
-1024), or the raise has nowhere to go. That stops the outage; it does not close
-iroh's sockets. Reclaiming leaked fds still means restarting the
-container. The accept-loop backoff belongs in iroh-relay, not a fork.
+**What `apps/koru-relay` does about it.** The library cannot be given a
+deadline for port 80, and a wrapper never sees the sockets it accepts. So
+with TLS configured, `koru-relay` gives the library a loopback port nobody
+can reach for its captive-portal listener and answers the public port
+itself (`apps/koru-relay/src/captive.rs`): the same `/generate_204` and
+`X-Iroh-Challenge` → `X-Iroh-Response` exchange, one request per
+connection, a 5 s deadline for the whole exchange, at most 4,096 open at
+once, and a paced, once-per-spell report of a failing accept. This is the
+one place the relay is not the library configured.
+
+It also raises `RLIMIT_NOFILE` at start; in a container the hard ceiling must
+be raised too (`ulimits.nofile` 65535, say — Docker's default is 1024), or the
+raise has nowhere to go. Port 443's accept loop still busy-retries on EMFILE;
+that backoff belongs in iroh-relay, not a fork.
 
 ## Prometheus metrics
 

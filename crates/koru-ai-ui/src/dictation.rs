@@ -149,7 +149,6 @@ pub(crate) const TIMER: &str = "Dictation timer";
 const TIP_MIC: u64 = 1;
 const TIP_CANCEL: u64 = 2;
 const TIP_STOP: u64 = 3;
-const TIP_CHOOSE: u64 = 4;
 
 /// **The composer's voice input**: whether the host offers it, whether the
 /// microphone was pressed, and the recording while one is shown.
@@ -350,12 +349,6 @@ impl ChatSurface {
         self.mic_button().filter(|_| self.dictation.live.is_none())
     }
 
-    /// Where the chevron beside the microphone is, while it shows.
-    #[doc(hidden)]
-    pub fn microphone_chooser_for_host_test(&self) -> Option<Rect> {
-        self.mic_chooser_button()
-    }
-
     /// Where ✕ and ■ are, as of the last frame, while the composer records.
     #[doc(hidden)]
     pub fn dictation_buttons_for_host_test(&self) -> Option<(Rect, Rect)> {
@@ -374,17 +367,7 @@ impl ChatSurface {
         }
         let send = self.send_button();
         let gap = Space::S2.px(Profile::Desktop);
-        let choice_width = if self.dictation.microphone.offered {
-            crate::BUTTON_H
-        } else {
-            0.0
-        };
-        Some(Rect::new(
-            send.x - gap - choice_width - send.w,
-            send.y,
-            send.w,
-            send.h,
-        ))
+        Some(Rect::new(send.x - gap - send.w, send.y, send.w, send.h))
     }
 
     /// The recording row: the footer's whole width inside the composer's
@@ -576,11 +559,6 @@ impl ChatSurface {
                 anchor,
                 koru_i18n::t(lang, koru_i18n::Key::AiDictationCancel),
             ),
-            TIP_CHOOSE => TooltipContent::new(
-                key,
-                anchor,
-                koru_i18n::t(lang, koru_i18n::Key::AiMicrophoneChoose),
-            ),
             _ => TooltipContent::new(
                 key,
                 anchor,
@@ -592,19 +570,14 @@ impl ChatSurface {
             )),
         });
         let tooltip = self.dictation.tooltip.set_hover(tip, now);
-        // The chevron shows and goes with the pointer (`mic_chooser_button`).
-        let chevron = self
-            .mic_chooser_zone()
-            .is_some_and(|zone| zone.contains(old.0, old.1) != zone.contains(x, y));
-        tooltip || chevron || before.map(|(key, _)| key) != after.map(|(key, _)| key)
+        tooltip || before.map(|(key, _)| key) != after.map(|(key, _)| key)
     }
 
     /// The microphone, ✕ or ■ under `(x, y)`, as a tooltip key and anchor.
     fn dictation_target_at(&self, x: f32, y: f32) -> Option<(u64, Rect)> {
         if self.dictation.live.is_none() {
-            // The chevron says nothing while its panel is open.
-            if let Some(chevron) = self.mic_chooser_slot().filter(|slot| slot.contains(x, y)) {
-                return (!self.microphone_panel_open()).then_some((TIP_CHOOSE, chevron));
+            if self.microphone_panel_open() {
+                return None;
             }
             return self
                 .mic_button()

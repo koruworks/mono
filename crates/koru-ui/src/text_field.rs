@@ -2644,7 +2644,7 @@ mod tests {
             );
         area.set_text(&mut engine, &text);
         let rect = koru_draw::geometry::Rect::new(0.0, 0.0, 300.0, 90.0);
-        let mut draw = |area: &mut TextArea, engine: &mut TextEngine| {
+        let draw = |area: &mut TextArea, engine: &mut TextEngine| {
             area.draw_in(
                 &mut vello::Scene::new(),
                 vello::kurbo::Affine::IDENTITY,

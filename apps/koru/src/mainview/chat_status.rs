@@ -287,7 +287,23 @@ impl MainView {
         turning |= self.sidebar.is_open()
             && self.explore.showing_bots()
             && self.explore.bots().animating();
-        changed || turning
+        let frame_due = if turning {
+            let now = Instant::now();
+            let due = self.chat_status_frame_at.is_none_or(|at| now >= at);
+            if due || changed {
+                // Share the exact step instant with `first_bot.faces` when a
+                // bot face is also swaying so both tick on one GPU frame.
+                let next = self
+                    .bot_faces_deadline_at(now)
+                    .unwrap_or_else(|| now + koru_chats_ui::status::FRAME);
+                self.chat_status_frame_at = Some(next);
+            }
+            due
+        } else {
+            self.chat_status_frame_at = None;
+            false
+        };
+        changed || frame_due
     }
 
     /// **When the status pass is next owed** — at the status frame while a
@@ -316,7 +332,12 @@ impl MainView {
             && self.explore.showing_bots()
             && self.explore.bots().animating();
         if turning {
-            let at = Instant::now() + koru_chats_ui::status::FRAME;
+            let now = Instant::now();
+            let at = self
+                .chat_status_frame_at
+                .filter(|at| *at > now)
+                .or_else(|| self.bot_faces_deadline_at(now))
+                .unwrap_or_else(|| now + koru_chats_ui::status::FRAME);
             deadline = Some(deadline.map_or(at, |was| was.min(at)));
         }
         deadline

@@ -13,7 +13,7 @@
 //!
 //! The Agent can, from two operating-system answers. When a connection arrives
 //! on the Agent's endpoint, the pid on the other end is read off the transport
-//! — `GetNamedPipeClientProcessId` / the socket's peer credentials — and is
+//! — `GetNamedPipeClientProcessId`, `SO_PEERCRED` or `LOCAL_PEERPID` — and is
 //! therefore the operating system's answer rather than the peer's claim. When
 //! that connection asks for a grant, the operating system is asked which file
 //! that pid is running, and the answer must be the `koru` beside the Agent's

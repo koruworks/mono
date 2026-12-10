@@ -246,3 +246,84 @@ fn wrapper_windows_shim_uses_profile_launcher_and_refuses_authored_arguments() {
         .is_err()
     );
 }
+
+#[test]
+fn claude_probe_uses_managed_account_candidates_and_retries_only_on_auth_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let person = dir.path().join("person");
+    std::fs::create_dir_all(person.join(koru_agent_accounts::CLAUDE)).unwrap();
+    let accounts =
+        koru_agent_accounts::Accounts::in_root(&dir.path().join("root")).with_person_homes(person);
+    let account = accounts.add(koru_agent_accounts::CLAUDE).unwrap();
+    let id = account.id.clone();
+    accounts
+        .update(|registry| {
+            registry.accounts[0].state = koru_agent_accounts::State::Ready;
+        })
+        .unwrap();
+    assert!(
+        accounts
+            .set_active(koru_agent_accounts::CLAUDE, Some(&id))
+            .unwrap()
+    );
+
+    let factory = AcpFactory::new(
+        AcpRoute::claude_code(),
+        Arc::new(crate::NoopAttachmentPathResolver),
+    )
+    .with_accounts(accounts.clone());
+    let candidates = factory.probe_accounts();
+    assert_eq!(candidates.len(), 1);
+    let active = candidates[0].as_ref().expect("active managed account");
+    assert_eq!(active.account, id);
+    assert_eq!(
+        active.set,
+        vec![(
+            "CLAUDE_CONFIG_DIR".into(),
+            accounts
+                .home(koru_agent_accounts::CLAUDE, &id)
+                .into_os_string()
+        )]
+    );
+
+    // Retry behavior: falls back to second candidate only on AuthenticationRequired.
+    let probe = AcpCompatibilityProbe::new(
+        AcpRoute::claude_code(),
+        "claude-agent-acp",
+        dir.path(),
+        Arc::new(crate::NoopAttachmentPathResolver),
+    )
+    .with_accounts(vec![None, Some(active.clone())]);
+
+    let mut tried = Vec::new();
+    let ok = probe
+        .try_accounts(|env| {
+            tried.push(env.as_ref().map(|account| account.account.clone()));
+            if env.is_none() {
+                Err(failure(
+                    ErrorCode::ProviderFailed,
+                    ProviderStage::Initialize,
+                    ProviderDiagnostic::AuthenticationRequired,
+                ))
+            } else {
+                Ok("models-loaded")
+            }
+        })
+        .unwrap();
+    assert_eq!(ok, "models-loaded");
+    assert_eq!(tried, vec![None, Some(id.clone())]);
+
+    let mut tried_non_auth = Vec::new();
+    let err = probe
+        .try_accounts::<()>(|env| {
+            tried_non_auth.push(env.as_ref().map(|account| account.account.clone()));
+            Err(failure(
+                ErrorCode::ProviderFailed,
+                ProviderStage::Initialize,
+                ProviderDiagnostic::Timeout,
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(err.diagnostic, ProviderDiagnostic::Timeout);
+    assert_eq!(tried_non_auth, vec![None]);
+}

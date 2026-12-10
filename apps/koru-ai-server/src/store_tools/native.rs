@@ -20,6 +20,25 @@ pub struct NativeStoreAuthority {
     pub workspace: WorkspaceId,
 }
 
+/// Which user pages/notes a scoped native task writer may modify when a Bot
+/// calls `update_task` or `delete_task`. Standalone `task-list` documents and
+/// workspace `koru-system` task lists are always writable inside the Bot's
+/// home workspace.
+#[derive(Clone, Debug)]
+pub enum NativePageEditScope {
+    Workspace,
+    Selected(std::collections::HashSet<DocumentId>),
+}
+
+impl NativePageEditScope {
+    fn allows_document(&self, document: DocumentId) -> bool {
+        match self {
+            Self::Workspace => true,
+            Self::Selected(pages) => pages.contains(&document),
+        }
+    }
+}
+
 pub fn native_store_backend(
     client: StoreWorkerClient,
     authority: NativeStoreAuthority,
@@ -27,6 +46,24 @@ pub fn native_store_backend(
     Arc::new(LocalBackend::with_embedded(Arc::new(NativeStore {
         client,
         authority,
+        task_writes: None,
+    })))
+}
+
+/// Scoped native backend for Bot task and task-list writes (`create_task`,
+/// `update_task`, `delete_task`, `create_task_list`, `update_task_list`).
+///
+/// Only hidden `task-list` and `koru-system` documents can be created; user
+/// pages stay exclusively behind the lease/fence native write path.
+pub fn native_task_store_backend(
+    client: StoreWorkerClient,
+    authority: NativeStoreAuthority,
+    page_edits: NativePageEditScope,
+) -> Arc<LocalBackend> {
+    Arc::new(LocalBackend::with_embedded(Arc::new(NativeStore {
+        client,
+        authority,
+        task_writes: Some(page_edits),
     })))
 }
 
@@ -37,7 +74,12 @@ pub fn native_document_title(
     document: DocumentId,
 ) -> Result<String, ToolError> {
     let workspace = authority.workspace;
-    NativeStore { client, authority }.read(workspace, move |store| {
+    NativeStore {
+        client,
+        authority,
+        task_writes: None,
+    }
+    .read(workspace, move |store| {
         let entry = live_entry(store, workspace, document, true)?;
         let mut end = entry.title.len().min(256);
         while !entry.title.is_char_boundary(end) {
@@ -54,6 +96,7 @@ pub fn native_document_title(
 struct NativeStore {
     client: StoreWorkerClient,
     authority: NativeStoreAuthority,
+    task_writes: Option<NativePageEditScope>,
 }
 fn denied() -> ToolError {
     ToolError {
@@ -402,15 +445,42 @@ impl EmbeddedStore for NativeStore {
         })
     }
     // The neutral executor cannot escape its native path through an ordinary
-    // create/update helper or unrelated history/write operations.
+    // create/update helper or unrelated history/write operations. When
+    // `task_writes` is armed for a Bot task/list tool call, only hidden
+    // `task-list` / `koru-system` creation and task-target updates are admitted.
     fn create_document(
         &self,
-        _: WorkspaceId,
-        _: String,
-        _: String,
-        _: Option<&str>,
+        workspace: WorkspaceId,
+        title: String,
+        kind: String,
+        attribution: Option<&str>,
     ) -> Result<DocumentId, ToolError> {
-        Err(unsupported())
+        if self.task_writes.is_none() {
+            return Err(unsupported());
+        }
+        if kind != koru_core::explore::KIND_TASK_LIST && kind != koru_core::explore::KIND_SYSTEM {
+            return Err(denied());
+        }
+        let authority = self.authority.clone();
+        let attribution = attribution.map(str::to_owned);
+        self.client
+            .with_store_announcing(move |store, announcements| {
+                authority.check(store, workspace)?;
+                let (document, delta) = store
+                    .create_document_attributed(
+                        workspace,
+                        &title,
+                        &kind,
+                        None,
+                        None,
+                        attribution.as_deref(),
+                        Timestamp::now(),
+                    )
+                    .map_err(ToolError::from)?;
+                announcements.manifest(workspace, delta);
+                Ok(document)
+            })
+            .map_err(worker_error)?
     }
     fn manifest_id(&self, _: WorkspaceId) -> Result<DocumentId, ToolError> {
         Err(unsupported())
@@ -425,16 +495,87 @@ impl EmbeddedStore for NativeStore {
     fn seed_document(&self, _: EmbeddedSeedDocument) -> Result<EmbeddedSeededDocument, ToolError> {
         Err(unsupported())
     }
-    fn persist_update(&self, _: WorkspaceId, _: DocumentId, _: Vec<u8>) -> Result<(), ToolError> {
-        Err(unsupported())
+    fn persist_update(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        update: Vec<u8>,
+    ) -> Result<(), ToolError> {
+        let Some(scope) = self.task_writes.clone() else {
+            return Err(unsupported());
+        };
+        let authority = self.authority.clone();
+        self.client
+            .with_store_announcing(move |store, announcements| {
+                authority.check(store, workspace)?;
+                let entry = live_entry(store, workspace, document, false)?;
+                let allowed = match entry.kind.as_str() {
+                    koru_core::explore::KIND_TASK_LIST | koru_core::explore::KIND_SYSTEM => true,
+                    koru_core::explore::KIND_DOCUMENT | koru_core::explore::KIND_NOTE => {
+                        scope.allows_document(document)
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(denied());
+                }
+                let at = Timestamp::now();
+                store
+                    .apply_update(
+                        workspace,
+                        document,
+                        update.clone(),
+                        at,
+                        koru_store_core::ports::UpdateOrigin::Store,
+                    )
+                    .map_err(ToolError::from)?;
+                let committed = store
+                    .flush(workspace, document, at)
+                    .map_err(ToolError::from)?;
+                if committed.is_some() {
+                    announcements.document(document, update);
+                }
+                Ok(())
+            })
+            .map_err(worker_error)?
     }
     fn capture_history(
         &self,
-        _: WorkspaceId,
-        _: DocumentId,
-        _: CaptureHistory,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        request: CaptureHistory,
     ) -> Result<HistoryEntry, ToolError> {
-        Err(unsupported())
+        let Some(scope) = self.task_writes.clone() else {
+            return Err(unsupported());
+        };
+        let reason = HistoryReason::parse(&request.reason)
+            .ok_or_else(|| invalid("unknown history reason"))?;
+        self.read(workspace, move |store| {
+            let entry = live_entry(store, workspace, document, false)?;
+            let allowed = match entry.kind.as_str() {
+                koru_core::explore::KIND_TASK_LIST | koru_core::explore::KIND_SYSTEM => true,
+                koru_core::explore::KIND_DOCUMENT | koru_core::explore::KIND_NOTE => {
+                    scope.allows_document(document)
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(denied());
+            }
+            store
+                .capture_history(
+                    workspace,
+                    document,
+                    request.frontiers.as_deref(),
+                    reason,
+                    Timestamp::now(),
+                    request.label.as_deref(),
+                    request.message.as_deref(),
+                    request.boundary.as_deref(),
+                )
+                .map(wire_history_entry)
+                .map_err(ToolError::from)
+        })
     }
     fn history(
         &self,

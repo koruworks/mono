@@ -1042,6 +1042,9 @@ struct Words {
     height: f32,
     /// In bytes of the blocks' joined text.
     selected: Option<std::ops::Range<usize>>,
+    pointer: std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>,
+    link_previews: bool,
+    icons: std::rc::Rc<HashMap<String, crate::IconSlot>>,
 }
 
 impl koru_draw::el::Leaf for Words {
@@ -1052,13 +1055,14 @@ impl koru_draw::el::Leaf for Words {
         &self,
         canvas: &mut Scene,
         root: Affine,
-        _: &mut TextEngine,
+        engine: &mut TextEngine,
         at: Rect,
         _: &FrameCx,
         _: koru_draw::el::ElState,
     ) {
         use parley::editing::{Cursor, Selection};
         use parley::layout::Affinity;
+        let pointer = self.pointer.get();
         for card in self.blocks.iter() {
             let (block, y) = (&card.block, at.y + card.top);
             if let Some(table) = &block.table {
@@ -1072,6 +1076,7 @@ impl koru_draw::el::Leaf for Words {
                     None,
                     koru_markdown::table::TableStyle::HorizontalRules,
                 );
+                crate::draw_block_link_hover_underline(canvas, root, block, at.x, y, pointer);
                 continue;
             }
             if block.rule {
@@ -1118,6 +1123,32 @@ impl koru_draw::el::Leaf for Words {
                 Some(theme::p().text)
             };
             scene::draw_layout(canvas, root, &block.layout, at.x + dx, y + dy, ink);
+            if !block.code {
+                crate::draw_block_link_hover_underline(
+                    canvas,
+                    root,
+                    block,
+                    at.x + dx,
+                    y + dy,
+                    pointer,
+                );
+                if self.link_previews {
+                    crate::draw_link_icons_with(
+                        canvas,
+                        root,
+                        engine,
+                        block,
+                        at.x + dx,
+                        y + dy,
+                        |url| {
+                            self.icons
+                                .get(url)
+                                .cloned()
+                                .unwrap_or(crate::IconSlot::Fallback)
+                        },
+                    );
+                }
+            }
         }
     }
 }
@@ -1252,10 +1283,14 @@ impl koru_draw::el::Leaf for Pill {
 }
 
 /// The result's words, under the header.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn body(
     blocks: std::rc::Rc<Vec<super::card::CardBlock>>,
     height: f32,
     selected: Option<std::ops::Range<usize>>,
+    pointer: std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>,
+    link_previews: bool,
+    icons: std::rc::Rc<HashMap<String, crate::IconSlot>>,
     inset: bool,
     details: Option<El>,
 ) -> El {
@@ -1279,6 +1314,9 @@ pub(super) fn body(
                         blocks,
                         height,
                         selected,
+                        pointer,
+                        link_previews,
+                        icons,
                     },
                 )
                 .semantic()

@@ -10,7 +10,7 @@ use koru_draw::el::{
 use koru_draw::theme::{Profile, Radius, Space};
 use work_view::{WorkHit, WorkInput, WorkLayout, WorkingBot};
 
-mod activity;
+pub(crate) mod activity;
 mod progress;
 pub(crate) use activity::Names as ActivityNames;
 pub(crate) use activity::Progress;
@@ -19,15 +19,13 @@ pub(crate) use activity::is_current as current_activity;
 pub(crate) use activity::opened_terminal;
 
 pub(crate) const STATUS_H: f32 = Space::S8.px(Profile::Desktop);
-pub(crate) const PROSE_PAD: f32 = Space::S2.px(Profile::Desktop);
-pub(crate) const COLUMN_FRACTION: f32 = 0.8;
+pub(crate) const PROSE_PAD: f32 = Space::S4.px(Profile::Desktop);
+pub(crate) const PROSE_PAD_Y: f32 = Space::S2_5.px(Profile::Desktop);
 pub(crate) const BUBBLE_FRACTION: f32 = 0.8;
 const FACE: f32 = Space::S5.px(Profile::Desktop);
 const GAP: f32 = Space::S2.px(Profile::Desktop);
-/// **Air inside the status's box**, at each side (2026-11-26: "That active
-/// box is not wrapping well"): the focus ring hugged the face at one end
-/// and left a caret's room empty at the other.
-const INSET: f32 = Space::S2.px(Profile::Desktop);
+/// Status row starts flush with the message bubble and composer left edge.
+const INSET: f32 = 0.0;
 
 pub(crate) fn wrap_width(role: ChatRole, width: f32, bot: bool) -> f32 {
     if bot {
@@ -35,6 +33,24 @@ pub(crate) fn wrap_width(role: ChatRole, width: f32, bot: bool) -> f32 {
     } else {
         message_wrap_width(role, width)
     }
+}
+
+/// True when the Bot's live status row has no active tool call and is in the
+/// quiet `Thinking` fallback state (so paint may show a live reasoning
+/// headline or calmly rotate phrases as elapsed time advances).
+pub(crate) fn is_thinking_fallback(input: &WorkInput<'_>) -> bool {
+    if !input.live || !input.bot || input.progress != Progress::Thinking {
+        return false;
+    }
+    let has_current = input
+        .activity
+        .is_some_and(|call| activity::is_current(call))
+        || input
+            .groups
+            .iter()
+            .flat_map(|group| group.rows.iter().copied())
+            .any(|call| activity::is_current(call));
+    !has_current
 }
 
 pub(crate) fn status_text(lang: koru_i18n::Lang, input: &WorkInput<'_>) -> String {
@@ -87,17 +103,24 @@ pub(crate) fn status_rect(work: &WorkLayout, x: f32, y: f32, width: f32) -> Rect
     )
 }
 
-fn status_tree(work: &WorkLayout, bot: Option<&WorkingBot>, width: f32, sweep: Option<f32>) -> El {
-    let rect = status_rect(work, 0.0, 0.0, width);
+fn status_tree(
+    work: &WorkLayout,
+    header: &Rc<Layout<Brush>>,
+    header_text: &str,
+    bot: Option<&WorkingBot>,
+    width: f32,
+    sweep: Option<f32>,
+) -> El {
+    let lead = if work.live { FACE + GAP } else { 0.0 };
+    let rect_w = (INSET + lead + header.width() + INSET).min(width);
     let mut tree = row("Bot activity status")
         .h(Space::S8)
-        .w(Length::Runtime(rect.w, "measured status and disclosure"))
-        .pad_x(Space::S2)
+        .w(Length::Runtime(rect_w, "measured status and disclosure"))
         .items_center()
         .gap(Space::S2)
         .id(status_key(work))
         .semantics(Role::Group)
-        .name_text(&work.header_text);
+        .name_text(header_text);
     if work.live {
         tree = tree.child(
             leaf("Working bot avatar", Avatar(bot.cloned()))
@@ -107,27 +130,45 @@ fn status_tree(work: &WorkLayout, bot: Option<&WorkingBot>, width: f32, sweep: O
         );
     }
     tree.child(
-        leaf("Bot status label", Label(Rc::clone(&work.header), sweep))
+        leaf("Bot status label", Label(Rc::clone(header), sweep))
             .semantic()
             .fill(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_status(
     canvas: &mut Scene,
     root: Affine,
     engine: &mut TextEngine,
+    lang: koru_i18n::Lang,
     work: &WorkLayout,
     at: Rect,
     bot: Option<&WorkingBot>,
     hover: Option<WorkHit>,
     focused: Option<WorkHit>,
+    now_ms: i64,
+    reasoning: &str,
     sweep: Option<f32>,
 ) {
     if !work.live {
         return;
     }
-    let tree = status_tree(work, bot, at.w, sweep);
+    let dynamic_text;
+    let dynamic_header;
+    let (header, header_text) = if work.thinking {
+        dynamic_text = crate::thinking_status::label(
+            lang,
+            reasoning,
+            now_ms.saturating_sub(work.started_ms),
+            work.message.as_uuid().as_u128(),
+        );
+        dynamic_header = Rc::new(status_label(engine, at.w, true, &dynamic_text));
+        (&dynamic_header, dynamic_text.as_ref())
+    } else {
+        (&work.header, work.header_text.as_str())
+    };
+    let tree = status_tree(work, header, header_text, bot, at.w, sweep);
     let key = status_key(work);
     let hit = WorkHit::Header(work.message);
     let frame = questions::elements::layout(
@@ -325,7 +366,7 @@ impl ChatSurface {
             self.work_layouts.push(work_view::build(
                 &mut self.engine,
                 self.lang,
-                (width - PROSE_PAD * 2.0).max(1.0),
+                width.max(1.0),
                 WorkInput {
                     message: id,
                     live: true,
@@ -382,12 +423,12 @@ pub(crate) fn draw_bubble(canvas: &mut Scene, root: Affine, card: Rect, message:
     if message.display.trim().is_empty() {
         return;
     }
-    let width = (message_content_width(message) + message.padding() * 2.0).min(card.w);
-    let height = message_content_height(message) + message.padding() * 2.0;
+    let width = (message_content_width(message) + message.padding_x() * 2.0).min(card.w);
+    let height = message_content_height(message) + message.padding_y() * 2.0;
     scene::fill(
         canvas,
         root,
-        theme::p().chip_bg,
+        theme::p().chip_bg.multiply_alpha(0.5),
         &scene::rrect(
             card.x,
             card.y,

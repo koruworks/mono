@@ -13,6 +13,7 @@ base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+koru-agent-accounts = { path = "../koru-agent-accounts" }
 koru-ai-api = { path = "../koru-ai-api" }
 koru-ai-client = { path = "../koru-ai-client" }
 koru-ai-core = { path = "../koru-ai-core" }

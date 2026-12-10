@@ -238,3 +238,28 @@ fn internal_entity_declaration_reference_and_expansion_are_source_security() {
 
     assert_eq!(parse_outcome(hostile), SourceOutcome::SecurityRejected);
 }
+
+/// A file arrives in small pieces, not whole. A tag far longer than the limit
+/// is passed over inside the body being left out, and handed on unchanged
+/// outside it, whatever the size of the pieces.
+#[test]
+fn a_long_tag_streams_through_the_body_skipping_reader_in_small_pieces() {
+    let long = format!(
+        "<img src=\"{}\"/>",
+        "A".repeat(3 * MAX_METADATA_FIELD_BYTES)
+    );
+    let source = format!("<note><content>a{long}b</content><title>t</title>{long}</note>");
+
+    for capacity in [7, 1024, 64 * 1024, 8 * 1024 * 1024] {
+        let input = BufReader::with_capacity(capacity, source.as_bytes());
+        let mut output = String::new();
+        ElementElider::new(input, b"content")
+            .read_to_string(&mut output)
+            .unwrap();
+        assert_eq!(
+            output,
+            format!("<note><content></content><title>t</title>{long}</note>"),
+            "capacity {capacity}"
+        );
+    }
+}

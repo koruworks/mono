@@ -374,7 +374,7 @@ fn trash_then_restore_from_the_tab() {
 fn a_conversation_leaves_only_on_the_owners_word_and_the_tab_moves_off_it() {
     let other = ChatId::new();
     let mut f = listed(&[(other, BotChatPurpose::Additional)]);
-    f.view.conversations.surface.ask_open(other);
+    f.view.show_conversation(other);
     f.view.shown_pass(None);
     assert_eq!(f.view.chat_id(), other);
     f.view.conversations.surface.ask_delete(other);

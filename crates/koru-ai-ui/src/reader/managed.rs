@@ -45,10 +45,36 @@ fn attention(
         _ => Err(malformed()),
     }
 }
+enum PollOutcome {
+    Refreshed(Box<Refreshed>),
+    Observed(Feed),
+}
+
+/// True when an observation batch includes a gap or turn/prompt boundary that
+/// needs a full snapshot/history/questions refresh right away instead of the
+/// lightweight `Observe`-only streaming path.
+fn needs_full_refresh(gap: bool, entries: &[koru_ai_wire::bot_threads::Event]) -> bool {
+    use koru_ai_wire::bot_threads::AgentEvent as E;
+    gap || entries.iter().any(|entry| {
+        matches!(
+            entry.observation.event,
+            E::TurnStarted { .. }
+                | E::TurnCompleted { .. }
+                | E::TurnCancelled { .. }
+                | E::TurnFailed { .. }
+                | E::ApprovalRequired { .. }
+                | E::ApprovalResolved { .. }
+                | E::ApprovalExpired { .. }
+                | E::QuestionsRequired { .. }
+                | E::QuestionsResolved { .. }
+        )
+    })
+}
+
 fn refreshed(
     client: &koru_api_client::Client,
     poll: Poll,
-) -> Result<Refreshed, koru_ai_wire::Failure> {
+) -> Result<PollOutcome, koru_ai_wire::Failure> {
     // Read observations first, then their turn identities, then committed
     // messages. A newly started turn is present in the snapshot or has already
     // published into history; events never outrun the snapshot we send.
@@ -65,6 +91,14 @@ fn refreshed(
     else {
         return Err(malformed());
     };
+    if !poll.full && !needs_full_refresh(gap, &entries) {
+        return Ok(PollOutcome::Observed(Feed {
+            boot,
+            cursor,
+            gap,
+            entries,
+        }));
+    }
     let snapshot = read(client, poll.thread)?;
     let R::History {
         messages, after, ..
@@ -81,7 +115,7 @@ fn refreshed(
     else {
         return Err(malformed());
     };
-    Ok(Refreshed {
+    Ok(PollOutcome::Refreshed(Box::new(Refreshed {
         navigation: navigation(client, poll.thread, poll.navigation_after)?,
         attention: attention(client, poll.thread, poll.attention_after)?,
         snapshot,
@@ -94,7 +128,7 @@ fn refreshed(
             gap,
             entries,
         },
-    })
+    })))
 }
 
 pub(super) fn handle(
@@ -203,6 +237,7 @@ pub(super) fn handle(
                 after: poll.after,
                 boot: poll.boot,
                 cursor: poll.cursor,
+                full: poll.full,
             };
             let client = client.clone();
             let updates = updates.clone();
@@ -223,7 +258,8 @@ pub(super) fn handle(
                         return;
                     }
                     let update = match result {
-                        Ok(value) => Update::EngineRefreshed(Box::new(value)),
+                        Ok(PollOutcome::Refreshed(value)) => Update::EngineRefreshed(value),
+                        Ok(PollOutcome::Observed(feed)) => Update::EngineObserved { thread, feed },
                         Err(failure) => Update::EnginePollFailed { thread, failure },
                     };
                     let _ = updates.send(update);

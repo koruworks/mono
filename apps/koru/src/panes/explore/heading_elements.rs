@@ -38,6 +38,9 @@ impl ExploreView {
     }
 
     fn heading_tree(&self, width: f32) -> El {
+        if self.mode == NavigatorMode::Bots && width < koru_draw::theme::SIDEBAR_MIN_W - 32.0 {
+            return row("Navigator heading");
+        }
         let mut heading = row("Navigator heading")
             .pad_start(theme::Tagged::new(
                 "NAV_TITLE_PAD",
@@ -139,7 +142,7 @@ impl ExploreView {
         engine: &mut TextEngine,
         area: Rect,
     ) {
-        if area.w <= 0.0 {
+        if area.w <= 0.0 || self.showing_bots_rail(area) {
             return;
         }
         let band = self.heading_band(area);

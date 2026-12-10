@@ -348,6 +348,11 @@ pub enum Change {
         handoff: Option<String>,
         #[serde(default)]
         note: bool,
+        /// Allow a same-provider handoff when switching accounts: writes the
+        /// handoff notice and resets the saved session without changing the
+        /// provider kind.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account_switch: bool,
     },
     Create {
         bot: Uuid,
@@ -509,6 +514,9 @@ pub struct ThreadView {
     pub joined: bool,
     pub participants: Vec<Participant>,
     pub origin: Option<Origin>,
+    /// Last reported context window occupancy `(used, size)` on this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<(u64, u64)>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Origin {

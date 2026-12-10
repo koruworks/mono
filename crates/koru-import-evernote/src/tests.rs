@@ -708,7 +708,11 @@ fn a_hostile_note_is_left_out_and_the_notes_around_it_still_commit() {
         .collect();
     assert_eq!(omitted.len(), 1);
     // The person reads which note; the log reads why. Neither quotes the note.
-    assert_eq!(omitted[0].arguments, ["2", "Hostile ENML"]);
+    assert_eq!(omitted[0].subject.as_deref(), Some("Hostile ENML"));
+    assert_eq!(
+        omitted[0].arguments,
+        ["unsafe markup: XML contains a forbidden document type"]
+    );
     assert!(
         omitted[0]
             .message
@@ -1409,4 +1413,328 @@ fn cancellation_while_resource_chunks_are_decoded_commits_nothing() {
     assert!(documents.is_empty());
     assert!(blobs.puts.lock().unwrap().is_empty());
     assert_eq!(tags.publish_count(), 0);
+}
+
+/// The report this exists for: a 13.7 GB export was refused after 2,036 notes
+/// with "a tag is longer than the import limit". One note held a picture
+/// inline, as a single tag of more than a mebibyte, and the pass that skips
+/// note bodies judged the length of markup it was only passing over.
+#[test]
+fn a_note_holding_a_multi_megabyte_inline_tag_imports_with_its_siblings() {
+    let mut export = Vec::new();
+    export.extend_from_slice(
+        b"<en-export><note><title>Inline</title><content><![CDATA[<en-note><div>kept text</div><img src=\"data:image/png;base64,",
+    );
+    export.extend(std::iter::repeat_n(b'A', 3 * 1024 * 1024));
+    export.extend_from_slice(
+        b"\"/></en-note>]]></content></note><note><title>Sibling</title><content><![CDATA[<en-note><div>kept</div></en-note>]]></content></note></en-export>",
+    );
+    let prepared = planned(&[("Inline.enex", &export)]);
+    let (documents, warnings) = build_planned_body(&prepared, &[&export]);
+
+    assert_eq!(
+        documents
+            .iter()
+            .map(|document| document.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Inline", "Inline", "Sibling"]
+    );
+    assert!(!warnings.iter().any(|warning| matches!(
+        warning.code,
+        Some(ImportWarningCode::EnexSecurityRejected | ImportWarningCode::EvernoteNoteOmitted)
+    )));
+}
+
+/// A picture held in the note's own markup is stored and shown where it sat,
+/// between the text before it and the text after, whatever its size. It used
+/// to be dropped, and over a mebibyte it took the whole export with it.
+#[test]
+fn a_multi_megabyte_inline_picture_is_stored_and_placed_in_its_note() {
+    use base64::Engine as _;
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(std::iter::repeat_n(7_u8, 3 * 1024 * 1024));
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+    let source = build_resource_enex(
+        "Inline picture",
+        &format!(
+            "<en-note><div>before<img src=\"data:image/jpeg;base64,{encoded}\"/>after</div></en-note>"
+        ),
+        &[],
+    );
+    let blobs = RecordingBlobs::returning("inline-store-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty());
+    // The bytes say PNG; the markup said JPEG. The bytes decide.
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].0, png);
+    assert_eq!(puts[0].1, "image/png");
+    assert_eq!(puts[0].2.as_deref(), Some("picture-1-1.png"));
+
+    let note = documents
+        .iter()
+        .find(|document| document.title == "Inline picture")
+        .unwrap();
+    let snapshot = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
+    let title = snapshot.children(Parent::Root).unwrap()[0];
+    let rows: Vec<_> = snapshot
+        .children(Parent::Node(title))
+        .unwrap()
+        .into_iter()
+        .map(|id| snapshot.read(id).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].content.as_text(), Some("before"));
+    assert_eq!(rows[1].kind, koru_core::Kind::Image);
+    let koru_core::node::Content::Blob { hash, .. } = &rows[1].content else {
+        panic!("image has blob content")
+    };
+    assert_eq!(hash.0, "inline-store-hash");
+    assert_eq!(rows[2].content.as_text(), Some("after"));
+}
+
+/// What is not a picture is not stored as one, and a picture at an address is
+/// not fetched: the note keeps its text and says a picture was left out.
+#[test]
+fn an_inline_address_that_is_not_a_readable_picture_stores_nothing() {
+    let source = build_resource_enex(
+        "Not pictures",
+        "<en-note><div>kept<img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><img src=\"data:text/html,&lt;b&gt;\"/><img src=\"https://example.com/a.png\"/></div></en-note>",
+        &[],
+    );
+    let blobs = RecordingBlobs::returning("must-not-store");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(blobs.puts.lock().unwrap().is_empty());
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.code == Some(ImportWarningCode::EvernoteUnknownElement))
+    );
+    assert!(!warnings.is_empty());
+    assert!(
+        documents
+            .iter()
+            .any(|document| document.title == "Not pictures")
+    );
+}
+
+/// A format the importer does not know is named from its first bytes. Text is
+/// never written out: those bytes are the person's own words.
+#[test]
+fn a_payloads_start_is_described_without_quoting_text() {
+    use crate::resources::describe_start;
+
+    assert_eq!(
+        describe_start(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"),
+        "bytes 00 00 00 18 66 74 79 70 68 65 69 63"
+    );
+    assert_eq!(describe_start(b"Dear Anna, the"), "plain text");
+    assert_eq!(describe_start(b"  <svg xmlns="), "text beginning with <");
+    assert_eq!(
+        describe_start(b"\xef\xbb\xbfsecret"),
+        "text with a byte-order mark"
+    );
+    assert_eq!(describe_start(b"\xff\xfes\x00e\x00"), "UTF-16 text");
+    assert_eq!(describe_start(b""), "empty");
+    assert_eq!(
+        crate::resources::log_token(" Image/HEIC; x=\"y\" "),
+        "image/heicxy"
+    );
+}
+
+/// Each kind of thing a note loses says what it was, so a report's log lists
+/// what to build: which type was declared and what the data looked like, which
+/// element, what kind of address. It never carries the address or the data.
+#[test]
+fn every_lost_thing_gives_a_reason_that_names_what_it_was() {
+    let heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00rest";
+    let source_md5 = format!("{:x}", md5::compute(heic));
+    let source = build_resource_enex(
+        "Reasons",
+        &format!(
+            "<en-note><div>a<en-media type=\"image/jpeg\" hash=\"{source_md5}\"/><img src=\"https://example.com/private/path.png\"/><img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/><marquee>quoted</marquee><video src=\"clip.mp4\"></video></div></en-note>"
+        ),
+        &[(heic, "image/png", Some("photo.jpg"), false)],
+    );
+    let blobs = RecordingBlobs::returning("hash");
+
+    let (_, warnings) = build_resource_documents(&source, &blobs);
+
+    let mut reasons: Vec<&str> = warnings
+        .iter()
+        .map(|warning| warning.message.as_str())
+        .collect();
+    reasons.sort_unstable();
+    assert_eq!(
+        reasons,
+        [
+            "<img> with a https address was kept as a link; nothing is fetched",
+            "<video> with a relative address was left out; nothing is fetched",
+            "a resource declared image/png was not recognized as one: bytes 00 00 00 18 66 74 79 70 68 65 69 63",
+            "a resource stored as image/png is named .jpg",
+            "an inline picture was left out: image/png data that was not recognized as a picture: plain text",
+            "media marked image/jpeg points at a image/png resource",
+            "unsupported Evernote element <marquee> was simplified",
+        ]
+    );
+    assert!(reasons.iter().all(|reason| !reason.contains("example.com")));
+}
+
+/// A two-by-two icon file, as a web clip keeps for a site.
+fn icon_file() -> Vec<u8> {
+    let picture = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(picture)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Ico)
+        .unwrap();
+    bytes
+}
+
+/// A web clip's site icon is an icon file the export calls a PNG. Nothing
+/// draws an icon file, so it is stored as the PNG it was said to be and shows
+/// in the note. That is nothing lost, so nothing is reported.
+#[test]
+fn an_icon_file_declared_a_picture_is_stored_as_a_png_picture() {
+    let icon = icon_file();
+    assert!(crate::icon::is_icon(&icon));
+    let source_md5 = format!("{:x}", md5::compute(&icon));
+    let source = build_resource_enex(
+        "Clip",
+        &format!("<en-note><en-media type=\"image/png\" hash=\"{source_md5}\"/></en-note>"),
+        &[(&icon, "image/png", Some("favicon.ico"), false)],
+    );
+    let blobs = RecordingBlobs::returning("icon-store-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty(), "{:?}", warnings);
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert!(puts[0].0.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(puts[0].1, "image/png");
+    assert_eq!(puts[0].2.as_deref(), Some("favicon.png"));
+    assert!(
+        documents
+            .iter()
+            .all(|document| document.kind != koru_core::explore::KIND_FILE)
+    );
+    let note = documents
+        .iter()
+        .find(|document| document.title == "Clip")
+        .unwrap();
+    let snapshot = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
+    assert_eq!(snapshot.blob_hashes().unwrap(), ["icon-store-hash"]);
+}
+
+/// An icon file that cannot be read is not thrown away and not stored as a
+/// picture nothing can draw: it is kept as a file, named as what it is, and
+/// the log says so.
+#[test]
+fn an_icon_file_that_cannot_be_converted_is_kept_as_a_file() {
+    let broken = b"\x00\x00\x01\x00\x01\x00\x10\x10\x00\x00\x01\x00 not an icon after all";
+    let source_md5 = format!("{:x}", md5::compute(broken));
+    let source = build_resource_enex(
+        "Broken clip",
+        &format!("<en-note><en-media type=\"image/png\" hash=\"{source_md5}\"/></en-note>"),
+        &[(broken, "image/png", Some("favicon.png"), false)],
+    );
+    let blobs = RecordingBlobs::returning("kept-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    let reasons: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with("an icon was kept as a file")),
+        "{reasons:?}"
+    );
+    let file = documents
+        .iter()
+        .find(|document| document.kind == koru_core::explore::KIND_FILE)
+        .expect("the icon is kept as a file");
+    assert_eq!(file.title, "favicon.ico");
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].0, broken);
+    assert_eq!(puts[0].1, "image/x-icon");
+}
+
+/// A drawing held in the note's own markup is kept as a file where it sat.
+/// Koru does not draw SVG, and a drawing can carry scripts, so it is never
+/// stored as a picture. Both ways a note writes one are read: Base64, and
+/// the drawing's own text in the address.
+#[test]
+fn an_inline_drawing_is_kept_as_an_attached_file() {
+    use base64::Engine as _;
+
+    let drawing =
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\" height=\"1\"/></svg>";
+    let encoded = base64::engine::general_purpose::STANDARD.encode(drawing);
+    let source = build_resource_enex(
+        "Drawings",
+        &format!(
+            "<en-note><div>before<img src=\"data:image/svg+xml;base64,{encoded}\"/><img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E\"/>after</div></en-note>"
+        ),
+        &[],
+    );
+    let blobs = RecordingBlobs::returning("drawing-store-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty(), "{:?}", warnings);
+    let puts = blobs.puts.lock().unwrap();
+    assert_eq!(puts.len(), 2);
+    assert_eq!(puts[0].0, drawing);
+    assert_eq!(puts[0].1, "image/svg+xml");
+    assert_eq!(puts[0].2.as_deref(), Some("drawing-1-1.svg"));
+    assert_eq!(puts[1].0, b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+
+    let files: Vec<_> = documents
+        .iter()
+        .filter(|document| document.kind == koru_core::explore::KIND_FILE)
+        .collect();
+    assert_eq!(files.len(), 2);
+    let file_doc = WorkspaceDoc::from_snapshot(&files[0].snapshot).unwrap();
+    assert_eq!(file_doc.blob_hashes().unwrap(), ["drawing-store-hash"]);
+
+    let note = documents
+        .iter()
+        .find(|document| document.title == "Drawings")
+        .unwrap();
+    let note_doc = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
+    assert!(note_doc.blob_hashes().unwrap().is_empty());
+    let pills = note_doc
+        .walk_all()
+        .unwrap()
+        .into_iter()
+        .flat_map(|(id, _)| note_doc.read(id).unwrap().content.attrs().to_vec())
+        .filter(|attr| attr.role == "attachment")
+        .count();
+    assert_eq!(pills, 2);
+}
+
+/// An office document is a zip archive inside. Finding a zip there is the
+/// declared type being right: it is kept, and nothing is reported.
+#[test]
+fn an_office_document_keeps_its_declared_type() {
+    let deck = b"PK\x03\x04 a presentation";
+    let declared = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    let source_md5 = format!("{:x}", md5::compute(deck));
+    let source = build_resource_enex(
+        "Deck",
+        &format!("<en-note><en-media type=\"{declared}\" hash=\"{source_md5}\"/></en-note>"),
+        &[(deck, declared, Some("deck.pptx"), true)],
+    );
+    let blobs = RecordingBlobs::returning("deck-hash");
+
+    let (_, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty(), "{:?}", warnings);
+    assert_eq!(blobs.puts.lock().unwrap()[0].1, declared);
 }

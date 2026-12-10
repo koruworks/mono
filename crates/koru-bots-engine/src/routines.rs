@@ -244,7 +244,7 @@ pub(crate) fn run_report(
     use koru_ai_core::bots::routines::{RoutineRunReport, RunTokens, RunToolTime};
     let row: Option<(i64, i64, Option<String>)> = c
         .query_row(
-            "SELECT t.created_at_ms,m.accepted_at_ms,json_extract(CAST(t.details AS TEXT),'$.run_stats') FROM turns t JOIN messages m ON m.id=?1 WHERE json_extract(CAST(t.details AS TEXT),'$.published_message')=?1",
+            "SELECT t.created_at_ms,m.accepted_at_ms,json_extract(CAST(t.details AS TEXT),'$.run_stats') FROM turns t JOIN messages m ON m.id=?1 WHERE t.reply_message=?1 AND json_extract(CAST(t.details AS TEXT),'$.published_message')=?1",
             [reply],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )

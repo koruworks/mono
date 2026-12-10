@@ -70,6 +70,19 @@ pub fn load() -> Draft {
     slot::load()
 }
 
+/// Start a report about a failure Koru just showed: a bug report with the
+/// logs included, opening with what the failure said. Words somebody was
+/// already writing are kept as they are; only the logs are then ticked.
+pub fn prefill_report(message: &str) {
+    let mut draft = load();
+    if draft.message.trim().is_empty() {
+        draft.kind = Kind::Bug;
+        draft.message = message.to_owned();
+    }
+    draft.include_logs = true;
+    save(draft);
+}
+
 pub fn save(draft: Draft) {
     slot::save(draft);
 }

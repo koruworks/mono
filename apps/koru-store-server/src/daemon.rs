@@ -66,6 +66,7 @@ pub(crate) fn search_for_test(
 #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
 pub mod fake_cloud;
 pub mod memory;
+mod queue_log;
 mod scoped_content;
 mod session_io;
 pub mod shared_blobs;
@@ -1126,10 +1127,7 @@ impl WorkerHandle {
         let (reply, response) = std::sync::mpsc::sync_channel(1);
         self.requests
             .try_send(WorkerCommand::Noop(reply))
-            .map_err(|error| match error {
-                tokio::sync::mpsc::error::TrySendError::Full(_) => WorkerError::Saturated,
-                tokio::sync::mpsc::error::TrySendError::Closed(_) => WorkerError::Stopped,
-            })?;
+            .map_err(map_admission_error)?;
         response
             .recv_timeout(Duration::from_secs(5))
             .map_err(|error| match error {
@@ -1204,9 +1202,14 @@ impl WorkerHandle {
     }
 }
 
-fn map_admission_error<T>(error: tokio::sync::mpsc::error::TrySendError<T>) -> WorkerError {
+fn map_admission_error(
+    error: tokio::sync::mpsc::error::TrySendError<WorkerCommand>,
+) -> WorkerError {
     match error {
-        tokio::sync::mpsc::error::TrySendError::Full(_) => WorkerError::Saturated,
+        tokio::sync::mpsc::error::TrySendError::Full(command) => {
+            queue_log::refused(&command);
+            WorkerError::Saturated
+        }
         tokio::sync::mpsc::error::TrySendError::Closed(_) => WorkerError::Stopped,
     }
 }

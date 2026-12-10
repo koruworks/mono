@@ -209,6 +209,12 @@ impl Boundary {
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
         }
+        if koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.contains(&request.tool.as_str()) {
+            return self
+                .task_write(request)
+                .map(workspace::Reply::Result)
+                .unwrap_or_else(workspace::Reply::Refused);
+        }
         if request.tool == "read_bot_memory" {
             return execute_read_bot_memory(&self.engine, request, |identity, page| {
                 let arguments = serde_json::json!({
@@ -230,6 +236,31 @@ impl Boundary {
         })
         .map(workspace::Reply::Result)
         .unwrap_or_else(workspace::Reply::Refused)
+    }
+    fn task_write(&self, request: workspace::Request) -> Result<Value, Error> {
+        let call = request.call()?;
+        if !koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.contains(&call.tool()) {
+            return Err(Error::NotAllowed);
+        }
+        let resolved = self
+            .engine
+            .resolve(&request.secret, request.binding, &call)?;
+        let (identity, page_edits) = task_write_authority(resolved)?;
+        let workspace = identity.workspace;
+        let backend = koru_ai_server::native_task_store_backend(
+            self.store.clone(),
+            self.store_authority(identity)?,
+            page_edits,
+        );
+        let context = koru_mcp_server::RequestContext::selected(
+            "local",
+            "koru-bots-engine",
+            [Scope::ReadDocuments, Scope::EditDocuments],
+            [workspace],
+        );
+        koru_mcp_server::WorkspaceToolExecutor::new(backend)
+            .invoke(&context, call.tool(), call.arguments().clone())
+            .map_err(native_error)
     }
     fn read(&self, identity: ReadAuthority, call: &Call) -> Result<Value, Error> {
         if koru_mcp_server::native::NATIVE_CHAT_READ_TOOLS.contains(&call.tool()) {
@@ -478,6 +509,52 @@ fn execute_read_bot_memory(
         "seen_lists": summaries,
     }))
 }
+fn task_write_authority(
+    resolved: Resolution,
+) -> Result<(ReadAuthority, koru_ai_server::NativePageEditScope), Error> {
+    let captured: CapturedBotPolicy =
+        serde_json::from_value(resolved.captured_grant).map_err(|_| Error::NotAllowed)?;
+    let current: CapturedBotPolicy =
+        serde_json::from_value(resolved.current_grant).map_err(|_| Error::NotAllowed)?;
+    if !captured.valid() || !current.valid() || captured.workspace != current.workspace {
+        return Err(Error::NotAllowed);
+    }
+    let owner = Uuid::parse_str(&resolved.scope)
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or(Error::NotAllowed)?;
+    let page_edits = match (captured.access, current.access) {
+        (koru_delegate_core::BotAccess::Workspace, koru_delegate_core::BotAccess::Workspace) => {
+            koru_ai_server::NativePageEditScope::Workspace
+        }
+        (koru_delegate_core::BotAccess::Workspace, koru_delegate_core::BotAccess::Default) => {
+            koru_ai_server::NativePageEditScope::Selected(
+                current.selected_pages.into_iter().collect(),
+            )
+        }
+        (koru_delegate_core::BotAccess::Default, koru_delegate_core::BotAccess::Workspace) => {
+            koru_ai_server::NativePageEditScope::Selected(
+                captured.selected_pages.into_iter().collect(),
+            )
+        }
+        (koru_delegate_core::BotAccess::Default, koru_delegate_core::BotAccess::Default) => {
+            let pages = captured
+                .selected_pages
+                .into_iter()
+                .filter(|id| current.selected_pages.contains(id))
+                .collect();
+            koru_ai_server::NativePageEditScope::Selected(pages)
+        }
+    };
+    Ok((
+        ReadAuthority {
+            owner: UserScopeId::from_uuid(owner),
+            workspace: current.workspace,
+        },
+        page_edits,
+    ))
+}
+
 fn read_authority(resolved: Resolution) -> Result<ReadAuthority, Error> {
     let captured: CapturedBotPolicy =
         serde_json::from_value(resolved.captured_grant).map_err(|_| Error::NotAllowed)?;

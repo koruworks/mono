@@ -198,6 +198,18 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                 [key.to_string()],
                 |r| r.get(0),
             )?;
+            let context_usage: Option<(u64, u64)> = c
+                .query_row(
+                    "SELECT json_extract(CAST(details AS TEXT), '$.run_stats.context_usage') \
+                     FROM turns WHERE thread=?1 AND bot=?2 AND state='answered' \
+                     ORDER BY generation DESC, created_at_ms DESC LIMIT 1",
+                    params![key.to_string(), thread.bot.to_string()],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .and_then(|json| serde_json::from_str::<(u64, u64)>(&json).ok())
+                .filter(|&(_, size)| size > 0);
             value(ThreadView {
                 origin: thread.origin_thread.map(|origin| {
                     let origin= self::thread(c,who,origin)?;
@@ -218,6 +230,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                 turns,
                 waiting_messages: waiting,
                 head_sequence,
+                context_usage,
             })
         }
         Query::History { thread, after } => value(db.read_messages(who, thread, after)?),

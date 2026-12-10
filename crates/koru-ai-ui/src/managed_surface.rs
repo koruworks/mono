@@ -79,6 +79,8 @@ impl ChatSurface {
         // started has no live reply for the gap line to speak of.
         let key = if self.memory_in_trash_start().is_some() {
             koru_i18n::Key::BotsEngineMemoryInTrash
+        } else if self.auth_required_start().is_some() {
+            koru_i18n::Key::BotsEngineAuthRequired
         } else if self.failed_start().is_some() {
             koru_i18n::Key::BotsEngineCouldNotStart
         } else if self.unsupported_start().is_some() {
@@ -239,30 +241,66 @@ impl ChatSurface {
                     references,
                 }
             }
-            // **Another agent's model: a handoff** (2026-12-01): the old
-            // agent writes its note, then the conversation moves.
+            // **Another agent's model or a staged account switch: a handoff**:
+            // the old agent writes its note (unless skipped), then the
+            // conversation moves to the new agent and/or account.
             Command::UpdateModel(id, request)
-                if id == thread && request.model.provider != chat.current_model.provider =>
+                if id == thread
+                    && (request.model.provider != chat.current_model.provider
+                        || self
+                            .handoff_choice
+                            .as_ref()
+                            .is_some_and(|choice| choice.account.is_some())) =>
             {
+                let same_provider = request.model.provider == chat.current_model.provider;
+                let from = if same_provider {
+                    self.active_account_label(&chat.current_model.provider)
+                        .unwrap_or_else(|| self.model_name(&chat.current_model))
+                } else {
+                    self.model_name(&chat.current_model)
+                };
+                let to = if same_provider {
+                    self.handoff_choice
+                        .as_ref()
+                        .and_then(|choice| choice.account_label.clone())
+                        .unwrap_or_else(|| self.model_name(&request.model))
+                } else {
+                    self.model_name(&request.model)
+                };
+                let account = self
+                    .handoff_choice
+                    .as_ref()
+                    .and_then(|choice| choice.account.as_ref())
+                    .map(|account| match account {
+                        Some(id) => {
+                            koru_ai_wire::bot_threads::HandoffAccount::Account { id: id.clone() }
+                        }
+                        None => koru_ai_wire::bot_threads::HandoffAccount::SystemDefault,
+                    });
                 C::Settings {
                     id: uuid::Uuid::new_v4(),
                     bot,
                     thread,
                     revision: state.snapshot.settings_revision,
                     handoff: Some(koru_ai_wire::bot_threads::Handoff {
-                        from: self.model_name(&chat.current_model),
-                        to: self.model_name(&request.model),
+                        from,
+                        to,
                         // The picker's note toggle, turned off.
                         skip_note: self
                             .handoff_choice
                             .as_ref()
                             .is_some_and(|choice| !choice.note),
+                        account,
                     }),
                     model: request.model,
-                    // Mode and Fast are the old agent's: the gateway gives
-                    // the new one its own.
-                    mode: None,
-                    fast: None,
+                    // Mode and Fast are the old agent's on a provider switch;
+                    // preserved on a same-provider account switch.
+                    mode: if same_provider {
+                        chat.agent_mode.clone()
+                    } else {
+                        None
+                    },
+                    fast: if same_provider { chat.agent_fast } else { None },
                 }
             }
             Command::UpdateModel(id, request) if id == thread => C::Settings {
@@ -446,6 +484,27 @@ impl ChatSurface {
         true
     }
 
+    pub(crate) fn managed_observed(&mut self, thread: ChatId, feed: managed::Feed) -> bool {
+        let Some(state) = &mut self.managed else {
+            return false;
+        };
+        if state.thread() != thread {
+            return false;
+        }
+        let changed = state.observe_fast(feed, Instant::now());
+        if let Some(notice) = state.notice.take() {
+            self.status = Some(notice);
+        }
+        if !changed {
+            return false;
+        }
+        if let Some(transcript) = &mut self.transcript {
+            transcript.tool_activities = state.tools.rows();
+        }
+        self.messages_dirty = true;
+        true
+    }
+
     pub(crate) fn managed_reply(&mut self, thread: ChatId, reply: R) -> bool {
         if matches!(reply, R::Saved { .. }) {
             return self.saved_bot_reply(thread, &reply);
@@ -572,7 +631,7 @@ impl ChatSurface {
             R::Answered { .. } | R::Changed { .. } | R::Continued { .. } => {}
             _ => return false,
         }
-        state.poll_at = Instant::now();
+        state.request_full_refresh(Instant::now());
         self.waiting = false;
         self.status = None;
         self.messages_dirty = true;
@@ -762,6 +821,62 @@ impl ChatSurface {
             },
         })
     }
+}
+
+/// Metadata a Bot conversation tab uses to form a short tab label and a full
+/// hover tooltip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedTabTitle {
+    pub is_main: bool,
+    pub bot_name: String,
+    pub participants: Vec<String>,
+    pub joined: bool,
+    pub thread_title: String,
+    pub origin_title: Option<String>,
+}
+
+impl ChatSurface {
+    /// Tab title metadata from the loaded engine conversation snapshot.
+    pub fn managed_tab_title(&self) -> Option<ManagedTabTitle> {
+        let state = self.managed.as_ref()?;
+        let snap = &state.snapshot;
+        let is_main = snap.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main;
+        let bot_id = snap.conversation.label.bot_id.as_uuid();
+        let mut participants = Vec::new();
+        // Keep the tab's owning Bot first when it is among the participants.
+        if let Some(own) = snap.participants.iter().find(|p| p.bot == bot_id) {
+            let name = crate::bot_presentation::participant_name(own, self.lang)
+                .trim()
+                .to_owned();
+            if !name.is_empty() {
+                participants.push(name);
+            }
+        }
+        for p in &snap.participants {
+            if p.bot == bot_id {
+                continue;
+            }
+            let name = crate::bot_presentation::participant_name(p, self.lang)
+                .trim()
+                .to_owned();
+            if !name.is_empty() && !participants.contains(&name) {
+                participants.push(name);
+            }
+        }
+        let origin_title = snap
+            .origin
+            .as_ref()
+            .map(|origin| origin.title.trim().to_owned())
+            .filter(|title| !title.is_empty());
+        Some(ManagedTabTitle {
+            is_main,
+            bot_name: snap.conversation.label.bot_name.trim().to_owned(),
+            participants,
+            joined: snap.joined,
+            thread_title: snap.conversation.chat.title.trim().to_owned(),
+            origin_title,
+        })
+    }
 
     pub(crate) fn append_managed_live(
         &mut self,
@@ -775,6 +890,7 @@ impl ChatSurface {
         if let Some(markdown) = self.pending_user.clone() {
             messages.push(self.user_card(&markdown, self.pending_user_tiles.clone(), width));
         }
+        let untitled_doc = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
         let state = self.managed.as_mut().expect("checked above");
         let mut old = old;
         for turn in &state.snapshot.turns {
@@ -784,8 +900,29 @@ impl ChatSurface {
             if live.bot != turn.bot {
                 continue;
             }
-            let blocks = live.markdown.blocks(live.reply, 0, &live.text);
+            let shown = if let Some(now) = self.last_maintain_at
+                && turn.state == "running"
+            {
+                live.pacer.sync(live.reply, 0, &live.text, now);
+                live.pacer.shown(live.reply, 0, &live.text)
+            } else {
+                &live.text
+            };
+            let mut blocks = live.markdown.blocks(live.reply, 0, shown);
             let tail = live.markdown.tail_id();
+            for (block_id, markdown) in &mut blocks {
+                if *block_id != tail
+                    && let std::borrow::Cow::Owned(rewritten) =
+                        doc_links::rewrite_assistant_doc_links(
+                            markdown,
+                            &self.document_titles,
+                            untitled_doc,
+                            false,
+                        )
+                {
+                    *markdown = rewritten;
+                }
+            }
             let cached = old
                 .iter()
                 .position(|m| m.id == Some(live.reply))
@@ -802,7 +939,7 @@ impl ChatSurface {
                         MessageState::Interrupted
                     },
                     markdown: live.text.clone(),
-                    display: live.text.clone(),
+                    display: shown.to_owned(),
                     links: vec![],
                     wrap_width: bot_presentation::wrap_width(ChatRole::Assistant, width, true),
                     external_sender_text: None,
@@ -813,7 +950,7 @@ impl ChatSurface {
                 }],
                 |engine, block, markdown, width| {
                     if block == tail {
-                        live_markdown::plain_block(engine, block, markdown, width)
+                        live_markdown::tail_block(engine, block, markdown, width)
                     } else {
                         render_chat_block(engine, block, markdown, width)
                     }

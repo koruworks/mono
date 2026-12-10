@@ -502,9 +502,10 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // archive and delete checks the gateway asks before closing a
     // workspace's terminals add two internal rows and paths. Final document
     // removal adds two internal adapter paths for freezing and releasing the
-    // local source: 169 rows over 143 paths.
-    assert_eq!(ROUTES.len(), 169, "a row was added or removed");
-    assert_eq!(paths.len(), 143, "a path was added or removed");
+    // local source. Importing many documents in one call (`…/documents/import`)
+    // is one more public row over one more path: 170 rows over 144 paths.
+    assert_eq!(ROUTES.len(), 170, "a row was added or removed");
+    assert_eq!(paths.len(), 144, "a path was added or removed");
 }
 
 #[test]

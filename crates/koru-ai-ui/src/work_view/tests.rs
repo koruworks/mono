@@ -383,6 +383,7 @@ fn the_shared_copy_button_is_recorded_inside_its_call_row() {
         None,
         Some(WorkHit::CopyOutput(call)),
         100_000,
+        "",
         None,
         None,
         &mut |_, _, _, _| {},

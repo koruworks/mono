@@ -39,6 +39,17 @@ impl TaskEvents {
         self.wake = Some(wake);
     }
 
+    pub(super) fn live_for(&self, workspace: Option<WorkspaceId>) -> bool {
+        let Some(workspace) = workspace else {
+            return false;
+        };
+        let (mutex, _) = &*self.desired;
+        let desired = mutex.lock().unwrap_or_else(|error| error.into_inner());
+        desired
+            .scope
+            .is_some_and(|scope| scope.workspace == workspace)
+    }
+
     pub(super) fn maintain(
         &mut self,
         workspace: Option<WorkspaceId>,

@@ -108,6 +108,10 @@ pub const TOOLTIP_LOCKED: u64 = 0x5049_1002;
 pub const TOOLTIP_CONTEXT_LOCKED: u64 = 0x5049_1003;
 /// The handoff note's (i) (2026-12-02).
 pub const TOOLTIP_NOTE_INFO: u64 = 0x5049_1004;
+/// Account strip tiles and *Add account* button.
+pub const TOOLTIP_ADD_ACCOUNT: u64 = 0x5049_1005;
+pub const TOOLTIP_ACCOUNT_SETTINGS: u64 = 0x5049_1006;
+pub const TOOLTIP_ACCOUNT: u64 = 0x5049_2000;
 
 /// **One favorite model** (D46): an agent, by its key (`claude`, `codex`,
 /// …), and the model id that agent takes — what the host's roaming

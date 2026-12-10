@@ -189,3 +189,48 @@ fn cloud_progress_is_account_scoped_and_never_reports_coverage() {
         CloudConnectionStage::Retrying
     );
 }
+
+#[test]
+fn note_limit_pause_projects_onto_account_state_and_clears_when_resumed() {
+    let account = "10000000-0000-4000-8000-000000000001".parse().unwrap();
+    let profile =
+        koru_account_core::ProfileId::parse("20000000-0000-4000-8000-000000000001").unwrap();
+    let mut state = AccountState {
+        active_scope: 7,
+        active_account_id: Some(format!("{account}")),
+        cloud_profiles: vec![AccountProfileCloud {
+            profile_id: profile.to_string(),
+            stage: CloudConnectionStage::Connecting,
+            discovery: None,
+        }],
+        ..Default::default()
+    };
+    let record = |stage: Stage, error_code: Option<&'static str>| crate::cloud::StatusRecord {
+        permit_id: uuid::Uuid::from_u128(1),
+        profile_id: Some(profile),
+        account_id: account,
+        account_generation: 1,
+        dataset: koru_device::cloud::CloudReplicaPrincipalV1::Profile {
+            profile_id: koru_device::cloud::CloudId::from_bytes(*profile.as_uuid().as_bytes()),
+            lineage_id: koru_device::cloud::CloudId::from_bytes([1; 16]),
+            logical_replica_id: koru_device::cloud::CloudId::from_bytes([2; 16]),
+        },
+        stage,
+        error_code,
+        pending_consent_ids: Vec::new(),
+        bytes_held: 0,
+        queued_jobs: 0,
+    };
+    let mut snapshot = Snapshot {
+        owner_scope: Some(7),
+        account_id: Some(account),
+        records: vec![record(Stage::Unavailable, Some("account_note_limit"))],
+        ..Default::default()
+    };
+    project(&mut state, &snapshot);
+    assert!(state.cloud_note_limit_paused);
+
+    snapshot.records = vec![record(Stage::Settled, None)];
+    project(&mut state, &snapshot);
+    assert!(!state.cloud_note_limit_paused);
+}

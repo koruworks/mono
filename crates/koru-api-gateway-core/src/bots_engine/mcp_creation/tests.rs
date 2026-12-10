@@ -626,3 +626,75 @@ fn pending_interrupted_creation_resumes_and_completes_on_replay() {
     );
     assert_eq!(no_agents.resolve_calls.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn create_with_role_seeds_opening_message_idempotently_and_empty_role_does_not() {
+    let h = CreationHarness::new();
+    let gw = h.gateway();
+    let defaults = FakeDefaults::with(Some("agent-claude"), koru_i18n::Lang::En);
+
+    let read_words = |thread: Uuid| -> Vec<(Uuid, String)> {
+        let scope = h.authority.owner.user_scope.to_storage();
+        let reply = (gw.call)(person::Request {
+            owner: scope.clone(),
+            sender: format!("person:{scope}"),
+            command: person::Command::Read {
+                query: person::Query::History { thread, after: 0 },
+            },
+        })
+        .unwrap();
+        let messages: Vec<koru_bots_engine::messages::Message> =
+            serde_json::from_value(reply.0).unwrap();
+        messages
+            .into_iter()
+            .filter(|m| m.kind == "words")
+            .map(|m| (m.id, m.content.body))
+            .collect()
+    };
+
+    // 1. Non-empty role seeds the main conversation with the trimmed role text.
+    let key_with_role = Uuid::new_v4();
+    let created = decode_creation(gw.mcp_create_bot(
+        &defaults,
+        McpCreateBotParams {
+            workspace: h.home,
+            name: "Builder".into(),
+            role: Some("  Build features and bring a plan and diff to Arlo.  ".into()),
+            idempotency_key: key_with_role,
+        },
+    ));
+    let main_thread = created.bot.as_ref().unwrap().main_chat.as_uuid();
+    let first_pass = read_words(main_thread);
+    assert_eq!(first_pass.len(), 1);
+    assert_eq!(
+        first_pass[0].1,
+        "Build features and bring a plan and diff to Arlo."
+    );
+
+    // 2. Replaying the same create_bot call never duplicates the opening message.
+    let replayed = decode_creation(gw.mcp_create_bot(
+        &defaults,
+        McpCreateBotParams {
+            workspace: h.home,
+            name: "Builder".into(),
+            role: Some("  Build features and bring a plan and diff to Arlo.  ".into()),
+            idempotency_key: key_with_role,
+        },
+    ));
+    assert_eq!(replayed.bot_id, created.bot_id);
+    assert_eq!(read_words(main_thread), first_pass);
+
+    // 3. Empty or omitted role leaves the main conversation empty (for quick setup).
+    let key_empty = Uuid::new_v4();
+    let empty_bot = decode_creation(gw.mcp_create_bot(
+        &defaults,
+        McpCreateBotParams {
+            workspace: h.home,
+            name: "BlankBot".into(),
+            role: None,
+            idempotency_key: key_empty,
+        },
+    ));
+    let empty_thread = empty_bot.bot.as_ref().unwrap().main_chat.as_uuid();
+    assert!(read_words(empty_thread).is_empty());
+}

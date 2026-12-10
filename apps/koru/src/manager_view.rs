@@ -403,7 +403,11 @@ impl View for DocumentPane {
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        View::maintenance_deadline(&self.doc)
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        View::maintenance_clock(&self.doc)
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {
@@ -526,6 +530,26 @@ impl View for DocumentPane {
 
     fn take_wants_copy_image(&mut self) -> Option<String> {
         View::take_wants_copy_image(&mut self.doc)
+    }
+
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        View::take_wants_open_image(&mut self.doc, ws)
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        View::show_document_image(&mut self.doc, node, title, image)
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        View::take_wants_save_image_as(&mut self.doc)
     }
 
     fn take_wants_save_reading(&mut self) -> Option<String> {
@@ -2493,6 +2517,35 @@ impl View for ManagerView {
         }
     }
 
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        match self {
+            Self::Container(v) => v.take_wants_open_image(ws),
+            Self::Document(v) => v.take_wants_open_image(ws),
+        }
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        match self {
+            Self::Container(v) => v.show_document_image(node, title, image),
+            Self::Document(v) => v.show_document_image(node, title, image),
+        }
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        match self {
+            Self::Container(v) => v.take_wants_save_image_as(),
+            Self::Document(v) => v.take_wants_save_image_as(),
+        }
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         match self {
             Self::Container(v) => v.take_wants_save_reading(),
@@ -2665,6 +2718,13 @@ impl View for ManagerView {
         match self {
             Self::Container(v) => v.maintenance_deadline(),
             Self::Document(v) => v.maintenance_deadline(),
+        }
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        match self {
+            Self::Container(v) => v.maintenance_clock(),
+            Self::Document(v) => v.maintenance_clock(),
         }
     }
 

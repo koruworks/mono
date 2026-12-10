@@ -484,6 +484,7 @@ impl BotView {
             | Outcome::Setup
             | Outcome::Switch
             | Outcome::SwitchNote(_)
+            | Outcome::RailAgent(_)
             // No conversation in the card: no context page to compact.
             | Outcome::Compact => return,
         }

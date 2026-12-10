@@ -47,8 +47,10 @@ pub mod formats;
 pub mod image_decode;
 mod image_import;
 pub mod images;
+mod import_failed;
 mod import_log;
 mod inspector;
+mod loop_watch;
 mod shared_attachment_file;
 mod shared_download;
 /// The F12 inspector for a host that is not [`app`]'s: the same inspector,
@@ -197,9 +199,27 @@ pub use app::{run, run_with_args};
 /// Exposed for the *What's new* tab, which is a document built from a release's
 /// own notes. See the note on the function.
 pub use clipboard_markdown::parse as parse_markdown;
-/// What a view hands the shell when *Save as…* or *Copy image* is asked on
+/// What a view hands the shell when *Save as* or *Copy image* is asked on
 /// a drawn diagram.
 pub use diagram::{CopyDiagram, SaveDiagram};
+
+/// An inline document image the person asked to inspect in the shared media
+/// viewer (by double-clicking it). The shell reads and decodes the blob off
+/// the event loop and hands the ready [`koru_ui::media_viewer::ViewerImage`]
+/// back through [`View::show_document_image`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenDocumentImage {
+    pub node: NodeId,
+    pub hash: String,
+    pub title: String,
+}
+
+/// An inline document image the person asked to save via the viewer's *Save as*.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveDocumentImage {
+    pub hash: String,
+    pub title: String,
+}
 pub use settings::{
     DocViewPrefs, MAX_RECENTS, PinnedTabRef, PopoutClose, SessionRecovery, Settings, TabRef,
     TasksTabRef, TerminalLook,
@@ -2106,6 +2126,29 @@ pub trait View {
         None
     }
 
+    /// Inline document image the person double-clicked to inspect in the media
+    /// viewer. The shell reads and decodes the blob on a worker and delivers
+    /// the decoded image back via [`View::show_document_image`].
+    fn take_wants_open_image(&mut self, _ws: &WorkspaceDoc) -> Option<OpenDocumentImage> {
+        None
+    }
+
+    /// Deliver a decoded inline document image to the requesting view so its
+    /// modal media viewer opens over it.
+    fn show_document_image(
+        &mut self,
+        _node: NodeId,
+        _title: String,
+        _image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        false
+    }
+
+    /// Inline document image the person asked to save from the media viewer.
+    fn take_wants_save_image_as(&mut self) -> Option<SaveDocumentImage> {
+        None
+    }
+
     /// Claim a file open for the shared image viewer. Decoding stays on a
     /// worker; hosts without a viewer keep using the system application.
     fn begin_file_image_open(&mut self, _file: koru_core::DocumentId) -> bool {
@@ -2535,6 +2578,13 @@ pub trait View {
     /// (such as local search indexing) share the event loop's sleep precisely.
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
         None
+    }
+
+    /// The view's earliest maintenance deadline together with a short static
+    /// sub-clock name (e.g. `"view:chat_status"`) so `loop_watch` can pinpoint
+    /// which timer kept the window awake. Defaults to `"view"`.
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        self.maintenance_deadline().map(|at| (at, "view"))
     }
 
     /// Perform due background work. Return true only when visible view state
@@ -3939,6 +3989,10 @@ pub enum ErrorAction {
     /// Do the whole thing again — including whatever picker it began with,
     /// which is what makes this also the "choose somewhere else" button.
     Retry(PaneRequest),
+    /// Open the feedback page with this written in it and the logs
+    /// included: for a failure that is Koru's, where a report is the only
+    /// thing that helps.
+    SendReport(String),
 }
 
 impl ErrorAction {
@@ -3949,6 +4003,7 @@ impl ErrorAction {
                 koru_i18n::t(koru_i18n::current(), koru_i18n::Key::CreationStartAnother)
             }
             ErrorAction::Retry(_) => "Try Again",
+            ErrorAction::SendReport(_) => "Send report\u{2026}",
         }
     }
 }

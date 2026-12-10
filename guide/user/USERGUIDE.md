@@ -5622,7 +5622,15 @@ replace an earlier import.
 
 V1 keeps headings, paragraphs, lists, quotes, code, common formatting, links,
 simple tables, checklists, tags, images, PDFs and other attachments. Attachments
-also appear in Files. Exact Evernote GUID links between selected notes become
+also appear in Files. A picture a note holds inside its own text, instead of
+as an attachment, is imported as an image too, whatever its size. A drawing
+(SVG) held that way is kept as an attached file. A website's small icon, which
+web clips keep as an icon file, is converted so it shows as a picture. A
+picture that is only a web address is not downloaded, because import never
+goes online: its address is kept as a link where the picture was. A picture
+that pointed somewhere Koru cannot reach leaves a line saying a picture was
+not imported. Superscript and subscript are kept, and lists of terms and
+their meanings keep each term in bold. Exact Evernote GUID links between selected notes become
 Koru links; an ambiguous link stays an `evernote://` link and is reported.
 Encrypted content is not decrypted: the rest of the note imports with an
 **Imported encrypted content** placeholder. Modern Evernote Tasks keep their
@@ -5631,10 +5639,32 @@ reminder, recurrence, flag and assignee are not imported; **FAILED** names each
 affected note. Ordinary Evernote reminders do not become due dates, and merged
 table cells are flattened while their text is kept.
 
-A note Koru cannot import is left out on its own, and **FAILED** names it by
-its number and title; every other note in the export is still imported. An
+A note Koru cannot import is left out on its own; every other note in the
+export is still imported. **FAILED** lists each affected note by its title,
+the same title to search for in Evernote, with what went wrong for that note
+underneath: one line per reason, whether the note was left out or was
+imported with something missing. A reason met several times in one note is
+one line with a count. An
 export is refused as a whole only when the file around the notes is itself
 unsafe to read.
+
+When an import brings in nothing, Koru says so in a message that names the
+file and says nothing was added to the workspace. If the cause is in Koru, the
+message says how many notes it had read when it stopped, where it knows, and
+offers **Send report…**: that opens **Send feedback** with the failure already
+written in it and **Include recent application logs** ticked, so you can add a
+few words and send. If the computer ran out of disk space, it offers **Try
+Again** for the same files. **Details** shows the technical reason, and **Copy
+error** copies it.
+
+If Koru stays busy or slow, after a large import for example, turn on
+**Settings → System → Diagnostics → Record performance** before you send a
+report. While it is on, every part of Koru writes how much processor and
+memory it uses to a log on your computer, about every fifteen seconds while
+it is working. The log holds numbers and the names of Koru's own tasks, never
+your notes, and it goes out with **Include recent application logs**. Leave it
+on for a few minutes while the problem shows, send the report, then turn it
+off.
 
 A note Evernote marked deleted or inactive is created directly in the workspace
 Trash, using Evernote's deletion time when it is valid. It never flashes in the

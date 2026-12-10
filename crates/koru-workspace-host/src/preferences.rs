@@ -47,7 +47,10 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
     into.headings_font = section.headings_font.clone();
     into.code_font = section.code_font.clone();
     into.chat_font = section.chat_font.clone();
-    into.text_rendering = koru_settings::TextRenderingPreferences::from_section(section);
+    into.text_rendering = koru_settings::TextRenderingPreferences::from_section_for(
+        section,
+        koru_window::renderer::resolved_text_backend(),
+    );
     into.heading_weight = section.heading_weight;
     into.doc_text_size = section.document_text_size.chosen().map(|size| size.px());
     into.app_text_size = section.app_text_size.chosen().map(|size| size.px());
@@ -86,23 +89,38 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     if settings.heading_weight != authoritative.heading_weight {
         patch.heading_weight = Some(settings.heading_weight);
     }
-    macro_rules! raster_field {
-        ($theme:ident, $field:ident, $value:ident) => {
-            if settings.text_rendering.$theme.$value != authoritative.$field {
-                patch.$field = Some(settings.text_rendering.$theme.$value);
+    let backend = koru_window::renderer::resolved_text_backend();
+    let current_for_backend =
+        koru_settings::TextRenderingPreferences::from_section_for(authoritative, backend);
+    if settings.text_rendering != current_for_backend {
+        let mut backends = authoritative.text_rendering_backends;
+        backends.set(backend, settings.text_rendering);
+        if backends != authoritative.text_rendering_backends {
+            patch.text_rendering_backends = Some(backends);
+        }
+        // On the platform's default backend, also keep legacy roaming keys in
+        // sync (and clear them on Restore defaults) so older preferences.conf
+        // entries never shadow a default restore.
+        if backend == koru_settings::TextRenderingBackend::platform_default() {
+            macro_rules! raster_field {
+                ($theme:ident, $field:ident, $value:ident) => {
+                    if settings.text_rendering.$theme.$value != authoritative.$field {
+                        patch.$field = Some(settings.text_rendering.$theme.$value);
+                    }
+                };
             }
-        };
+            raster_field!(light, text_hinting, hinting);
+            raster_field!(light, text_antialiasing, antialiasing);
+            raster_field!(light, text_offset, offset);
+            raster_field!(light, text_gamma, gamma);
+            raster_field!(light, text_cutoff, cutoff);
+            raster_field!(dark, text_hinting_dark, hinting);
+            raster_field!(dark, text_antialiasing_dark, antialiasing);
+            raster_field!(dark, text_offset_dark, offset);
+            raster_field!(dark, text_gamma_dark, gamma);
+            raster_field!(dark, text_cutoff_dark, cutoff);
+        }
     }
-    raster_field!(light, text_hinting, hinting);
-    raster_field!(light, text_antialiasing, antialiasing);
-    raster_field!(light, text_offset, offset);
-    raster_field!(light, text_gamma, gamma);
-    raster_field!(light, text_cutoff, cutoff);
-    raster_field!(dark, text_hinting_dark, hinting);
-    raster_field!(dark, text_antialiasing_dark, antialiasing);
-    raster_field!(dark, text_offset_dark, offset);
-    raster_field!(dark, text_gamma_dark, gamma);
-    raster_field!(dark, text_cutoff_dark, cutoff);
     // A choice is named when it differs from what is stored. Following the
     // default is never sent: it is the authority's state, and no control here
     // takes a choice back.

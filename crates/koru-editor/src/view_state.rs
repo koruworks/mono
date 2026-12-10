@@ -1271,6 +1271,9 @@ pub struct ViewState {
     pub wants_open_picture: Option<NodeId>,
     /// Copy an inline picture into the workspace Files projection.
     pub wants_store_picture: Option<NodeId>,
+    /// Image node the person double-clicked to inspect in the shared media
+    /// viewer; drained by the document view / host after the click.
+    pub wants_open_image: Option<NodeId>,
     /// *Copy image* asked on a drawn diagram from its own control: which
     /// block's drawing to put on the clipboard. The picture is the shell's
     /// to rasterise, so the editor only asks, the way it asks for *Open*;
@@ -1423,6 +1426,7 @@ impl Default for ViewState {
             wants_open_diagram: None,
             wants_open_picture: None,
             wants_store_picture: None,
+            wants_open_image: None,
             wants_copy_diagram: None,
             task_warning: koru_ui::Tooltip::default(),
             copy: koru_ui::CopyAffordance::default(),

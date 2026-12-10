@@ -6,8 +6,10 @@
 //! never from the peer. Two facts are read when a connection asks for a grant:
 //!
 //! - **which process it is**: the pid the transport reported when the
-//!   connection was accepted (`GetNamedPipeClientProcessId` / the socket's
-//!   peer credentials), held by the Agent since — not a pid the peer sent;
+//!   connection was accepted (`GetNamedPipeClientProcessId` on Windows,
+//!   `SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS — `koru_ipc::peer_pid`
+//!   says what each one means), held by the Agent since — not a pid the peer
+//!   sent;
 //! - **which file that process is running**: `proc_pidpath` on macOS,
 //!   `/proc/<pid>/exe` on Linux, `QueryFullProcessImageNameW` on Windows.
 //!

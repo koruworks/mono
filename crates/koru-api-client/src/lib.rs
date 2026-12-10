@@ -130,7 +130,6 @@ pub const CONTROL_SCOPE: &str = "gateway.control";
 /// [`CONTROL_SCOPE`]'s are pinned.
 pub const EVENTS_READ_SCOPE: &str = "events.read";
 
-pub use koru_store_client::states_authoritative_denial;
 pub use koru_store_client::{
     AcceptWorkspaceJoin, InvitationCodeText, JoinDraft, LocalJoinResume, PreviewWorkspaceJoin,
     SupersedeWorkspaceJoin, WorkspaceAdoptionId, WorkspaceJoinConsent, WorkspaceJoinPage,
@@ -169,6 +168,7 @@ pub use koru_store_client::{
     CommitInvitation, InvitationMode, InvitationRedeemer, PrepareInvitation, PreparedInvitation,
     WorkspaceInvitation,
 };
+pub use koru_store_client::{ImportingDocument, states_authoritative_denial};
 pub use koru_store_client::{
     LocalPendingAuthV1, LocalPendingBranchId, LocalPendingBranchState, LocalPendingHoldReason,
     LocalPendingProbeReply, LocalPendingProbeRequest, LocalPendingRegistration,

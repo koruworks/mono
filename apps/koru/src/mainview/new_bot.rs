@@ -600,7 +600,11 @@ impl MainView {
     /// clock's next step. `None` while neither a working Bot's face nor the
     /// *New bot* dialog is on screen, and under reduced motion.
     pub(super) fn bot_faces_deadline(&self) -> Option<Instant> {
-        self.first_bot.faces.deadline(Instant::now())
+        self.bot_faces_deadline_at(Instant::now())
+    }
+
+    pub(super) fn bot_faces_deadline_at(&self, now: Instant) -> Option<Instant> {
+        self.first_bot.faces.deadline(now)
     }
 
     /// The window's face clock, for a test to read.

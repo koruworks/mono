@@ -49,6 +49,34 @@ impl MessageLayout {
         self.external_sender_text.is_some()
     }
 
+    pub(crate) fn user_images_height(&self) -> f32 {
+        if self.role != ChatRole::User || self.attachments.is_empty() {
+            return 0.0;
+        }
+        crate::attachments::sent_image_tiles(
+            &self.attachments,
+            self.wrap_width,
+            !self.is_external_sender(),
+        )
+        .1
+    }
+
+    pub(crate) fn has_user_bubble(&self) -> bool {
+        self.role == ChatRole::User
+            && (!self.display.trim().is_empty()
+                || self.attachments.iter().any(|tile| !tile.is_image_preview())
+                || self.is_external_sender())
+    }
+
+    pub(crate) fn user_bubble_offset(&self) -> f32 {
+        let images = self.user_images_height();
+        if images > 0.0 && self.has_user_bubble() {
+            images + crate::attachments::IMAGE_BUBBLE_GAP
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn external_header_height(&self) -> f32 {
         self.external_sender
             .as_ref()
@@ -56,16 +84,26 @@ impl MessageLayout {
     }
 
     pub(crate) fn text_top(&self, card_y: f32) -> f32 {
-        card_y + self.padding() + self.external_header_height()
+        card_y + self.padding_y() + self.external_header_height()
     }
 
-    pub(crate) fn padding(&self) -> f32 {
+    pub(crate) fn padding_x(&self) -> f32 {
         if self.folded_empty_answer() {
             0.0
         } else if self.bot_prose {
             crate::bot_presentation::PROSE_PAD
         } else {
-            crate::message_padding(self.role)
+            crate::message_padding_x(self.role)
+        }
+    }
+
+    pub(crate) fn padding_y(&self) -> f32 {
+        if self.folded_empty_answer() {
+            0.0
+        } else if self.bot_prose {
+            crate::bot_presentation::PROSE_PAD_Y
+        } else {
+            crate::message_padding_y(self.role)
         }
     }
 

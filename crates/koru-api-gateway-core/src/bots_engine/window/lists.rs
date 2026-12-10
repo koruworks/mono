@@ -264,6 +264,8 @@ impl Gateway {
                     bot: Uuid,
                     thread: Uuid,
                     needs_you: bool,
+                    #[serde(default)]
+                    failed_start: bool,
                 }
                 #[derive(serde::Deserialize)]
                 struct Activity {
@@ -290,6 +292,8 @@ impl Gateway {
                                 chat_id: ChatId::from_uuid(item.thread),
                                 state: if item.needs_you {
                                     BotActivityState::NeedsYou
+                                } else if item.failed_start {
+                                    BotActivityState::CouldNotStart
                                 } else {
                                     BotActivityState::Running
                                 },

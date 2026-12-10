@@ -1,0 +1,48 @@
+title = "Large imports are stored in batches, and reports say more about a slow one"
+
+summary = [
+  "A large import now hands its documents to Koru two hundred at a time, where it handed them over one by one.",
+  "Adding a document to a large workspace no longer rewrites the whole document list.",
+  "Reports keep the recent log lines of every Koru process, and on macOS they carry recent crash reports for Koru.",
+  "The logs now say where an import spent its time and why the window stayed busy.",
+]
+
+body = """
+## Importing
+
+- **Documents are stored in batches.** A large import stored its documents
+  one at a time, and each one cost more than the one before, because Koru
+  went over the workspace's whole document list for every document. An
+  import now hands over up to two hundred documents at once and the list is
+  gone over once for each batch. A document that cannot be stored is still
+  named in the FAILED note, and the others in its batch are stored. We have
+  not yet timed a large import with this change.
+- **Adding a document writes one row.** Koru rewrote its whole list of a
+  workspace's documents whenever one was added. It now writes what changed.
+
+## Diagnostics
+
+- **Reports keep every process's recent lines.** When the logs were too
+  large to send, whole files were left out, and the busiest ones went first.
+  The largest log now loses its older half, so each process still has its
+  recent lines in the report.
+- **An import says where the time went.** The logs now give how many
+  attached files were stored while the notes were converted and how long
+  that took, a line every thirty seconds while documents are stored, and the
+  totals at the end.
+- **A window that does not rest says why.** When a Koru window stays busy,
+  the log says every thirty seconds what kept waking it and how long it
+  spent working.
+- **A helper process that ends on its own is logged.** The log gives how it
+  ended. It used to leave no line.
+
+## macOS
+
+- **Reports carry recent crash reports.** With "Include recent application
+  logs" ticked, a report now also carries the system's crash reports for
+  Koru's own processes from the last three days, up to eight of them. This
+  has not been run on a Mac yet.
+- **The Agent can recognise a Koru window.** The Agent could not confirm
+  which process was asking it, so a request from a Koru window was refused.
+  Thanks to arkojeet007 for the fix.
+"""

@@ -3947,6 +3947,13 @@
               "needs_you"
             ],
             "type": "string"
+          },
+          {
+            "description": "The latest turn could not start (`setup_failure`).",
+            "enum": [
+              "could_not_start"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -7281,6 +7288,51 @@
           }
         ]
       },
+      "BotReviewFailedStart": {
+        "description": "A non-main conversation turn that could not start (`setup_failure`).",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "peer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "session": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "thread": {
+            "$ref": "#/components/schemas/ChatId"
+          },
+          "thread_kind": {
+            "nullable": true,
+            "type": "string"
+          },
+          "turn": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "worker": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn",
+          "generation",
+          "thread",
+          "reason"
+        ],
+        "type": "object"
+      },
       "BotRoleInput": {
         "description": "The Role a new Bot starts with.",
         "oneOf": [
@@ -9142,6 +9194,20 @@
             "format": "uuid",
             "type": "string"
           },
+          "failed_start": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotReviewFailedStart"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "A non-main conversation turn that could not start (`setup_failure`),\nsurfaced in the Bot's review queue so the person can retry, stop, or\nopen that conversation. `occurrence` is the turn's id and `review` is\n`\"failed_start\"`."
+          },
           "name": {
             "type": "string"
           },
@@ -9168,7 +9234,7 @@
                 "nullable": true
               }
             ],
-            "description": "A question the Bot asked during a Routine run, waiting on the\nperson (2026-11-24). Such an item's `occurrence` is the question's\nid and `review` is `\"question\"`."
+            "description": "A question the Bot asked during a Routine run or in another\nconversation, waiting on the person. Such an item's `occurrence` is\nthe question's id and `review` is `\"question\"`."
           },
           "reply": {
             "format": "uuid",
@@ -9307,10 +9373,15 @@
         "type": "object"
       },
       "BotRoutineWaitingQuestion": {
-        "description": "A Routine run's open question.",
+        "description": "An open question or approval in a Routine run or another conversation.",
         "properties": {
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "peer": {
+            "description": "The other Bot's name when this question waits in a Bot-to-Bot\nconversation.",
+            "nullable": true,
             "type": "string"
           },
           "prompt": {
@@ -9326,7 +9397,12 @@
                 "$ref": "#/components/schemas/ChatId"
               }
             ],
-            "description": "The Routine's conversation, where it was asked."
+            "description": "The conversation where it was asked."
+          },
+          "thread_kind": {
+            "description": "The conversation's kind (`\"routine\"`, `\"between_bots\"`, `\"conversation\"`, `\"branch\"`).",
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -9366,6 +9442,12 @@
             "default": 0,
             "description": "**When anything last happened in the Bot's conversations**, in\nepoch milliseconds: a message from the person, the Bot or a Routine\nrun. `0` before any. The roster lists the most recent first (Steven,\n2026-11-25: \"Sort bots by latest activity to the top\").",
             "format": "int64",
+            "type": "integer"
+          },
+          "failed_starts": {
+            "description": "Conversations whose latest turn could not start (`setup_failure`),\ncounted apart from [`Self::open_requests`] so the roster says\n*\"couldn't start\"* rather than *\"needs you\"*.",
+            "format": "uint64",
+            "minimum": 0,
             "type": "integer"
           },
           "latest": {
@@ -10314,10 +10396,24 @@
       },
       "BotThreadHandoff": {
         "additionalProperties": false,
-        "description": "**A handoff to another agent** (2026-12-01), as [`Command::Settings`]\ncarries it.",
+        "description": "**A handoff to another agent or account** (2026-12-01), as\n[`Command::Settings`] carries it.",
         "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadHandoffAccount"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Account to pin the Bot to when the handoff commits (after any handoff\nnote finishes on the previous account). `None` keeps the Bot's current\naccount for the target agent."
+          },
           "from": {
-            "description": "The agent and model the conversation is on, as the chat names them.",
+            "description": "The agent and model (or account) the conversation is on, as the chat\nnames them.",
             "type": "string"
           },
           "skip_note": {
@@ -10325,7 +10421,7 @@
             "type": "boolean"
           },
           "to": {
-            "description": "The agent and model it moves to.",
+            "description": "The agent and model (or account) it moves to.",
             "type": "string"
           }
         },
@@ -10334,6 +10430,47 @@
           "to"
         ],
         "type": "object"
+      },
+      "BotThreadHandoffAccount": {
+        "description": "Which account the Bot runs on once a handoff commits: the person's own CLI\nlogin (`SystemDefault`) or one named account (`Account`).",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The person's own CLI login (System default).",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "system_default"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A managed account, by its id.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "account"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "BotThreadMessage": {
         "properties": {
@@ -11110,6 +11247,20 @@
       },
       "BotThreadSnapshot": {
         "properties": {
+          "context_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportedContextUsage"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Last reported context window occupancy for this thread, when the agent\nreported it."
+          },
           "conversation": {
             "$ref": "#/components/schemas/BotConversation"
           },
@@ -12142,6 +12293,10 @@
             "additionalProperties": false,
             "description": "**Move the conversation to another agent** (2026-12-01), once it is\nnot working. `handoff` is the file the gateway wrote in the Bot's\nfolder, by its full path; `note` whether it holds the old agent's\nnote.",
             "properties": {
+              "account_switch": {
+                "description": "Allow a same-provider handoff when switching accounts: writes the\nhandoff notice and resets the saved session without changing the\nprovider kind.",
+                "type": "boolean"
+              },
               "bot": {
                 "format": "uuid",
                 "type": "string"
@@ -17761,6 +17916,20 @@
             "nullable": true,
             "type": "number"
           },
+          "text_rendering_backends": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackends"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Per-GPU-backend text rendering overrides, written whole when changed."
+          },
           "theme": {
             "anyOf": [
               {
@@ -18103,7 +18272,7 @@
                 "$ref": "#/components/schemas/TextAntialiasing"
               }
             ],
-            "default": "msaa16"
+            "default": "area"
           },
           "text_antialiasing_dark": {
             "allOf": [
@@ -18111,7 +18280,7 @@
                 "$ref": "#/components/schemas/TextAntialiasing"
               }
             ],
-            "default": "msaa16"
+            "default": "area"
           },
           "text_cutoff": {
             "default": 0.05000000074505806,
@@ -18119,17 +18288,17 @@
             "type": "number"
           },
           "text_cutoff_dark": {
-            "default": 0.15000000596046448,
+            "default": 0.0,
             "format": "float",
             "type": "number"
           },
           "text_gamma": {
-            "default": 1.75,
+            "default": 1.0,
             "format": "float",
             "type": "number"
           },
           "text_gamma_dark": {
-            "default": 0.75,
+            "default": 1.0,
             "format": "float",
             "type": "number"
           },
@@ -18150,6 +18319,15 @@
             "default": 0.0,
             "format": "float",
             "type": "number"
+          },
+          "text_rendering_backends": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackends"
+              }
+            ],
+            "default": {},
+            "description": "Per-GPU-backend text rendering overrides (`dx12`, `vulkan`, `gl`, `metal`),\nstored device-locally because DX12 and Vulkan rasterize coverage differently."
           },
           "theme": {
             "$ref": "#/components/schemas/ThemeChoice"
@@ -18421,6 +18599,65 @@
         "required": [
           "width",
           "height"
+        ],
+        "type": "object"
+      },
+      "ImportDocuments": {
+        "description": "`POST /v1/workspaces/{id}/documents/import`: many documents registered\nas one change to the workspace's list.\n\nEach entry is what `POST /v1/workspaces/{id}/documents` takes for an\nimport, so it must carry its `id` and its `snapshot`. Entries are taken in\norder, and one may name an earlier one as its `parent`.",
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/NewDocument"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "documents"
+        ],
+        "type": "object"
+      },
+      "ImportedDocument": {
+        "description": "One document's answer in [`ImportedDocuments`]: stored, or refused with\nthe same stable code and message the single-document route answers with.\nA refused document does not fail the request and leaves the others stored.",
+        "properties": {
+          "code": {
+            "description": "The stable error code when it was not.",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The document's id when it was stored."
+          },
+          "message": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ImportedDocuments": {
+        "description": "What a batch import answers with: one entry per document sent, in the\norder they were sent.",
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedDocument"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "documents"
         ],
         "type": "object"
       },
@@ -31737,6 +31974,130 @@
           "msaa16"
         ],
         "type": "string"
+      },
+      "TextRendering": {
+        "properties": {
+          "antialiasing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TextAntialiasing"
+              }
+            ],
+            "default": "area"
+          },
+          "cutoff": {
+            "default": 0.05000000074505806,
+            "description": "Fraction of geometric pixel coverage, before brush opacity.",
+            "format": "float",
+            "type": "number"
+          },
+          "gamma": {
+            "default": 1.0,
+            "format": "float",
+            "type": "number"
+          },
+          "hinting": {
+            "default": true,
+            "type": "boolean"
+          },
+          "offset": {
+            "default": 0.0,
+            "description": "Physical pixels, in both axes, applied after DPI and document zoom.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "TextRenderingBackendPrefs": {
+        "description": "Optional per-theme overrides for one GPU backend. Absent themes follow\n[`TextRendering::defaults_for`] for that backend.",
+        "properties": {
+          "dark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRendering"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "light": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRendering"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TextRenderingBackends": {
+        "description": "Per-GPU-backend text rendering overrides, stored device-locally in\n`desktop-v1.json`. Absent entries follow each backend's built-in defaults.",
+        "properties": {
+          "dx12": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "gl": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "metal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "vulkan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextRenderingBackendPrefs"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "type": "object"
       },
       "TextRole": {
         "enum": [
@@ -53597,6 +53958,71 @@
           }
         ],
         "summary": "Register a new document in the workspace"
+      }
+    },
+    "/v1/workspaces/{id}/documents/import": {
+      "post": {
+        "description": "one answer per document, in order: its id, or the code and message it was refused with",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportDocuments"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportedDocuments"
+                }
+              }
+            },
+            "description": "one answer per document, in order: its id, or the code and message it was refused with"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "edit_documents"
+            ]
+          }
+        ],
+        "summary": "Register many imported documents as one change to the workspace"
       }
     },
     "/v1/workspaces/{id}/documents/{document}/history": {

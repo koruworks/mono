@@ -58,6 +58,8 @@ pub(crate) struct Rows<'a> {
     pub(crate) layout_applied: bool,
     /// This device's telemetry answer; `None` draws no Privacy card.
     pub(crate) telemetry: Option<bool>,
+    /// Whether the profiling log is being written; `None` draws no row.
+    pub(crate) profiling: Option<bool>,
     /// Whether Koru's app-menu entry is there; `None` draws no row.
     pub(crate) app_menu: Option<bool>,
     /// The host can open the sample document, so *Document fonts* links to it.
@@ -516,7 +518,6 @@ pub(crate) fn editor(b: &mut Builder<'_>, rows: &Rows<'_>) {
     documents(b, lang, rows.layout_applied);
     spelling(b, rows);
     links(b, rows);
-    voice(b, rows);
     // Beside the other downloads — the dictionaries and voice's model
     // (OCR EXPERIENCE §4).
     if let Some(reader) = rows.reader {
@@ -659,7 +660,7 @@ fn spelling(b: &mut Builder<'_>, rows: &Rows<'_>) {
 /// model cache, the microphones the worker last saw, the size out of a signed
 /// descriptor. A surface that took them itself would have to link the crates
 /// that own them.
-fn voice(b: &mut Builder<'_>, rows: &Rows<'_>) {
+pub(crate) fn voice(b: &mut Builder<'_>, rows: &Rows<'_>) {
     let lang = rows.lang;
     let voice = rows.voice;
     if voice.is_absent() {
@@ -851,6 +852,20 @@ pub(crate) fn system(b: &mut Builder<'_>, rows: &Rows<'_>) {
         rows.section.share_pointer,
         Action::SharePointer(!rows.section.share_pointer),
     );
+
+    // **Off unless somebody is chasing a slow or hot computer.** While it
+    // is on, every Koru process writes what it uses to one log that goes out
+    // with a report, which is how a problem a person can only describe as
+    // "it is still busy" gets a cause.
+    if let Some(on) = rows.profiling {
+        b.card(Some(koru_i18n::t(lang, Key::SettingsDiagnostics)));
+        b.row_toggle(
+            koru_i18n::t(lang, Key::SettingsRecordPerformance),
+            Some(koru_i18n::t(lang, Key::SettingsRecordPerformanceHint)),
+            on,
+            Action::Profiling(!on),
+        );
+    }
 
     // No Koru AI card for now: its providers are set up in Koru AI itself.
     // The host's slot (`set_ai_slot`) is still taken, and simply not drawn.
