@@ -720,3 +720,93 @@ fn an_unreadable_inline_picture_leaves_a_line() {
     );
     assert_eq!(warnings.len(), 1);
 }
+
+/// A linked picture at an address is one link, the outer one. A web clip
+/// wraps most of its pictures in links, and the two overlapping spans used to
+/// fail the whole note ("Index out of bound"), which left it out of the
+/// import. Text with wider characters before the link is the case that failed
+/// as "in the middle of the codepoint".
+#[test]
+fn a_linked_picture_at_an_address_is_one_link_and_the_note_survives() {
+    let (document, _) = convert_enml(
+        "<en-note><div>caf\u{e9} \u{2014} <a href=\"https://example.com/page\">go <img src=\"https://example.com/a.png\"/> now</a> after</div></en-note>",
+    );
+
+    let rows = body_rows(&document);
+    let links: Vec<_> = document
+        .read(rows[0])
+        .unwrap()
+        .content
+        .attrs()
+        .iter()
+        .filter(|attr| attr.role == "link")
+        .cloned()
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].value,
+        AttrValue::Url("https://example.com/page".into())
+    );
+    assert_eq!(
+        links[0].label.as_deref(),
+        Some("go https://example.com/a.png now")
+    );
+}
+
+/// A left-out element whose reason does not say what to build says a little
+/// more in the log: the attribute names of one with no address, and what a
+/// `data:` address says it holds. Never a value or the data itself.
+#[test]
+fn a_left_out_element_says_what_it_carried() {
+    let (_, warnings) = convert_enml(
+        "<en-note><div><img alt=\"secret words\" data-src=\"https://example.com/a.png\"/></div><div><object data=\"data:image/svg+xml;base64,QUJD\"/></div></en-note>",
+    );
+    let messages: Vec<&str> = warnings
+        .iter()
+        .map(|warning| warning.message.as_str())
+        .collect();
+    assert!(
+        messages.contains(
+            &"<img> with no address was left out; nothing is fetched (attributes: alt data-src)"
+        ),
+        "{messages:?}"
+    );
+    assert!(
+        messages.contains(
+            &"<object> with a data address was left out; nothing is fetched (declared image/svg+xml, under 1 KB, in the data attribute)"
+        ),
+        "{messages:?}"
+    );
+    assert!(messages.iter().all(|message| {
+        !message.contains("secret") && !message.contains("example.com") && !message.contains("QUJD")
+    }));
+}
+
+/// The third rung of text elements: typewriter text is code, a defined term
+/// is italic, a short quotation gets its marks, and an abbreviation or an
+/// insertion keeps its words. A table's caption is a bold line above it.
+/// None of them is reported, because nothing a reader looks for is lost.
+#[test]
+fn more_text_elements_and_a_table_caption_are_kept() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div><tt>mono</tt> <dfn>term</dfn> <q>said</q> <abbr title=\"long\">HTML</abbr> <acronym>NASA</acronym> <ins>added</ins></div><table><caption>Prices</caption><tr><td>a</td><td>b</td></tr></table></en-note>",
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let texts = row_texts(&document);
+    assert_eq!(texts[0], "mono term \u{201c}said\u{201d} HTML NASA added");
+    assert_eq!(texts[1], "Prices");
+    let rows = body_rows(&document);
+    let look = |word: &str| {
+        document
+            .runs(rows[0])
+            .unwrap()
+            .into_iter()
+            .find(|run| run.text == word)
+            .map(|run| (run.italic, run.code))
+            .unwrap_or_else(|| panic!("{word} is in the row"))
+    };
+    assert_eq!(look("mono"), (false, true));
+    assert_eq!(look("term"), (true, false));
+    assert!(document.runs(rows[1]).unwrap()[0].bold);
+}

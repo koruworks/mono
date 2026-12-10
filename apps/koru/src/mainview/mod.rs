@@ -11205,6 +11205,16 @@ impl MainView {
             Request::SetTelemetryConsent(on) => {
                 koru_workspace_host::telemetry_consent::set(on);
             }
+            Request::SetProfiling(on) => {
+                let now = crate::settings_view::set_profiling(on);
+                for (_, group) in self.panes.iter_groups_mut() {
+                    for tab in group.tabs_mut().iter_mut() {
+                        if let TabView::Settings(view) = &mut tab.view {
+                            view.set_profiling(now);
+                        }
+                    }
+                }
+            }
             Request::SetAppMenuEntry(on) => self.set_app_menu_entry(on),
             // **The way in, not a second copy of the rows.** The provider rows
             // are Koru AI's and stay there; Settings names the section and
@@ -17962,9 +17972,19 @@ impl View for MainView {
         // The rail's numbers. Visible means *the tasks mode is on screen*: a
         // sidebar showing documents, or shut, makes no task traffic at all.
         let rail_visible = self.sidebar.is_open() && self.explore.showing_tasks();
+        // The Store said this workspace's attributed nodes changed: a task
+        // moved on another device, a colour set in another window. Read once
+        // here, because two readers hang off it — the tasks surfaces below
+        // and the navigator's colours and priority flags, which have no
+        // clock of their own.
+        let store_said_changed = self.task_events.take_changed(self.current_workspace());
+        if store_said_changed {
+            self.document_appearances.changed(now);
+        }
         let appearances_changed = self.document_appearances.maintain(
             self.sidebar.is_open()
                 && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Documents,
+            self.task_events.live(),
             now,
         );
         if appearances_changed {
@@ -17975,7 +17995,7 @@ impl View for MainView {
         // device, a tick in another window. The same door a write from this
         // window uses, so the rail and the page ask now rather than on their
         // half-minute timers.
-        if self.task_events.take_changed(self.current_workspace()) {
+        if store_said_changed {
             self.tasks_changed();
         }
         let told = self.task_events.live();

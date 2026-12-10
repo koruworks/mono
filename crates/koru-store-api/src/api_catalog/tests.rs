@@ -358,9 +358,11 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // workspaces in the trash here that the account still holds (P2, P4:
     // `…/trashed-in-account` and its `…/acknowledge`) are two more public
     // rows over two more paths. Final document removal adds two internal
-    // adapter paths for freezing and releasing the local source.
-    assert_eq!(ROUTES.len(), 136, "a row was added or removed");
-    assert_eq!(paths.len(), 112, "a path was added or removed");
+    // adapter paths for freezing and releasing the local source. Importing
+    // many documents in one call (`…/documents/import`) is one more public
+    // row over one more path.
+    assert_eq!(ROUTES.len(), 137, "a row was added or removed");
+    assert_eq!(paths.len(), 113, "a path was added or removed");
 }
 
 #[test]

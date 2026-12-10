@@ -11,6 +11,7 @@
 //! did. Failure comes back as a toast, and the draft it carries restores the
 //! form so the report is never lost to a dropped connection.
 
+mod crash_reports;
 pub(crate) mod draft;
 mod logs;
 pub(crate) mod outbox;
@@ -493,9 +494,9 @@ impl FeedbackView {
 ///
 /// **Called on the submit worker, never on the caller** — see
 /// [`submit::spawn_prepared`]. Reading the log directory and deflating up to
-/// two megabytes is not work the frame drawing the thank-you page can afford.
+/// ten megabytes is not work the frame drawing the thank-you page can afford.
 fn collect_logs_zip() -> Option<Vec<u8>> {
-    let root = koru_channel::store_root()?.join(koru_log::LOG_DIR);
+    let root = crate::settings_view::logs_store_root()?.join(koru_log::LOG_DIR);
     let mut files = Vec::new();
     let entries = std::fs::read_dir(&root).ok()?;
     for entry in entries.flatten() {
@@ -508,6 +509,7 @@ fn collect_logs_zip() -> Option<Vec<u8>> {
             files.push((name, bytes));
         }
     }
+    files.extend(crash_reports::recent());
     zip_logs(files).ok()
 }
 

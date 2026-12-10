@@ -58,6 +58,8 @@ pub(crate) struct Rows<'a> {
     pub(crate) layout_applied: bool,
     /// This device's telemetry answer; `None` draws no Privacy card.
     pub(crate) telemetry: Option<bool>,
+    /// Whether the profiling log is being written; `None` draws no row.
+    pub(crate) profiling: Option<bool>,
     /// Whether Koru's app-menu entry is there; `None` draws no row.
     pub(crate) app_menu: Option<bool>,
     /// The host can open the sample document, so *Document fonts* links to it.
@@ -841,6 +843,20 @@ pub(crate) fn system(b: &mut Builder<'_>, rows: &Rows<'_>) {
             Some(koru_i18n::t(lang, Key::SettingsShareUsageDataHint)),
             on,
             Action::TelemetryConsent(!on),
+        );
+    }
+
+    // **Off unless somebody is chasing a slow or hot computer.** While it
+    // is on, every Koru process writes what it uses to one log that goes out
+    // with a report, which is how a problem a person can only describe as
+    // "it is still busy" gets a cause.
+    if let Some(on) = rows.profiling {
+        b.card(Some(koru_i18n::t(lang, Key::SettingsDiagnostics)));
+        b.row_toggle(
+            koru_i18n::t(lang, Key::SettingsRecordPerformance),
+            Some(koru_i18n::t(lang, Key::SettingsRecordPerformanceHint)),
+            on,
+            Action::Profiling(!on),
         );
     }
 

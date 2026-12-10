@@ -401,7 +401,7 @@ fn live_entry_uses_current_manifest_before_flush_and_after_failed_projection() {
     let repo = backend.open_workspace(ws).unwrap();
     assert!(repo.entry(parent).unwrap().unwrap().trashed_at.is_none());
     assert!(store.document_entry_live(ws, child).unwrap().is_none());
-    repo.connection().execute_batch("CREATE TRIGGER fail_reindex BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+    repo.connection().execute_batch("CREATE TRIGGER fail_reindex BEFORE INSERT ON documents BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     store.flush(ws, manifest_id, at()).unwrap();
     assert!(repo.entry(parent).unwrap().unwrap().trashed_at.is_none());
     assert!(store.document_entry_live(ws, child).unwrap().is_none());

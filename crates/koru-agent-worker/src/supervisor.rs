@@ -692,6 +692,8 @@ enum Msg {
     Exited {
         generation: u64,
         code: Option<i32>,
+        /// The signal that ended the child, where the system has signals.
+        signal: Option<i32>,
         stderr_tail: Option<String>,
     },
     /// The child's job reported its memory limit. Sent by the memory watch
@@ -944,11 +946,29 @@ impl<P: Send + Sync + 'static> Control<P> {
                     self.machine.on(Event::Ready, Instant::now())
                 }
                 Msg::ProbeFailed { generation, error } if generation == self.generation => {
+                    // Written, not only kept for the status page: a child
+                    // that is ended for not answering leaves no line of its
+                    // own, and a report then shows it starting over and over
+                    // with nothing to say why.
+                    tracing::warn!(
+                        target: "koru::worker",
+                        role = self.spec.role,
+                        generation,
+                        error = %error,
+                        "worker did not become ready"
+                    );
                     self.record_error(&error);
                     self.notify(WorkerEventKind::ProbeFailed { error });
                     self.machine.on(Event::Unhealthy, Instant::now())
                 }
                 Msg::HealthFailed { generation, error } if generation == self.generation => {
+                    tracing::warn!(
+                        target: "koru::worker",
+                        role = self.spec.role,
+                        generation,
+                        error = %error,
+                        "worker failed its health check"
+                    );
                     self.record_error(&error);
                     self.notify(WorkerEventKind::HealthFailed { error });
                     self.machine.on(Event::Unhealthy, Instant::now())
@@ -956,9 +976,10 @@ impl<P: Send + Sync + 'static> Control<P> {
                 Msg::Exited {
                     generation,
                     code,
+                    signal,
                     stderr_tail,
                 } if generation == self.generation => {
-                    self.reap(code, stderr_tail);
+                    self.reap(code, signal, stderr_tail);
                     self.machine.on(Event::Exited, Instant::now())
                 }
                 Msg::MemoryLimit { generation } if generation == self.generation => {
@@ -1198,6 +1219,7 @@ impl<P: Send + Sync + 'static> Control<P> {
                 let _ = self.tx.send(Msg::Exited {
                     generation: self.generation,
                     code: None,
+                    signal: None,
                     stderr_tail: None,
                 });
             }
@@ -1318,7 +1340,13 @@ impl<P: Send + Sync + 'static> Control<P> {
         std::thread::Builder::new()
             .name("koru-worker waiter".into())
             .spawn(move || {
-                let code = child.wait().ok().and_then(|status| status.code());
+                let status = child.wait().ok();
+                let code = status.and_then(|status| status.code());
+                #[cfg(unix)]
+                let signal = status
+                    .and_then(|status| std::os::unix::process::ExitStatusExt::signal(&status));
+                #[cfg(not(unix))]
+                let signal = None;
                 let stderr_tail = stderr_rx.and_then(|rx| {
                     rx.recv_timeout(STDERR_FLUSH_TIMEOUT)
                         .ok()
@@ -1334,6 +1362,7 @@ impl<P: Send + Sync + 'static> Control<P> {
                 let _ = tx.send(Msg::Exited {
                     generation: raw_generation,
                     code,
+                    signal,
                     stderr_tail,
                 });
             })
@@ -1486,10 +1515,27 @@ impl<P: Send + Sync + 'static> Control<P> {
             .expect("spawn graceful stop");
     }
 
-    fn reap(&mut self, code: Option<i32>, stderr_tail: Option<String>) {
+    fn reap(&mut self, code: Option<i32>, signal: Option<i32>, stderr_tail: Option<String>) {
         self.live = None;
         let generation = Generation(self.generation);
         let unexpected = self.stopping.is_none() || code.is_some_and(|c| c != 0);
+        // **Every unasked-for end, with how it ended.** A child that is
+        // killed or crashes writes no last line of its own, and the restart
+        // line said only that it had exited. An exit code is the child's own
+        // decision; a signal is the system's or a crash (9 is a kill, 11 and
+        // 6 are crashes), and neither code nor signal is a child that could
+        // not be started.
+        if unexpected {
+            tracing::warn!(
+                target: "koru::worker",
+                role = self.spec.role,
+                generation = self.generation,
+                code = ?code,
+                signal = ?signal,
+                asked_to_stop = self.stopping.is_some(),
+                "worker ended on its own"
+            );
+        }
         let already_memory_limited = self.memory_limit_generation == Some(self.generation);
         if unexpected {
             let exit_label = code.map_or_else(|| "signal".to_owned(), |c| format!("exit {c}"));

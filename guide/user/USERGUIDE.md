@@ -5626,8 +5626,12 @@ reminder, recurrence, flag and assignee are not imported; **FAILED** names each
 affected note. Ordinary Evernote reminders do not become due dates, and merged
 table cells are flattened while their text is kept.
 
-A note Koru cannot import is left out on its own, and **FAILED** names it by
-its number and title; every other note in the export is still imported. An
+A note Koru cannot import is left out on its own; every other note in the
+export is still imported. **FAILED** lists each affected note by its title,
+the same title to search for in Evernote, with what went wrong for that note
+underneath: one line per reason, whether the note was left out or was
+imported with something missing. A reason met several times in one note is
+one line with a count. An
 export is refused as a whole only when the file around the notes is itself
 unsafe to read.
 
@@ -5639,6 +5643,15 @@ written in it and **Include recent application logs** ticked, so you can add a
 few words and send. If the computer ran out of disk space, it offers **Try
 Again** for the same files. **Details** shows the technical reason, and **Copy
 error** copies it.
+
+If Koru stays busy or slow, after a large import for example, turn on
+**Settings → System → Diagnostics → Record performance** before you send a
+report. While it is on, every part of Koru writes how much processor and
+memory it uses to a log on your computer, about every fifteen seconds while
+it is working. The log holds numbers and the names of Koru's own tasks, never
+your notes, and it goes out with **Include recent application logs**. Leave it
+on for a few minutes while the problem shows, send the report, then turn it
+off.
 
 A note Evernote marked deleted or inactive is created directly in the workspace
 Trash, using Evernote's deletion time when it is valid. It never flashes in the

@@ -24,6 +24,9 @@ pub(crate) async fn serve(
     use tower::ServiceExt as _;
     let trusted_router = koru_store_api::router_for_trusted_requests(Arc::clone(&state));
     while let Some(command) = requests.recv().await {
+        // Until the end of this turn of the loop: what a refused caller is
+        // told the worker was busy with, and the slow line if it was long.
+        let _serving = super::queue_log::serving(super::queue_log::label(&command));
         match command {
             WorkerCommand::Noop(reply) => {
                 let _ = reply.send(());

@@ -38,8 +38,8 @@ pub mod sync;
 
 pub use catalog::CatalogWatch;
 pub use http::{
-    Client, Discovery, PublicError, PublicFailure, PublicResult, Renewal, RetryPolicy,
-    StreamingBody, VersionSnapshot,
+    Client, Discovery, ImportingDocument, PublicError, PublicFailure, PublicResult, Renewal,
+    RetryPolicy, StreamingBody, VersionSnapshot,
 };
 /// The bodies these calls carry, re-exported so a caller names one crate.
 ///

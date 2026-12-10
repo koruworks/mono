@@ -117,6 +117,7 @@ pub const CONTROL_SCOPE: &str = "gateway.control";
 /// [`CONTROL_SCOPE`]'s are pinned.
 pub const EVENTS_READ_SCOPE: &str = "events.read";
 
+pub use koru_store_client::ImportingDocument;
 pub use koru_store_client::{
     Ack, BatchId, Connection, CreateProfileWithWorkspace, Created, CreatedProfile, DeletedProfile,
     DeletedProfileListing, DeletionId, Discovery, DocumentOutline, EnsureLiveWorkspace,

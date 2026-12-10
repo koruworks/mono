@@ -72,6 +72,7 @@ impl Importer for TextBundleImporter {
                     sources.push((markdown, original));
                 }
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: original,
                     code: None,
                     arguments: Vec::new(),
@@ -356,6 +357,7 @@ fn validate_info_bytes(
 ) -> Result<(), ImportError> {
     let Some(bytes) = bytes else {
         warnings.push(ImportWarning {
+            subject: None,
             source: source.to_path_buf(),
             code: None,
             arguments: Vec::new(),
@@ -377,6 +379,7 @@ fn validate_info_bytes(
         }
     } else {
         warnings.push(ImportWarning {
+            subject: None,
             source: source.to_path_buf(),
             code: None,
             arguments: Vec::new(),

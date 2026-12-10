@@ -40,6 +40,7 @@ fn a_stage_is_noted_once_when_it_is_entered() {
 #[test]
 fn warnings_are_counted_by_kind_in_the_order_they_first_appear() {
     let warning = |code| koru_import::ImportWarning {
+        subject: None,
         source: PathBuf::from("source"),
         code,
         arguments: Vec::new(),
@@ -70,6 +71,7 @@ fn warnings_are_counted_by_kind_in_the_order_they_first_appear() {
 #[test]
 fn reasons_are_counted_per_distinct_reason_most_frequent_first() {
     let warning = |code, message: &str| koru_import::ImportWarning {
+        subject: None,
         source: PathBuf::from("source"),
         code,
         arguments: Vec::new(),
@@ -88,9 +90,140 @@ fn reasons_are_counted_per_distinct_reason_most_frequent_first() {
             warning(unknown, "<cite>"),
         ]),
         [
-            ("evernote_unknown_element", "<cite>", 3),
-            ("evernote_unknown_element", "<sup>", 1),
-            ("evernote_mime_mismatch", "<cite>", 1),
+            reason("evernote_unknown_element", "<cite>", 3, None),
+            reason("evernote_unknown_element", "<sup>", 1, None),
+            reason("evernote_mime_mismatch", "<cite>", 1, None),
         ]
+    );
+}
+
+fn reason(code: &'static str, shape: &str, count: usize, example: Option<&str>) -> Reason {
+    Reason {
+        code,
+        shape: shape.to_owned(),
+        count,
+        example: example.map(str::to_owned),
+    }
+}
+
+/// Reasons that differ only in a number are one line with the first written
+/// out, so 875 notes left out by number cannot use up the limit. A number
+/// that is part of a name stays, because it says which kind.
+#[test]
+fn reasons_that_differ_only_in_a_number_are_counted_together() {
+    let omitted = |message: &str| koru_import::ImportWarning {
+        subject: None,
+        source: PathBuf::from("source"),
+        code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
+        arguments: Vec::new(),
+        message: message.to_owned(),
+    };
+    assert_eq!(
+        reasons(&[
+            omitted("note 345 was left out: pos is 93, but the length is 4"),
+            omitted("note 9,812 was left out: pos is 46, but the length is 3"),
+            omitted("element <h1> in utf-8 named a.mp3"),
+        ]),
+        [
+            reason(
+                "evernote_note_omitted",
+                "note N was left out: pos is N, but the length is N",
+                2,
+                Some("note 345 was left out: pos is 93, but the length is 4"),
+            ),
+            reason(
+                "evernote_note_omitted",
+                "element <h1> in utf-8 named a.mp3",
+                1,
+                None,
+            ),
+        ]
+    );
+}
+
+struct OneBlob {
+    fails: bool,
+}
+
+impl koru_import::BlobSink for OneBlob {
+    fn put(
+        &self,
+        _bytes: Vec<u8>,
+        mime: &str,
+        _filename: Option<&str>,
+    ) -> Result<koru_import::StoredBlob, ImportError> {
+        if self.fails {
+            return Err(ImportError::new("refused"));
+        }
+        Ok(koru_import::StoredBlob {
+            hash: "hash".into(),
+            mime: mime.to_owned(),
+        })
+    }
+}
+
+/// Every file handed to the Store is counted, a refused one as failed too,
+/// and the time to the first is kept from the first only.
+#[test]
+fn files_handed_to_the_store_are_counted_and_timed() {
+    use koru_import::BlobSink as _;
+
+    let inner = OneBlob { fails: false };
+    let sink = TimedBlobSink::new(&inner);
+    assert_eq!(sink.times().first_after_ms, None);
+    assert_eq!(sink.times().stored, 0);
+    sink.put(vec![1], "image/png", None).expect("stored");
+    let first = sink.times().first_after_ms;
+    assert!(first.is_some());
+    sink.put_from(
+        &|| Box::new(std::io::Cursor::new(vec![2])),
+        "image/png",
+        None,
+    )
+    .expect("stored");
+    let times = sink.times();
+    assert_eq!((times.stored, times.failed), (2, 0));
+    assert_eq!(times.first_after_ms, first);
+
+    let inner = OneBlob { fails: true };
+    let sink = TimedBlobSink::new(&inner);
+    assert!(sink.put(vec![1], "image/png", None).is_err());
+    assert_eq!((sink.times().stored, sink.times().failed), (1, 1));
+}
+
+/// A line is due thirty seconds after the last, and carries only what was
+/// stored since then; the totals keep everything.
+#[test]
+fn the_store_pass_says_how_far_it_is_every_thirty_seconds() {
+    let mut log = StoringLog::new("evernote", 3);
+    let start = log.last_line;
+    log.all.add(Duration::from_millis(200), false);
+    log.since_line.add(Duration::from_millis(200), false);
+    log.all.add(Duration::from_millis(900), true);
+    log.since_line.add(Duration::from_millis(900), true);
+    assert_eq!(log.due(start + Duration::from_secs(29)), None);
+    assert_eq!(
+        log.due(start + STORING_LINE_EVERY),
+        Some(Span {
+            calls: 2,
+            micros: 1_100_000,
+            slowest_micros: 900_000,
+            asked_again: 1,
+        })
+    );
+    assert_eq!(
+        log.due(start + STORING_LINE_EVERY + Duration::from_secs(1)),
+        None
+    );
+    assert_eq!(log.since_line, Span::default());
+    let times = log.times();
+    assert_eq!(
+        (
+            times.calls,
+            times.store_ms,
+            times.slowest_ms,
+            times.asked_again
+        ),
+        (2, 1100, 900, 1)
     );
 }

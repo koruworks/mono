@@ -18095,6 +18095,65 @@
         ],
         "type": "object"
       },
+      "ImportDocuments": {
+        "description": "`POST /v1/workspaces/{id}/documents/import`: many documents registered\nas one change to the workspace's list.\n\nEach entry is what `POST /v1/workspaces/{id}/documents` takes for an\nimport, so it must carry its `id` and its `snapshot`. Entries are taken in\norder, and one may name an earlier one as its `parent`.",
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/NewDocument"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "documents"
+        ],
+        "type": "object"
+      },
+      "ImportedDocument": {
+        "description": "One document's answer in [`ImportedDocuments`]: stored, or refused with\nthe same stable code and message the single-document route answers with.\nA refused document does not fail the request and leaves the others stored.",
+        "properties": {
+          "code": {
+            "description": "The stable error code when it was not.",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The document's id when it was stored."
+          },
+          "message": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ImportedDocuments": {
+        "description": "What a batch import answers with: one entry per document sent, in the\norder they were sent.",
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedDocument"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "documents"
+        ],
+        "type": "object"
+      },
       "IncompleteReason": {
         "description": "Why a usage fact is incomplete. Recorded rather than guessed, because a\nwrong assumption here misprices every run silently (§17.2).",
         "oneOf": [
@@ -51084,6 +51143,71 @@
           }
         ],
         "summary": "Register a new document in the workspace"
+      }
+    },
+    "/v1/workspaces/{id}/documents/import": {
+      "post": {
+        "description": "one answer per document, in order: its id, or the code and message it was refused with",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportDocuments"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportedDocuments"
+                }
+              }
+            },
+            "description": "one answer per document, in order: its id, or the code and message it was refused with"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "edit_documents"
+            ]
+          }
+        ],
+        "summary": "Register many imported documents as one change to the workspace"
       }
     },
     "/v1/workspaces/{id}/documents/{document}/history": {

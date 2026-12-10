@@ -191,6 +191,7 @@ impl PreparedImport for PreparedOneNote {
                 .warnings
                 .iter()
                 .map(|message| ImportWarning {
+                    subject: None,
                     source: PathBuf::new(),
                     code: None,
                     arguments: Vec::new(),
@@ -1263,6 +1264,7 @@ impl Build<'_> {
 
     fn warn(&mut self, source: &Path, message: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: source.to_path_buf(),
             code: None,
             arguments: Vec::new(),

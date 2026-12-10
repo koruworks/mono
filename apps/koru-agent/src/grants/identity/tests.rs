@@ -182,3 +182,17 @@ fn paths_are_compared_after_canonicalisation() {
         Refusal::NotThisKoru
     );
 }
+
+/// Everything above fakes the operating system. This asks the real one the
+/// one question a fake cannot vouch for — which image a live pid is running —
+/// about the only process a test can be sure exists: itself. Names are
+/// compared rather than paths, because resolving a path reads the disk.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_os_names_the_image_a_live_process_is_running() {
+    let image = Os
+        .image_of(std::process::id())
+        .expect("this process is running an image");
+    let own = std::env::current_exe().expect("this process has an executable");
+    assert_eq!(image.file_name(), own.file_name());
+}

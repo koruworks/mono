@@ -282,3 +282,50 @@ fn a_workspace_from_before_trashed_by_gains_the_column_on_open() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Adding one document to a listing writes that document's row and leaves
+/// the others as they were: the cost of a reindex is what changed, not the
+/// size of the workspace.
+#[test]
+fn reindexing_writes_only_the_rows_that_differ() {
+    let mut repo = repo();
+    let mut entries: Vec<DocumentEntry> = (0..50)
+        .map(|at| entry(&format!("note {at}"), None, at))
+        .collect();
+    repo.reindex(&entries).unwrap();
+    let changes = |repo: &SqliteWorkspace| -> i64 {
+        repo.connection()
+            .query_row("SELECT total_changes()", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    let before = changes(&repo);
+    repo.reindex(&entries).unwrap();
+    assert_eq!(
+        changes(&repo) - before,
+        0,
+        "an unchanged listing writes nothing"
+    );
+
+    entries.push(entry("one more", None, 50));
+    let before = changes(&repo);
+    repo.reindex(&entries).unwrap();
+    assert_eq!(changes(&repo) - before, 1, "one new document is one row");
+    assert_eq!(DocumentIndex::entries(&repo).unwrap(), entries);
+}
+
+/// A document put in the middle moves every later one down the walk, and a
+/// removed one is deleted: the table still ends equal to the walk.
+#[test]
+fn a_reindex_after_an_insert_in_the_middle_and_a_removal_matches_the_walk() {
+    let mut repo = repo();
+    let mut entries: Vec<DocumentEntry> = (0..6)
+        .map(|at| entry(&format!("note {at}"), None, at))
+        .collect();
+    repo.reindex(&entries).unwrap();
+    entries.insert(2, entry("in the middle", None, 2));
+    entries.remove(5);
+    entries[0].title = "renamed".into();
+    repo.reindex(&entries).unwrap();
+    assert_eq!(DocumentIndex::entries(&repo).unwrap(), entries);
+}

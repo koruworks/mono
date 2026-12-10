@@ -3609,6 +3609,9 @@ pub enum Key {
     // title and body are **placeholders awaiting the maintainers' copy**
     // (ADR-176-consenton's 2026-10-11 amendment).
     SettingsPrivacy,
+    SettingsDiagnostics,
+    SettingsRecordPerformance,
+    SettingsRecordPerformanceHint,
     SettingsShareUsageData,
     SettingsShareUsageDataHint,
     // Link previews in Bot and AI replies (2026-11-27).
@@ -6023,7 +6026,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4357] = [
+    pub const ALL: [Key; 4360] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8511,6 +8514,9 @@ impl Key {
         Key::LinkStartOverCancel,
         Key::LinkStartOverFailed,
         Key::SettingsPrivacy,
+        Key::SettingsDiagnostics,
+        Key::SettingsRecordPerformance,
+        Key::SettingsRecordPerformanceHint,
         Key::SettingsShareUsageData,
         Key::SettingsShareUsageDataHint,
         Key::SettingsLinkPreviews,
@@ -16167,14 +16173,14 @@ pub const ROWS: &[Row] = &[
     // dictionary content, not UI strings — only the furniture is translated.
     Row {
         key: Key::ImportWarningEvernoteNoteOmitted,
-        en: "Evernote note {} (“{}”) could not be imported and was left out. The other notes were imported.",
-        es: "No se pudo importar la nota {} de Evernote («{}») y se omitió. Las demás notas se importaron.",
-        pt_br: "Não foi possível importar a nota {} do Evernote (“{}”), e ela foi deixada de fora. As outras notas foram importadas.",
-        de: "Die Evernote-Notiz {} („{}“) konnte nicht importiert werden und wurde ausgelassen. Die anderen Notizen wurden importiert.",
-        fr: "La note Evernote {} (« {} ») n’a pas pu être importée et a été ignorée. Les autres notes ont été importées.",
-        ar: "تعذّر استيراد ملاحظة Evernote رقم {} («{}») فتم تجاوزها. تم استيراد الملاحظات الأخرى.",
-        zh_hans: "无法导入 Evernote 笔记 {}（“{}”），已将其跳过。其他笔记已导入。",
-        ja: "Evernote ノート {}（「{}」）はインポートできなかったため、スキップしました。ほかのノートはインポートされました。",
+        en: "This note could not be imported and was left out ({}).",
+        es: "No se pudo importar esta nota y se omitió ({}).",
+        pt_br: "Não foi possível importar esta nota, e ela foi deixada de fora ({}).",
+        de: "Diese Notiz konnte nicht importiert werden und wurde ausgelassen ({}).",
+        fr: "Cette note n’a pas pu être importée et a été ignorée ({}).",
+        ar: "تعذّر استيراد هذه الملاحظة فتم تجاوزها ({}).",
+        zh_hans: "无法导入此笔记，已将其跳过（{}）。",
+        ja: "このノートはインポートできなかったため、スキップしました（{}）。",
     },
     Row {
         key: Key::SpellingIgnore,
@@ -24160,6 +24166,9 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     // Telemetry consent: the English is the maintainers' (2026-10-12); the other
     // languages await a native review.
     Row { key: Key::SettingsPrivacy, en: "Privacy", es: "Privacidad", pt_br: "Privacidade", de: "Datenschutz", fr: "Confidentialité", ar: "الخصوصية", zh_hans: "隐私", ja: "プライバシー" },
+    Row { key: Key::SettingsDiagnostics, en: "Diagnostics", es: "Diagnóstico", pt_br: "Diagnóstico", de: "Diagnose", fr: "Diagnostic", ar: "التشخيص", zh_hans: "诊断", ja: "診断" },
+    Row { key: Key::SettingsRecordPerformance, en: "Record performance", es: "Registrar el rendimiento", pt_br: "Registrar o desempenho", de: "Leistung aufzeichnen", fr: "Enregistrer les performances", ar: "تسجيل الأداء", zh_hans: "记录性能", ja: "パフォーマンスを記録" },
+    Row { key: Key::SettingsRecordPerformanceHint, en: "While this is on, Koru writes how much processor and memory each of its parts uses to a log on this computer. Turn it on before sending a report about Koru being slow or busy, and off afterwards. The log holds numbers only, never your notes.", es: "Mientras está activado, Koru anota en un registro de este equipo cuánto procesador y memoria usa cada una de sus partes. Actívalo antes de enviar un informe sobre lentitud o actividad excesiva de Koru y desactívalo después. El registro solo contiene números, nunca tus notas.", pt_br: "Enquanto estiver ativado, o Koru grava em um registro neste computador quanto processador e memória cada uma de suas partes usa. Ative antes de enviar um relatório sobre lentidão ou atividade excessiva do Koru e desative depois. O registro contém apenas números, nunca suas notas.", de: "Solange dies aktiviert ist, schreibt Koru in ein Protokoll auf diesem Computer, wie viel Prozessor und Arbeitsspeicher jeder seiner Teile verwendet. Schalte es ein, bevor du einen Bericht über ein langsames oder ausgelastetes Koru sendest, und danach wieder aus. Das Protokoll enthält nur Zahlen, niemals deine Notizen.", fr: "Tant que cette option est activée, Koru consigne dans un journal sur cet ordinateur la part de processeur et de mémoire utilisée par chacun de ses composants. Activez-la avant d’envoyer un rapport sur un Koru lent ou très sollicité, puis désactivez-la. Le journal ne contient que des chiffres, jamais vos notes.", ar: "ما دام هذا الخيار مفعّلًا، يكتب Koru في سجل على هذا الحاسوب مقدار ما يستخدمه كل جزء منه من المعالج والذاكرة. فعّله قبل إرسال تقرير عن بطء Koru أو انشغاله، ثم عطّله بعد ذلك. يحتوي السجل على أرقام فقط، ولا يحتوي على ملاحظاتك أبدًا.", zh_hans: "开启后，Koru 会把各个部分占用的处理器和内存写入这台电脑上的日志。在发送有关 Koru 变慢或持续繁忙的报告之前开启，之后再关闭。日志只包含数字，绝不包含你的笔记。", ja: "オンの間、Koru は各部分が使うプロセッサとメモリの量をこのコンピュータ上のログに書き込みます。Koru が遅い、または負荷が高いという報告を送る前にオンにし、送信後にオフにしてください。ログに含まれるのは数値だけで、ノートの内容は含まれません。" },
     Row { key: Key::SettingsShareUsageData, en: "Share anonymous usage data", es: "Compartir datos de uso anónimos", pt_br: "Compartilhar dados de uso anônimos", de: "Anonyme Nutzungsdaten teilen", fr: "Partager des données d'utilisation anonymes", ar: "مشاركة بيانات الاستخدام المجهولة", zh_hans: "共享匿名使用数据", ja: "匿名の使用状況データを共有" },
     Row { key: Key::SettingsShareUsageDataHint, en: "Which features are used and how well Koru runs on this device. Never your documents or anything you type. Turning it off also deletes anything not yet sent.", es: "Qué funciones se usan y cómo funciona Koru en este dispositivo. Nunca tus documentos ni nada de lo que escribes. Al desactivarlo también se borra lo que aún no se ha enviado.", pt_br: "Quais recursos são usados e como o Koru funciona neste dispositivo. Nunca seus documentos nem nada que você digita. Ao desativar, também é apagado o que ainda não foi enviado.", de: "Welche Funktionen genutzt werden und wie gut Koru auf diesem Gerät läuft. Niemals Ihre Dokumente oder etwas, das Sie eingeben. Beim Ausschalten wird auch alles gelöscht, was noch nicht gesendet wurde.", fr: "Les fonctions utilisées et le bon fonctionnement de Koru sur cet appareil. Jamais vos documents ni ce que vous tapez. Le désactiver supprime aussi ce qui n'a pas encore été envoyé.", ar: "الميزات المستخدمة ومدى جودة عمل Koru على هذا الجهاز. لا يشمل أبدًا مستنداتك أو أي شيء تكتبه. يؤدي إيقافه أيضًا إلى حذف كل ما لم يُرسل بعد.", zh_hans: "使用了哪些功能，以及 Koru 在此设备上的运行情况。绝不包含你的文档或你输入的任何内容。关闭后，尚未发送的内容也会被删除。", ja: "どの機能が使われているか、この端末で Koru がどの程度快適に動いているか。文書や入力した内容は一切含みません。オフにすると、まだ送信されていないデータも削除されます。" },
     Row { key: Key::SettingsLinkPreviews, en: "Link previews", es: "Vistas previas de enlaces", pt_br: "Prévias de links", de: "Linkvorschauen", fr: "Aperçus des liens", ar: "معاينات الروابط", zh_hans: "链接预览", ja: "リンクのプレビュー" },

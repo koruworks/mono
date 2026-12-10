@@ -36,13 +36,14 @@ use koru_store_wire::internal::{CloudChangeOrigin, CloudLocalChange, CloudSyncSt
 use koru_store_wire::{
     AssociateBlob, BindProfileAccount, CaptureHistory, ClearProfileAccount, Created,
     DeleteWorkspaceQuery, DocumentLocation, DocumentOutline, EnsuredFileNote,
-    HistoryEntry as WireHistoryEntry, HistoryPage, HistoryQuery, LocalProfileRemoval,
-    LocalProfileRestoration, ManifestRef, MoveWorkspace, NewDocument, NewProfile, NewWorkspace,
-    OutlineHeading, PauseBlobTransfer, PersonalAttributesQuery, PersonalAttributesResponse,
-    PersonalDictionaryResponse, ProfileAccountBindingOutcome, ProfileAccountClearOutcome,
-    ProfileAppearance, ProfileLifecycleInventory, ProfileLifecycleInventoryItem,
-    ProfileTransportModeOutcome, RelabelHistory, RenameProfile, RenameWorkspace,
-    SeedDocumentRequest, SeedDocumentWithCandidateRequest, SetDictionaryWord, SetPersonalAttribute,
+    HistoryEntry as WireHistoryEntry, HistoryPage, HistoryQuery, ImportDocuments, ImportedDocument,
+    ImportedDocuments, LocalProfileRemoval, LocalProfileRestoration, ManifestRef, MoveWorkspace,
+    NewDocument, NewProfile, NewWorkspace, OutlineHeading, PauseBlobTransfer,
+    PersonalAttributesQuery, PersonalAttributesResponse, PersonalDictionaryResponse,
+    ProfileAccountBindingOutcome, ProfileAccountClearOutcome, ProfileAppearance,
+    ProfileLifecycleInventory, ProfileLifecycleInventoryItem, ProfileTransportModeOutcome,
+    RelabelHistory, RenameProfile, RenameWorkspace, SeedDocumentRequest,
+    SeedDocumentWithCandidateRequest, SetDictionaryWord, SetPersonalAttribute,
     SetProfileTransportMode, TransferDocuments, Transferred, WorkspaceAppearance,
     WorkspaceListQuery, WorkspaceOrder, WorkspaceUsage,
 };
@@ -939,6 +940,79 @@ pub async fn create_document(
     state.broadcast_manifest(workspace, delta);
     state.notify_replication();
     Ok(Json(Created { id }))
+}
+
+/// Register many imported documents as one change to the workspace's list.
+///
+/// One lock, one list commit and one broadcast for the whole batch, where
+/// the single-document route pays each of those per document. A document the
+/// Store refuses is answered in its own entry; the request fails only when
+/// the list itself could not be committed, and then nothing was stored.
+pub async fn import_documents(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<String>,
+    Json(body): Json<ImportDocuments>,
+) -> ApiResult<Json<ImportedDocuments>> {
+    caller.require(Scope::EditDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    // An entry without an id or a snapshot is refused in its own slot; the
+    // rest keep their order.
+    let mut answers: Vec<Option<ImportedDocument>> = Vec::with_capacity(body.documents.len());
+    let mut taken = Vec::with_capacity(body.documents.len());
+    for document in body.documents {
+        match (document.id, document.snapshot) {
+            (Some(id), Some(snapshot)) => {
+                answers.push(None);
+                taken.push(koru_store_core::service::ImportDocument {
+                    id,
+                    title: document.title,
+                    kind: document.kind,
+                    mime: document.mime,
+                    parent: document.parent,
+                    index: document.index,
+                    trashed_at: document.trashed_at,
+                    snapshot,
+                });
+            }
+            _ => answers.push(Some(ImportedDocument {
+                id: None,
+                code: Some(Code::InvalidRequest.as_str().to_owned()),
+                message: Some("a batch import entry needs an id and a snapshot".to_owned()),
+            })),
+        }
+    }
+    let (outcomes, delta) = lock(&state)?.import_documents(workspace, taken, now())?;
+    let mut outcomes = outcomes.into_iter();
+    let documents = answers
+        .into_iter()
+        .map(|answer| {
+            answer.unwrap_or_else(|| match outcomes.next() {
+                Some(Ok(id)) => ImportedDocument {
+                    id: Some(id),
+                    code: None,
+                    message: None,
+                },
+                Some(Err(error)) => ImportedDocument {
+                    id: None,
+                    code: Some(error.code().as_str().to_owned()),
+                    message: Some(error.message().to_owned()),
+                },
+                None => ImportedDocument {
+                    id: None,
+                    code: Some(Code::Internal.as_str().to_owned()),
+                    message: Some("the Store answered for fewer documents than it took".to_owned()),
+                },
+            })
+        })
+        .collect();
+    // After the commit, to everyone in the manifest room, as a single
+    // create does; nothing when nothing was added.
+    if !delta.is_empty() {
+        state.broadcast_manifest(workspace, delta);
+        state.notify_replication();
+    }
+    Ok(Json(ImportedDocuments { documents }))
 }
 
 /// The one note a file carries, creating it when it has none.

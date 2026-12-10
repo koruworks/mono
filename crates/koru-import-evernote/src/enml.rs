@@ -230,6 +230,36 @@ impl InlineBuffer {
     }
 }
 
+/// The links to place in one text, last first, none inside another.
+///
+/// **A link inside a link is dropped, and the outer one kept.** A picture
+/// that is a web address leaves its address as a link, and a web clip very
+/// often wraps that picture in a link of its own, so the two spans overlap.
+/// Each link replaces its text with one pill, which moves everything after
+/// it: placing the inner one first left the outer span pointing past the end
+/// of the text, and the whole note failed to build. The outer link is what a
+/// click did in the source, and its label still shows the picture's address.
+///
+/// A span that is empty, runs past the text or does not fall on character
+/// boundaries is dropped as well: a link is not worth a note.
+fn outermost_links(mut links: Vec<LinkSpan>, text: &str) -> Vec<LinkSpan> {
+    links.retain(|link| {
+        link.start < link.end
+            && link.end <= text.len()
+            && text.is_char_boundary(link.start)
+            && text.is_char_boundary(link.end)
+    });
+    links.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    let mut kept: Vec<LinkSpan> = Vec::with_capacity(links.len());
+    for link in links {
+        if kept.last().is_none_or(|last| link.start >= last.end) {
+            kept.push(link);
+        }
+    }
+    kept.reverse();
+    kept
+}
+
 /// Text with every line break folded into the space it stands for.
 ///
 /// **A line break in note markup is whitespace, never a new line.** The format
@@ -676,6 +706,21 @@ impl Converter<'_> {
             })
             .collect::<Vec<_>>();
         rendered.insert(1, format!("| {} |", vec!["---"; width].join(" | ")));
+        // A table's caption is a bold line above it: Koru's tables have no
+        // caption of their own, and the words say what the table is.
+        for child in &table.children {
+            if let EnmlNode::Element(caption) = child
+                && caption.name == "caption"
+                && !textual_content(caption).trim().is_empty()
+            {
+                let line = EnmlElement {
+                    name: "strong".into(),
+                    attributes: Vec::new(),
+                    children: caption.children.clone(),
+                };
+                self.render_flow(&[EnmlNode::Element(line)], parent, false)?;
+            }
+        }
         self.document
             .insert(
                 Parent::Node(parent),
@@ -990,6 +1035,7 @@ impl Converter<'_> {
 
     fn warn_resource(&mut self, code: ImportWarningCode, message: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(code),
             arguments: Vec::new(),
@@ -1148,6 +1194,7 @@ impl Converter<'_> {
                     .expect("inline collection starts with a segment")
                     .append(if checked { "☑" } else { "☐" }, state);
                 self.warnings.push(ImportWarning {
+                    subject: None,
                     source: self.source.clone(),
                     code: Some(ImportWarningCode::InlineCheckboxSimplified),
                     arguments: Vec::new(),
@@ -1173,8 +1220,17 @@ impl Converter<'_> {
 
                 let link_segment = segments.len() - 1;
                 let link_start = segments[link_segment].text.len();
+                // A short quotation is its words in quotation marks, which
+                // is how the source showed it.
+                let quoted = element.name == "q" && !textual_content(element).trim().is_empty();
+                if quoted && let Some(current) = segments.last_mut() {
+                    current.append("\u{201c}", &nested);
+                }
                 for child in &element.children {
                     self.collect_inline(child, &nested, segments);
+                }
+                if quoted && let Some(current) = segments.last_mut() {
+                    current.append("\u{201d}", &nested);
                 }
                 if element.name == "a" {
                     self.finish_link(element, segments, link_segment, link_start);
@@ -1258,9 +1314,7 @@ impl Converter<'_> {
                 .set_script(id, span.start..span.end, Some(span.script))
                 .map_err(build_error)?;
         }
-        let mut links = inline.links;
-        links.sort_by_key(|link| std::cmp::Reverse(link.start));
-        for link in links {
+        for link in outermost_links(inline.links, &inline.text) {
             let label = inline
                 .text
                 .get(link.start..link.end)
@@ -1279,6 +1333,7 @@ impl Converter<'_> {
 
     fn warn_unknown(&mut self, element: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(ImportWarningCode::EvernoteUnknownElement),
             arguments: Vec::new(),
@@ -1298,6 +1353,7 @@ impl Converter<'_> {
             return;
         }
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(code),
             arguments: Vec::new(),
@@ -1461,9 +1517,55 @@ fn left_out_media(element: &EnmlElement) -> Option<String> {
         "left out"
     };
     Some(format!(
-        "<{}> with {kind} was {outcome}; nothing is fetched",
-        element.name
+        "<{}> with {kind} was {outcome}; nothing is fetched{}",
+        element.name,
+        left_out_detail(element, address)
     ))
+}
+
+/// What the log adds about a left-out element whose reason alone does not
+/// say what to build: the attributes of one with no address, and what a
+/// `data:` address that was not read as a picture says it holds. Names and
+/// types only, cleaned for the log; never a value, an address or the data.
+fn left_out_detail(element: &EnmlElement, address: Option<&str>) -> String {
+    let Some(address) = address else {
+        let mut names: Vec<String> = element
+            .attributes
+            .iter()
+            .map(|(name, _)| crate::resources::log_token(name))
+            .collect();
+        names.sort();
+        names.dedup();
+        names.truncate(8);
+        return if names.is_empty() {
+            " (no attributes)".to_owned()
+        } else {
+            format!(" (attributes: {})", names.join(" "))
+        };
+    };
+    let address = address.trim();
+    let is_data = address
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+    if !is_data {
+        return String::new();
+    }
+    let header = address[5..].split(',').next().unwrap_or("");
+    let declared = header.split(';').next().unwrap_or("");
+    let size = match address.len() {
+        0..=1_024 => "under 1 KB",
+        1_025..=102_400 => "under 100 KB",
+        _ => "over 100 KB",
+    };
+    format!(
+        " (declared {}, {size}, in the {} attribute)",
+        crate::resources::log_token(declared),
+        if element.attribute("src").is_some() {
+            "src"
+        } else {
+            "data"
+        }
+    )
 }
 
 fn is_web_address(address: &str) -> bool {
@@ -1608,6 +1710,15 @@ fn known_inline_or_block(name: &str) -> bool {
             | "var"
             | "samp"
             | "kbd"
+            | "tt"
+            | "dfn"
+            | "q"
+            // An abbreviation's long form and an insertion's history have
+            // no place in Koru's text: the words themselves are kept.
+            | "abbr"
+            | "acronym"
+            | "ins"
+            | "caption"
             // No size or direction in Koru's text: the words are kept as
             // they are, and nothing is lost that a reader would look for.
             | "small"
@@ -1759,10 +1870,10 @@ fn extension_for_mime(mime: &str) -> &'static str {
 fn mark_for(element: &EnmlElement) -> Option<Mark> {
     match element.name.as_str() {
         "strong" | "b" => Some(Mark::Bold),
-        "em" | "i" | "cite" | "var" => Some(Mark::Italic),
+        "em" | "i" | "cite" | "var" | "dfn" => Some(Mark::Italic),
         "u" => Some(Mark::Underline),
         "s" | "strike" | "del" => Some(Mark::Strike),
-        "code" | "samp" | "kbd" => Some(Mark::Code),
+        "code" | "samp" | "kbd" | "tt" => Some(Mark::Code),
         _ => None,
     }
 }

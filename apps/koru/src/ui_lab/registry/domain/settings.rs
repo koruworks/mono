@@ -150,6 +150,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("OpenAiSetup"),
                         literal("OpenSampleDocument"),
                         literal("SetTelemetryConsent"),
+                        literal("SetProfiling"),
                         literal("SetAppMenuEntry"),
                         literal("SetAgentEnabled"),
                         literal("RestoreAgentDefaults"),

@@ -304,6 +304,7 @@ impl PreparedImport for PreparedGoogleDocs {
                             });
                         }
                         Err(error) => warnings.push(ImportWarning {
+                            subject: None,
                             source: PathBuf::from(format!("google://docs/{}", doc.id)),
                             code: None,
                             arguments: Vec::new(),
@@ -312,6 +313,7 @@ impl PreparedImport for PreparedGoogleDocs {
                     }
                 }
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: PathBuf::from(format!("google://docs/{}", doc.id)),
                     code: None,
                     arguments: Vec::new(),
