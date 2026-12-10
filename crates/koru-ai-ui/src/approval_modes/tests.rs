@@ -68,25 +68,34 @@ fn shift_tab(surface: &mut ChatSurface) -> bool {
 }
 
 #[test]
-fn hovering_the_badge_opens_the_panel_without_changing_permissions() {
+fn hovering_the_badge_does_not_open_the_panel_and_click_toggles_it() {
     let (mut surface, commands) = surface();
     let mode = surface.approval_mode_button().unwrap();
-    assert!(surface.approval_mode_hover_open((0.0, 0.0), mode.x + 1.0, mode.y + 1.0));
-    assert!(surface.approval_mode_panel().is_some());
+    surface.mouse_move(mode.x + 1.0, mode.y + 1.0);
+    assert!(
+        surface.approval_mode_panel().is_none(),
+        "hovering the approval mode badge must not open its popover"
+    );
     assert_eq!(
         surface.approval_mode_mouse_down(mode.x + 1.0, mode.y + 1.0),
         Some(true)
     );
     assert!(
         surface.approval_mode_panel().is_some(),
-        "a click after hover keeps the panel open"
+        "clicking the badge opens the popover"
     );
     assert!(
         commands.try_recv().is_err(),
-        "opening a panel cannot change permission mode"
+        "opening the panel cannot change permission mode"
     );
-    surface.close_approval_modes();
-    assert!(surface.approval_mode_panel().is_none());
+    assert_eq!(
+        surface.approval_mode_mouse_down(mode.x + 1.0, mode.y + 1.0),
+        Some(true)
+    );
+    assert!(
+        surface.approval_mode_panel().is_none(),
+        "clicking the badge again closes the popover"
+    );
 }
 
 fn chosen(commands: &std::sync::mpsc::Receiver<Command>) -> Option<String> {

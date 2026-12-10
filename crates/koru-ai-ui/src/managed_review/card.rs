@@ -28,6 +28,8 @@ impl CardBlock {
 pub(crate) struct WordsLayout {
     pub source: String,
     pub width: f32,
+    pub link_previews: bool,
+    pub previews_seen: u64,
     /// The blocks' text, joined as their copy reads: what a selection
     /// indexes, in bytes.
     pub text: String,
@@ -36,7 +38,8 @@ pub(crate) struct WordsLayout {
 }
 
 impl WordsLayout {
-    fn new(engine: &mut TextEngine, source: &str, width: f32) -> Self {
+    fn new(engine: &mut TextEngine, source: &str, width: f32, link_previews: bool) -> Self {
+        let previews_seen = crate::link_preview::generation();
         let mut text = String::new();
         let mut top = 0.0;
         let mut blocks: Vec<CardBlock> = Vec::new();
@@ -44,7 +47,14 @@ impl WordsLayout {
             if let Some(previous) = blocks.last() {
                 top += previous.block.gap_after();
             }
-            let block = crate::render_chat_block(engine, block.id, &block.markdown, width);
+            let markdown = if link_previews {
+                crate::link_preview::project(&block.markdown, &mut |url| {
+                    crate::link_preview::lookup_status(url)
+                })
+            } else {
+                std::borrow::Cow::Borrowed(block.markdown.as_str())
+            };
+            let block = crate::render_chat_block(engine, block.id, markdown.as_ref(), width);
             let card = CardBlock {
                 start: 0,
                 top,
@@ -69,6 +79,8 @@ impl WordsLayout {
         Self {
             source: source.to_owned(),
             width,
+            link_previews,
+            previews_seen,
             text,
             blocks: std::rc::Rc::new(blocks),
             height: top,
@@ -103,19 +115,41 @@ impl ChatSurface {
         self.review.selected.as_ref().or(self.review.shown.as_ref())
     }
 
+    pub(crate) fn review_words_stale(&self, generation: u64) -> bool {
+        self.review.open
+            && self
+                .review
+                .words
+                .as_ref()
+                .is_some_and(|words| words.previews_seen != generation)
+    }
+
+    pub(crate) fn invalidate_review_words(&mut self) {
+        self.review.words = None;
+    }
+
     /// The result laid out at `width`, reused while neither changes.
     pub(super) fn review_words_layout(
         &mut self,
         source: &str,
         width: f32,
     ) -> (std::rc::Rc<Vec<CardBlock>>, f32) {
-        let fresh = self
-            .review
-            .words
-            .as_ref()
-            .is_some_and(|words| words.source == source && (words.width - width).abs() < 0.5);
+        let generation = crate::link_preview::generation();
+        let fresh = self.review.words.as_ref().is_some_and(|words| {
+            words.source == source
+                && (words.width - width).abs() < 0.5
+                && words.link_previews == self.link_previews
+                && (!self.link_previews || words.previews_seen == generation)
+        });
         if !fresh {
-            self.review.words = Some(WordsLayout::new(&mut self.engine, source, width));
+            self.review.words = Some(WordsLayout::new(
+                &mut self.engine,
+                source,
+                width,
+                self.link_previews,
+            ));
+            let blocks = self.review.words.as_ref().unwrap().blocks.clone();
+            self.ensure_block_link_icons(blocks.iter().map(|card| &card.block));
         }
         let words = self.review.words.as_ref().unwrap();
         (words.blocks.clone(), words.height)
@@ -199,12 +233,23 @@ impl ChatSurface {
         Some((at.x + caret.x0 as f32, top, at.y + caret.y1 as f32))
     }
 
-    /// **The link in the result's words under `(x, y)`**, on the card's
-    /// visible body: asked through the same [`BlockLayout::link_at`] a chat
-    /// reply's links are.
+    /// **The link in the result's words under `(x, y)`** with its line box,
+    /// for hover underline and the OpenGraph link card — asked through the
+    /// same [`BlockLayout::link_at`] a chat reply's links are.
     ///
     /// [`BlockLayout::link_at`]: crate::layout_cache::BlockLayout::link_at
-    pub(crate) fn review_link_at(&self, x: f32, y: f32) -> Option<String> {
+    pub(crate) fn review_conversation_link_at(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<crate::link_card::ConversationLink> {
+        if !self.review.open
+            || self
+                .review_menu_at()
+                .is_some_and(|menu| menu.contains(x, y))
+        {
+            return None;
+        }
         let at = self.review.words_at?;
         let body = self.review.body?;
         if !at.contains(x, y) || !body.contains(x, y) {
@@ -216,10 +261,22 @@ impl ChatSurface {
             .blocks
             .iter()
             .find(|block| local >= block.top && local < block.top + block.block.height())?;
-        block
-            .block
-            .link_at(x - at.x, local - block.top)
-            .map(|hit| hit.url.to_owned())
+        let origin = (at.x, at.y + block.top);
+        let hit = block.block.link_at(x - origin.0, y - origin.1)?;
+        Some(crate::link_card::ConversationLink::from_hit(
+            &hit,
+            origin,
+            (x, y),
+        ))
+    }
+
+    /// **The link in the result's words under `(x, y)`**, on the card's
+    /// visible body: asked through the same [`BlockLayout::link_at`] a chat
+    /// reply's links are.
+    ///
+    /// [`BlockLayout::link_at`]: crate::layout_cache::BlockLayout::link_at
+    pub(crate) fn review_link_at(&self, x: f32, y: f32) -> Option<String> {
+        self.review_conversation_link_at(x, y).map(|link| link.url)
     }
 
     /// A press in the result's words starts a selection there.
@@ -303,7 +360,9 @@ impl ChatSurface {
             self.review.selection = Some((anchor, index));
             changed = true;
         }
-        changed || self.review_target_at(old.0, old.1) != self.review_target_at(x, y)
+        changed
+            || self.review_target_at(old.0, old.1) != self.review_target_at(x, y)
+            || self.review_link_at(old.0, old.1) != self.review_link_at(x, y)
     }
 
     /// A drag in the words ended: *Add to chat* is offered over what it

@@ -2277,6 +2277,8 @@ impl ChatSurface {
             Space::S3.px(Profile::Desktop)
         };
         let (blocks, height) = self.review_words_layout(&words, (width - 2.0 * inset).max(1.0));
+        let link_icons = self.card_link_icons(blocks.iter().map(|card| &card.block));
+        let hover_pointer = std::rc::Rc::new(std::cell::Cell::new(None));
         // The run's details close the result (2026-12-03).
         let mut run_keys = vec![];
         let details = self
@@ -2294,6 +2296,9 @@ impl ChatSurface {
             blocks,
             height,
             self.review_selection_range(),
+            std::rc::Rc::clone(&hover_pointer),
+            self.link_previews,
+            link_icons,
             !PAGE,
             details,
         );
@@ -2386,6 +2391,10 @@ impl ChatSurface {
         // The details' controls light under the pointer, while it is over
         // the part of the result shown, and ring under the keyboard.
         let laid = questions::elements::layout(&body, area, koru_draw::el::FrameCx::root());
+        hover_pointer.set(
+            (!self.review.menu && body_rect.contains(self.pointer.0, self.pointer.1))
+                .then_some(self.pointer),
+        );
         let hot = body_rect
             .contains(self.pointer.0, self.pointer.1)
             .then(|| laid.hit_at(self.pointer.0, self.pointer.1))

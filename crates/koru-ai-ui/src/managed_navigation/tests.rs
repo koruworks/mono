@@ -79,7 +79,12 @@ fn compact_threads_reserve_their_painted_height_and_the_scroll_tail() {
             let scrolled = row.rect(viewport, 48.0);
             assert_eq!(scrolled.y, at.y - 48.0);
             assert!(scrolled.contains(at.x + 1.0, at.y - 48.0 + 1.0));
-            let tree = row.compact_tree(&mut view.engine, &view.bot_faces, width);
+            let tree = row.compact_tree(
+                &mut view.engine,
+                &view.bot_faces,
+                width,
+                &crate::CardLinkPaint::default(),
+            );
             let frame = questions::elements::layout(
                 &tree,
                 Rect::new(0.0, row.top, width, row.height),
@@ -375,7 +380,12 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
         assert_eq!(row.replies[0].preview.message, answer);
         assert_eq!(row.replies[0].blocks[0].text, "Actual answer");
         assert_eq!(row.replies[0].blocks[1].links[0].url, "https://example.com");
-        let tree = row.compact_tree(&mut view.engine, &view.bot_faces, width);
+        let tree = row.compact_tree(
+            &mut view.engine,
+            &view.bot_faces,
+            width,
+            &crate::CardLinkPaint::default(),
+        );
         let frame = questions::elements::layout(
             &tree,
             Rect::new(0.0, row.top, width, row.height),
@@ -1613,4 +1623,167 @@ fn linked_document_does_not_duplicate_existing_output_card_tile() {
     assert_eq!(tiles.len(), 1);
     assert_eq!(tiles[0].id, created.id);
     assert_eq!(tiles[0].tile.as_ref().unwrap().revision, 10);
+}
+
+#[test]
+fn handoff_card_anchors_above_live_pending_thinking_row() {
+    let (mut surface, _, _) = surface();
+    let user_id = Uuid::new_v4();
+    let mut user_msg = crate::managed::tests::message(10, user_id);
+    user_msg.sender = "person".into();
+    user_msg.kind = "message".into();
+    user_msg.content.body = "Create the routine".into();
+
+    let handoff_id = Uuid::new_v4();
+    let mut handoff_msg = crate::managed::tests::message(11, handoff_id);
+    handoff_msg.sender = "system".into();
+    handoff_msg.kind = "setup_note".into();
+    handoff_msg.content.references = vec![serde_json::json!({
+        "notice": "agent_switched",
+        "from": "Personal",
+        "to": "Koru",
+        "from_kind": "claude-acp",
+        "to_kind": "claude-acp",
+        "path": "handoffs/2026-12-07-personal-to-koru.md",
+        "note": false
+    })];
+
+    let pending_id = MessageId::new();
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(user_msg);
+        state.ingest(handoff_msg);
+    }
+    let mut transcript = surface.managed.as_ref().unwrap().transcript();
+    transcript.messages.push(koru_ai_core::Message {
+        id: pending_id,
+        chat_id: transcript.chat.id,
+        ordinal: 1,
+        role: ChatRole::Assistant,
+        state: MessageState::Pending,
+        markdown: String::new(),
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: koru_ai_core::Timestamp::from_millis(12),
+        completed_at: None,
+    });
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(520.0);
+
+    let handoff_row = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .find(|r| r.id == handoff_id)
+        .expect("handoff row is built");
+    let pending_layout = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.role == ChatRole::Assistant && m.state == MessageState::Pending)
+        .expect("live pending thinking row is built");
+
+    assert_eq!(
+        handoff_row.before, pending_layout.id,
+        "handoff card must anchor before the live pending reply"
+    );
+    assert!(
+        handoff_row.top < pending_layout.top,
+        "thinking indicator ({}) must sit below the handoff card ({})",
+        pending_layout.top,
+        handoff_row.top
+    );
+}
+
+/// Web links in Bot exchange/Routine timeline cards get the same link preview
+/// projection and OpenGraph hover card lookup as main-chat replies.
+#[test]
+fn timeline_card_reply_links_project_previews_and_open_og_card() {
+    use koru_ai_core::bots::BotReplyPreview;
+    let url = "https://timeline-card-og.test/showcase";
+    crate::link_preview::insert_for_test(
+        url,
+        crate::link_preview::Preview {
+            title: Some("Showcase Details".into()),
+            description: Some("Public showcase overview".into()),
+            site: "timeline-card-og.test".into(),
+            image: None,
+            icon: None,
+        },
+    );
+
+    let (mut view, _, _) = surface();
+    view.viewport = Rect::new(0.0, 0.0, 720.0, 520.0);
+    view.conversation_hit_rect = Rect::new(0.0, 0.0, 720.0, 420.0);
+    let sender = MessageId::new();
+    let answer = MessageId::new();
+    let mut ask = view.user_card("", Vec::new(), 420.0);
+    ask.id = Some(sender);
+    ask.role = ChatRole::Assistant;
+    ask.state = MessageState::Complete;
+    ask.markdown = "Checking showcase links".into();
+    view.message_layouts = vec![ask];
+
+    let mut card = side();
+    card.dispatches.push(wire::Dispatch {
+        stalled: None,
+        group: Uuid::new_v4(),
+        origin_reply: Some(sender.as_uuid()),
+        message: Uuid::new_v4(),
+        recipient: card.bot.unwrap(),
+        name: "Research".into(),
+        state: "answered".into(),
+        reply: Some(answer.as_uuid()),
+        preview: BotReplyPreview::new(
+            answer,
+            &format!("Read [Curator's invitation]({url}) and {url}"),
+        ),
+    });
+    view.managed.as_mut().unwrap().navigation = State::new(Page {
+        items: vec![card],
+        ..Default::default()
+    });
+    let width = view.conversation_rect().w;
+    view.rebuild_managed_navigation(width);
+    view.position_conversation_items();
+
+    let row = &view.managed.as_ref().unwrap().navigation.rows[0];
+    let block = &row.replies[0].blocks[0];
+    assert!(
+        block.text.contains(crate::link_preview::LEAD),
+        "timeline card link must keep preview icon room: {:?}",
+        block.text
+    );
+    assert!(
+        block.text.contains("Showcase Details"),
+        "bare link in timeline card must project OG title: {:?}",
+        block.text
+    );
+
+    let area = view.conversation_hit_rect;
+    let rect = row.rect(area, view.conversation_scroll);
+    let mut found = None;
+    let mut y = rect.y + 4.0;
+    while y < rect.y + rect.h && found.is_none() {
+        let mut x = rect.x + 4.0;
+        while x < rect.x + rect.w {
+            if let Some(link) = view.conversation_link_at(x, y)
+                && link.url == url
+            {
+                found = Some((x, y, link));
+                break;
+            }
+            x += 4.0;
+        }
+        y += 4.0;
+    }
+    let (x, y, link) = found.expect("conversation_link_at must hit link in timeline card");
+    assert_eq!(link.url, url);
+    assert!(view.mouse_move(x, y));
 }

@@ -96,8 +96,12 @@ impl Row {
     ) -> f32 {
         // Measure the actual row inside a column. The question-card helper
         // only recognizes question-card names and returned zero for these rows.
-        let tree =
-            koru_draw::el::col("Bot thread slot").child(self.compact_tree(engine, faces, width));
+        let tree = koru_draw::el::col("Bot thread slot").child(self.compact_tree(
+            engine,
+            faces,
+            width,
+            &crate::CardLinkPaint::default(),
+        ));
         questions::elements::layout(
             &tree,
             Rect::new(0.0, 0.0, width, f32::from(u16::MAX)),
@@ -121,6 +125,7 @@ impl Row {
         engine: &mut TextEngine,
         faces: &HashMap<Uuid, u8>,
         width: f32,
+        links: &crate::CardLinkPaint,
     ) -> koru_draw::el::El {
         if let Some(tile) = &self.tile {
             return tile::tree(self, tile);
@@ -132,10 +137,10 @@ impl Row {
             return reply_context::tree(self, engine, width);
         }
         if self.routine {
-            return routine::tree(self, engine, faces, width);
+            return routine::tree(self, engine, faces, width, links);
         }
         if !self.targets.is_empty() {
-            return exchange::tree(self, engine, faces, width);
+            return exchange::tree(self, engine, faces, width, links);
         }
         use koru_draw::el::{Key, Role, row, text};
         use koru_draw::theme::{Ink, Space, roles};
@@ -717,7 +722,8 @@ impl ChatSurface {
         drop(push);
         rows.extend(tiles);
         // **Each handoff to another agent, as its card** (2026-12-01), before
-        // the reply that follows it.
+        // the reply that follows it — including a live pending reply so the
+        // thinking indicator sits below the handoff card rather than above it.
         for message in state.messages.values().filter(|m| m.kind == "setup_note") {
             let Some(card) = message
                 .content
@@ -727,7 +733,11 @@ impl ChatSurface {
             else {
                 continue;
             };
-            let before = next_visible_after(message.sequence);
+            let before = next_visible_after(message.sequence).or_else(|| {
+                live_reply_id.filter(|_| {
+                    last_published_visible_seq.is_none_or(|last| message.sequence > last)
+                })
+            });
             rows.push(Row {
                 id: message.id,
                 heading: card.heading.clone(),
@@ -869,7 +879,7 @@ impl ChatSurface {
             }
         }
         for row in &mut rows {
-            reply::prepare(row, &mut self.engine, width);
+            reply::prepare(row, &mut self.engine, width, self.link_previews);
             if let Some(card) = &mut row.handoff {
                 card.wrap = handoff::wraps(&mut self.engine, card, width);
             }
@@ -891,6 +901,21 @@ impl ChatSurface {
                 .height(&mut self.engine, width)
             };
         }
+        let reply_icons: Vec<String> = if self.link_previews {
+            rows.iter()
+                .flat_map(|row| row.replies.iter())
+                .flat_map(|reply| reply.blocks.iter())
+                .flat_map(|block| {
+                    block
+                        .links
+                        .iter()
+                        .filter(|link| crate::has_preview_lead(&block.text, link))
+                })
+                .filter_map(|link| crate::link_preview::lookup(&link.url)?.icon)
+                .collect()
+        } else {
+            Vec::new()
+        };
         if let Some(id) = focused {
             if let Some(index) = rows.iter().position(|r| r.id == id && r.action.is_some()) {
                 state.navigation.cursor = index;
@@ -904,6 +929,9 @@ impl ChatSurface {
             .navigation
             .cursor
             .min(state.navigation.rows.len().saturating_sub(1));
+        for icon in reply_icons {
+            self.ensure_remote_image(&icon);
+        }
     }
     pub(crate) fn place_managed_navigation(
         &mut self,
@@ -1005,7 +1033,19 @@ impl ChatSurface {
                 continue;
             }
             if row.compact() {
-                let tree = row.compact_tree(&mut self.engine, &self.bot_faces, rect.w);
+                let pointer =
+                    (!self.review_covers(self.pointer.0, self.pointer.1)).then_some(self.pointer);
+                let links = crate::CardLinkPaint {
+                    pointer,
+                    link_previews: self.link_previews,
+                    icons: self.card_link_icons(
+                        row.replies
+                            .iter()
+                            .flat_map(|reply| reply.blocks.iter())
+                            .map(std::rc::Rc::as_ref),
+                    ),
+                };
+                let tree = row.compact_tree(&mut self.engine, &self.bot_faces, rect.w, &links);
                 let bounds =
                     questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
                 let key = row
@@ -1101,7 +1141,12 @@ impl ChatSurface {
             }
             if row.compact() {
                 if !row.targets.is_empty() || row.routine {
-                    let tree = row.compact_tree(&mut self.engine, &self.bot_faces, rect.w);
+                    let tree = row.compact_tree(
+                        &mut self.engine,
+                        &self.bot_faces,
+                        rect.w,
+                        &crate::CardLinkPaint::default(),
+                    );
                     let frame =
                         questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
                     if let Some(url) = reply::link_at(row, &frame, x, y) {
@@ -1145,6 +1190,41 @@ impl ChatSurface {
             }
             .hit(&mut self.engine, rect, x, y);
             return Some(hit.is_some() && self.activate_managed_navigation(i));
+        }
+        None
+    }
+
+    /// **The link in a timeline card's returned words under `(x, y)`** —
+    /// Routine result and Bot exchange cards share the main chat's hover
+    /// underline and OpenGraph link card.
+    pub(crate) fn managed_navigation_conversation_link_at(
+        &mut self,
+        x: f32,
+        y: f32,
+    ) -> Option<crate::link_card::ConversationLink> {
+        let area = self.conversation_hit_rect;
+        if !area.contains(x, y) {
+            return None;
+        }
+        let nav = self
+            .managed
+            .as_ref()
+            .map_or(&self.host_navigation, |state| &state.navigation);
+        let links = crate::CardLinkPaint::default();
+        for row in &nav.rows {
+            if !row.compact() || row.replies.is_empty() || (row.targets.is_empty() && !row.routine)
+            {
+                continue;
+            }
+            let rect = row.rect(area, self.conversation_scroll);
+            if !rect.contains(x, y) {
+                continue;
+            }
+            let tree = row.compact_tree(&mut self.engine, &self.bot_faces, rect.w, &links);
+            let frame = questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
+            if let Some(link) = reply::conversation_link_at(row, &frame, x, y) {
+                return Some(link);
+            }
         }
         None
     }

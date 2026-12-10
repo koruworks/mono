@@ -38,14 +38,21 @@ impl Reply {
     }
 }
 
-pub(super) fn prepare(row: &mut Row, engine: &mut TextEngine, width: f32) {
+pub(super) fn prepare(row: &mut Row, engine: &mut TextEngine, width: f32, link_previews: bool) {
     let width = (width - Space::S3.px(Profile::Desktop) * 2.0).max(1.0);
     for reply in &mut row.replies {
         reply.blocks = koru_ai_core::cut_markdown(&reply.preview.markdown)
             .into_iter()
             .map(|part| {
+                let markdown = if link_previews {
+                    crate::link_preview::project(&part.markdown, &mut |url| {
+                        crate::link_preview::lookup_status(url)
+                    })
+                } else {
+                    std::borrow::Cow::Borrowed(part.markdown.as_str())
+                };
                 let mut block =
-                    render_chat_block(engine, MessageBlockId::new(), &part.markdown, width);
+                    render_chat_block(engine, MessageBlockId::new(), markdown.as_ref(), width);
                 // The preview does not initiate image loads. Its alt text remains
                 // readable; the exact full message is available in the thread.
                 block.image = None;
@@ -61,6 +68,7 @@ pub(super) fn tree(
     faces: &HashMap<Uuid, u8>,
     width: f32,
     label: &str,
+    links: &crate::CardLinkPaint,
 ) -> El {
     let available = (width - Space::S3.px(Profile::Desktop) * 2.0).max(1.0);
     let identity = chip::BotChip::bounded(
@@ -88,10 +96,16 @@ pub(super) fn tree(
         );
     for (ordinal, block) in reply.blocks.iter().enumerate() {
         tree = tree.child(
-            leaf("Reply paragraph", Paragraph(Rc::clone(block)))
-                .semantic()
-                .id(reply.block_key(ordinal))
-                .name_text(&block.text),
+            leaf(
+                "Reply paragraph",
+                Paragraph {
+                    block: Rc::clone(block),
+                    links: links.clone(),
+                },
+            )
+            .semantic()
+            .id(reply.block_key(ordinal))
+            .name_text(&block.text),
         );
     }
     if reply.preview.truncated && !label.is_empty() {
@@ -112,18 +126,31 @@ pub(super) fn tree(
     tree
 }
 
-pub(super) fn link_at(row: &Row, frame: &Frame, x: f32, y: f32) -> Option<String> {
+pub(super) fn conversation_link_at(
+    row: &Row,
+    frame: &Frame,
+    x: f32,
+    y: f32,
+) -> Option<crate::link_card::ConversationLink> {
     for reply in &row.replies {
         for (ordinal, block) in reply.blocks.iter().enumerate() {
             let at = frame.node(reply.block_key(ordinal))?.rect;
             if at.contains(x, y)
-                && let Some(link) = block.link_at(x - at.x, y - at.y)
+                && let Some(hit) = block.link_at(x - at.x, y - at.y)
             {
-                return Some(link.url.to_owned());
+                return Some(crate::link_card::ConversationLink::from_hit(
+                    &hit,
+                    (at.x, at.y),
+                    (x, y),
+                ));
             }
         }
     }
     None
+}
+
+pub(super) fn link_at(row: &Row, frame: &Frame, x: f32, y: f32) -> Option<String> {
+    conversation_link_at(row, frame, x, y).map(|link| link.url)
 }
 
 pub(super) fn target_at<'a>(
@@ -146,21 +173,24 @@ pub(super) fn target_at<'a>(
         .map(|reply| &reply.target)
 }
 
-struct Paragraph(Rc<BlockLayout>);
+struct Paragraph {
+    block: Rc<BlockLayout>,
+    links: crate::CardLinkPaint,
+}
 impl Leaf for Paragraph {
     fn measure(&self, _: Option<f32>) -> (f32, f32) {
-        (0.0, self.0.height())
+        (0.0, self.block.height())
     }
     fn paint(
         &self,
         canvas: &mut Scene,
         root: Affine,
-        _: &mut TextEngine,
+        engine: &mut TextEngine,
         at: Rect,
         _: &FrameCx,
         _: ElState,
     ) {
-        if let Some(table) = &self.0.table {
+        if let Some(table) = &self.block.table {
             koru_markdown::table::draw_grid_styled(
                 canvas,
                 root,
@@ -171,25 +201,64 @@ impl Leaf for Paragraph {
                 None,
                 koru_markdown::table::TableStyle::HorizontalRules,
             );
-        } else if self.0.rule {
-            crate::draw_chat_rule(canvas, root, at.x, at.y, self.0.wrap_width, self.0.height());
-        } else if self.0.code {
-            crate::draw_code_panel(canvas, root, at.x, at.y, self.0.wrap_width, self.0.height());
-            let (dx, dy) = self.0.text_offset();
-            scene::draw_layout(canvas, root, &self.0.layout, at.x + dx, at.y + dy, None);
+            crate::draw_block_link_hover_underline(
+                canvas,
+                root,
+                &self.block,
+                at.x,
+                at.y,
+                self.links.pointer,
+            );
+        } else if self.block.rule {
+            crate::draw_chat_rule(
+                canvas,
+                root,
+                at.x,
+                at.y,
+                self.block.wrap_width,
+                self.block.height(),
+            );
+        } else if self.block.code {
+            crate::draw_code_panel(
+                canvas,
+                root,
+                at.x,
+                at.y,
+                self.block.wrap_width,
+                self.block.height(),
+            );
+            let (dx, dy) = self.block.text_offset();
+            scene::draw_layout(canvas, root, &self.block.layout, at.x + dx, at.y + dy, None);
         } else {
             scene::draw_layout(
                 canvas,
                 root,
-                &self.0.layout,
+                &self.block.layout,
                 at.x,
                 at.y,
-                Some(if self.0.quote {
+                Some(if self.block.quote {
                     theme::p().text_dim
                 } else {
                     theme::p().text
                 }),
             );
+            crate::draw_block_link_hover_underline(
+                canvas,
+                root,
+                &self.block,
+                at.x,
+                at.y,
+                self.links.pointer,
+            );
+            if self.links.link_previews {
+                crate::draw_link_icons_with(canvas, root, engine, &self.block, at.x, at.y, |url| {
+                    self.links
+                        .icons
+                        .get(url)
+                        .cloned()
+                        .unwrap_or(crate::IconSlot::Fallback)
+                });
+            }
         }
     }
 }

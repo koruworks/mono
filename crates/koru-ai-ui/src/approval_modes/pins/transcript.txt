@@ -76,7 +76,7 @@ row 4 @[558.00 237.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=Co
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
 row 0 @[558.00 53.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip again @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip again @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 outside @[494.00 49.00 0.00 0.00] -> None [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
@@ -89,7 +89,7 @@ row 4 @[558.00 237.00 0.00 0.00] -> Some(true) [update_agent_settings mode=Some(
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("bypassPermissions"), "agent-claude")) current=Some("bypassPermissions") note=None settings=false
 row 0 @[558.00 53.00 0.00 0.00] -> Some(true) [update_agent_settings mode=Some("default") fast=None] | open=false row=None focus=Composer model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
-chip again @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
+chip again @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 outside @[494.00 49.00 0.00 0.00] -> None [] | open=false row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false
 chip @[860.00 380.00 0.00 0.00] -> Some(true) [] | open=true row=None focus=ModeChevron model_open=false | chat=Some((Some("default"), "agent-claude")) current=Some("default") note=None settings=false

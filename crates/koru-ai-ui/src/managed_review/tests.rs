@@ -2913,3 +2913,112 @@ fn clear_these_click_hides_duplicate_header_button_and_returns_to_all_queue() {
     };
     assert_eq!(occurrence, b1.occurrence);
 }
+
+/// Web links inside Routine review cards match main-chat links: they project
+/// OG titles and icon leads, refresh when previews arrive, repaint on hover,
+/// open the OpenGraph hover card, keep the arrow cursor over the card, and
+/// hide the card on scroll.
+#[test]
+fn review_card_links_project_previews_hover_and_open_og_card() {
+    let url = "https://review-card-og.test/invitation";
+    let (mut view, _, _) = surface();
+    idle(&mut view);
+    let (bot, _, _) = view.review_subject().unwrap();
+    let entry = item();
+    let mut card = detail(bot, &entry);
+    card.text = format!("See [Curator's invitation]({url}) · {url}");
+
+    view.review.items = vec![entry.clone()];
+    view.review.count = 1;
+    view.review.open = true;
+    view.review.selected = Some(card);
+    view.review.shown = view.review.selected.clone();
+    view.review.pending = None;
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+
+    // Before the preview arrives, the bare link shows its raw address.
+    let before = view.review.words.as_ref().unwrap().text.clone();
+    assert!(before.contains(url), "before preview: {before:?}");
+
+    // Once the preview lands, maintain_link_previews invalidates the card
+    // words and the next draw projects icon room + OG title like main chat.
+    crate::link_preview::insert_for_test(
+        url,
+        crate::link_preview::Preview {
+            title: Some("Curator Showcase".into()),
+            description: Some("Annual game showcase details".into()),
+            site: "review-card-og.test".into(),
+            image: None,
+            icon: None,
+        },
+    );
+    assert!(view.maintain_link_previews(std::time::Instant::now()));
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let after = view.review.words.as_ref().unwrap().text.clone();
+    assert!(
+        after.contains(crate::link_preview::LEAD),
+        "projected link must reserve favicon lead: {after:?}"
+    );
+    assert!(
+        after.contains("Curator Showcase"),
+        "bare link in review card must project OG title: {after:?}"
+    );
+
+    // Sweep the drawn words to locate the link point.
+    let words = view.review.words_at.expect("words rect");
+    let mut hit = None;
+    let mut y = words.y + 2.0;
+    while y < words.y + words.h && hit.is_none() {
+        let mut x = words.x + 2.0;
+        while x < words.x + words.w {
+            if view
+                .review_conversation_link_at(x, y)
+                .is_some_and(|link| link.url == url)
+            {
+                hit = Some((x, y));
+                break;
+            }
+            x += 4.0;
+        }
+        y += 4.0;
+    }
+    let (lx, ly) = hit.expect("review_conversation_link_at finds the link");
+
+    // Hovering onto the link repaints and arms the OpenGraph link card.
+    assert!(view.mouse_move(lx, ly));
+    assert!(view.link_card.deadline().is_some());
+
+    // Advance past the tooltip delay and draw the surface: the OpenGraph card
+    // appears above the review card and keeps the default arrow cursor.
+    let wait = koru_draw::theme::motion::tooltip().hover_delay;
+    let later = std::time::Instant::now() + wait + std::time::Duration::from_millis(50);
+    assert!(view.link_card.maintain(later));
+    assert_eq!(view.link_card.shown_url(later), Some(url));
+    let mut scene = Scene::new();
+    let page = crate::link_preview::lookup(url).expect("test preview");
+    view.link_card.draw(
+        &mut scene,
+        Affine::IDENTITY,
+        &mut view.engine,
+        view.viewport,
+        (lx, ly),
+        later,
+        Some(crate::link_card::PagePreview {
+            preview: &page,
+            has_image: false,
+            image: None,
+        }),
+    );
+    let card_rect = view
+        .link_card
+        .card_rect(later)
+        .expect("OG link card drawn over review card");
+    assert!(card_rect.w > 0.0 && card_rect.h > 0.0);
+
+    // Scrolling the review card hides the link card so it never floats stale.
+    view.pointer = (lx, ly);
+    assert!(view.scroll_by(winit::event::MouseScrollDelta::LineDelta(0.0, -1.0)));
+    assert_eq!(view.link_card.shown_url(later), None);
+}

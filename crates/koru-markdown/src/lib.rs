@@ -17,8 +17,8 @@ use parley::style::{FontFamily, FontStyle, FontWeight, LineHeight, OverflowWrap,
 pub mod table;
 
 /// Default underline alpha for chat links, relative to the link color:
-/// quiet at rest, full contrast on hover.
-pub const CHAT_LINK_UNDERLINE_ALPHA: f32 = 0.20;
+/// visible at rest, full contrast on hover.
+pub const CHAT_LINK_UNDERLINE_ALPHA: f32 = 0.45;
 
 /// Scale applied to unordered-list bullet markers (`•`) in chat replies.
 const CHAT_BULLET_SCALE: f32 = 1.3;
@@ -934,7 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_link_underlines_use_20_percent_contrast_while_ui_keeps_full() {
+    fn chat_link_underlines_use_muted_contrast_while_ui_keeps_full() {
         let mut engine = TextEngine::new();
         let mut underline_alpha = |styles: &Styles| -> f32 {
             let Rendered::Text { layout, .. } = render_block(

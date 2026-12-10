@@ -83,22 +83,25 @@ fn private_and_local_addresses_are_never_asked() {
     }
 }
 
-fn titles<'a>(known: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Option<Preview> + 'a {
+fn titles<'a>(known: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Lookup + 'a {
     move |url| {
         known
             .iter()
             .find(|(address, _)| *address == url)
-            .map(|(_, title)| Preview {
-                title: Some((*title).to_owned()),
-                site: "site".into(),
-                ..Preview::default()
+            .map_or(Lookup::Skipped, |(_, title)| {
+                Lookup::Ready(Preview {
+                    title: Some((*title).to_owned()),
+                    site: "site".into(),
+                    ..Preview::default()
+                })
             })
     }
 }
 
 /// **A bare address reads as its page's title; written words stay**,
-/// each with its icon's room; code, pictures and pages that have not
-/// answered are left as written.
+/// each with its icon's room; pending and failed public links also reserve
+/// their icon room so text does not jump when icons load or fall back to
+/// the globe; code, pictures and skipped addresses are left as written.
 #[test]
 fn bare_addresses_take_their_title_and_written_links_keep_their_words() {
     let known = [
@@ -126,10 +129,26 @@ fn bare_addresses_take_their_title_and_written_links_keep_their_words() {
         projected,
         format!("Open [{LEAD}Koru \\*notes\\*](https://koru.do) now")
     );
-    // Nothing known, nothing changed — and no copy made.
-    let mut none = |_: &str| None;
+    // Pending and failed public links still reserve icon room without shifting text.
+    let mut pending = |_: &str| Lookup::Pending;
+    assert_eq!(
+        project(
+            "See [Guide](https://pending.test) and https://pending.test",
+            &mut pending
+        ),
+        format!(
+            "See [{LEAD}Guide](https://pending.test) and [{LEAD}https://pending.test](https://pending.test)"
+        )
+    );
+    let mut failed = |_: &str| Lookup::Failed;
+    assert_eq!(
+        project("See [Guide](https://failed.test)", &mut failed),
+        format!("See [{LEAD}Guide](https://failed.test)")
+    );
+    // Nothing fetched, nothing changed — and no copy made.
+    let mut skipped = |_: &str| Lookup::Skipped;
     assert!(matches!(
-        project("Plain https://a.test text", &mut none),
+        project("Plain https://a.test text", &mut skipped),
         Cow::Borrowed(_)
     ));
 }
