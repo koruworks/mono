@@ -383,7 +383,11 @@ pub(super) async fn serve(
                 let lifetime = authority::Lifetime::new(); let held = lifetime.clone();
                 let task = outgoing.spawn(async move {
                     let profile = work.profile; let operation = work.operation;
-                    let _ = join::execute(state, local, work, lifetime).await;
+                    // The app only sees "retry"; why this attempt stopped is
+                    // read from the log (code and the Store's words, no names).
+                    if let Err(error) = join::execute(state, local, work, lifetime).await {
+                        tracing::warn!(target: "koru::collaboration", %operation, code = error.code().as_str(), reason = error.message(), "a Join attempt stopped");
+                    }
                     (profile, operation)
                 });
                 outgoing_live.insert(task.id(), held);

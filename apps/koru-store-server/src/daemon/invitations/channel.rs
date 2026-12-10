@@ -248,9 +248,10 @@ pub(in crate::daemon) async fn handle(
                     guard.0 = None;
                     owner.deliver(ready);
                 }
-                Err(_error) => {
-                    #[cfg(test)]
-                    eprintln!("Live session refused: {:?}", _error.code());
+                Err(error) => {
+                    // Why this device refused a member's live session: the
+                    // code and the Store's own words, never names or keys.
+                    tracing::warn!(target: "koru::collaboration", code = error.code().as_str(), reason = error.message(), "refused an incoming live session");
                     lifetime.cancel();
                     let held = lifetime.clone();
                     let _ = tokio::task::spawn_blocking(move || held.drain()).await;
@@ -261,9 +262,10 @@ pub(in crate::daemon) async fn handle(
         First::Bootstrap(first) => {
             let result =
                 super::bootstrap::handle(state, transport, first, deadline, lifetime.clone()).await;
-            #[cfg(test)]
+            // A joiner's copy that this device stopped serving: the joiner
+            // only sees a reset, so the reason is read here.
             if let Err(error) = &result {
-                eprintln!("Bootstrap provider failed: {:?}", error.code());
+                tracing::warn!(target: "koru::collaboration", code = error.code().as_str(), reason = error.message(), "stopped sending a workspace copy to a joiner");
             }
             // The provider finished and read the joiner's end before it
             // returned Ok; the joiner then reads this side's end, which a

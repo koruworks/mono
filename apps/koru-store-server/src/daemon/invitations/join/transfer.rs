@@ -77,8 +77,8 @@ async fn begin(
     admitted: &protocol::admitted::Verified,
     lifetime: Arc<authority::Lifetime>,
 ) -> Result<(CollaboratorSession, VerifiedIndex)> {
-    super::require_internal_foreign_governance()?;
-    connection::exact_code(job, code)?;
+    super::require_internal_foreign_governance().map_err(super::at("governance gate"))?;
+    connection::exact_code(job, code).map_err(super::at("invitation code"))?;
     if job.result_bytes.as_deref() != Some(admitted.result_bytes()) {
         return Err(conflict());
     }
@@ -86,9 +86,13 @@ async fn begin(
         return Err(refused());
     };
     let generation = *generation;
-    let reference = connection::current_job(state.clone(), local.clone(), job.clone()).await?;
+    let reference = connection::current_job(state.clone(), local.clone(), job.clone())
+        .await
+        .map_err(super::at("this device's member reference"))?;
     let mut transport = tokio::time::timeout(protocol::DEADLINE, async {
-        let mut transport = connection::open(&state, code).await?;
+        let mut transport = connection::open(&state, code)
+            .await
+            .map_err(super::at("connect to the sharer"))?;
         lifetime.bind_control(transport.control())?;
         publish(
             state.clone(),
@@ -103,9 +107,13 @@ async fn begin(
                 reference,
             },
         )
-        .await?;
-        let Frame::Challenge(context) = receive(&mut transport).await? else {
-            return Err(refused());
+        .await
+        .map_err(super::at("send Begin"))?;
+        let Frame::Challenge(context) = receive(&mut transport)
+            .await
+            .map_err(super::at("read the sharer's challenge"))?
+        else {
+            return Err(super::at("read the sharer's challenge")(refused()));
         };
         if context.workspace != job.intent.consent.workspace
             || context.genesis != job.intent.consent.genesis
@@ -116,7 +124,7 @@ async fn begin(
             || context.provider_endpoint != job.intent.provider_endpoint
             || context.nonce == [0; 32]
         {
-            return Err(refused());
+            return Err(super::at("challenge does not match the join")(refused()));
         }
         let signature = state
             .sign_member_read_proof(&context)
@@ -132,11 +140,12 @@ async fn begin(
             &transport,
             Frame::Proof(signature.try_into().map_err(|_| refused())?),
         )
-        .await?;
+        .await
+        .map_err(super::at("send Proof"))?;
         Ok(transport)
     })
     .await
-    .map_err(|_| refused())??;
+    .map_err(|_| super::at("handshake deadline")(refused()))??;
 
     let mut held = None;
     loop {
@@ -147,9 +156,11 @@ async fn begin(
             offset,
             total,
             entries,
-        } = receive(&mut transport).await?
+        } = receive(&mut transport)
+            .await
+            .map_err(super::at("read the index"))?
         else {
-            return Err(refused());
+            return Err(super::at("read the index")(refused()));
         };
         let (expected_cut, expected_total, index) = held.get_or_insert_with(|| {
             (
@@ -181,7 +192,7 @@ async fn begin(
                 .zip(entries.first())
                 .is_some_and(|(left, right)| left.identity >= right.identity)
         {
-            return Err(refused());
+            return Err(super::at("index page does not match")(refused()));
         }
         index
             .entries

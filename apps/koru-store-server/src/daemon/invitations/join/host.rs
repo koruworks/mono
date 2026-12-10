@@ -831,7 +831,9 @@ async fn execute_inner(
         .await
         .map_err(|_| refused())??;
     }
-    let reply = connection::admit(state.clone(), local.clone(), &job, &code).await?;
+    let reply = connection::admit(state.clone(), local.clone(), &job, &code)
+        .await
+        .map_err(super::at("admission"))?;
     lifetime.check()?;
     match reply {
         connection::AdmissionReply::Refused(reason) => {
@@ -882,7 +884,9 @@ async fn execute_inner(
                 .await
                 .map_err(|_| refused())??;
             }
-            transfer::run(state, local, job, &code, verified, lifetime).await
+            transfer::run(state, local, job, &code, verified, lifetime)
+                .await
+                .map_err(super::at("copy after the index"))
         }
     }
 }
