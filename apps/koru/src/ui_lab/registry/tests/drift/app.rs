@@ -2581,7 +2581,10 @@ pub(super) const ROOTS: &[Root] = &[
         owner: "koru",
         file: "apps/koru/src/leaf.rs",
         own: &["H-APP-LEAF"],
-        modules: &[],
+        modules: &[(
+            "find",
+            Module::Excluded("test-only: #[cfg(test)] Find label-refresh regressions"),
+        )],
     },
     Root {
         owner: "koru",

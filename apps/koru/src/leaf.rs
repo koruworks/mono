@@ -780,6 +780,26 @@ impl Editing for Leaf {
             Self::Document(d) => d.view_mut(),
         }
     }
+
+    fn set_entity_titles(
+        &mut self,
+        titles: &std::collections::HashMap<String, String>,
+        trashed: &std::collections::HashSet<String>,
+        live: &std::collections::HashSet<String>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => d.set_entity_titles(titles, trashed, live),
+        }
+    }
+
+    fn set_schedule_pills(
+        &mut self,
+        schedules: &std::collections::HashMap<String, (String, bool)>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => d.set_schedule_pills(schedules),
+        }
+    }
 }
 
 impl View for Leaf {
@@ -1241,6 +1261,8 @@ impl View for Leaf {
 pub(crate) mod tests {
     use super::*;
     use koru_core::WorkspaceId;
+
+    mod find;
 
     fn ch(value: &str) -> Key {
         Key::Character(value.into())

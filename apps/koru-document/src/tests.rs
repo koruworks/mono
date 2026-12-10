@@ -15,6 +15,7 @@ use koru_workspace_host::{
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+mod find;
 mod ime_tests;
 mod resident;
 

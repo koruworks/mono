@@ -397,6 +397,30 @@ impl Editing for BuiltInDocument {
     fn view_mut(&mut self) -> &mut ViewState {
         &mut self.editor.view
     }
+
+    fn set_entity_titles(
+        &mut self,
+        titles: &std::collections::HashMap<String, String>,
+        trashed: &std::collections::HashSet<String>,
+        live: &std::collections::HashSet<String>,
+    ) -> bool {
+        let changed = self.editor.set_entity_titles(titles, trashed, live);
+        if changed {
+            self.search.labels_changed();
+        }
+        changed
+    }
+
+    fn set_schedule_pills(
+        &mut self,
+        schedules: &std::collections::HashMap<String, (String, bool)>,
+    ) -> bool {
+        let changed = self.editor.set_schedule_pills(schedules);
+        if changed {
+            self.search.labels_changed();
+        }
+        changed
+    }
 }
 
 fn next_native_ime_owner() -> u64 {
@@ -881,7 +905,7 @@ impl BuiltInDocument {
         if !self.editor.set_picture_text(hash, text) {
             return false;
         }
-        self.search.picture_texts_changed(&mut self.editor);
+        self.search.cached_text_changed(&mut self.editor);
         if matches!(self.menu, Some(OpenMenu::Context(_)))
             && self.focused_picture_hash().as_deref() == Some(hash)
         {
@@ -3693,8 +3717,9 @@ impl BuiltInDocument {
             return true;
         }
         if search_was_open {
-            // Dismiss and keep routing this same press to what is underneath.
-            self.search.close(ws, &mut self.editor, true);
+            // Selecting the old result can scroll before this press is hit-tested.
+            // Dismiss without moving the page, then route the original position.
+            self.search.close(ws, &mut self.editor, false);
         }
         // **Before the caption, or the chip drags the window.** It sits inside
         // the caption band, and the bare row's answer is *drag* — so a press

@@ -284,7 +284,7 @@ impl View for BuiltInDocument {
 
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
         if self.search.is_open() {
-            self.search.close(ws, &mut self.editor, true);
+            self.search.close(ws, &mut self.editor, false);
         }
         BuiltInDocument::context_menu(self, ws, x, y)
     }
@@ -1269,6 +1269,9 @@ impl View for BuiltInDocument {
         let Some(ws) = self.frame_document(&workspace.ws, |id| workspace.document(id)) else {
             return;
         };
+        // Label-only updates do not change the document. Settle their matches
+        // before painting highlights, only when this tab is actually drawn.
+        self.search.settle_labels(&mut self.editor);
         // A frame always follows a local edit, so this is where the spelling
         // controller sees the editing view's own changes (`adopt` only runs
         // for the panes that did not make the edit). Free when nothing
