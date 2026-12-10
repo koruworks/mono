@@ -718,6 +718,15 @@ pub const REGISTRY: &[ToolSpec] = &[
         safety: WRITE_IDEMPOTENT,
         bot_supported: true,
     },
+    ToolSpec {
+        name: "clear_routine_reviews",
+        group: Toolset::Routines,
+        callers: Callers::BotOnly,
+        family: HandlerFamily::BotDomain,
+        policy: None,
+        safety: WRITE_IDEMPOTENT,
+        bot_supported: true,
+    },
     // ── memory ──────────────────────────────────────────────────────────────
     ToolSpec {
         name: "read_bot_memory",

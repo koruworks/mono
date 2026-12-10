@@ -69,6 +69,7 @@ fn closed_operation_set_accepts_only_the_eight_person_tools() {
         "set_routine_attention",
         "read_routine_result",
         "show_card",
+        "clear_routine_reviews",
         "mark_seen",
         "forget_seen",
         "read_older_messages",

@@ -54,6 +54,7 @@ pub(crate) fn changes_routines(call: &ToolActivity) -> bool {
                 | "edit_routine"
                 | "delete_routine"
                 | "run_routine"
+                | "clear_routine_reviews"
                 | "mark_seen"
                 | "forget_seen"
         )
@@ -175,6 +176,7 @@ fn operation(tool: &str) -> Option<Key> {
         "edit_routine" => Key::AiActivityEditRoutine,
         "run_routine" => Key::AiActivityRunRoutine,
         "delete_routine" => Key::AiActivityDeleteRoutine,
+        "clear_routine_reviews" => Key::AiActivityClearRoutineReviews,
         "mark_seen" => Key::AiActivityMarkSeen,
         "list_seen" => Key::AiActivityListSeen,
         "forget_seen" => Key::AiActivityForgetSeen,

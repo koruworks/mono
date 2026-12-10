@@ -2305,6 +2305,7 @@ zone broke one of these rules, and its message names the rule.
 | `set_routine_attention` | `{ id, occurrence, needs_person }` | Declares before finishing a Routine run whether the person needs to review or act on it (`false` hides the review card for purely informational or no-change runs; omission shows a card conservatively). Still finish with your result text. |
 | `read_routine_result` | `{ occurrence, offset? }` | Reads the full retained Routine result attached to a person's message using `routine_context.occurrence`; pass `next` as `offset` until complete. |
 | `show_card` | `{ id, occurrence, card }` | Shows the Routine result as a review card (`title` 1–200 chars, optional `body` ≤2,000 chars Markdown, up to 4 `documents` with label/detail ≤60 chars, optional `draft` ≤4,000 chars editable by default, up to 3 `actions` with at most one `primary`; *Not now* is always supplied). A card always needs the person. When the person presses an action, you receive `'label [id]'` followed by the draft as they left it; do no proposed work before that press. `invalid_card` means a bound was exceeded. |
+| `clear_routine_reviews` | `{ id, routine? }` | `{ cleared, routine }`. Marks your pending Routine review cards read/cleared — all Routines when `routine` is omitted or `null`, or one Routine by UUID from `list_routines`. Open questions and failed starts stay in the queue. |
 
 Mutation identities are UUIDs and revisions are positive integers. Reuse the
 same `id` and exact arguments after uncertainty. Providers cannot choose another

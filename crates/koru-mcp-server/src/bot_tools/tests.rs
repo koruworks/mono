@@ -10,14 +10,14 @@ fn bot_domain_registry_counts_and_eligibility_match_contract() {
         .iter()
         .filter(|spec| spec.family == HandlerFamily::BotDomain)
         .collect();
-    assert_eq!(bot_domain.len(), 19, "19 Bot-domain tools registered");
+    assert_eq!(bot_domain.len(), 20, "20 Bot-domain tools registered");
 
     let bot_only: Vec<_> = bot_domain
         .iter()
         .filter(|spec| spec.callers == Callers::BotOnly)
         .map(|spec| spec.name)
         .collect();
-    assert_eq!(bot_only.len(), 11, "11 Bot-only tools in first delivery");
+    assert_eq!(bot_only.len(), 12, "12 Bot-only tools in first delivery");
 
     let person_only: Vec<_> = bot_domain
         .iter()
@@ -40,7 +40,7 @@ fn bot_domain_registry_counts_and_eligibility_match_contract() {
         .collect();
     let engine_const: BTreeSet<_> = ENGINE_TOOLS.iter().copied().collect();
     assert_eq!(engine_from_registry, engine_const);
-    assert_eq!(ENGINE_TOOLS.len(), 17);
+    assert_eq!(ENGINE_TOOLS.len(), 18);
 
     let person_from_registry: BTreeSet<_> = bot_domain
         .iter()
@@ -64,7 +64,7 @@ fn caller_projections_enforce_required_selectors_and_source_message() {
     assert_eq!(person.len(), 8);
     assert_eq!(
         bot.len(),
-        18,
+        19,
         "all Bot-eligible BotDomain tools (including read_bot_memory)"
     );
 

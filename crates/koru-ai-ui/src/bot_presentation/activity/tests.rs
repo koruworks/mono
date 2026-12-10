@@ -85,6 +85,7 @@ fn known_operations_are_live_localized_actions_for_direct_and_native_rows() {
         ("create_routine", "Creating a routine…"),
         ("edit_routine", "Editing a routine…"),
         ("run_routine", "Requesting a routine run…"),
+        ("clear_routine_reviews", "Clearing routine reviews…"),
         ("list_bots", "Finding available Bots…"),
         ("message_bot", "Asking a Bot…"),
     ] {

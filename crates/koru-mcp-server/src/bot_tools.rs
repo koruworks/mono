@@ -57,7 +57,7 @@ pub const TERMINAL_PROGRAMS: &[&str] = &[
     "devin",
 ];
 
-/// The 17 Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
+/// The 18 Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
 /// Excludes `create_bot` (Person-only) and `read_bot_memory` (composite
 /// engine + Store read routed through `bots_workspace` for Bots and the
 /// gateway adapter for Persons).
@@ -70,6 +70,7 @@ pub const ENGINE_TOOLS: &[&str] = &[
     "set_routine_attention",
     "read_routine_result",
     "show_card",
+    "clear_routine_reviews",
     "list_seen",
     "mark_seen",
     "forget_seen",
@@ -111,7 +112,7 @@ pub trait BotTools: Send + Sync {
 /// required fields and compacted input schemas, without filtering by host
 /// capability or toolset — callers filter through [`registry::is_eligible`]).
 pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
-    let mut tools = Vec::with_capacity(19);
+    let mut tools = Vec::with_capacity(20);
 
     let push = |tools: &mut Vec<WorkspaceTool>,
                 name: &str,
@@ -311,6 +312,22 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "offset": {"type": "integer", "minimum": 0}
             },
             "required": ["occurrence"],
+            "additionalProperties": false
+        }),
+    );
+
+    push(
+        &mut tools,
+        "clear_routine_reviews",
+        "Clear routine reviews",
+        "Mark your pending Routine review cards read/cleared — all Routines when routine is omitted, or one Routine by UUID from list_routines. Open questions stay. Reuse id and identical arguments after uncertainty.",
+        json!({
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "format": "uuid"},
+                "routine": {"type": ["string", "null"], "format": "uuid"}
+            },
+            "required": ["id"],
             "additionalProperties": false
         }),
     );

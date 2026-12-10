@@ -684,6 +684,55 @@ impl Database {
     }
 }
 
+/// **Clear waiting Routine cards when the person asks the Bot** (2026-12-10):
+/// marks every pending Routine result of `bot` — or of one named `routine` —
+/// skipped through `now`, leaving open questions and failed starts untouched.
+/// The receipt digest omits `now` so retrying the same `command` id after
+/// uncertainty replays the original cleared count cleanly.
+pub(crate) fn clear_for_bot(
+    db: &mut Database,
+    who: &Person,
+    command: Uuid,
+    bot: Uuid,
+    routine: Option<Uuid>,
+    now: i64,
+) -> Result<Value, Error> {
+    if command.is_nil() {
+        return Err(Error::InvalidRequest);
+    }
+    let digest = messages::receipts::digest("bot-clear-routine-reviews", &(bot, routine))?;
+    let subject = who.receipt_subject();
+    let tx = db.connection.transaction()?;
+    authorize(&tx, who, bot)?;
+    if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
+        return Ok(answer);
+    }
+    if let Some(routine_id) = routine {
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM routines WHERE id=?1 AND bot=?2)",
+            params![routine_id.to_string(), bot.to_string()],
+            |r| r.get(0),
+        )?;
+        if !owned {
+            return Err(Error::NotAllowed);
+        }
+    }
+    let cleared = tx.execute(
+        "UPDATE routine_occurrences SET review='skipped',reviewed_at_ms=?3
+         WHERE review='pending'
+         AND routine IN (SELECT id FROM routines WHERE bot=?1 AND (?2 IS NULL OR id=?2))
+         AND reply IN (SELECT id FROM messages WHERE accepted_at_ms<=?3)",
+        params![bot.to_string(), routine.map(|r| r.to_string()), now],
+    )? as u64;
+    if cleared != 0 {
+        invalidate(&tx, bot, now)?;
+    }
+    let answer = json!({"cleared": cleared, "routine": routine});
+    messages::receipts::save(&tx, &subject, command, &digest, &answer, now)?;
+    tx.commit()?;
+    Ok(answer)
+}
+
 pub(crate) fn invalidate(c: &Connection, bot: Uuid, now: i64) -> Result<(), Error> {
     c.execute(
         "UPDATE threads SET updated_at_ms=MAX(updated_at_ms+1,?2) WHERE bot=?1 AND kind='main'",

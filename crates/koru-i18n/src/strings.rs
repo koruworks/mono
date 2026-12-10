@@ -509,6 +509,7 @@ pub enum Key {
     AiActivityEditRoutine,
     AiActivityRunRoutine,
     AiActivityDeleteRoutine,
+    AiActivityClearRoutineReviews,
     AiActivityMarkSeen,
     AiActivityListSeen,
     AiActivityForgetSeen,
@@ -6026,7 +6027,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4360] = [
+    pub const ALL: [Key; 4361] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6403,6 +6404,7 @@ impl Key {
         Key::AiActivityEditRoutine,
         Key::AiActivityRunRoutine,
         Key::AiActivityDeleteRoutine,
+        Key::AiActivityClearRoutineReviews,
         Key::AiActivityMarkSeen,
         Key::AiActivityListSeen,
         Key::AiActivityForgetSeen,
@@ -14158,6 +14160,7 @@ pub const ROWS: &[Row] = &[
         ja: "ルーティンの実行をリクエスト中…",
     },
     Row { key: Key::AiActivityDeleteRoutine, en: "Deleting a routine…", es: "Eliminando una rutina…", pt_br: "Excluindo uma rotina…", de: "Löscht eine Routine…", fr: "Suppression d’une routine…", ar: "يحذف مهمة دورية…", zh_hans: "正在删除例行任务…", ja: "ルーティンを削除中…" },
+    Row { key: Key::AiActivityClearRoutineReviews, en: "Clearing routine reviews…", es: "Marcando rutinas como leídas…", pt_br: "Limpando revisões de rotinas…", de: "Markiert Routinen als gelesen…", fr: "Marquage des routines comme lues…", ar: "يمسح مراجعات المهام الدورية…", zh_hans: "正在清除例行任务待阅…", ja: "ルーティンの確認待ちをクリア中…" },
     Row { key: Key::AiActivityMarkSeen, en: "Checking what’s new…", es: "Comprobando qué es nuevo…", pt_br: "Verificando o que é novo…", de: "Prüft, was neu ist…", fr: "Vérifie ce qui est nouveau…", ar: "يتحقق مما هو جديد…", zh_hans: "正在检查新内容…", ja: "新しいものを確認中…" },
     Row { key: Key::AiActivityListSeen, en: "Reading a seen list…", es: "Leyendo una lista de vistos…", pt_br: "Lendo uma lista de vistos…", de: "Liest eine Gesehen-Liste…", fr: "Lit une liste de déjà-vus…", ar: "يقرأ قائمة ما سبق رؤيته…", zh_hans: "正在读取已见列表…", ja: "既読リストを読み込み中…" },
     Row { key: Key::AiActivityForgetSeen, en: "Updating a seen list…", es: "Actualizando una lista de vistos…", pt_br: "Atualizando uma lista de vistos…", de: "Aktualisiert eine Gesehen-Liste…", fr: "Met à jour une liste de déjà-vus…", ar: "يحدّث قائمة ما سبق رؤيته…", zh_hans: "正在更新已见列表…", ja: "既読リストを更新中…" },
