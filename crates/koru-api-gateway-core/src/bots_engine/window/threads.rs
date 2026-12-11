@@ -553,8 +553,40 @@ impl Gateway {
         let answered = lines
             .iter()
             .any(|line| matches!(line.sender, handoff::Sender::Bot { .. }));
-        // A paused Bot runs no turn: no note can be written.
-        if answered && !choice.skip_note && !state.stuck && !state.paused && state.note.is_none() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        // An outgoing account that is already out of quota or needs sign-in
+        // cannot write a handoff note; skip straight to exporting the
+        // conversation transcript and switching.
+        let outgoing_unusable = {
+            let kind = held.provider.as_str();
+            if koru_agent_accounts::supported(kind) {
+                let accounts = koru_agent_accounts::Accounts::in_root(&self.root);
+                let bot_id = bot.hyphenated().to_string();
+                let registry = accounts.read();
+                let holder = Some(koru_agent_accounts::Holder::Bot(&bot_id));
+                let current_account = registry.chosen(kind, holder);
+                registry.launch_account_for(kind, holder).is_err()
+                    || koru_agent_accounts::live_usage::is_exhausted(
+                        accounts.sessions_dir(),
+                        kind,
+                        current_account,
+                        now_ms,
+                    )
+            } else {
+                false
+            }
+        };
+        // A paused Bot runs no turn, and an exhausted or signed-out account
+        // cannot write a note: export the transcript and switch directly.
+        if answered
+            && !choice.skip_note
+            && !state.stuck
+            && !state.paused
+            && !outgoing_unusable
+            && state.note.is_none()
+        {
             execute(Command::Change {
                 id: Uuid::new_v5(&id, b"handoff-note"),
                 action: Change::HandoffNote {
@@ -590,9 +622,7 @@ impl Gateway {
             note: note.as_deref(),
             lines: &lines,
             tools: &tools,
-            now_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as i64),
+            now_ms,
         };
         // By its full path: the chat opens it, and the agent reads it, from
         // wherever they are.

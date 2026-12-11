@@ -1624,6 +1624,8 @@ impl BlobEngine {
         let entry = state.entry(workspace).or_default();
         entry.status.workspace = Some(workspace);
         entry.status.pending_reason = Some(code);
+        // Whether this pass is refused for the reason the last one was.
+        let repeated = entry.status.last_failure_code == Some(code);
         if !paused {
             entry.status.last_failure_code = Some(code);
         }
@@ -1635,6 +1637,19 @@ impl BlobEngine {
             tracing::debug!(
                 target: "koru_blob_sync",
                 event = "cloud.blob.pass_paused",
+                workspace = %workspace,
+                code,
+            );
+            return;
+        }
+        // **A refusal is news once.** A workspace whose mode does not send
+        // files is refused on every pass, and a pass runs for every file an
+        // import adds: eight thousand identical warnings in an hour. The
+        // status keeps the reason; the log says it when it changes.
+        if repeated {
+            tracing::debug!(
+                target: "koru_blob_sync",
+                event = "cloud.blob.pass_refused",
                 workspace = %workspace,
                 code,
             );

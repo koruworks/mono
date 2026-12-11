@@ -29,6 +29,9 @@ const WINDOW: Duration = Duration::from_secs(30);
 const BUSY_WAKES_PER_SECOND: u32 = 20;
 /// The most clocks one line names.
 const NAMED: usize = 4;
+/// The most stretches of the pass, and the most pieces of named work, one
+/// line names.
+const NAMED_WORK: usize = 6;
 
 /// What one pass of the loop decided about its next wake.
 #[derive(Debug, Clone, Copy)]
@@ -60,6 +63,10 @@ pub(crate) struct Tally {
     /// How many passes each clock was the earliest of, and how many of those
     /// it left no time to sleep.
     pub(crate) clocks: Vec<(&'static str, u32, u32)>,
+    /// The time in each stretch of the pass, and the longest one of it. The
+    /// stretches follow one another from the pass's start to its end, so
+    /// together they are `in_passes`.
+    pub(crate) steps: Vec<(&'static str, Duration, Duration)>,
 }
 
 impl Tally {
@@ -81,11 +88,40 @@ impl Tally {
             .collect::<Vec<_>>()
             .join(", ")
     }
+
+    /// The stretches of the pass that took longest, as `name total/longest`
+    /// in milliseconds.
+    fn named_steps(&self) -> String {
+        let mut steps = self.steps.clone();
+        steps.sort_by_key(|(_, total, _)| std::cmp::Reverse(*total));
+        steps
+            .iter()
+            .take(NAMED_WORK)
+            .map(|(name, total, longest)| {
+                format!("{name} {}/{}", total.as_millis(), longest.as_millis())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The named pieces of work that took longest, as `name total-ms x count`.
+/// They are the main thread's [`koru_core::timing::Watch`]es, in a pass or a
+/// frame; one inside another is counted in both.
+fn named_work(mut work: Vec<(&'static str, u32, Duration)>) -> String {
+    work.sort_by_key(|(_, _, total)| std::cmp::Reverse(*total));
+    work.iter()
+        .take(NAMED_WORK)
+        .map(|(name, count, total)| format!("{name} {}x{count}", total.as_millis()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(crate) struct LoopWatch {
     since: Instant,
     tally: Tally,
+    /// Where the pass in flight has been timed up to.
+    step_from: Option<Instant>,
 }
 
 impl Default for LoopWatch {
@@ -93,13 +129,42 @@ impl Default for LoopWatch {
         Self {
             since: Instant::now(),
             tally: Tally::default(),
+            step_from: None,
         }
     }
 }
 
 impl LoopWatch {
+    /// A pass of the loop began at `now`.
+    pub(crate) fn begin(&mut self, now: Instant) {
+        koru_core::timing::tally_this_thread();
+        self.step_from = Some(now);
+    }
+
+    /// The pass has reached the end of the stretch called `name`: everything
+    /// since the last call, or since the pass began, was that stretch.
+    pub(crate) fn step(&mut self, name: &'static str) {
+        self.step_at(name, Instant::now());
+    }
+
+    fn step_at(&mut self, name: &'static str, now: Instant) {
+        let Some(from) = self.step_from.replace(now) else {
+            return;
+        };
+        let took = now.saturating_duration_since(from);
+        match self.tally.steps.iter_mut().find(|(step, ..)| *step == name) {
+            Some((_, total, longest)) => {
+                *total += took;
+                *longest = (*longest).max(took);
+            }
+            None => self.tally.steps.push((name, took, took)),
+        }
+    }
+
     /// One pass of the loop ended at `now`.
     pub(crate) fn pass(&mut self, pass: Pass, now: Instant) {
+        self.step_at("clocks", now);
+        self.step_from = None;
         let took = now.saturating_duration_since(pass.began);
         let tally = &mut self.tally;
         tally.wakes += 1;
@@ -121,6 +186,10 @@ impl LoopWatch {
             None => tally.clocks.push((pass.clock, 1, u32::from(no_sleep))),
         }
         if let Some((tally, window)) = self.due(now) {
+            // Taken whether or not the line is written, so each window's
+            // work is its own.
+            let work = koru_core::timing::take_tally();
+            let Some(tally) = tally else { return };
             tracing::warn!(
                 seconds = window.as_secs(),
                 wakes = tally.wakes,
@@ -133,6 +202,8 @@ impl LoopWatch {
                 in_frames_ms = tally.in_frames.as_millis() as u64,
                 slowest_frame_ms = tally.slowest_frame.as_millis() as u64,
                 earliest_clocks = %tally.named(),
+                pass_steps = %tally.named_steps(),
+                longest_work = %named_work(work),
                 "the window's loop did not rest"
             );
         }
@@ -145,16 +216,17 @@ impl LoopWatch {
         self.tally.slowest_frame = self.tally.slowest_frame.max(took);
     }
 
-    /// The finished window's tally when it was a busy one. Split from the
-    /// logging so the rule is tested without a subscriber.
-    fn due(&mut self, now: Instant) -> Option<(Tally, Duration)> {
+    /// `Some` when a window has finished, holding its tally when it was a
+    /// busy one. Split from the logging so the rule is tested without a
+    /// subscriber.
+    fn due(&mut self, now: Instant) -> Option<(Option<Tally>, Duration)> {
         let window = now.saturating_duration_since(self.since);
         if window < WINDOW {
             return None;
         }
         self.since = now;
         let tally = std::mem::take(&mut self.tally);
-        tally.busy(window).then_some((tally, window))
+        Some((tally.busy(window).then_some(tally), window))
     }
 }
 
@@ -202,7 +274,7 @@ mod tests {
         for _ in 0..180 {
             watch.pass(pass(start, "caret", 176), start);
         }
-        assert_eq!(watch.due(start + WINDOW), None);
+        assert_eq!(watch.due(start + WINDOW), Some((None, WINDOW)));
         assert_eq!(
             watch.tally,
             Tally::default(),
@@ -220,7 +292,8 @@ mod tests {
             watch.pass(pass(start, "view", 0), start);
         }
         watch.pass(pass(start, "caret", 176), start);
-        let (tally, window) = watch.due(start + WINDOW).expect("a busy window");
+        let (tally, window) = watch.due(start + WINDOW).expect("a finished window");
+        let tally = tally.expect("a busy one");
         assert_eq!(window, WINDOW);
         assert_eq!((tally.wakes, tally.no_sleep), (5001, 5000));
         assert_eq!(tally.named(), "view 5000/5000, caret 1/0");
@@ -233,9 +306,45 @@ mod tests {
         let start = watch.since;
         watch.frame(Duration::from_secs(5));
         watch.pass(pass(start, "caret", 176), start + Duration::from_secs(3));
-        let (tally, _) = watch.due(start + WINDOW).expect("a busy window");
+        let (tally, _) = watch.due(start + WINDOW).expect("a finished window");
+        let tally = tally.expect("a busy one");
         assert_eq!(tally.frames, 1);
         assert_eq!(tally.slowest_pass, Duration::from_secs(3));
+    }
+
+    /// The stretches of a pass follow one another, so each is charged the
+    /// time since the one before, and the line names the longest first.
+    #[test]
+    fn a_pass_is_divided_among_its_stretches() {
+        let mut watch = LoopWatch::default();
+        let start = watch.since;
+        let ms = Duration::from_millis;
+        for _ in 0..2 {
+            watch.begin(start);
+            watch.step_at("profiles", start + ms(5));
+            watch.step_at("views", start + ms(205));
+            watch.pass(pass(start, "caret", 176), start + ms(206));
+        }
+        assert_eq!(
+            watch.tally.named_steps(),
+            "views 400/200, profiles 10/5, clocks 2/1"
+        );
+        assert_eq!(watch.tally.in_passes, ms(412));
+        // A step outside a pass has nothing to be measured from.
+        watch.step_at("stray", start + ms(900));
+        assert_eq!(watch.tally.steps.len(), 3);
+    }
+
+    #[test]
+    fn named_work_is_listed_longest_first_with_its_count() {
+        let ms = Duration::from_millis;
+        assert_eq!(
+            named_work(vec![
+                ("redraw", 3, ms(30)),
+                ("maintenance.views", 90, ms(2700))
+            ]),
+            "maintenance.views 2700x90, redraw 30x3"
+        );
     }
 
     #[test]

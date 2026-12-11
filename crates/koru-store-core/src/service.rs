@@ -6021,7 +6021,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 &live.encoded_frontiers(),
             )?
         {
-            tracing::info!(%workspace, %document, "repaired absent durable document position after replay");
+            // Once for every document the first time it is opened after an
+            // import, so ten thousand of them in the hour after a large one:
+            // at `info` they pushed everything else out of a report's logs.
+            tracing::debug!(%workspace, %document, "repaired absent durable document position after replay");
         }
         live.set_peer_id(self.peer_id)?;
         open.documents.insert(document, live);

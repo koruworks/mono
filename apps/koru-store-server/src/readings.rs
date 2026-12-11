@@ -326,6 +326,7 @@ fn spawn_coordinator(
             while !stop.load(Ordering::Acquire) && !inbox.is_stopping() {
                 let now = koru_store_core::model::Timestamp::now().millis();
                 let busy = coordinator.step(now);
+                coordinator.launcher().unused();
                 board.coordinator(coordinator_report(&coordinator));
                 if !busy && !inbox.wait_for_coordinator(supervised::LINGER) {
                     // Nothing arrived while it lingered: let the worker go, so

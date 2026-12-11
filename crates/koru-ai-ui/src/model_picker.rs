@@ -996,6 +996,42 @@ impl crate::ChatSurface {
         }
     }
 
+    /// Whether the conversation's outgoing agent/account can reasonably write
+    /// a handoff note right now. Returns `false` when the active account is
+    /// already out of quota (`left <= 0.0`) or needs sign-in, or when the
+    /// Bot's latest turn already failed, so staging a switch defaults the
+    /// note toggle off and exports the transcript directly.
+    pub(crate) fn handoff_note_default(&self) -> bool {
+        if self.failed_start().is_some()
+            || self.auth_required_start().is_some()
+            || self.memory_in_trash_start().is_some()
+            || self.unsupported_start().is_some()
+        {
+            return false;
+        }
+        let Some(provider) = self
+            .transcript
+            .as_ref()
+            .map(|transcript| &transcript.chat.current_model.provider)
+        else {
+            return true;
+        };
+        let Some(key) = agent_key(provider) else {
+            return true;
+        };
+        let Some(view) = self.agent_accounts.iter().find(|view| view.key == key) else {
+            return true;
+        };
+        let active_id = self.active_account_id(provider);
+        let choice = active_id
+            .and_then(|id| view.choices.iter().find(|choice| choice.id == id))
+            .or_else(|| view.choices.iter().find(|choice| choice.active));
+        match choice {
+            Some(choice) => choice.usable && !choice.limits.iter().any(|limit| limit.left <= 0.0),
+            None => true,
+        }
+    }
+
     /// Clicking an account tile: immediate switch before the conversation
     /// begins; staged with confirmation footer once the conversation has begun.
     fn choose_account(&mut self, provider: AiProviderId, account: Option<String>) {
@@ -1030,7 +1066,7 @@ impl crate::ChatSurface {
         let note = self
             .handoff_choice
             .as_ref()
-            .map_or(true, |staged| staged.note);
+            .map_or_else(|| self.handoff_note_default(), |staged| staged.note);
         if same_provider {
             let model = self
                 .handoff_choice
@@ -1115,7 +1151,7 @@ impl crate::ChatSurface {
                 let note = self
                     .handoff_choice
                     .as_ref()
-                    .map_or(true, |staged| staged.note);
+                    .map_or_else(|| self.handoff_note_default(), |staged| staged.note);
                 self.handoff_choice = Some(HandoffChoice {
                     model: koru_ai_core::ModelSelection {
                         provider: agent.clone(),
