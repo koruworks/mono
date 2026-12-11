@@ -177,8 +177,11 @@ impl RunDocuments for StoreDocuments {
             .store()
             .documents(workspace)
             .map_err(|error| store_error("documents", error))?;
+        let began = Instant::now();
+        let mut read = 0_u32;
         let mut runs = Vec::new();
         for entry in entries.into_iter().filter(|entry| entry.kind == RUN_KIND) {
+            read = read.saturating_add(1);
             let snapshot = self
                 .client
                 .store()
@@ -204,6 +207,17 @@ impl RunDocuments for StoreDocuments {
             }
         }
         runs.sort_by_key(|listed| listed.header.created_at_ms);
+        // Listing reads every run document whole. Written only for a large or
+        // slow read: a Store answered twenty thousand such reads in three
+        // seconds and nothing said how many documents were behind them.
+        if read >= 100 || began.elapsed() >= Duration::from_secs(1) {
+            tracing::info!(
+                run_documents = read,
+                listed = runs.len(),
+                took_ms = began.elapsed().as_millis() as u64,
+                "the run list was read from every run document"
+            );
+        }
         Ok(runs)
     }
 }
