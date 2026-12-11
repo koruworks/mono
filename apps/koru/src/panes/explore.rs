@@ -5000,13 +5000,14 @@ impl ExploreView {
     pub fn apps_rail_mouse_down(&mut self, rail: Rect, x: f32, y: f32) -> Outcome {
         let rects = self.apps_rail_rects(rail);
         match self.rail_hit(rail, x, y) {
-            // **A square switches, and can be carried** — the open one too,
-            // so the run can be put in any order. The switch happens on
-            // release, which is what lets the same press start a drag.
+            // **A square switches, and a pinned one can be carried** — the
+            // open one too, so the run can be put in any order. A pinned
+            // square switches on release so the same press can start a drag;
+            // a visiting square outside the pinned run is not carried and
+            // switches on press.
             Some(apps_rail::Hit::Workspace(id)) => {
                 self.close_popover();
-                self.begin_workspace_drag(id, &rects, y);
-                Outcome::Consumed
+                self.press_workspace_square(id, &rects, y)
             }
             // No workspace open: the waiting square still opens the menu,
             // the one way to choose one.
