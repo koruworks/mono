@@ -1143,7 +1143,7 @@ impl crate::ChatSurface {
                         existing.note,
                     ),
                     Some(existing) => (None, None, existing.note),
-                    None => (None, None, true),
+                    None => (None, None, self.handoff_note_default()),
                 };
                 self.handoff_choice = Some(crate::model_picker::HandoffChoice {
                     model: koru_ai_core::ModelSelection {

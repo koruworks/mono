@@ -741,6 +741,185 @@ fn same_provider_account_switch_sends_handoff_with_account() {
 }
 
 #[test]
+fn exhausted_account_defaults_handoff_note_off_so_switch_exports_transcript_directly() {
+    use koru_agent_config_ui::picker::{AccountChoice, AccountLimit, Outcome};
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let state = surface.managed.as_mut().unwrap();
+    state.ingest(crate::managed::tests::message(90, uuid::Uuid::new_v4()));
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    let provider = surface
+        .transcript
+        .as_ref()
+        .unwrap()
+        .chat
+        .current_model
+        .provider
+        .clone();
+    let key = crate::agents::agent_key(&provider)
+        .expect("agent key")
+        .to_owned();
+    surface.set_agent_accounts(vec![crate::AgentAccountsView {
+        key,
+        choices: vec![
+            AccountChoice {
+                id: Some("koru".into()),
+                label: "Koru".into(),
+                letter: "K".into(),
+                color: None,
+                detail: Some("Max".into()),
+                active: true,
+                usable: true,
+                limits: vec![AccountLimit {
+                    label: "Week".into(),
+                    left: 0.0,
+                    amount: "Limit reached".into(),
+                    resets: Some("resets Dec 12".into()),
+                    low: true,
+                }],
+                note: None,
+            },
+            AccountChoice {
+                id: Some("personal".into()),
+                label: "Personal".into(),
+                letter: "P".into(),
+                color: None,
+                detail: Some("Max".into()),
+                active: false,
+                usable: true,
+                limits: Vec::new(),
+                note: None,
+            },
+        ],
+        chats: std::sync::Arc::new(std::collections::HashMap::new()),
+    }]);
+    assert!(surface.open_model_choice());
+    surface.apply_picker_outcome(Outcome::Account {
+        provider: provider.clone(),
+        account: Some("personal".into()),
+    });
+    let offer = surface.switch_offer().expect("account switch footer");
+    assert_eq!(offer.label, "Switch to Personal");
+    assert_eq!(
+        offer.note.as_ref().map(|(_, checked)| *checked),
+        Some(false),
+        "exhausted account must default Handoff note off"
+    );
+    assert_eq!(surface.apply_picker_outcome(Outcome::Switch), Some(true));
+    let Some(C::Settings {
+        handoff: Some(handoff),
+        ..
+    }) = commands.try_iter().find_map(|c| match c {
+        Command::Engine {
+            command: settings @ C::Settings { .. },
+            ..
+        } => Some(settings),
+        _ => None,
+    })
+    else {
+        panic!("expected account switch handoff settings command");
+    };
+    assert!(handoff.skip_note);
+}
+
+#[test]
+fn failed_handoff_note_turn_accelerates_resend_so_switch_completes_automatically() {
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let thread = surface.managed.as_ref().unwrap().thread();
+    let bot = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .conversation
+        .label
+        .bot_id;
+    let mut model = surface
+        .transcript
+        .as_ref()
+        .unwrap()
+        .chat
+        .current_model
+        .clone();
+    model.provider = koru_ai_core::AiProviderId::parse("agent-handoff-target").unwrap();
+    surface.queue_command(Command::UpdateModel(
+        thread,
+        UpdateChatModelRequest { model },
+    ));
+    let Some(Command::Engine {
+        command: C::Settings { id, .. },
+        ..
+    }) = commands.try_iter().find(|c| {
+        matches!(
+            c,
+            Command::Engine {
+                command: C::Settings {
+                    handoff: Some(_),
+                    ..
+                },
+                ..
+            }
+        )
+    })
+    else {
+        panic!("expected handoff command");
+    };
+    assert!(surface.managed_reply(thread, R::HandoffWriting { request: id }));
+    let before = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .handoff
+        .as_ref()
+        .unwrap()
+        .resend_at
+        .expect("scheduled");
+    assert!(before > Instant::now() + Duration::from_secs(1));
+
+    // Simulate the outgoing account hitting its limit during the note turn.
+    let mut snapshot = surface.managed.as_ref().unwrap().snapshot.clone();
+    snapshot.turns = vec![koru_ai_wire::bot_threads::ActiveTurn {
+        id: uuid::Uuid::new_v4(),
+        bot: bot.as_uuid(),
+        generation: 1,
+        state: "needs_you".into(),
+        session: None,
+        worker: Some(uuid::Uuid::new_v4()),
+        reply_message: None,
+        details: serde_json::json!({"setup_failure": "run_ended"}),
+        created_at_ms: 1,
+    }];
+    surface.managed_refreshed(crate::managed::Refreshed {
+        navigation: Default::default(),
+        snapshot,
+        messages: vec![],
+        after: 0,
+        feed: crate::managed::Feed {
+            boot: uuid::Uuid::nil(),
+            cursor: 0,
+            gap: false,
+            entries: vec![],
+        },
+        questions: vec![],
+        attention: Default::default(),
+    });
+    let after = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .handoff
+        .as_ref()
+        .unwrap()
+        .resend_at
+        .expect("accelerated");
+    assert!(
+        after <= Instant::now() + Duration::from_millis(200),
+        "failed handoff note must accelerate resend instead of waiting"
+    );
+}
+
+#[test]
 fn an_image_alone_is_sent_and_leaves_the_composer_empty() {
     let (mut surface, commands, _) = surface();
     let thread = surface.managed.as_ref().unwrap().thread();

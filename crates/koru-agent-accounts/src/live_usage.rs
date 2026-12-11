@@ -384,6 +384,25 @@ pub fn forget_account(sessions_dir: &Path, kind: &str, account_id: Option<&str>)
     update_cache(sessions_dir, |entries| entries.remove(&key).is_some());
 }
 
+/// Whether the cached usage for `(kind, account_id)` shows an active
+/// (non-expired) window at 100% usage. Used by handoff to skip asking an
+/// exhausted account for a handoff note and go straight to exporting the
+/// conversation transcript for the next account or agent.
+pub fn is_exhausted(
+    sessions_dir: &Path,
+    kind: &str,
+    account_id: Option<&str>,
+    now_ms: i64,
+) -> bool {
+    let entries = read_cache(sessions_dir);
+    let Some(entry) = entries.get(&cache_key(kind, account_id)) else {
+        return false;
+    };
+    prune_expired(&entry.windows, now_ms)
+        .iter()
+        .any(|window| window.used_percent >= 100.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,5 +507,40 @@ mod tests {
 
         forget_account(dir.path(), "claude", Some("acct-1"));
         assert!(!read_cache(dir.path()).contains_key("claude:acct-1"));
+    }
+
+    #[test]
+    fn is_exhausted_detects_active_100_percent_and_ignores_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = crate::now_ms();
+        assert!(!is_exhausted(dir.path(), "claude", Some("koru"), now));
+
+        record_live(
+            dir.path(),
+            "claude",
+            Some("koru"),
+            &[UsageWindow {
+                kind: WindowKind::Weekly,
+                used_percent: 100.0,
+                resets_at_ms: Some(now + 60_000),
+            }],
+        );
+        assert!(is_exhausted(dir.path(), "claude", Some("koru"), now));
+        assert!(
+            !is_exhausted(dir.path(), "claude", Some("koru"), now + 60_000),
+            "expired 100% window is no longer exhausted"
+        );
+
+        record_live(
+            dir.path(),
+            "claude",
+            Some("personal"),
+            &[UsageWindow {
+                kind: WindowKind::Weekly,
+                used_percent: 80.0,
+                resets_at_ms: Some(now + 60_000),
+            }],
+        );
+        assert!(!is_exhausted(dir.path(), "claude", Some("personal"), now));
     }
 }

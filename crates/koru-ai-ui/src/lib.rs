@@ -744,6 +744,7 @@ pub struct ChatSurface {
     /// Uncertain submissions stay with their conversation when this surface
     /// is rebound. Reopening reconciles the same receipt, never a new send.
     managed_outbox: HashMap<ChatId, (koru_ai_wire::bot_threads::Command, Option<SentMessage>)>,
+    managed_handoffs: HashMap<ChatId, managed::Handoff>,
     managed_cards: HashMap<uuid::Uuid, managed_questions::RequestCard>,
     /// **Replies the agent failed because it refused their pictures**
     /// (Bots P1.8, QUESTIONS O36): the live `failed` event's engine stop
@@ -1446,6 +1447,7 @@ impl ChatSurface {
             host_navigation: managed_navigation::State::default(),
             review: managed_review::State::default(),
             managed_outbox: HashMap::new(),
+            managed_handoffs: HashMap::new(),
             managed_cards: HashMap::new(),
             refused_pictures: HashSet::new(),
             pending_user: None,
@@ -2117,7 +2119,7 @@ impl ChatSurface {
         let stop_hint = self
             .stop_armed_at
             .and_then(|at| at.checked_add(STOP_ESCAPE_WINDOW));
-        let clocks: [(Option<Instant>, &'static str); 26] = [
+        let clocks: [(Option<Instant>, &'static str); 27] = [
             (poll, "ai:poll"),
             (preview, "ai:preview"),
             (
@@ -2142,6 +2144,13 @@ impl ChatSurface {
                         }
                     }),
                 "ai:managed_poll",
+            ),
+            (
+                self.managed
+                    .as_ref()
+                    .filter(|_| self.reader.is_some())
+                    .and_then(|state| state.handoff.as_ref().and_then(|h| h.resend_at)),
+                "ai:handoff_resend",
             ),
             (highlight, "ai:highlight"),
             (image, "ai:image"),

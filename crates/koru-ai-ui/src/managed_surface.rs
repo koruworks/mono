@@ -177,6 +177,9 @@ impl ChatSurface {
                 self.managed_outbox
                     .insert(thread, (command, self.sent_message.take()));
             }
+            if let Some(handoff) = state.handoff.take() {
+                self.managed_handoffs.insert(thread, handoff);
+            }
             self.pending_user = None;
             self.pending_user_tiles.clear();
             self.transcript = None;
@@ -396,6 +399,16 @@ impl ChatSurface {
                 state.attention = old.attention;
                 state.attention.retry = Some(now);
             }
+            if let Some(mut handoff) = old.handoff {
+                handoff.resend_at = Some(now);
+                state.handoff = Some(handoff);
+            }
+        }
+        if state.handoff.is_none()
+            && let Some(mut handoff) = self.managed_handoffs.remove(&state.thread())
+        {
+            handoff.resend_at = Some(now);
+            state.handoff = Some(handoff);
         }
         if let Some((command, sent)) = self.managed_outbox.remove(&state.thread()) {
             state.pending_send = Some(command);
@@ -404,6 +417,7 @@ impl ChatSurface {
         }
         let transcript = state.transcript();
         self.managed = Some(state);
+        self.refresh_handoff_line();
         self.unavailable = None;
         let pending_user = self.pending_user.take();
         let changed = if let Some(settings) = opened.settings {
@@ -447,7 +461,30 @@ impl ChatSurface {
                     && message.sender.parse::<uuid::Uuid>().is_ok()
             })
             .count() as u32;
-        let changed = state.refresh(update, Instant::now());
+        let now = Instant::now();
+        let changed = state.refresh(update, now);
+        // If the outgoing agent was writing a handoff note and its turn has
+        // now finished or failed (e.g. hit its usage limit), immediately
+        // re-send the switch so the gateway exports the transcript and moves
+        // to the new account/agent without stalling on the failed note turn.
+        let bot_id = state.snapshot.conversation.label.bot_id.as_uuid();
+        let stuck_on_failure = state
+            .snapshot
+            .turns
+            .iter()
+            .filter(|turn| turn.bot == bot_id)
+            .max_by_key(|turn| turn.generation)
+            .is_some_and(|turn| {
+                turn.state == "needs_you" && turn.details.get("setup_failure").is_some()
+            });
+        let ready_to_finish_handoff =
+            stuck_on_failure || (!state.running() && state.snapshot.waiting_messages == 0);
+        if let Some(handoff) = state.handoff.as_mut()
+            && handoff.writing
+            && ready_to_finish_handoff
+        {
+            handoff.resend_at = Some(now);
+        }
         if let Some(notice) = state.notice.take() {
             self.status = Some(notice);
         }
