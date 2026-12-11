@@ -5013,14 +5013,21 @@ Press `Ctrl+F` to open a small search panel at the top-right of the current
 document. It aligns to the page edge in Page or Narrow layout and to the window
 edge in Full width. The query is focused immediately. If text is selected it
 becomes the query; otherwise the tab remembers its last query and matching
-options. Search covers the visible title, prose, lists, tasks, quotes, code and
-rendered table-cell text. It does not search pictures, collapsed rows, or the
-labels and destinations inside atomic pills.
+options. Search covers the visible title, prose, lists, tasks, quotes, code,
+rendered table-cell text, and inline-object labels, including linked document
+titles. Each matching inline object counts once and is highlighted across its
+icon and label. Its label stays searchable
+when its title arrives or changes while Find is open. Search also includes
+words read from pictures when available; it does not open linked documents to
+search their contents or search collapsed rows. Replace skips inline objects
+and words read from pictures, preserving their references and image content.
 
 Matches update as you type and use the selected caret colour. The active match
 briefly grows by 2 px and darkens, and the document scrolls just enough to show
 it. Use `Up` / `Shift+Enter` for the previous match and `Down` / `Enter` for the
-next; the arrow buttons do the same. Stepping beyond either end wraps and says
+next; the arrow buttons do the same. Each step brings the active match into
+view, including inline objects above or below the current viewport.
+Stepping beyond either end wraps and says
 **back to top**. **Match case** and **Whole words only** are under `Aa`; this
 panel and Replace are mutually exclusive.
 
@@ -5040,9 +5047,10 @@ Each single Replace is its own ordinary document undo step. After the panel is
 closed, successive `Ctrl+Z` presses follow those replacements backwards: each
 restored word takes focus with the caret immediately before it.
 
-`Esc`, Close, or a click outside closes local search and leaves the active match
-selected. An outside click still performs its underlying action. Reopening the
-tab's search remembers the query and options but starts with Replace collapsed.
+`Esc` or Close closes local search and leaves the active match selected. A click
+outside closes Find and acts at the position you clicked, without first moving
+the page to the active result. Reopening the tab's search remembers the query
+and options but starts with Replace collapsed.
 
 To add a picture, type `/image` on its own line and pick one off disk, drag a
 file onto the window, or **copy image(s) anywhere and press `Ctrl+V`**. A paste

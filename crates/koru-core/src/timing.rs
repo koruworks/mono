@@ -245,16 +245,71 @@ impl Watch {
     pub fn start(what: &'static str) -> Self {
         Self {
             what,
-            at: stall_floor().is_some().then(Instant::now),
+            at: (stall_floor().is_some() || tallying()).then(Instant::now),
         }
     }
+}
+
+thread_local! {
+    /// The watches that ended on this thread since [`take_tally`] was last
+    /// called, as name, how many, and their time together. `None` until
+    /// [`tally_this_thread`] asks for them, so a thread nobody is counting
+    /// pays one thread-local read per watch and nothing else.
+    static TALLY: std::cell::RefCell<Option<Vec<(&'static str, u32, Duration)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn tallying() -> bool {
+    TALLY.with(|tally| tally.borrow().is_some())
+}
+
+/// Count every [`Watch`] that ends on this thread from now on, whatever the
+/// stall switches say.
+///
+/// **This is for the question a stall line cannot answer.** A stall is one
+/// piece of work over the floor. A thread that is busy all day with pieces
+/// under the floor writes no stall, and the only thing known about it is
+/// that it never rests. The sums by name say where that time went. Two
+/// clock reads per watch is the whole cost, so the window's main thread
+/// leaves it on.
+pub fn tally_this_thread() {
+    TALLY.with(|tally| {
+        let mut tally = tally.borrow_mut();
+        if tally.is_none() {
+            *tally = Some(Vec::new());
+        }
+    });
+}
+
+/// The watches counted on this thread since the last call, and an empty
+/// count to go on with. Empty when [`tally_this_thread`] was never called.
+/// A watch inside another is counted in both.
+pub fn take_tally() -> Vec<(&'static str, u32, Duration)> {
+    TALLY.with(|tally| {
+        tally
+            .borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
         let Some(at) = self.at else { return };
-        let Some(floor) = stall_floor() else { return };
         let took = at.elapsed();
+        TALLY.with(|tally| {
+            if let Some(rows) = tally.borrow_mut().as_mut() {
+                match rows.iter_mut().find(|(name, ..)| *name == self.what) {
+                    Some((_, count, sum)) => {
+                        *count += 1;
+                        *sum += took;
+                    }
+                    None => rows.push((self.what, 1, took)),
+                }
+            }
+        });
+        let Some(floor) = stall_floor() else { return };
         if took >= floor {
             let thread = std::thread::current();
             let thread = thread.name().unwrap_or("unnamed");

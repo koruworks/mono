@@ -98,6 +98,16 @@ An inline box also needs a real character behind it, or the cursor cannot reach
 it — hence the `U+2060` anchor
 (ADR-9).
 
+**An anchor selection is not the pill's visible bounds.** At a visual-line
+start, including after wrapping, `Selection::geometry_with` over the U+2060
+anchor can yield no rectangle. After text it can include the box's width but
+still use the text line's height. Find uses `rowlayout::visit_pills` for an
+inline-label match so the background covers the object, including its descent.
+Find navigation uses the same `rowlayout::visit_range_rects` geometry to scroll
+the active match into view; a text-only selection can leave no bounds to reveal.
+The leading, trailing, heading and wrapped cases are tested in
+`crates/koru-editor/src/rowlayout/range_geometry/tests.rs`.
+
 **A zero-width inline box still sets the line's ascent — and only the ascent.**
 Parley puts a box's bottom on the baseline, so its full height becomes ascent
 and it never contributes descent. Under absolute line-height the baseline is

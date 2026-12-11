@@ -40,6 +40,10 @@ use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, ViewMode};
 use koru_draw::{ImageCache, icons};
 
+mod search;
+use search::draw_search_highlights;
+pub use search::draw_search_range;
+
 /// Every callout box with a row in `visible`: one tinted panel per container,
 /// from its first row through its last — a box that begins above the window
 /// still paints from its top, which the clip takes care of — and the icon
@@ -1637,7 +1641,7 @@ pub fn draw_row_content(
     // code sits beneath highlights so a span can be both.
     draw_inline_code(scene, root, row, ox, oy);
     draw_highlights(scene, root, row, ox, oy);
-    draw_search_highlights(scene, root, row, ox, oy, search_highlights);
+    draw_search_highlights(scene, root, row, pills, ox, oy, search_highlights);
 
     for line in row.layout.lines() {
         for item in line.items() {
@@ -1712,25 +1716,6 @@ pub fn draw_highlights(scene: &mut Scene, root: Affine, row: &Paragraph, ox: f32
     }
 }
 
-/// Paint every local-search range for one prose/source row. Geometry comes
-/// from Parley, so wrapped matches remain one logical result with one rect per
-/// visual line.
-fn draw_search_highlights(
-    scene: &mut Scene,
-    root: Affine,
-    row: &Paragraph,
-    ox: f32,
-    oy: f32,
-    highlights: &[SearchHighlight],
-) {
-    for highlight in highlights
-        .iter()
-        .filter(|highlight| highlight.node == row.id && highlight.table_cell.is_none())
-    {
-        draw_search_range(scene, root, &row.layout, highlight, ox, oy);
-    }
-}
-
 /// Paint the squiggle under every misspelled word of one prose row.
 ///
 /// Geometry comes from `Selection` exactly as the highlight bands' does, so a
@@ -1786,51 +1771,6 @@ pub fn draw_spelling_range(
             ox + bb.x1 as f32,
             top,
         );
-    });
-}
-
-/// Shared by prose and rendered table cells.
-pub fn draw_search_range(
-    scene: &mut Scene,
-    root: Affine,
-    layout: &parley::Layout<theme::Brush>,
-    highlight: &SearchHighlight,
-    ox: f32,
-    oy: f32,
-) {
-    if highlight.range.start >= highlight.range.end {
-        return;
-    }
-    let selection =
-        Selection::from_byte_index(layout, highlight.range.start, Affinity::Downstream).extend(
-            Cursor::from_byte_index(layout, highlight.range.end, Affinity::Upstream),
-        );
-    let base = theme::selection_color();
-    let colour = if highlight.active {
-        let [r, g, b, a] = base.components;
-        Color::new([r * 0.8, g * 0.8, b * 0.8, a])
-    } else {
-        base
-    };
-    let grow = highlight
-        .activated
-        .map(|started| {
-            let progress = (std::time::Instant::now()
-                .saturating_duration_since(started)
-                .as_secs_f32()
-                / 0.14)
-                .clamp(0.0, 1.0);
-            2.0 * (std::f32::consts::PI * progress).sin().max(0.0)
-        })
-        .unwrap_or(0.0);
-    selection.geometry_with(layout, |bb, _| {
-        let rect = Rect::new(
-            bb.x0 + ox as f64 - grow as f64,
-            bb.y0 + oy as f64 - grow as f64,
-            bb.x1 + ox as f64 + grow as f64,
-            bb.y1 + oy as f64 + grow as f64,
-        );
-        scene.fill(Fill::NonZero, root, colour, None, &rect);
     });
 }
 

@@ -50,10 +50,20 @@ pub(super) fn serve(
     input: std::io::Stdin,
     policy: crate::launcher::Policy,
 ) -> Result<(), Error> {
+    // Each early step says why it failed. A customer's engine ended within
+    // two milliseconds of starting, six times, and the log held only
+    // `engine_unavailable`, which every one of these steps answers with.
     let listener = koru_ipc::Listener::bind(endpoint(&bootstrap.root, &bootstrap.segment)?)
-        .map_err(|_| Error::EngineUnavailable)?;
-    crate::claim_root(&bootstrap.root)?;
-    let mut database = Database::open(&bootstrap.root)?;
+        .map_err(|error| {
+            tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "bind", ?error);
+            Error::EngineUnavailable
+        })?;
+    crate::claim_root(&bootstrap.root).inspect_err(|error| {
+        tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "claim_root", %error);
+    })?;
+    let mut database = Database::open(&bootstrap.root).inspect_err(|error| {
+        tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "database", %error);
+    })?;
     database.recover_interrupted_turns()?;
     database.connection.execute("DELETE FROM workers", [])?;
     let (worker_requests, worker_commands) = mpsc::sync_channel::<crate::carrier::Request>(64);

@@ -2111,16 +2111,18 @@ pub trait Editing {
         if range.start >= range.end || range.end > row.text.len() {
             return false;
         }
-        let selection =
-            Selection::from_byte_index(&row.layout, range.start, Affinity::Downstream).extend(
-                Cursor::from_byte_index(&row.layout, range.end, Affinity::Upstream),
-            );
-        let mut top = f32::MAX;
-        let mut bottom = f32::MIN;
-        selection.geometry_with(&row.layout, |bb, _| {
-            top = top.min(row.y + bb.y0 as f32);
-            bottom = bottom.max(row.y + bb.y1 as f32);
+        let mut band: Option<(f32, f32)> = None;
+        rowlayout::visit_range_rects(row, &self.view().engine.pills, &range, |rect| {
+            let top = row.y + rect.y0 as f32;
+            let bottom = row.y + rect.y1 as f32;
+            band = Some(match band {
+                Some((old_top, old_bottom)) => (old_top.min(top), old_bottom.max(bottom)),
+                None => (top, bottom),
+            });
         });
+        let Some((top, bottom)) = band else {
+            return false;
+        };
         self.body_mut().focus = i;
         self.view_mut().desired_x = None;
         self.scroll_search_band_into_view(top, bottom);

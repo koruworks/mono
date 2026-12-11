@@ -16,6 +16,9 @@ use quick_xml::events::{BytesStart, Event};
 
 use crate::GuidIndex;
 use crate::enex::{NoExternalEntityFetcher, XmlSecurityError, validate_note_xml};
+use crate::resources::SpoolSet;
+
+mod clip;
 
 const MAX_ENML_DEPTH: usize = 128;
 const ENCRYPTED_PLACEHOLDER: &str = "Imported encrypted content";
@@ -28,6 +31,8 @@ const PICTURE_UNREADABLE: &str = "[Picture not imported: its data could not be r
 /// A picture's address is kept as a link only up to this length; a longer one
 /// is not an address anybody follows.
 const MAX_PICTURE_ADDRESS: usize = 2048;
+/// What a clipped page is stored as.
+const CLIP_MIME: &str = "text/html";
 
 #[derive(Clone, Copy)]
 pub(crate) struct LinkContext<'a> {
@@ -315,6 +320,7 @@ pub(crate) fn convert_note(
         source,
         &[],
         None,
+        None,
     )
 }
 
@@ -326,6 +332,7 @@ pub(crate) fn convert_note_with_resources(
     enml: &str,
     source: &Path,
     resources: &[NoteResource],
+    spools: Option<&SpoolSet>,
     links: Option<LinkContext<'_>>,
 ) -> Result<ConvertedNote, EnmlError> {
     let root = parse_enml(enml)?;
@@ -346,7 +353,10 @@ pub(crate) fn convert_note_with_resources(
         workspace,
         document_id,
         note_ordinal,
+        title,
         resources,
+        spools,
+        clips: 0,
         used_resources: BTreeSet::new(),
         files: Vec::new(),
         file_by_resource: BTreeMap::new(),
@@ -360,7 +370,9 @@ pub(crate) fn convert_note_with_resources(
             "Evernote task payload was preserved without task semantics",
         );
     }
-    if !root.hidden() {
+    if clip::is_clip(&root) {
+        converter.render_clip(&root, title_row)?;
+    } else if !root.hidden() {
         converter.render_flow(&root.children, title_row, false)?;
     }
     converter.render_unreferenced(title_row)?;
@@ -527,7 +539,13 @@ struct Converter<'a> {
     workspace: WorkspaceId,
     document_id: StoreDocumentId,
     note_ordinal: usize,
+    title: &'a str,
     resources: &'a [NoteResource],
+    /// Where the note's resources are held, for the few that are read while
+    /// the note is converted. `None` when there is nothing to read from.
+    spools: Option<&'a SpoolSet>,
+    /// How many clipped pages this note has been given a file for.
+    clips: usize,
     used_resources: BTreeSet<usize>,
     files: Vec<ImportedDocument>,
     file_by_resource: BTreeMap<usize, (StoreDocumentId, NodeId, String)>,
@@ -574,6 +592,9 @@ impl Converter<'_> {
     fn render_block(&mut self, element: &EnmlElement, parent: NodeId) -> Result<bool, EnmlError> {
         if element.hidden() {
             return Ok(false);
+        }
+        if clip::is_clip(element) {
+            return self.render_clip(element, parent);
         }
         match element.name.as_str() {
             "table" => self.render_table(element, parent),
@@ -733,6 +754,88 @@ impl Converter<'_> {
                 "Evernote merged table cells were rectangularized",
             );
         }
+        Ok(true)
+    }
+
+    /// **A clipped web page becomes a file of its own**, an HTML page that
+    /// holds its pictures, attached where the clip stood, under a link to
+    /// the address it was clipped from. Nothing in the clip is turned into
+    /// rows of the note: see [`clip`] for why.
+    ///
+    /// A picture placed in the file is not listed in the note again. Anything
+    /// else the clip names (another kind of file, or a picture too large for
+    /// the page) is named in the page and listed in the note as an
+    /// attachment, since the page cannot hold it.
+    fn render_clip(&mut self, element: &EnmlElement, parent: NodeId) -> Result<bool, EnmlError> {
+        let from = clip::clipped_from(element);
+        let (resources, spools, note_ordinal) = (self.resources, self.spools, self.note_ordinal);
+        let mut budget = clip::PICTURE_BUDGET;
+        let mut placed = Vec::new();
+        let mut missing = false;
+        let bytes = clip::page(self.title, from.as_deref(), element, &mut |hash| {
+            let Some(resource) = resources
+                .iter()
+                .find(|resource| resource.md5.as_deref() == Some(hash))
+            else {
+                missing = true;
+                return clip::Held::Elsewhere(None);
+            };
+            let name = resource.filename.clone().unwrap_or_else(|| {
+                generated_filename(note_ordinal, resource.ordinal, &resource.mime)
+            });
+            if !resource.mime.starts_with("image/") || resource.attachment {
+                return clip::Held::Elsewhere(Some(name));
+            }
+            let (Some(spools), Some(spool)) = (spools, resource.spool) else {
+                return clip::Held::Elsewhere(Some(name));
+            };
+            match spools.read_within(spool, budget) {
+                Ok(bytes) => {
+                    budget -= bytes.len() as u64;
+                    placed.push(resource.ordinal);
+                    clip::Held::Picture(clip::Picture {
+                        mime: resource.mime.clone(),
+                        bytes,
+                    })
+                }
+                Err(_) => clip::Held::Elsewhere(Some(name)),
+            }
+        });
+        self.used_resources.extend(placed);
+        if missing {
+            self.warn_resource(
+                ImportWarningCode::EvernoteMissingResource,
+                "Evernote media referenced a missing resource",
+            );
+        }
+
+        let ordinal = self.inline_pictures.len();
+        let filename = clip::filename(self.title, self.note_ordinal, self.clips);
+        self.clips += 1;
+        let (file_id, root_id) =
+            self.push_file(&filename, inline_pending_hash(ordinal), CLIP_MIME)?;
+        self.inline_pictures.push(InlinePicture {
+            document: file_id,
+            node: root_id,
+            mime: CLIP_MIME,
+            filename: filename.clone(),
+            bytes,
+        });
+        if let Some(from) = from {
+            let link = EnmlElement {
+                name: "a".into(),
+                attributes: vec![("href".into(), from.clone())],
+                children: vec![EnmlNode::Text(from)],
+            };
+            self.flush_inline(
+                &[EnmlNode::Element(link)],
+                parent,
+                Kind::Paragraph,
+                None,
+                false,
+            )?;
+        }
+        self.attach_pill(parent, file_id, root_id, filename)?;
         Ok(true)
     }
 
@@ -1457,6 +1560,9 @@ fn collect_code_text(nodes: &[EnmlNode], output: &mut String) {
 }
 
 fn is_block(element: &EnmlElement) -> bool {
+    if clip::is_clip(element) {
+        return true;
+    }
     match element.name.as_str() {
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" | "ul" | "ol"
         | "hr" | "en-media" | "table" | "en-crypt" | "dl" | "dt" | "dd" => true,

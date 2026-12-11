@@ -1738,3 +1738,105 @@ fn an_office_document_keeps_its_declared_type() {
     assert!(warnings.is_empty(), "{:?}", warnings);
     assert_eq!(blobs.puts.lock().unwrap()[0].1, declared);
 }
+
+/// A one-pixel PNG, as a clipped page keeps for one of its pictures.
+fn png_file() -> Vec<u8> {
+    let picture = image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]));
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(picture)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .unwrap();
+    bytes
+}
+
+/// A clipped web page is kept as one HTML file attached where the clip
+/// stood, under a link to where it was clipped from. None of the page is
+/// made rows of the note. A picture of the page is inside the file and is
+/// not stored or listed again; a file the page names cannot be inside it, so
+/// it is listed in the note. What the person wrote around the clip is a note
+/// as before.
+#[test]
+fn a_clipped_page_is_attached_as_one_html_file() {
+    let picture = png_file();
+    let report = b"%PDF-1.4 a report";
+    let picture_md5 = format!("{:x}", md5::compute(&picture));
+    let report_md5 = format!("{:x}", md5::compute(report));
+    let source = build_resource_enex(
+        "Sara at UPenn",
+        &format!(
+            "<en-note><div>My own line</div><div style=\"--en-clipped-content:fullPage; --en-clipped-source-url:https://example.com/people/sara; --en-clipped-source-title:Sara\"><div style=\"font-size: 22px\">Background</div><ul><li></li></ul><en-media type=\"image/png\" hash=\"{picture_md5}\"/><en-media type=\"application/pdf\" hash=\"{report_md5}\"/><script>alert(1)</script></div></en-note>"
+        ),
+        &[
+            (&picture, "image/png", Some("portrait.png"), false),
+            (report, "application/pdf", Some("report.pdf"), true),
+        ],
+    );
+    let blobs = RecordingBlobs::returning("stored-hash");
+
+    let (documents, warnings) = build_resource_documents(&source, &blobs);
+
+    assert!(warnings.is_empty(), "{:?}", warnings);
+    let puts = blobs.puts.lock().unwrap();
+    // The page and the report. The picture is in the page and nowhere else.
+    assert_eq!(puts.len(), 2);
+    let page = puts
+        .iter()
+        .find(|put| put.1 == "text/html")
+        .expect("the page is stored as HTML");
+    assert_eq!(page.2.as_deref(), Some("Sara at UPenn.html"));
+    let html = String::from_utf8(page.0.clone()).unwrap();
+    assert!(html.contains("<div style=\"font-size: 22px\">Background</div>"));
+    assert!(html.contains("<img src=\"data:image/png;base64,"));
+    assert!(html.contains("[report.pdf]"));
+    assert!(html.contains("<a href=\"https://example.com/people/sara\">"));
+    assert!(!html.contains("alert("));
+    assert!(!html.contains("My own line"));
+    assert!(puts.iter().any(|put| put.0 == report));
+
+    let files: Vec<&str> = documents
+        .iter()
+        .filter(|document| document.kind == koru_core::explore::KIND_FILE)
+        .map(|document| document.title.as_str())
+        .collect();
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&"Sara at UPenn.html"));
+    assert!(files.contains(&"report.pdf"));
+
+    let note = documents
+        .iter()
+        .find(|document| document.title == "Sara at UPenn")
+        .unwrap();
+    let note_doc = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
+    assert!(note_doc.blob_hashes().unwrap().is_empty());
+    let rows: Vec<_> = note_doc
+        .walk_all()
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| note_doc.read(id).unwrap())
+        .collect();
+    let texts: Vec<String> = rows
+        .iter()
+        .map(|row| row.content.as_text().unwrap_or_default().to_owned())
+        .collect();
+    assert!(texts.iter().any(|text| text == "My own line"), "{texts:?}");
+    assert!(
+        texts.iter().all(|text| !text.contains("Background")),
+        "{texts:?}"
+    );
+    let attrs: Vec<_> = rows
+        .iter()
+        .flat_map(|row| row.content.attrs().to_vec())
+        .collect();
+    assert_eq!(
+        attrs
+            .iter()
+            .filter(|attr| attr.role == "attachment")
+            .count(),
+        2
+    );
+    assert!(attrs.iter().any(|attr| {
+        attr.role == "link"
+            && attr.value
+                == koru_core::node::AttrValue::Url("https://example.com/people/sara".into())
+    }));
+}

@@ -415,6 +415,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 content,
                 &plan.path,
                 &note_resources,
+                Some(&*stage.spools_mut()),
                 Some(LinkContext {
                     file_index: plan.file_index,
                     guids,

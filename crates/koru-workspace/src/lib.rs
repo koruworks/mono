@@ -2458,10 +2458,16 @@ impl Workspace {
     /// One turn of the sync loop. Returns true if a remote change arrived, in
     /// which case every view over this document has to rebuild.
     pub fn tick(&mut self) -> bool {
-        self.poll_document_retirements();
-        let folder = match &mut self.session {
-            Some(s) => s.tick(&mut self.ws),
-            None => false,
+        {
+            let _w = koru_core::timing::Watch::start("tick.retirements");
+            self.poll_document_retirements();
+        }
+        let folder = {
+            let _w = koru_core::timing::Watch::start("tick.folder");
+            match &mut self.session {
+                Some(s) => s.tick(&mut self.ws),
+                None => false,
+            }
         };
         folder | self.tick_store()
     }
@@ -2553,7 +2559,13 @@ impl Workspace {
     /// Only the active document publishes, because it is the only one being
     /// typed into.
     fn tick_store(&mut self) -> bool {
-        let mut changed = self.tick_document_purges();
+        // Each part is watched by name. A customer's window spent 170 ms of
+        // every pass in this function, all day, and the log could say only
+        // that it was this function.
+        let mut changed = {
+            let _w = koru_core::timing::Watch::start("tick.purges");
+            self.tick_document_purges()
+        };
         // Accumulated rather than bracketed, because the two halves interleave:
         // the active document publishes and drains, then the background ones
         // drain, then the manifest does both. A single span around the whole
@@ -2566,11 +2578,16 @@ impl Workspace {
         // was in flight. Re-present the current in-memory id set every turn;
         // `SystemSession` only starts work when that set has not been
         // reconciled, and all blocking work stays on its worker.
-        let system_ids = self.system_ids();
+        // The cached ids: reading them from the manifest walks every
+        // document's row, which at ten thousand documents is milliseconds a
+        // pass for an answer that changes when the manifest does.
+        let system_ids = self.cached_system_ids();
         if let Some(system) = &mut self.system {
+            let _w = koru_core::timing::Watch::start("tick.system_reconcile");
             system.reconcile(system_ids, false);
         }
 
+        let _active_watch = koru_core::timing::Watch::start("tick.active");
         if let Some(active) = self.active
             && let Some(session) = self.doc_sessions.get_mut(&active)
         {
@@ -2590,7 +2607,9 @@ impl Workspace {
 
             self.entries_changed |= self.reconcile_title(active);
         }
+        drop(_active_watch);
 
+        let _others_watch = koru_core::timing::Watch::start("tick.others");
         for (id, doc) in self.others.iter_mut() {
             if let Some(session) = self.doc_sessions.get_mut(id) {
                 let d = syncstats::Phase::start();
@@ -2600,8 +2619,10 @@ impl Workspace {
                 draining += d.stop();
             }
         }
+        drop(_others_watch);
 
         if let Some(system) = &mut self.system {
+            let _w = koru_core::timing::Watch::start("tick.system");
             let d = syncstats::Phase::start();
             if system.tick() {
                 // A peer created, renamed or merged a tag, or made a list: the
@@ -2615,10 +2636,19 @@ impl Workspace {
             draining += d.stop();
         }
 
-        changed |= self.tick_pages();
-        self.tick_held_pages();
+        {
+            let _w = koru_core::timing::Watch::start("tick.pages");
+            changed |= self.tick_pages();
+        }
+        {
+            let _w = koru_core::timing::Watch::start("tick.held_pages");
+            self.tick_held_pages();
+        }
 
-        let (_, p, d) = self.sync_manifest();
+        let (_, p, d) = {
+            let _w = koru_core::timing::Watch::start("tick.manifest");
+            self.sync_manifest()
+        };
         publishing += p;
         draining += d;
 
@@ -2640,7 +2670,10 @@ impl Workspace {
             syncstats::turn(publishing, draining, sessions);
         }
 
-        self.buffer_what_is_owed();
+        {
+            let _w = koru_core::timing::Watch::start("tick.buffer");
+            self.buffer_what_is_owed();
+        }
 
         changed
     }

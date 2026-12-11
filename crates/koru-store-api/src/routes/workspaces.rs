@@ -93,7 +93,8 @@ pub async fn ensure_live_workspace(
     Json(body): Json<koru_store_wire::EnsureLiveWorkspace>,
 ) -> ApiResult<Json<koru_store_wire::EnsuredWorkspace>> {
     caller.require(Scope::ManageWorkspaces)?;
-    let outcome = lock(&state)?.ensure_live_workspace(owner, &body.name, now())?;
+    let (outcome, changed) =
+        lock(&state)?.ensure_live_workspace_observed(owner, &body.name, now())?;
     // Selection can repair listing/routing as well as create. An invalidation
     // has no settlement identity and cannot complete another command.
     if let koru_store_wire::EnsuredWorkspace::Created { workspace } = &outcome {
@@ -102,7 +103,11 @@ pub async fn ensure_live_workspace(
         });
         state.notify_replication();
     }
-    state.notify_catalog_change();
+    // Only when something changed: an empty Profile's answer changes nothing,
+    // and announcing it made each listener ask again.
+    if changed {
+        state.notify_catalog_change();
+    }
     Ok(Json(outcome))
 }
 

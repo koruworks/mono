@@ -768,6 +768,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-editor/src/draw.rs"),
     ),
     (
+        "crates/koru-editor/src/draw/search.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/draw/search.rs"),
+    ),
+    (
         "crates/koru-editor/src/editor.rs",
         include_str!("../../../../../../../crates/koru-editor/src/editor.rs"),
     ),
@@ -818,6 +822,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-editor/src/rowlayout.rs",
         include_str!("../../../../../../../crates/koru-editor/src/rowlayout.rs"),
+    ),
+    (
+        "crates/koru-editor/src/rowlayout/range_geometry.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/rowlayout/range_geometry.rs"),
     ),
     (
         "crates/koru-editor/src/table/mod.rs",
