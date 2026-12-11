@@ -14,6 +14,59 @@ use uuid::Uuid;
 mod tests;
 
 impl Database {
+    pub(crate) fn thread_artifacts(
+        &self,
+        who: &Person,
+        thread: Uuid,
+        before: Option<ArtifactCursor>,
+        limit: u32,
+    ) -> Result<serde_json::Value, Error> {
+        if !(1..=32).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        messages::authorize_thread(&self.connection, who, thread)?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id,kind,substr(title_snapshot,1,256),workspace_id,document_id,
+                    attachment_id,mime_type,byte_count,updated_at_ms
+             FROM thread_artifacts WHERE thread=?1 AND owner=?2
+               AND (?3 IS NULL OR ((kind='document'),updated_at_ms,id)<(?3,?4,?5))
+             ORDER BY kind='document' DESC,updated_at_ms DESC,id DESC LIMIT ?6",
+        )?;
+        let mut rows = statement.query(params![
+            thread.to_string(),
+            who.owner,
+            before.map(|c| c.document),
+            before.map(|c| c.updated_at_ms),
+            before.map(|c| c.id.to_string()),
+            limit + 1
+        ])?;
+        let mut items = Vec::with_capacity(limit as usize);
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            if items.len() == limit as usize {
+                next = items.last().map(|item: &ThreadArtifact| ArtifactCursor {
+                    document: item.kind == ArtifactKind::Document,
+                    updated_at_ms: item.updated_at_ms,
+                    id: item.id,
+                });
+                break;
+            }
+            items.push(ThreadArtifact {
+                id: uuid(row.get(0)?)?,
+                kind: artifact_kind(&row.get::<_, String>(1)?)?,
+                title: row.get(2)?,
+                workspace_id: row.get::<_, Option<String>>(3)?.map(uuid).transpose()?,
+                document_id: row.get::<_, Option<String>>(4)?.map(uuid).transpose()?,
+                attachment_id: row.get::<_, Option<String>>(5)?.map(uuid).transpose()?,
+                mime_type: row.get(6)?,
+                byte_count: row.get(7)?,
+                updated_at_ms: row.get(8)?,
+            });
+        }
+        tracing::debug!(target:"koru_bots::assign", %thread, limit, count=items.len(), "resolved artifacts");
+        Ok(serde_json::json!({"items":items,"next":next}))
+    }
+
     pub fn reference_summaries(
         &self,
         who: &Person,
@@ -270,6 +323,15 @@ WITH firing AS (
 SELECT id,kind,substr(title,1,120),workspace,document,attachment,count(*) OVER ()
 FROM ranked WHERE n=1 ORDER BY kind='document' DESC,at_ms DESC,id DESC LIMIT 1";
 
+fn artifact_kind(value: &str) -> Result<ArtifactKind, Error> {
+    match value {
+        "document" => Ok(ArtifactKind::Document),
+        "file" => Ok(ArtifactKind::File),
+        "image" => Ok(ArtifactKind::Image),
+        _ => Err(Error::StorageUnavailable),
+    }
+}
+
 fn artifacts(
     c: &Connection,
     thread: &str,
@@ -298,12 +360,7 @@ fn artifacts(
         item.artifact_count = count;
         item.primary_artifact = Some(ReferenceArtifact {
             id: uuid(id)?,
-            kind: match kind.as_str() {
-                "document" => ArtifactKind::Document,
-                "file" => ArtifactKind::File,
-                "image" => ArtifactKind::Image,
-                _ => return Err(Error::StorageUnavailable),
-            },
+            kind: artifact_kind(&kind)?,
             title: bounded(title, 120),
             workspace_id: workspace.map(uuid).transpose()?,
             document_id: document.map(uuid).transpose()?,

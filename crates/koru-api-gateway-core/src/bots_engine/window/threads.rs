@@ -42,6 +42,21 @@ impl Gateway {
             wire::Command::ReferenceSummaries { targets } => wire::Response::ReferenceSummaries {
                 items: convert(read(Query::ReferenceSummaries { targets })?)?,
             },
+            wire::Command::ThreadArtifacts {
+                thread,
+                before,
+                limit,
+            } => {
+                let page = read(Query::ThreadArtifacts {
+                    thread: thread.as_uuid(),
+                    before,
+                    limit,
+                })?;
+                wire::Response::ThreadArtifacts {
+                    items: convert(&page["items"])?,
+                    next: convert(&page["next"])?,
+                }
+            }
             wire::Command::PrepareAssignment {
                 id,
                 assignees,

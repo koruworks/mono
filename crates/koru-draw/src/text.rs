@@ -561,6 +561,19 @@ impl TextEngine {
         } else {
             (None, label)
         };
+        let (display_label, artifact) = if let PillKind::Assignment(
+            _,
+            crate::pill::AssignmentMark::Artifact { title_bytes, .. },
+        ) = kind
+            && let Some(offset) = label.len().checked_sub(title_bytes)
+            && let Some(bot) = label.get(..offset).and_then(|s| s.strip_suffix(" | "))
+            && let Some(title) = label.get(offset..)
+            && !title.is_empty()
+        {
+            (bot, Some(self.pill_label(title, fg, style)))
+        } else {
+            (display_label, None)
+        };
         let label_layout = if kind == PillKind::Link {
             // A URL is an opaque token an inline box cannot wrap, so cap it: past
             // the cap, drop the scheme and path and show the host (with an
@@ -635,7 +648,12 @@ impl TextEngine {
             Some(self.icon_layout(crate::icons::for_scheme(url), icon_slot.max(1.0)))
         } else if kind == PillKind::File {
             Some(self.icon_layout(crate::icons::FILE, icon_slot.max(1.0)))
-        } else if let PillKind::Assignment(_, crate::pill::AssignmentMark::Glyph(glyph)) = kind {
+        } else if let PillKind::Assignment(
+            _,
+            crate::pill::AssignmentMark::Glyph(glyph)
+            | crate::pill::AssignmentMark::Artifact { glyph, .. },
+        ) = kind
+        {
             Some(self.icon_layout(glyph, icon_slot.max(1.0)))
         } else if kind == PillKind::Run {
             // An agent is doing this somewhere. One glyph for every state —
@@ -682,6 +700,9 @@ impl TextEngine {
                 + icon_slot
                 + gap
                 + label_layout.width()
+                + artifact
+                    .as_ref()
+                    .map_or(0., |title| title.width() + 2. * gap)
                 + if avatar.is_some() && icon.is_some() {
                     icon_slot + gap
                 } else {
@@ -696,6 +717,7 @@ impl TextEngine {
             label: label_layout,
             icon,
             avatar,
+            artifact,
         };
         let size = (visual.width, visual.inline_ascent);
         self.pills.0.insert(key, visual);

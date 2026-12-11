@@ -436,7 +436,7 @@ group (maintainers, 2026-11-02).
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,201 | 801 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
 | every external toolset on (39 tools) | the whole `tools/list` reply, envelope included | 42,401 | 10,601 | 45,565 |
-| native Bot default catalog (33 tools, including `read_bot_memory`) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (1,731), `chat` (1,219), `routines` (6,219), `memory` (1,860), `bots` (3,364) | 22,788 | 5,697 | 25,060 |
+| native Bot default catalog (41 tools, including `publish_artifact`) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (3,901) | 29,265 | 7,317 | 32,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -446,7 +446,8 @@ registry; existing external group budgets are retained, new group ceilings are
 set at measured +10% (held by `each_toolset_is_within_its_budget` and
 `the_published_tool_list_is_compact_and_within_its_budget`), and the native Bot
 default total is held by `bot_default_catalog_is_within_its_budget`. Raising
-one is a decision recorded here.
+one is a decision recorded here. The native row was remeasured on
+2026-12-11 with generated file publishing, within its existing limit.
 
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
@@ -2225,6 +2226,30 @@ declarations live in [`bot_tools.rs`](src/bot_tools.rs) alongside the shared
 registry in [`registry.rs`](src/registry.rs) and are delivered to Bots in one
 complete catalog over workspace IPC (`bots_workspace.rs`). Arguments are closed;
 unknown fields are refused.
+
+### Publish a generated file or image
+
+Use `publish_artifact` from a Bot turn to keep a small file with the
+conversation. The gateway derives the destination from the authenticated
+turn. Supply a fresh UUID in `request_id`, a `file_name` with its extension,
+the matching `mime_type` and standard base64 in `bytes`. For example, this
+publishes a CSV with one column and one value.
+
+```json
+{
+  "request_id": "a11a326d-60ff-4dd1-8d2b-acc0eaae600e",
+  "file_name": "answer.csv",
+  "mime_type": "text/csv",
+  "bytes": "YW5zd2VyCjQyCg=="
+}
+```
+
+The complete encoded tool call must fit within 1 MiB. The regular file
+and image checks also apply. Wait for the returned `artifact_id` and
+`attachment_id` before reporting success. To recover a lost response,
+use the original request ID and identical input. Generate a new ID for
+a different result. The tool accepts file contents only. Local paths
+cannot supply a file or select a destination.
 
 ### Memory and seen lists
 

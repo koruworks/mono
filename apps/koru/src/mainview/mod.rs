@@ -12983,6 +12983,7 @@ impl View for MainView {
     }
 
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        self.clear_artifact_half_focus();
         if self.file_preview.is_some() {
             return self.file_preview_press(x, y);
         }
@@ -13794,6 +13795,10 @@ impl View for MainView {
             return;
         }
         if self.ai_visible() && self.ai_rect().contains(px, py) {
+            if self.assignment_slot.showing_artifacts() {
+                self.artifact_scroll(false, -Self::wheel_lines(delta) * 32.);
+                return;
+            }
             if self.assignment_slot.waiting() {
                 return;
             }
@@ -17804,7 +17809,9 @@ impl View for MainView {
                 Instant::now() + Duration::from_millis(40),
                 "view:assignment_pane",
             ))
-        } else if self.ai_visible() && !self.assignment_slot.waiting() {
+        } else if self.assignment_slot.waiting() {
+            None
+        } else if self.ai_visible() {
             self.ai_chat.maintenance_clock()
         } else {
             self.ai_chat
@@ -17818,6 +17825,9 @@ impl View for MainView {
             self.file_preview
                 .as_ref()
                 .and_then(file_preview::FilePreview::maintenance_deadline)
+                .into_iter()
+                .chain(self.file_images.save_deadline())
+                .min()
                 .map(|at| (at, "view:file_preview")),
             self.file_images
                 .viewer
@@ -18362,7 +18372,8 @@ impl View for MainView {
             .file_images
             .viewer
             .as_mut()
-            .is_some_and(|viewer| viewer.maintain(now));
+            .is_some_and(|viewer| viewer.maintain(now))
+            | self.maintain_artifact_image_save();
         let agent_settings_opened = self.open_agent_settings_from_chat();
         self.reveal_paths_from_chat();
         self.save_pictures_from_chat();
@@ -19199,6 +19210,9 @@ impl MainView {
             };
         }
         if self.profile_wait_key(key, mods) {
+            return true;
+        }
+        if self.artifact_half_key(key, mods) {
             return true;
         }
         if self.ai_visible() && self.ai_focused {

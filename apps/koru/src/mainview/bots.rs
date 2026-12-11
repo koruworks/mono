@@ -875,6 +875,9 @@ impl MainView {
     /// dispositions. The normal asynchronous label reader handles a click
     /// that beats the first authorized summaries read.
     pub(super) fn drain_assignment_open(&mut self) -> bool {
+        if self.drain_assignment_artifact() {
+            return true;
+        }
         let Some((thread, where_)) = self.take_wants_assignment_open() else {
             return false;
         };

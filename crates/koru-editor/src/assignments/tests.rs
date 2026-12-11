@@ -159,6 +159,58 @@ fn assignment_inline_geometry_and_click_and_keyboard_activation() {
         editor.take_wants_assignment_open(),
         Some((thread, OpenWhere::SameTab))
     );
+    let title = "ملف | Seed +2";
+    let captions = HashMap::from([(
+        thread,
+        Caption {
+            mark: AssignmentMark::Artifact {
+                glyph: koru_draw::icons::FILE,
+                title_bytes: title.len(),
+            },
+            avatar: 1,
+            origin: None,
+            label: format!("CFO | {title}"),
+            linked: format!("CFO | {title}"),
+        },
+    )]);
+    assert!(editor.set_assignment_captions(&captions, true));
+    let parts = editor.assignment_splits();
+    assert_eq!(parts.len(), 3);
+    for (i, split) in parts.iter().enumerate() {
+        let (_, _, w, h) = pill_bounds(&editor, i + 2);
+        assert!(split.bot.w > 0. && split.artifact.w > 0.);
+        assert!((split.bot.w + split.artifact.w - w).abs() < 0.02);
+        assert_eq!(split.bot.h, h);
+        assert!((split.bot.x + split.bot.w - split.artifact.x).abs() < 0.02);
+        let (x, y) = split.artifact.centre();
+        assert!(editor.mouse_down(&mut ws, x, y, false));
+        assert_eq!(
+            editor.take_wants_artifact_open().unwrap().artifact,
+            split.artifact
+        );
+        let (x, y) = split.bot.centre();
+        assert!(editor.mouse_down(&mut ws, x, y, false));
+        assert_eq!(
+            editor.take_wants_assignment_open(),
+            Some((thread, OpenWhere::SameTab))
+        );
+    }
+    editor.view.selected_pill = Some((2, attr));
+    for key in [
+        winit::keyboard::NamedKey::ArrowRight,
+        winit::keyboard::NamedKey::Enter,
+    ] {
+        assert_eq!(
+            editor.pill_key(
+                &mut ws,
+                &winit::keyboard::Key::Named(key),
+                None,
+                winit::keyboard::ModifiersState::empty()
+            ),
+            Some(true)
+        );
+    }
+    assert_eq!(editor.take_wants_artifact_open().unwrap().thread, thread);
 }
 
 #[test]

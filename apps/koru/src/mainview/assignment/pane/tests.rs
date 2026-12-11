@@ -9,7 +9,7 @@ use koru_i18n::Lang;
 use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
 
-fn fixture() -> (RosterBot, ReferenceSummary) {
+pub(super) fn fixture() -> (RosterBot, ReferenceSummary) {
     let bot = RosterBot::from(crate::bots::tests::bot(
         BotId::mint(),
         koru_store_core::ids::WorkspaceId::new(),
@@ -58,7 +58,7 @@ fn resolve_with(v: &mut MainView, reply: Result<(RosterBot, ReferenceSummary), K
     v.assignment_slot.current.as_mut().unwrap().job = Some(recv);
     assert!(v.maintain_assignment_pane());
 }
-fn mount(v: &mut MainView, bot: &RosterBot, summary: &ReferenceSummary) {
+pub(super) fn mount(v: &mut MainView, bot: &RosterBot, summary: &ReferenceSummary) {
     assert!(v.open_assignment_pane(summary.target.thread()));
     assert!(v.assignment_slot.pending());
     resolve_with(v, Ok((bot.clone(), summary.clone())));

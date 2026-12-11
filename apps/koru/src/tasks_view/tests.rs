@@ -114,7 +114,7 @@ fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
     let kind = koru_draw::pill::PillKind::Assignment(1, koru_draw::pill::AssignmentMark::Working);
     let style = super::row::assignment_style();
     let chip = &view.row_chips_for_test(0)[0];
-    assert_eq!(chip.assignment, Some((kind, false)));
+    assert_eq!(chip.assignment, Some((kind, false, false)));
     let visual = view
         .engine
         .pills
@@ -146,7 +146,10 @@ fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
         None,
         ModifiersState::empty()
     ));
-    assert_eq!(view.row_chips_for_test(0)[0].assignment, Some((kind, true)));
+    assert_eq!(
+        view.row_chips_for_test(0)[0].assignment,
+        Some((kind, true, false))
+    );
     assert!(view.key(
         &mut doc,
         &Key::Named(NamedKey::Enter),
@@ -162,8 +165,33 @@ fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
     ));
     assert_eq!(
         view.row_chips_for_test(0)[0].assignment,
-        Some((kind, false))
+        Some((kind, false, false))
     );
+    let mut split = labels;
+    let c = split.get_mut(&thread).unwrap();
+    c.mark = koru_draw::pill::AssignmentMark::Artifact {
+        glyph: koru_draw::icons::FILE,
+        title_bytes: "brief.pdf +1".len(),
+    };
+    c.label = "CFO | brief.pdf +1".into();
+    assert!(view.set_assignment_captions(&split));
+    let parts = view.assignment_splits()[0];
+    assert!(parts.bot.w > 0. && parts.artifact.w > 0.);
+    assert_eq!(parts.bot.x + parts.bot.w, parts.artifact.x);
+    let (x, y) = parts.artifact.centre();
+    assert!(koru_workspace_host::View::mouse_down(
+        &mut view, &mut doc, x, y, false
+    ));
+    assert_eq!(view.take_artifact_open().unwrap().thread, thread);
+    let (x, y) = parts.bot.centre();
+    assert!(koru_workspace_host::View::mouse_down(
+        &mut view, &mut doc, x, y, false
+    ));
+    assert_eq!(view.take_assignment_open(), Some(thread));
+    for key in [NamedKey::ArrowRight, NamedKey::ArrowRight, NamedKey::Enter] {
+        assert!(view.key(&mut doc, &Key::Named(key), None, ModifiersState::empty()));
+    }
+    assert_eq!(view.take_artifact_open().unwrap().artifact, parts.artifact);
     assert!(view.set_assignment_captions(&Default::default()));
     assert_eq!(view.row_chips_for_test(0)[0].label, "CFO");
     assert!(!view.rows[0].completed);

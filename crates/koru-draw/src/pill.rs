@@ -60,6 +60,12 @@ pub enum AssignmentMark {
     Working,
     Attention,
     Glyph(char),
+    /// The final UTF-8 bytes form an independent target. An authored title
+    /// may itself contain a pipe, so the separator is never guessed.
+    Artifact {
+        glyph: char,
+        title_bytes: usize,
+    },
 }
 
 impl PillKind {
@@ -141,6 +147,20 @@ pub struct PillVisual {
     /// draw their icon as vectors.
     pub icon: Option<Layout<Brush>>,
     pub avatar: Option<Scene>,
+    pub(crate) artifact: Option<Layout<Brush>>,
+}
+
+impl PillVisual {
+    /// Both hosts use the same split that draws the divider. The avatar,
+    /// Bot label and leading padding belong to the thread.
+    pub fn artifact_rect(&self, at: crate::geometry::Rect) -> Option<crate::geometry::Rect> {
+        self.artifact.as_ref()?;
+        let split = self.horizontal_padding
+            + self.icon_slot
+            + theme::PILL_ICON_GAP * 2.0
+            + self.label.width();
+        (at.w > split).then(|| crate::geometry::Rect::new(at.x + split, at.y, at.w - split, at.h))
+    }
 }
 
 pub(crate) type PillKey = (PillKind, String, Option<String>, u32, u32, &'static str);
@@ -288,6 +308,46 @@ pub fn draw(
                         theme::p().accent
                     };
                     fill(scene, root, color.multiply_alpha(alpha), &dot);
+                }
+                AssignmentMark::Artifact { .. } => {
+                    if let (Some(icon), Some(title), Some(part)) = (
+                        &visual.icon,
+                        &visual.artifact,
+                        visual.artifact_rect(crate::geometry::Rect::new(
+                            x,
+                            y,
+                            visual.width,
+                            visual.height,
+                        )),
+                    ) {
+                        fill(
+                            scene,
+                            root,
+                            theme::p().panel_border,
+                            &crate::scene::rect(part.x, avatar_y, 1., slot),
+                        );
+                        let gx = part.x + gap + (slot - icon.width()) * 0.5;
+                        draw_layout(
+                            scene,
+                            root,
+                            icon,
+                            gx,
+                            y + (visual.height - icon.height()) * 0.5,
+                            Some(icon_color),
+                        );
+                        let top = baseline_y
+                            - title
+                                .get(0)
+                                .map_or(visual.label_baseline, |l| l.metrics().baseline);
+                        draw_layout(
+                            scene,
+                            root,
+                            title,
+                            part.x + slot + gap * 2.,
+                            top,
+                            Some(icon_color),
+                        );
+                    }
                 }
                 AssignmentMark::Glyph(_) => {
                     if let Some(icon) = &visual.icon {

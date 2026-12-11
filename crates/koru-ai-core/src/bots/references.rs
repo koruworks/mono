@@ -56,6 +56,32 @@ pub enum ArtifactKind {
     Image,
 }
 
+/// Keyset cursor for the same document-first order as the primary artifact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactCursor {
+    pub document: bool,
+    pub updated_at_ms: i64,
+    pub id: Uuid,
+}
+
+/// On-demand projection. File names are sanitized labels. Opening the
+/// original requires a fresh authorization on the owning thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ThreadArtifact {
+    pub id: Uuid,
+    pub kind: ArtifactKind,
+    pub title: String,
+    pub workspace_id: Option<Uuid>,
+    pub document_id: Option<Uuid>,
+    pub attachment_id: Option<Uuid>,
+    pub mime_type: Option<String>,
+    pub byte_count: Option<u64>,
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ReferenceParticipant {

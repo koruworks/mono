@@ -23,12 +23,15 @@ use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
 
 pub(super) const SURFACE: &str = "assignment-pane";
 const BODY: Id = Id::surface(SURFACE, "body");
+const SWITCH: Id = Id::surface(SURFACE, "switch");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Control {
     Open,
     Close,
     Origin,
     Retry,
+    Thread,
+    Artifacts,
 }
 impl Control {
     fn id(self) -> Id {
@@ -39,6 +42,8 @@ impl Control {
                 Self::Close => "close",
                 Self::Origin => "origin",
                 Self::Retry => "retry",
+                Self::Thread => "thread",
+                Self::Artifacts => "artifacts",
             },
         )
     }
@@ -50,12 +55,15 @@ impl Control {
                 Self::Close => Key::ViewerClose,
                 Self::Origin => Key::AssignmentOriginOpen,
                 Self::Retry => Key::BotsRetry,
+                Self::Thread => Key::AssignmentPaneThread,
+                Self::Artifacts => Key::ArtifactsTitle,
             },
         )
     }
 }
 
 struct Layout {
+    segments: Vec<(Control, Rect)>,
     area: Rect,
     lang: Lang,
     tree: El,
@@ -87,18 +95,33 @@ impl Header {
             let r = self.layout.as_ref()?.frame.node(c.id())?.rect;
             (r.w > 0. && r.h > 0.).then_some((c, r))
         })
+        .chain(self.layout.iter().flat_map(|l| l.segments.iter().copied()))
     }
     fn hit(&self, x: f32, y: f32) -> Option<Control> {
         self.controls()
             .find(|(_, r)| r.contains(x, y))
             .map(|(c, _)| c)
     }
-    fn body(&self) -> Option<Rect> {
+    pub(super) fn body(&self) -> Option<Rect> {
         Some(self.layout.as_ref()?.frame.node(BODY)?.rect)
     }
 }
 
 impl Pane {
+    fn switch_labels(&self, lang: Lang) -> Option<[String; 2]> {
+        let count = self.session.as_ref()?.summary.artifact_count;
+        if count == 0 {
+            return None;
+        }
+        let mut labels = [
+            t(lang, Key::AssignmentPaneThread).to_owned(),
+            format!("{} ({count})", t(lang, Key::ArtifactsTitle)),
+        ];
+        if lang.is_rtl() {
+            labels.reverse();
+        }
+        Some(labels)
+    }
     pub(super) fn status(&self, lang: Lang) -> &'static str {
         let key = match self.session.as_ref().map(|s| s.summary.status) {
             Some(ReferenceStatus::NeedsYou) => Key::AssignmentNeedsYou,
@@ -214,6 +237,33 @@ impl Pane {
                 context.child(caption)
             };
             column = column.child(context).child(divider(Line::Divider));
+            if let Some(labels) = self.switch_labels(lang) {
+                let selected = usize::from(self.list.is_some() != rtl);
+                let hover = [Control::Thread, Control::Artifacts]
+                    .into_iter()
+                    .find(|c| {
+                        interaction.focused == Some(c.id()) || interaction.hot == Some(c.id())
+                    })
+                    .map(|c| usize::from((c == Control::Artifacts) != rtl));
+                column = column.child(
+                    row("Thread sections")
+                        .pad_x(alias::NAV_PAD)
+                        .pad_y(Space::S2)
+                        .child(
+                            leaf(
+                                "Thread or artifacts",
+                                crate::bots::view::controls::ChoiceLeaf::new(
+                                    engine, labels, selected, hover, false,
+                                ),
+                            )
+                            .semantic()
+                            .id(SWITCH)
+                            .fill()
+                            .semantics(Role::Group)
+                            .name_text(t(lang, Key::ArtifactsTitle)),
+                        ),
+                );
+            }
         } else {
             let heading = text(t(lang, Key::AssignmentPaneThread))
                 .role(roles::POPOVER_HEADING)
@@ -268,7 +318,24 @@ impl Pane {
         }
         let tree = self.tree(engine, lang, origin, interaction);
         let frame = tree.layout(engine, &mut self.header.cache, area, cx);
+        let mut segments = Vec::new();
+        if let Some(labels) = self.switch_labels(lang)
+            && let Some(node) = frame.node(SWITCH)
+        {
+            let mut controls = [Control::Thread, Control::Artifacts];
+            if lang.is_rtl() {
+                controls.reverse();
+            }
+            segments.extend(
+                controls
+                    .into_iter()
+                    .zip(crate::bots::view::controls::segments(
+                        engine, &labels, node.rect,
+                    )),
+            );
+        }
         self.header.layout = Some(Layout {
+            segments,
             area,
             lang,
             tree,
@@ -309,7 +376,11 @@ impl MainView {
         layout
             .frame
             .paint(&layout.tree, scene, root, &mut self.engine);
-        if p.session.is_some()
+        if let Some(list) = p.list.as_mut()
+            && let Some(body) = p.header.body()
+        {
+            list.draw(&mut self.engine, scene, root, body, &self.entity_titles);
+        } else if p.session.is_some()
             && let Some(body) = p.header.body()
             && body.w > 0.
             && body.h > 0.
@@ -331,6 +402,8 @@ impl MainView {
 
     pub(super) fn run_assignment_control(&mut self, c: Control) -> bool {
         match c {
+            Control::Thread => self.show_assignment_thread(),
+            Control::Artifacts => self.show_assignment_artifacts(),
             Control::Open => self.finish_assignment_pane(true),
             Control::Close => self.close_assignment_pane(),
             Control::Origin => {
@@ -365,15 +438,19 @@ impl MainView {
         if let Some(c) = p.header.hit(x, y) {
             return self.run_assignment_control(c);
         }
+        if p.list.is_some() {
+            return self.artifact_press(false, x, y);
+        }
         p.session.is_none() || !p.header.body().is_some_and(|r| r.contains(x, y))
     }
 
     pub(crate) fn assignment_pane_hover(&mut self, x: f32, y: f32) -> bool {
+        let moved = self.artifact_hover(false, x, y);
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
         };
         let hit = p.header.hit(x, y);
-        std::mem::replace(&mut p.header.hot, hit) != hit
+        std::mem::replace(&mut p.header.hot, hit) != hit || moved
     }
 
     pub(crate) fn assignment_pane_key(
@@ -386,6 +463,9 @@ impl MainView {
             return false;
         };
         if *key == Input::Named(NamedKey::Escape) {
+            if p.list.is_some() {
+                return self.show_assignment_thread();
+            }
             if p.session.is_some()
                 && (self.ai_chat.dismiss_popovers() || self.ai_chat.dismiss_assignment_attention())
             {
@@ -397,6 +477,7 @@ impl MainView {
             && (mods == ModifiersState::empty() || mods == ModifiersState::SHIFT)
             && (p.header.focus.is_some()
                 || p.session.is_none()
+                || p.list.is_some()
                 || !self.ai_chat.assignment_attention_open())
         {
             let mut controls: Vec<_> = p.header.controls().map(|(c, _)| Some(c)).collect();
@@ -416,10 +497,26 @@ impl MainView {
             return true;
         }
         if let Some(c) = p.header.focus {
+            if matches!(c, Control::Thread | Control::Artifacts)
+                && matches!(
+                    key,
+                    Input::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
+                )
+            {
+                p.header.focus = Some(if c == Control::Thread {
+                    Control::Artifacts
+                } else {
+                    Control::Thread
+                });
+                return true;
+            }
             if matches!(key, Input::Named(NamedKey::Enter | NamedKey::Space)) {
                 return self.run_assignment_control(c);
             }
             return true;
+        }
+        if p.list.is_some() {
+            return self.artifact_key(false, key, mods);
         }
         p.session.is_none()
     }

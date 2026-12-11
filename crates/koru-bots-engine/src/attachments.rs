@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use uuid::Uuid;
+mod artifact;
+pub use artifact::{ArtifactPublication, PublishedArtifact};
 mod cleanup;
 pub use cleanup::Sweep;
 
@@ -109,6 +111,12 @@ pub enum Command {
         thread: Uuid,
     },
     Stage(Record),
+    ProbeArtifact(ArtifactPublication),
+    PublishArtifact(ArtifactPublication),
+    ReadArtifact {
+        thread: Uuid,
+        id: Uuid,
+    },
     Read {
         thread: Uuid,
         id: Uuid,
@@ -125,6 +133,7 @@ pub enum Reply {
     Collect(bool),
     Receipt(Option<crate::messages::Receipt<crate::messages::Accepted>>),
     Thread(bool),
+    Artifact(Option<PublishedArtifact>),
     Record(Option<Record>),
     Removed,
 }
@@ -189,6 +198,15 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
             .stage_attachment(&who, &record)
             .map(|r| Reply::Record(Some(r))),
         Command::Read { thread, id } => db.read_attachment(&who, thread, id).map(Reply::Record),
+        Command::ProbeArtifact(publication) => {
+            artifact::publish(db, &who, publication, false).map(Reply::Artifact)
+        }
+        Command::PublishArtifact(publication) => {
+            artifact::publish(db, &who, publication, true).map(Reply::Artifact)
+        }
+        Command::ReadArtifact { thread, id } => {
+            artifact::read(&db.connection, &who, thread, id).map(|r| Reply::Record(Some(r)))
+        }
         Command::Remove { thread, id } => {
             db.remove_attachment(&who, thread, id)?;
             Ok(Reply::Removed)

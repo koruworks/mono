@@ -2113,6 +2113,29 @@
         "type": "string"
       },
       "ArtifactCursor": {
+        "additionalProperties": false,
+        "description": "Keyset cursor for the same document-first order as the primary artifact.",
+        "properties": {
+          "document": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document",
+          "updated_at_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ArtifactCursor2": {
         "description": "Where a page of artifacts continues: after this one, newest first.",
         "properties": {
           "id": {
@@ -9897,6 +9920,45 @@
           {
             "additionalProperties": false,
             "properties": {
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArtifactCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "thread_artifacts"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "description": "1 to 32 items, primary document first.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "limit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "after": {
                 "format": "uuid",
                 "nullable": true,
@@ -11040,6 +11102,40 @@
                   "reference_summaries"
                 ],
                 "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/ThreadArtifact"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "thread_artifacts"
+                ],
+                "type": "string"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArtifactCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
               }
             },
             "required": [
@@ -22590,6 +22686,45 @@
           },
           {
             "additionalProperties": false,
+            "properties": {
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArtifactCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "thread_artifacts"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "limit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "The Bot's seen lists, with their counts (2026-11-25).",
             "properties": {
               "bot": {
@@ -22675,7 +22810,7 @@
               "before": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/ArtifactCursor"
+                    "$ref": "#/components/schemas/ArtifactCursor2"
                   },
                   {
                     "enum": [
@@ -31713,6 +31848,57 @@
         ],
         "type": "string"
       },
+      "ThreadArtifact": {
+        "description": "On-demand projection. File names are sanitized labels. Opening the\noriginal requires a fresh authorization on the owning thread.",
+        "properties": {
+          "attachment_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "byte_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "document_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ArtifactKind"
+          },
+          "mime_type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
       "TimelineEntry": {
         "description": "One step of a run's history (D45).",
         "properties": {
@@ -35781,6 +35967,16 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "description": "Require a Bot artifact bound to published evidence in this thread.",
+            "in": "query",
+            "name": "artifact",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],

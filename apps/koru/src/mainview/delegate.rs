@@ -874,7 +874,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_open(&self) -> bool {
-        self.delegation.is_some() || self.assignments.open()
+        self.delegation.is_some()
+            || self.assignments.open()
+            || self.assignment_slot.artifact_popup()
     }
 
     /// Keys, while the surface stands. It is a blocker, so **every** key is
@@ -885,6 +887,9 @@ impl MainView {
         text: Option<&str>,
         mods: winit::keyboard::ModifiersState,
     ) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_key(true, key, mods);
+        }
         if self.assignments.open() {
             return self.assignment_key(key, text, mods);
         }
@@ -898,6 +903,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_scroll(&mut self, delta: f32) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_scroll(true, delta);
+        }
         if self.assignments.open() {
             return self.assignments.scroll(delta);
         }
@@ -921,6 +929,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_press(true, x, y);
+        }
         if self.assignments.open() {
             return self.assignment_click(x, y);
         }
@@ -1001,6 +1012,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_hover(true, x, y);
+        }
         if self.assignments.open() {
             return self.assignment_drag(x);
         }
@@ -1057,6 +1071,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_up(&mut self) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return true;
+        }
         if self.assignments.open() {
             return self.assignment_release();
         }
@@ -1293,6 +1310,7 @@ impl MainView {
         root: vello::kurbo::Affine,
     ) {
         self.draw_assignment(canvas, root);
+        self.draw_artifact_popup(canvas, root);
         let viewport = self.viewport;
         if let Some(modal) = self.delegation.as_mut() {
             paint::draw(modal, canvas, root, &mut self.engine, viewport);

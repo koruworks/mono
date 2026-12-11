@@ -7172,6 +7172,17 @@ and choose **Link to origin** to put the link back. If the source is
 unavailable, check access to its workspace. A removed paragraph or task
 must be restored before you can link it again.
 
+### Find results from a Bot
+
+The link shows the most recently updated Koru page the Bot produced.
+If there is no page, it shows the latest file or image. A count such
+as **+2** means there are two more results.
+
+Select the Bot's name to read the conversation. Select the result title
+to open a single result or choose from a list when there are several.
+You can also switch between **Thread** and **Artifacts** in the pane.
+Stopping a reply keeps results that the Bot has already published.
+
 ## A Bot's Library
 
 Open a Bot, then **Settings → Library**. **Open role page** opens its standing

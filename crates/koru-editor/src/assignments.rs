@@ -4,10 +4,91 @@
 
 use crate::{body::Body, view_state::ViewState};
 use koru_core::{AttrId, Node, NodeId};
+use koru_draw::geometry::Rect;
 use koru_draw::pill::AssignmentMark;
 use koru_draw::pill::{PillKind, PillTextStyle};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+/// The two independent controls share one inline box. Bounds are in the
+/// host view's coordinates, including the current scroll and text inset.
+#[derive(Clone, Copy, Debug)]
+pub struct Split {
+    pub thread: Uuid,
+    pub bot: Rect,
+    pub artifact: Rect,
+    pub focus: Option<bool>,
+}
+
+impl Split {
+    pub fn measured(
+        thread: Uuid,
+        rect: Rect,
+        visual: &koru_draw::pill::PillVisual,
+        focus: Option<bool>,
+    ) -> Option<Self> {
+        let artifact = visual.artifact_rect(rect)?;
+        Some(Self {
+            thread,
+            bot: Rect::new(rect.x, rect.y, artifact.x - rect.x, rect.h),
+            artifact,
+            focus,
+        })
+    }
+}
+
+pub(crate) fn split(body: &Body, view: &ViewState, row: usize, attr: AttrId) -> Option<Split> {
+    let thread = body.assignment_behind(row, attr)?;
+    let line = body.rows.get(row)?;
+    let mut split = None;
+    crate::rowlayout::visit_pills(line, &view.engine.pills, |id, _, visual, x, y, w, h| {
+        if id == attr {
+            let rect = Rect::new(
+                view.content_x + line.text_x() + x,
+                line.y - view.scroll + y,
+                w,
+                h,
+            );
+            split = Split::measured(
+                thread,
+                rect,
+                visual,
+                (view.selected_pill == Some((row, id))).then_some(view.artifact_selected),
+            );
+        }
+    });
+    split
+}
+
+pub(crate) fn visible_splits(body: &Body, view: &ViewState) -> Vec<Split> {
+    let mut result = Vec::new();
+    for entry in body.assignments.values() {
+        let Some(row) = body.rows.get(entry.index) else {
+            continue;
+        };
+        let y = row.y - view.scroll;
+        if y > view.viewport.1 || y + row.layout.height() < 0. {
+            continue;
+        }
+        for (attr, thread, _) in &entry.anchors {
+            if body
+                .assignment_captions
+                .get(thread)
+                .is_some_and(|c| matches!(c.mark, AssignmentMark::Artifact { .. }))
+                && let Some(s) = split(body, view, entry.index, *attr)
+            {
+                result.push(s);
+            }
+        }
+    }
+    result.sort_by(|a, b| {
+        a.bot
+            .y
+            .total_cmp(&b.bot.y)
+            .then_with(|| a.bot.x.total_cmp(&b.bot.x))
+    });
+    result
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Caption {

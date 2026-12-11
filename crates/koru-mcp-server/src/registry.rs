@@ -822,6 +822,15 @@ pub const REGISTRY: &[ToolSpec] = &[
         bot_supported: true,
     },
     ToolSpec {
+        name: "publish_artifact",
+        group: Toolset::Bots,
+        callers: Callers::BotOnly,
+        family: HandlerFamily::BotDomain,
+        policy: None,
+        safety: WRITE_IDEMPOTENT,
+        bot_supported: true,
+    },
+    ToolSpec {
         name: "open_terminal",
         group: Toolset::Bots,
         callers: Callers::BotOnly,

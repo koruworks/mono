@@ -5,6 +5,7 @@
 //! travel together. A background read authorizes the target before any swap.
 
 mod accessibility;
+mod artifacts;
 mod header;
 
 use super::{MainView, Pending, background, poll, work};
@@ -35,6 +36,7 @@ const ATTENTION: f32 = 480.;
 #[derive(Default)]
 pub(crate) struct Slot {
     current: Option<Box<Pane>>,
+    gallery: artifacts::Gallery,
     // Only unsent work survives closure. Parked surfaces have no reader.
     drafts: HashMap<ChatId, Box<ChatSurface>>,
 }
@@ -47,6 +49,7 @@ struct Pane {
     job: Pending<Resolved>,
     error: Option<Key>,
     session: Option<Session>,
+    list: Option<Box<artifacts::List>>,
     panel: Panel,
     context: bool,
     focused: bool,
@@ -80,15 +83,15 @@ impl Slot {
             .is_some_and(|pane| pane.session.is_some())
     }
     pub(crate) fn pending(&self) -> bool {
-        self.current.as_ref().is_some_and(|pane| pane.job.is_some())
+        self.current.as_ref().is_some_and(|pane| pane.job.is_some()) || self.artifact_pending()
     }
     pub(crate) fn waiting(&self) -> bool {
-        self.open() && !self.mounted()
+        self.open() && (!self.mounted() || self.showing_artifacts())
     }
     pub(crate) fn blocks_composer(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|p| p.session.is_none() || p.header.focus.is_some())
+            .is_some_and(|p| p.session.is_none() || p.header.focus.is_some() || p.list.is_some())
     }
     pub(crate) fn thread(&self) -> Option<Uuid> {
         self.current
@@ -162,6 +165,9 @@ impl MainView {
             self.chrome_focus = None;
             self.ai_focused = true;
             pane.header.focus = None;
+            if pane.list.take().is_some() {
+                pane.header.invalidate();
+            }
             if pane
                 .session
                 .as_ref()
@@ -180,6 +186,7 @@ impl MainView {
             job: resolve(thread),
             error: None,
             session: None,
+            list: None,
             panel: std::mem::replace(&mut self.ai_panel, Panel::new(NORMAL, true)),
             context: self.context.is_open(),
             focused: self.ai_focused,
@@ -207,11 +214,12 @@ impl MainView {
         if self.dismiss_stale_assignment_pane() {
             return true;
         }
+        let artifacts_changed = self.maintain_assignment_artifacts();
         let Some(p) = self.assignment_slot.current.as_mut() else {
-            return false;
+            return artifacts_changed;
         };
         match poll(&mut p.job) {
-            None => false,
+            None => artifacts_changed,
             Some(Err(key)) => {
                 p.error = Some(match key {
                     Key::AssignDenied => Key::AssignmentPaneDenied,
@@ -319,6 +327,15 @@ impl MainView {
         };
         if summary == &session.summary {
             return false;
+        }
+        if summary.artifact_count == 0 {
+            p.list = None;
+            if matches!(
+                p.header.focus,
+                Some(header::Control::Thread | header::Control::Artifacts)
+            ) {
+                p.header.focus = None;
+            }
         }
         session.summary = summary.clone();
         p.header.invalidate();

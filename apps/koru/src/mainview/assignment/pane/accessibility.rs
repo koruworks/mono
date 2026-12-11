@@ -53,13 +53,28 @@ impl MainView {
             .header
             .controls()
             .map(|(c, r)| {
-                SemanticNode::new(p.occurrence(cx, Some(c)), Role::Button)
-                    .with_label(c.label(cx.lang))
+                let label = if c == Control::Artifacts {
+                    format!(
+                        "{} ({})",
+                        c.label(cx.lang),
+                        p.session.as_ref().map_or(0, |s| s.summary.artifact_count)
+                    )
+                } else {
+                    c.label(cx.lang).to_owned()
+                };
+                let mut node = SemanticNode::new(p.occurrence(cx, Some(c)), Role::Button)
+                    .with_label(label)
                     .with_bounds(r)
-                    .with_actions(vec![Action::Focus, Action::Click])
+                    .with_actions(vec![Action::Focus, Action::Click]);
+                if matches!(c, Control::Thread | Control::Artifacts) {
+                    node = node.with_selected((c == Control::Artifacts) == p.list.is_some());
+                }
+                node
             })
             .collect();
-        if p.session.is_some() {
+        if p.list.is_some() {
+            children.extend(self.artifact_semantics(cx, false));
+        } else if p.session.is_some() {
             children.extend(self.assignment_pane_card_semantics(cx));
         }
         Some(
@@ -75,6 +90,9 @@ impl MainView {
         let p = self.assignment_slot.current.as_ref()?;
         if let Some(c) = p.header.focus {
             return Some(p.occurrence(cx, Some(c)));
+        }
+        if p.list.is_some() {
+            return self.artifact_focus(cx, false);
         }
         if p.session.is_some()
             && let Some(focus) = self.assignment_pane_card_focus(cx)
@@ -113,7 +131,10 @@ impl MainView {
                 Action::Focus => c,
                 _ => return false,
             }
-        } else if p.session.is_some() && self.assignment_pane_card_action(target, action) {
+        } else if p.session.is_some()
+            && p.list.is_none()
+            && self.assignment_pane_card_action(target, action)
+        {
             None
         } else {
             return false;
@@ -134,6 +155,7 @@ impl MainView {
             .str(p.status(crate::format::lang()));
         if let Some(s) = &p.session {
             rev.str(&s.bot.name)
+                .u64(s.summary.artifact_count)
                 .u64(self.ai_chat.attention_card_revision());
         }
         for (control, r) in p.header.controls() {

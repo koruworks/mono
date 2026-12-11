@@ -91,6 +91,7 @@ impl MainView {
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
             && let Some(node) = self
                 .assignment_semantics(cx)
+                .or_else(|| self.artifact_semantics(cx, true))
                 .or_else(|| self.routine_creation_semantics(cx))
         {
             return node;
@@ -217,6 +218,7 @@ impl MainView {
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
             && let Some(node) = self
                 .assignment_focus(cx)
+                .or_else(|| self.artifact_focus(cx, true))
                 .or_else(|| self.routine_creation_focus(cx))
         {
             return node;
@@ -553,7 +555,10 @@ fn prompt_keyword(kind: koru_workspace_host::routing::PromptKind) -> &'static st
 /// id from before the menu opened, and performing it would be the shell acting
 /// on a control the keyboard cannot currently reach.
 pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
-    if view.assignment_is_target(target) || view.routine_creation_is_target(target) {
+    if view.assignment_is_target(target)
+        || view.routine_creation_is_target(target)
+        || view.artifact_is_target(target)
+    {
         return true;
     }
     if confirm_answer_of(view, target).is_some() {

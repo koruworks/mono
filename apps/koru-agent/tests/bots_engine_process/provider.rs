@@ -146,6 +146,11 @@ pub fn run() {
                     assert_eq!(input["files"].as_array().unwrap().len(), 1);
                     assert_eq!(content["attachments"][0]["id"], input["files"][0]["id"]);
                     assert_eq!(content["attachments"][0]["message_id"], work[0]["id"]);
+                    let output = json!({"request_id":work[0]["id"],"file_name":"../answer.csv",
+                        "mime_type":"text/csv","bytes":"YW5zd2VyCjQyCg=="});
+                    let first = call("publish_artifact", output.clone());
+                    assert!(first["artifact_id"].is_string());
+                    assert_eq!(first, call("publish_artifact", output));
                     content["references"][0]["entity"]["workspace_id"].clone()
                 } else {
                     input["delivery"]["work"]

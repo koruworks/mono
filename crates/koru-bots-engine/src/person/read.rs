@@ -106,6 +106,11 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             value(messages::assignment::receipt(c, who, &request)?)
         }
         Query::ReferenceSummaries { targets } => value(db.reference_summaries(who, &targets)?),
+        Query::ThreadArtifacts {
+            thread,
+            before,
+            limit,
+        } => db.thread_artifacts(who, thread, before, limit),
         Query::SeenLists { bot } => value(db.seen_lists(who, bot)?),
         Query::SeenItems { bot, list } => value(db.seen_items(who, bot, &list)?),
         Query::SeenPage {

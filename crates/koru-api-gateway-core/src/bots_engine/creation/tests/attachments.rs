@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod artifacts;
 use crate::bots_engine::attachments::Operation;
 use koru_ai_core::{AttachmentSource, ChatAttachmentId, ChatId, StoreContextPort};
 use koru_ai_wire::bot_threads::{Command as C, Response as R};

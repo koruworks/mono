@@ -1,6 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+#[test]
+fn published_artifact_evidence_is_neither_prose_nor_a_handoff() {
+    let (mut view, _, _) = crate::managed_surface::tests::surface();
+    let mut message = crate::managed::tests::message(1, Uuid::new_v4());
+    let id = message.id;
+    let attachment = Uuid::new_v4();
+    message.kind = "setup_note".into();
+    message.content.body.clear();
+    message.content.attachments.push(serde_json::json!({
+        "id": attachment, "file_name": "report.txt", "mime_type": "text/plain", "byte_count": 7
+    }));
+    message.content.references.push(serde_json::json!({
+        "notice": "artifact_published", "turn": Uuid::new_v4(), "artifact": Uuid::new_v4(),
+        "attachment": attachment, "file_name": "report.txt", "kind": "file"
+    }));
+    assert!(!crate::managed::is_visible_message(&message));
+    assert!(super::handoff::card(&message.content.references[0], koru_i18n::Lang::En).is_none());
+    view.managed.as_mut().unwrap().ingest(message);
+    view.rebuild_managed_navigation(420.0);
+    assert!(!view.navigation().rows.iter().any(|r| r.id == id));
+}
+
 /// **A Bot's own words carry no name in its own conversations**: the tab
 /// says whose chat it is (2026-11-23, replacing the single-Bot-main-only
 /// rule). A Bot that joined is still named on each of its messages.

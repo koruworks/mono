@@ -3,7 +3,9 @@
 //! inference attempt: a live turn and its reserved reply arrive separately.
 pub use koru_ai_core::bots::{
     assignment::{EntityOrigin, OriginCursor, SuppliedContextRef},
-    references::{LinkState, ReferenceSummary, ReferenceTarget},
+    references::{
+        ArtifactCursor, ArtifactKind, LinkState, ReferenceSummary, ReferenceTarget, ThreadArtifact,
+    },
 };
 use koru_ai_core::{
     ChatId, ModelSelection,
@@ -83,6 +85,12 @@ pub enum Command {
     },
     ReferenceSummaries {
         targets: Vec<ReferenceTarget>,
+    },
+    ThreadArtifacts {
+        thread: ChatId,
+        before: Option<ArtifactCursor>,
+        /// 1 to 32 items, primary document first.
+        limit: u32,
     },
     Cards {
         thread: ChatId,
@@ -423,6 +431,10 @@ pub enum Response {
     },
     ReferenceSummaries {
         items: Vec<ReferenceSummary>,
+    },
+    ThreadArtifacts {
+        items: Vec<ThreadArtifact>,
+        next: Option<ArtifactCursor>,
     },
     Cards {
         items: Vec<Card>,

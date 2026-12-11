@@ -19,6 +19,7 @@ use koru_session_protocol as protocol;
 use koru_store_core::NativeEffectKind;
 use serde_json::json;
 
+mod artifacts;
 mod review;
 
 struct Job {
@@ -155,6 +156,9 @@ impl Job {
             .unwrap()
     }
     fn claim_session(&mut self) -> (Delivery, crate::authority::Secret) {
+        self.claim_after(None)
+    }
+    fn claim_after(&mut self, predecessor: Option<Uuid>) -> (Delivery, crate::authority::Secret) {
         let issued = self
             .f
             .db
@@ -163,7 +167,7 @@ impl Job {
                 Mint {
                     command: Uuid::new_v4(),
                     thread: self.thread,
-                    predecessor: None,
+                    predecessor,
                 },
                 3,
             )
@@ -225,6 +229,44 @@ fn assignment_worker_delivery_native_page_and_main_reference_are_one_chain() {
         );
     }
     db.delivery_accepted(d.turn, d.id).unwrap();
+    let document = save_page(&mut job, &secret);
+    let rev = job.f.db.assign_summary_rev();
+    let message = job.publish(&d);
+    assert!(job.f.db.assign_summary_rev() > rev);
+    let summary = job.summary(ReferenceStatus::Replied);
+    assert_eq!(summary.reply, Some(message));
+    assert_eq!(summary.artifact_count, 1);
+    let artifact = summary.primary_artifact.unwrap();
+    assert_eq!(artifact.document_id, Some(document));
+    assert_eq!(artifact.title, "Research");
+    let pointers: u64 = job
+        .f
+        .db
+        .connection
+        .query_row(
+            "SELECT count(*) FROM messages WHERE thread=?1 AND kind='thread_reference'
+        AND json_extract(CAST(payload AS TEXT),'$.references[0].thread')=?2
+        AND json_extract(CAST(payload AS TEXT),'$.references[0].ref_kind')='assignment'",
+            params![job.f.bot.main_thread.to_string(), job.thread.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pointers, 1);
+    assert_eq!(job.snapshot().waiting_messages, 0);
+    let page = job
+        .f
+        .db
+        .routine_reviews(&job.f.who, job.worker.bot, None)
+        .unwrap();
+    assert_eq!(page.count, 0);
+    assert!(
+        page.items.is_empty(),
+        "ordinary completion stays out of review"
+    );
+}
+
+fn save_page(job: &mut Job, secret: &crate::authority::Secret) -> Uuid {
+    let db = &mut job.f.db;
     let call = Call::parse(
         Uuid::new_v4(),
         "create_document".into(),
@@ -232,7 +274,7 @@ fn assignment_worker_delivery_native_page_and_main_reference_are_one_chain() {
     )
     .unwrap();
     let binding = db
-        .bind_call(job.worker, &secret, &call, Uuid::new_v4(), 5)
+        .bind_call(job.worker, secret, &call, Uuid::new_v4(), 5)
         .unwrap();
     let boundary = Uuid::new_v4();
     let prepared = operations::Prepared {
@@ -247,7 +289,7 @@ fn assignment_worker_delivery_native_page_and_main_reference_are_one_chain() {
         .record_operation(
             boundary,
             Uuid::new_v4(),
-            &secret,
+            secret,
             binding.id,
             call.descriptor(),
             Uuid::new_v4(),
@@ -259,7 +301,7 @@ fn assignment_worker_delivery_native_page_and_main_reference_are_one_chain() {
         .acquire_operation(
             boundary,
             Uuid::new_v4(),
-            &secret,
+            secret,
             binding.id,
             call.descriptor(),
             &intent.key,
@@ -292,39 +334,7 @@ fn assignment_worker_delivery_native_page_and_main_reference_are_one_chain() {
         9,
     )
     .unwrap();
-    let rev = db.assign_summary_rev();
-    let message = job.publish(&d);
-    assert!(job.f.db.assign_summary_rev() > rev);
-    let summary = job.summary(ReferenceStatus::Replied);
-    assert_eq!(summary.reply, Some(message));
-    assert_eq!(summary.artifact_count, 1);
-    let artifact = summary.primary_artifact.unwrap();
-    assert_eq!(artifact.document_id, Some(record.store.document.as_uuid()));
-    assert_eq!(artifact.title, "Research");
-    let pointers: u64 = job
-        .f
-        .db
-        .connection
-        .query_row(
-            "SELECT count(*) FROM messages WHERE thread=?1 AND kind='thread_reference'
-        AND json_extract(CAST(payload AS TEXT),'$.references[0].thread')=?2
-        AND json_extract(CAST(payload AS TEXT),'$.references[0].ref_kind')='assignment'",
-            params![job.f.bot.main_thread.to_string(), job.thread.to_string()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(pointers, 1);
-    assert_eq!(job.snapshot().waiting_messages, 0);
-    let page = job
-        .f
-        .db
-        .routine_reviews(&job.f.who, job.worker.bot, None)
-        .unwrap();
-    assert_eq!(page.count, 0);
-    assert!(
-        page.items.is_empty(),
-        "ordinary completion stays out of review"
-    );
+    record.store.document.as_uuid()
 }
 
 #[test]

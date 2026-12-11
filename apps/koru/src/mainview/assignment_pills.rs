@@ -24,6 +24,7 @@ impl MainView {
     }
 
     pub(super) fn set_assignment_summaries(&mut self, summaries: &[ReferenceSummary]) -> bool {
+        self.remember_assignment_summaries(summaries);
         // Only the authorized, target-addressed read may tell us who owns a
         // thread. A pasted pill's label can be stale or user-authored.
         for summary in summaries {
@@ -135,9 +136,14 @@ fn caption(summary: &ReferenceSummary, titles: &HashMap<String, String>) -> Capt
         ReferenceStatus::NeedsYou => AssignmentMark::Attention,
         ReferenceStatus::Stopped | ReferenceStatus::Failed => AssignmentMark::Glyph(icons::WARNING),
         _ => match summary.primary_artifact.as_ref().map(|a| a.kind) {
-            Some(ArtifactKind::Document) => AssignmentMark::Glyph(icons::DOCUMENT),
-            Some(ArtifactKind::Image) => AssignmentMark::Glyph(icons::IMAGE),
-            Some(ArtifactKind::File) => AssignmentMark::Glyph(icons::FILE),
+            Some(kind) => AssignmentMark::Artifact {
+                glyph: match kind {
+                    ArtifactKind::Document => icons::DOCUMENT,
+                    ArtifactKind::Image => icons::IMAGE,
+                    ArtifactKind::File => icons::FILE,
+                },
+                title_bytes: tail.len().saturating_sub(" | ".len()),
+            },
             None if summary.status == ReferenceStatus::Replied => {
                 AssignmentMark::Glyph(icons::CHECK)
             }

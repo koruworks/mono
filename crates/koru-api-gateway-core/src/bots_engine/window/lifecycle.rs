@@ -213,7 +213,7 @@ impl Gateway {
         if purged.whole {
             folders.push(bots.join(purged.bot.to_string()));
         }
-        remove_folders(folders);
+        remove_folders(self.files.clone(), folders);
         Ok(BotResponse::DeletedForever {
             bot_id,
             chat_id,
@@ -225,9 +225,12 @@ impl Gateway {
 /// Remove each folder and what is in it, retrying for up to ten seconds
 /// while a closing worker still holds a file. `remove_dir_all` removes a
 /// link inside it, never what the link points to.
-fn remove_folders(mut folders: Vec<std::path::PathBuf>) {
+fn remove_folders(
+    files: std::sync::Arc<dyn crate::bots_engine::attachments::files::Files>,
+    mut folders: Vec<std::path::PathBuf>,
+) {
     let mut sweep = move || {
-        folders.retain(|folder| match std::fs::remove_dir_all(folder) {
+        folders.retain(|folder| match files.remove_tree(folder) {
             Ok(()) => false,
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         });

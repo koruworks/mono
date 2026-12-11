@@ -289,6 +289,7 @@ impl MainView {
             out.extend(self.bot_work_anchor_semantics(cx));
         }
         out.extend(commands::semantics(self, cx));
+        out.extend(self.assignment_half_semantics(cx));
         // Named and empty, so that "the keyboard is in the AI composer" can be
         // published as somewhere that exists. Describing what is in it is
         // `koru-ai-ui`'s surface and another plan's.
@@ -387,6 +388,9 @@ impl MainView {
                 return Some(focus);
             }
             return Some(cx.surface(SHELL, parts::AI));
+        }
+        if let Some(half) = self.assignment_half_focus(&cx) {
+            return Some(half);
         }
         if (self.sidebar.is_open() || self.explore_preview || self.explore.popover_open())
             && let Some(occurrence) = self.explore.accessible_focus(&self.explore_context(&cx))
@@ -539,6 +543,7 @@ impl MainView {
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
         self.revise_assignment_pane(rev);
+        self.revise_artifacts(rev);
         self.explore.revise(rev);
         rev.u64(self.tabs().len() as u64);
         rev.u64(self.tabs().active() as u64);
@@ -649,7 +654,8 @@ impl MainView {
         if blocking && !menus::is_blocker_target(self, target) {
             return false;
         }
-        if self.assignment_pane_action(target, action)
+        if self.artifact_action(target, action)
+            || self.assignment_pane_action(target, action)
             || self.assignment_accessible_action(target, action, data)
             || self.routine_creation_action(target, action, data)
         {

@@ -60,7 +60,7 @@ pub const TERMINAL_PROGRAMS: &[&str] = &[
 /// The 18 Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
 /// Excludes `create_bot` (Person-only) and `read_bot_memory` (composite
 /// engine + Store read routed through `bots_workspace` for Bots and the
-/// gateway adapter for Persons).
+/// gateway adapter for Persons), and gateway-backed `publish_artifact`.
 pub const ENGINE_TOOLS: &[&str] = &[
     "list_routines",
     "create_routine",
@@ -112,7 +112,7 @@ pub trait BotTools: Send + Sync {
 /// required fields and compacted input schemas, without filtering by host
 /// capability or toolset — callers filter through [`registry::is_eligible`]).
 pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
-    let mut tools = Vec::with_capacity(20);
+    let mut tools = Vec::with_capacity(21);
 
     let push = |tools: &mut Vec<WorkspaceTool>,
                 name: &str,
@@ -640,6 +640,23 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "after": {"type": "integer", "minimum": 0}
             },
             "additionalProperties": false
+        }),
+    );
+
+    push(
+        &mut tools,
+        "publish_artifact",
+        "Publish artifact",
+        "Publish a small generated file or picture to this thread. Send standard base64 in bytes, never a path. Keep the complete tool call under 1 MiB. Reuse the request_id only to retry the identical file.",
+        json!({
+            "type":"object","additionalProperties":false,
+            "required":["request_id","file_name","mime_type","bytes"],
+            "properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "file_name":{"type":"string","description":"File name with extension, e.g. report.csv"},
+                "mime_type":{"type":"string","description":"Must match the content and extension, e.g. text/csv"},
+                "bytes":{"type":"string","contentEncoding":"base64"}
+            }
         }),
     );
 

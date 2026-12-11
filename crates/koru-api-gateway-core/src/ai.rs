@@ -881,6 +881,13 @@ pub fn extend_openapi(document: &mut serde_json::Value) {
                 "schema": {"type": "string", "format": "uuid"}
             }));
         }
+        if route.operation_id == "ai_read_attachment" {
+            parameters.push(json!({
+                "name": "artifact", "in": "query", "required": false,
+                "description": "Require a Bot artifact bound to published evidence in this thread.",
+                "schema": {"type":"boolean","default":false}
+            }));
+        }
         if route.operation_id == "ai_put_attachment" {
             parameters.push(json!({
                 "name": "name", "in": "query", "required": true,
@@ -1926,10 +1933,17 @@ async fn restage_attachment(
     answer(call(move || client.restage_attachment(context, chat, attachment, request)).await)
 }
 
+#[derive(serde::Deserialize)]
+struct DownloadQuery {
+    #[serde(default)]
+    artifact: bool,
+}
+
 async fn read_attachment(
     State(state): State<Arc<GatewayState>>,
     Extension(principal): Extension<GatewayPrincipal>,
     Path((chat, attachment)): Path<(String, String)>,
+    Query(query): Query<DownloadQuery>,
 ) -> Response {
     let Some(chat) = ChatId::parse(&chat) else {
         return invalid_identity("chat");
@@ -1945,9 +1959,13 @@ async fn read_attachment(
         &state,
         &principal,
         chat,
-        crate::bots_engine::attachments::Operation::Read {
-            id: attachment,
-            thumbnail: false,
+        if query.artifact {
+            crate::bots_engine::attachments::Operation::ReadArtifact(attachment)
+        } else {
+            crate::bots_engine::attachments::Operation::Read {
+                id: attachment,
+                thumbnail: false,
+            }
         },
     )
     .await

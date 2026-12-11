@@ -160,6 +160,11 @@ pub enum Query {
     ReferenceSummaries {
         targets: Vec<crate::references::ReferenceTarget>,
     },
+    ThreadArtifacts {
+        thread: Uuid,
+        before: Option<crate::references::ArtifactCursor>,
+        limit: u32,
+    },
     /// The Bot's seen lists, with their counts (2026-11-25).
     SeenLists {
         bot: Uuid,

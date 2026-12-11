@@ -1475,6 +1475,18 @@ impl AiClient<'_> {
         self.bytes(format!("/v1/ai/chats/{chat}/attachments/{attachment}"))
     }
 
+    /// An original published by a Bot. The gateway verifies membership in
+    /// this thread's deliverables before returning the attachment bytes.
+    pub fn artifact_bytes(
+        &self,
+        thread: ChatId,
+        attachment: koru_ai_core::ChatAttachmentId,
+    ) -> AiResult<Vec<u8>> {
+        self.bytes(format!(
+            "/v1/ai/chats/{thread}/attachments/{attachment}?artifact=true"
+        ))
+    }
+
     /// A picture attachment's PNG thumbnail, at most 512 px on its long edge.
     pub fn attachment_thumbnail(
         &self,

@@ -68,15 +68,54 @@ pub fn assignment(stack: &Stack, bot: Uuid, main: Uuid) {
             if row["status"] != "replied" {
                 return false;
             }
-            assert_eq!(row["artifact_count"], 1);
+            assert_eq!(row["artifact_count"], 2);
             assert_eq!(row["primary_artifact"]["title"], "Synthetic engine result");
             assert_eq!(row["link_state"], "pending");
             assert_eq!(row["origin"]["document_id"], json!(stack.role));
             true
         },
     );
+    let page = stack.thread(Command::ThreadArtifacts {
+        thread,
+        before: None,
+        limit: 32,
+    });
+    let artifacts = page["items"].as_array().unwrap();
+    assert_eq!(artifacts.len(), 2);
+    assert_eq!(artifacts[0]["kind"], "document");
+    assert_eq!(artifacts[1]["kind"], "file");
+    assert_eq!(artifacts[1]["title"], "answer.csv");
+    let attachment = artifacts[1]["attachment_id"].as_str().unwrap();
+    let download = |id: &str| {
+        stack
+            .http()
+            .get(format!(
+                "{}/v1/ai/chats/{thread}/attachments/{id}?artifact=true",
+                stack.endpoint
+            ))
+            .bearer_auth(&stack.bearer)
+            .send()
+            .unwrap()
+    };
+    assert_eq!(download(&file.to_string()).status().as_u16(), 403);
+    assert_eq!(
+        download(attachment)
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .unwrap()
+            .as_ref(),
+        b"answer\n42\n"
+    );
     let rows = history(stack, thread.as_uuid());
     let rows = rows.as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["kind"] == "setup_note"
+                && r["content"]["references"][0]["artifact"] == artifacts[1]["id"])
+            .count(),
+        1
+    );
     assert_eq!(
         rows.iter()
             .filter(|r| r["id"] == accepted["message"])
@@ -99,7 +138,7 @@ pub fn assignment(stack: &Stack, bot: Uuid, main: Uuid) {
         1
     );
     println!(
-        "PASS prepared assignment upload, retry, synthetic worker file input, page artifact and Main reference"
+        "PASS synthetic assignment upload, tool retry, page and CSV publication, authorized download and Main reference"
     );
 }
 

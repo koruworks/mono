@@ -862,6 +862,8 @@ pub struct ViewState {
     /// node tree to draw.
     pub wants_run_open: Option<(koru_core::DocumentId, OpenWhere)>,
     pub wants_assignment_open: Option<(uuid::Uuid, OpenWhere)>,
+    pub wants_artifact_open: Option<crate::assignments::Split>,
+    pub artifact_selected: bool,
     /// The run a **right-click** landed on. Its menu lists what the run
     /// produced, and this layer can name none of that: an artifact is not a
     /// node and this view holds no catalog. So the ask travels and the
@@ -1270,6 +1272,8 @@ impl Default for ViewState {
             wants_place_chooser: None,
             wants_run_open: None,
             wants_assignment_open: None,
+            wants_artifact_open: None,
+            artifact_selected: false,
             wants_run_menu: None,
             wants_schedule_open: None,
             wants_schedule_menu: None,

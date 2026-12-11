@@ -204,6 +204,22 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         ),
     ),
     (
+        "apps/koru/src/mainview/assignment/pane/artifacts.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts/access.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/access.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts/draw.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/draw.rs"
+        ),
+    ),
+    (
         "apps/koru/src/mainview/assignment/pane/header.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/header.rs"),
     ),

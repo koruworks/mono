@@ -448,6 +448,8 @@ pub struct TasksView {
     assignment_rows: Vec<usize>,
     assignment_captions: std::collections::HashMap<uuid::Uuid, koru_editor::assignments::Caption>,
     assignment_open: Option<uuid::Uuid>,
+    artifact_open: Option<koru_editor::assignments::Split>,
+    artifact_focus: bool,
     assignment_focus: Option<(NodeId, usize, uuid::Uuid)>,
     /// The overflow menu while it is open. **The view's own**, because every row
     /// of it changes this page's query and nothing else — and because it is a
@@ -571,6 +573,8 @@ impl TasksView {
             assignment_rows: Vec::new(),
             assignment_captions: Default::default(),
             assignment_open: None,
+            artifact_open: None,
+            artifact_focus: false,
             assignment_focus: None,
             overflow: None,
             picker: None,
@@ -1231,7 +1235,7 @@ impl TasksView {
             });
             let focused = self.assignment_focus == Some((row.node, index, *thread));
             chips.push(RowChip {
-                assignment: Some((kind, focused)),
+                assignment: Some((kind, focused, focused && self.artifact_focus)),
                 ..RowChip::tag(label.to_owned(), None)
             });
         }
@@ -1382,6 +1386,47 @@ impl TasksView {
 
     pub(crate) fn take_assignment_open(&mut self) -> Option<uuid::Uuid> {
         self.assignment_open.take()
+    }
+
+    pub(crate) fn take_artifact_open(&mut self) -> Option<koru_editor::assignments::Split> {
+        self.artifact_open.take()
+    }
+
+    pub(crate) fn assignment_splits(&self) -> Vec<koru_editor::assignments::Split> {
+        use koru_editor::assignments::Split;
+        let mut splits = Vec::new();
+        if self.assignment_rows.is_empty() {
+            return splits;
+        }
+        let table = self.table();
+        let bands = self.bands();
+        for line in table.visible(&bands) {
+            let Some(Line::Task(index)) = self.lines.get(line) else {
+                continue;
+            };
+            let Some(row) = self.rows.get(*index).filter(|r| !r.assignments.is_empty()) else {
+                continue;
+            };
+            let rects = self.row_chip_rects(table.row_rect(&bands, line), *index);
+            for (i, ((thread, _), rect)) in row.assignments.iter().zip(rects).enumerate() {
+                let Some(c) = self.assignment_captions.get(thread) else {
+                    continue;
+                };
+                let kind = koru_draw::pill::PillKind::Assignment(c.avatar, c.mark);
+                let focus = (self.assignment_focus == Some((row.node, i, *thread)))
+                    .then_some(self.artifact_focus);
+                if let Some(visual) = self.engine.pills.get_with_style(
+                    kind,
+                    c.on(row.node),
+                    None,
+                    super::row::assignment_style(),
+                ) && let Some(split) = Split::measured(*thread, rect, visual, focus)
+                {
+                    splits.push(split);
+                }
+            }
+        }
+        splits
     }
 
     /// Take the page the panel answered with, and compute the one thing the
@@ -3466,7 +3511,15 @@ impl TasksView {
             // dead end the rail's rows never are.
             Some(Hit::ListChip(i)) => self.press_list_chip(i, Some((x, y))),
             Some(Hit::Assignment(_, thread)) => {
-                self.assignment_open = Some(thread);
+                if let Some(split) = self
+                    .assignment_splits()
+                    .into_iter()
+                    .find(|s| s.thread == thread && s.artifact.contains(x, y))
+                {
+                    self.artifact_open = Some(split);
+                } else {
+                    self.assignment_open = Some(thread);
+                }
                 true
             }
             Some(Hit::ValueChip(i, kind)) => self.press_value_chip(i, kind, (x, y)),
@@ -3546,7 +3599,7 @@ impl TasksView {
 /// so nothing here is pressable and the remove `×` is never inked.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct RowChip {
-    pub assignment: Option<(koru_draw::pill::PillKind, bool)>,
+    pub assignment: Option<(koru_draw::pill::PillKind, bool, bool)>,
     pub kind: ChipKind,
     pub label: String,
     pub accent: Option<String>,
@@ -3560,7 +3613,7 @@ pub(super) struct RowChip {
 impl RowChip {
     fn width(&self, engine: &mut TextEngine) -> f32 {
         match self.assignment {
-            Some((kind, _)) => {
+            Some((kind, _, _)) => {
                 engine
                     .measure_pill_with_style(
                         kind,
@@ -3867,6 +3920,15 @@ impl View for TasksView {
                 let Some(i) = self.selected_row() else {
                     return false;
                 };
+                if self.assignment_focus.is_some()
+                    && self
+                        .assignment_splits()
+                        .iter()
+                        .any(|s| s.focus == Some(false))
+                {
+                    self.artifact_focus = true;
+                    return true;
+                }
                 let row = &self.rows[i];
                 let index = self
                     .assignment_focus
@@ -3876,17 +3938,23 @@ impl View for TasksView {
                     return false;
                 };
                 self.assignment_focus = Some((row.node, index, *thread));
+                self.artifact_focus = false;
                 true
             }
             Key::Named(NamedKey::ArrowLeft)
                 if mods.is_empty() && self.assignment_focus.is_some() =>
             {
+                if self.artifact_focus {
+                    self.artifact_focus = false;
+                    return true;
+                }
                 self.assignment_focus = self.assignment_focus.and_then(|(node, index, _)| {
                     let row = self.rows.get(self.selected_row()?)?;
                     let previous = index.checked_sub(1)?;
                     let (thread, _) = row.assignments.get(previous)?;
                     (node == row.node).then_some((node, previous, *thread))
                 });
+                self.artifact_focus = self.assignment_splits().iter().any(|s| s.focus.is_some());
                 true
             }
             Key::Named(NamedKey::Escape) if self.assignment_focus.is_some() => {
@@ -3902,7 +3970,16 @@ impl View for TasksView {
                         .get(index)
                         .is_some_and(|a| a.0 == thread)
                 {
-                    self.assignment_open = Some(thread);
+                    if self.artifact_focus
+                        && let Some(split) = self
+                            .assignment_splits()
+                            .into_iter()
+                            .find(|s| s.focus == Some(true))
+                    {
+                        self.artifact_open = Some(split);
+                    } else {
+                        self.assignment_open = Some(thread);
+                    }
                 } else {
                     self.assignment_focus = None;
                 }

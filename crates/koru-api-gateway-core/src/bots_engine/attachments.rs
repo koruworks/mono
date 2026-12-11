@@ -8,6 +8,7 @@ use koru_ai_core::{
 use koru_ai_wire::{ChatAttachmentResponse, ReferenceAttachmentRequest, RemoveAttachmentResponse};
 use koru_bots_engine::attachments::{Command as Control, Record, Reply, Request};
 use uuid::Uuid;
+mod artifact;
 mod cleanup;
 pub(super) mod files;
 pub(super) type Call = Arc<dyn Fn(Request) -> Result<Reply, Error> + Send + Sync>;
@@ -21,6 +22,7 @@ pub(crate) enum Operation {
     },
     Reference(ReferenceAttachmentRequest),
     Remove(ChatAttachmentId),
+    ReadArtifact(ChatAttachmentId),
     Read {
         id: ChatAttachmentId,
         thumbnail: bool,
@@ -305,8 +307,25 @@ impl Gateway {
                 self.discard_attachment_files(chat.as_uuid(), id.as_uuid());
                 Json(RemoveAttachmentResponse { removed: true }).into_response()
             }
-            Operation::Read { id, thumbnail } => {
-                let record = self.attachment_record(&scope, chat.as_uuid(), id)?;
+            Operation::Read { id, .. } | Operation::ReadArtifact(id) => {
+                let (record, thumbnail) = if let Operation::Read { thumbnail, .. } = operation {
+                    (
+                        self.attachment_record(&scope, chat.as_uuid(), id)?,
+                        thumbnail,
+                    )
+                } else {
+                    let Reply::Record(Some(record)) = self.attachment_call(
+                        &scope,
+                        Control::ReadArtifact {
+                            thread: chat.as_uuid(),
+                            id: id.as_uuid(),
+                        },
+                    )?
+                    else {
+                        return Err(Error::NotAllowed);
+                    };
+                    (record, false)
+                };
                 let bytes = files::read(self.files.as_ref(), &self.root, &record, thumbnail)?;
                 if thumbnail {
                     crate::ai::bytes_response("image/png", None, bytes)
@@ -405,10 +424,14 @@ pub(crate) async fn route(
     chat: ChatId,
     operation: Operation,
 ) -> Option<Response> {
+    // A missing engine thread must never downgrade an artifact request to
+    // an ordinary chat read, even during gateway startup.
+    let artifact = matches!(operation, Operation::ReadArtifact(_));
+    let fallback = || artifact.then(|| failed(Error::NotAllowed));
     let Some(gateway) = state.bots_engine.get().cloned() else {
         // Ordinary AI attachments do not depend on Bot service availability.
         // Its repository still rejects any chat it does not own.
-        return None;
+        return fallback();
     };
     let Ok(permit) = gateway.permits.clone().try_acquire_owned() else {
         return Some(failed(Error::EngineUnavailable));
@@ -421,7 +444,7 @@ pub(crate) async fn route(
     })
     .await
     {
-        Ok(Ok(response)) => response,
+        Ok(Ok(response)) => response.or_else(fallback),
         Ok(Err(error)) => Some(failed(error)),
         Err(_) => Some(failed(Error::EngineUnavailable)),
     }

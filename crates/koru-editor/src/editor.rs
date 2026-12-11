@@ -3982,6 +3982,8 @@ pub trait Editing {
             return false;
         };
         self.view_mut().selected_pill = Some((index, attr));
+        self.view_mut().artifact_selected =
+            dir < 0 && crate::assignments::split(self.body(), self.view(), index, attr).is_some();
         true
     }
 
@@ -8838,6 +8840,14 @@ pub trait Editing {
         self.view_mut().wants_assignment_open.take()
     }
 
+    fn take_wants_artifact_open(&mut self) -> Option<crate::assignments::Split> {
+        self.view_mut().wants_artifact_open.take()
+    }
+
+    fn assignment_splits(&self) -> Vec<crate::assignments::Split> {
+        crate::assignments::visible_splits(self.body(), self.view())
+    }
+
     /// The run a right-click asked for a menu about, if any. Taken by the
     /// container, which is the only thing that knows what a run produced.
     fn take_wants_run_menu(&mut self) -> Option<koru_core::DocumentId> {
@@ -9391,6 +9401,14 @@ pub trait Editing {
             OpenWhere::SameTab
         };
         if let Some((i, attr)) = self.document_pill_at(ws, cx, y) {
+            if where_ == OpenWhere::SameTab
+                && !choose
+                && let Some(split) = crate::assignments::split(self.body(), self.view(), i, attr)
+                && split.artifact.contains(cx + self.view().content_x, y)
+            {
+                self.view_mut().wants_artifact_open = Some(split);
+                return true;
+            }
             if choose && let Some(reference) = self.pill_reference(ws, i, attr) {
                 self.view_mut().wants_place_chooser = Some(reference);
                 koru_ui::keys::debug::write(format_args!(
@@ -10003,6 +10021,26 @@ pub trait Editing {
         mods: ModifiersState,
     ) -> Option<bool> {
         let (row, attr) = self.view().selected_pill?;
+        if mods.is_empty()
+            && let Some(split) = crate::assignments::split(self.body(), self.view(), row, attr)
+        {
+            let selected = self.view().artifact_selected;
+            match key {
+                Key::Named(NamedKey::ArrowRight) if !selected => {
+                    self.view_mut().artifact_selected = true;
+                    return Some(true);
+                }
+                Key::Named(NamedKey::ArrowLeft) if selected => {
+                    self.view_mut().artifact_selected = false;
+                    return Some(true);
+                }
+                Key::Named(NamedKey::Enter) if selected => {
+                    self.view_mut().wants_artifact_open = Some(split);
+                    return Some(true);
+                }
+                _ => {}
+            }
+        }
         if matches!(key, Key::Named(NamedKey::Enter)) {
             // *Primary*, not Control: the chord is Cmd+Enter on macOS and
             // Ctrl+Enter everywhere else, and `koru-keys` is the one place that

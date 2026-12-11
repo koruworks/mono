@@ -1473,6 +1473,7 @@ const DRAWING_RECORDS: [Entry; 19] = [
                         literal("Working"),
                         literal("Attention"),
                         literal("Glyph"),
+                        literal("Artifact"),
                     ],
                 )],
                 Story::NoStoryYet,
