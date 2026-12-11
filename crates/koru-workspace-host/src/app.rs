@@ -9,6 +9,7 @@
 mod child_document;
 mod delegate_folder;
 mod document_purge;
+mod file_locality;
 mod file_paste;
 mod image_file;
 mod inspector_window;
@@ -1330,9 +1331,12 @@ enum ImportMessage {
     /// A whole answer rather than a delta: the sweep is cheap, runs only when the
     /// manifest moves or a fetch lands, and a delta would have to be reconciled
     /// against a list that another window may have changed underneath it.
+    ///
+    /// `None` when the sweep could not run: the last answer stands, and the
+    /// message still arrives so the next sweep may start.
     FileLocality {
         workspace: koru_core::WorkspaceId,
-        remote: Vec<koru_core::DocumentId>,
+        remote: Option<Vec<koru_core::DocumentId>>,
     },
 }
 
@@ -2097,9 +2101,10 @@ fn blob_is_waiting_for_a_device(error: &str) -> bool {
 
 /// Which of these files this device does not hold the bytes for.
 ///
-/// One `snapshot` per file to learn its blob hash, then one listing of the local
-/// blob store — never `get_blob`, which would *fetch* the very thing being asked
-/// about and turn a sweep into a download of the whole workspace.
+/// One `snapshot` per file whose blob hash is not yet in `known`, then one
+/// listing of the local blob store — never `get_blob`, which would *fetch* the
+/// very thing being asked about and turn a sweep into a download of the whole
+/// workspace.
 ///
 /// A file whose snapshot cannot be read is reported as present. Being wrong that
 /// way costs one honest error if it is clicked; being wrong the other way paints
@@ -2107,30 +2112,40 @@ fn blob_is_waiting_for_a_device(error: &str) -> bool {
 fn workspace_remote_files(
     segment: &str,
     root: Option<&std::path::Path>,
-    workspace: koru_store_core::ids::WorkspaceId,
+    workspace: koru_core::WorkspaceId,
     files: &[koru_core::DocumentId],
+    known: &std::sync::Mutex<file_locality::Known>,
 ) -> Result<Vec<koru_core::DocumentId>, String> {
+    let began = Instant::now();
+    let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid());
     let client = client_at_segment(segment, root).map_err(|e| e.to_string())?;
     let local: std::collections::HashSet<String> = client
-        .blobs(workspace)
+        .blobs(store_ws)
         .map_err(|e| e.to_string())?
         .into_iter()
         .map(|blob| blob.hash.as_str().to_owned())
         .collect();
-    let mut remote = Vec::new();
-    for file in files {
-        let store_id = koru_store_core::ids::DocumentId::from_uuid(file.as_uuid());
-        let Ok(snapshot) = client.snapshot(workspace, store_id) else {
-            continue;
-        };
-        let Some(hash) = snapshot_blob_hash(&snapshot) else {
-            continue;
-        };
-        if !local.contains(&hash) {
-            remote.push(*file);
-        }
+    let sweep = known
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .sweep(workspace, files, &local, |file| {
+            let store_id = koru_store_core::ids::DocumentId::from_uuid(file.as_uuid());
+            let snapshot = client.snapshot(store_ws, store_id).ok()?;
+            snapshot_blob_hash(&snapshot)
+        });
+    // Written when the sweep read many documents or took long: it is one
+    // Store call a file, and nothing used to say the window was the caller.
+    if sweep.read >= 100 || began.elapsed() >= Duration::from_secs(1) {
+        tracing::info!(
+            files = files.len(),
+            read = sweep.read,
+            remembered = sweep.remembered,
+            remote = sweep.remote.len(),
+            took_ms = began.elapsed().as_millis() as u64,
+            "the window asked the Store which files this device holds"
+        );
     }
-    Ok(remote)
+    Ok(sweep.remote)
 }
 
 /// The content hash a file document's root node points at.
@@ -2840,6 +2855,10 @@ struct App<H: Host> {
     wake_proxy: winit::event_loop::EventLoopProxy<Wake>,
     import_tx: mpsc::Sender<ImportMessage>,
     import_rx: mpsc::Receiver<ImportMessage>,
+    /// The file content hashes already read, kept between locality sweeps.
+    file_hashes: std::sync::Arc<std::sync::Mutex<file_locality::Known>>,
+    /// Whether a locality sweep is out, and whether another is owed.
+    file_locality_turn: file_locality::Turn,
     delegate_folder_check: Option<(WindowId, mpsc::Receiver<crate::DelegateFolder>)>,
     /// Session-recording workers' answers (SESSIONRECORD). One channel serves
     /// the start and the finalize worker alike; the [`Wake::Recording`] user
@@ -6760,6 +6779,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             wake_proxy,
             import_tx,
             import_rx,
+            file_hashes: Default::default(),
+            file_locality_turn: Default::default(),
             delegate_folder_check: None,
             recording_tx,
             recording_rx,
@@ -12433,7 +12454,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             }
             ImportMessage::FileLocality { workspace, remote } => {
-                self.apply_file_locality(workspace, remote)
+                if let Some(remote) = remote {
+                    self.apply_file_locality(workspace, remote);
+                }
+                if self.file_locality_turn.end() {
+                    self.refresh_file_locality();
+                }
             }
         }
     }
@@ -13270,28 +13296,34 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.apply_file_locality(workspace_id, Vec::new());
             return;
         }
+        // One sweep at a time. The listing moves several times in a row after
+        // an import, and each move used to start its own sweep of every file.
+        if !self.file_locality_turn.begin() {
+            return;
+        }
         let tx = self.import_tx.clone();
         let proxy = self.wake_proxy.clone();
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
-        let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace_id.as_uuid());
-        let _ = std::thread::Builder::new()
+        let known = self.file_hashes.clone();
+        let spawned = std::thread::Builder::new()
             .name("koru-file-locality".into())
             .spawn(move || {
-                let Ok(remote) =
-                    workspace_remote_files(&segment, root.as_deref(), store_ws, &files)
-                else {
-                    // A sweep that cannot run leaves the last answer standing.
-                    // Guessing "everything is remote" would turn the whole list
-                    // into placeholders because the Store was busy.
-                    return;
-                };
+                // A sweep that cannot run leaves the last answer standing.
+                // Guessing "everything is remote" would turn the whole list
+                // into placeholders because the Store was busy.
+                let remote =
+                    workspace_remote_files(&segment, root.as_deref(), workspace_id, &files, &known)
+                        .ok();
                 let _ = tx.send(ImportMessage::FileLocality {
                     workspace: workspace_id,
                     remote,
                 });
                 let _ = proxy.send_event(Wake::Import);
             });
+        if spawned.is_err() {
+            self.file_locality_turn.end();
+        }
     }
 
     /// Hand a locality answer to every pane.
