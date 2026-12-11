@@ -416,6 +416,10 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
         .map(RosterBot::from)
         .collect();
     listed(&mut v, rows.clone());
+    // The grid starts at the first instant anything in the process asks it
+    // about. Ask before taking `now`, so `now` is never before the grid.
+    let step = Duration::from_millis(koru_draw::face::FACE_FRAME_MS);
+    koru_draw::anim::next_cadence_step(Instant::now(), step);
     let now = Instant::now();
 
     assert!(!v.sync_bot_faces(now), "nothing works: nothing to repaint");
@@ -442,13 +446,12 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
     let clock = v.bot_faces().clone();
     assert!(clock.animating());
     let due = clock.deadline(now).expect("a deadline while faces move");
+    // The step is on the process's one cadence grid, so it starts after
+    // `now` and no more than one step later; where inside that it falls
+    // depends on what else in the process has used the grid.
+    assert!(due > now && due <= now + step, "the start of the next step");
     assert_eq!(
-        due,
-        now + Duration::from_millis(koru_draw::face::FACE_FRAME_MS),
-        "the start of the next step"
-    );
-    assert_eq!(
-        clock.deadline(now + Duration::from_millis(20)),
+        clock.deadline(due - Duration::from_nanos(1)),
         Some(due),
         "one deadline for the step, whenever it is asked"
     );
@@ -468,7 +471,7 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
     }
     assert_eq!(clock.pose(rows[2].avatar, false, later), FacePose::STILL);
     // A pass at the deadline owes a repaint; one before it does not.
-    assert!(!v.sync_bot_faces(now + Duration::from_millis(10)));
+    assert!(!v.sync_bot_faces(due - Duration::from_nanos(1)));
     assert!(v.sync_bot_faces(due));
 
     // A Bot tab in front wears the same clock's pose: moving for Ada.
@@ -557,9 +560,10 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
         !v.sync_bot_faces(later),
         "the same step: nothing to repaint"
     );
+    let next = v.bot_faces().deadline(later).expect("a deadline");
     assert_eq!(
-        v.bot_faces().deadline(later),
-        v.bot_faces().deadline(later + Duration::from_millis(1))
+        v.bot_faces().deadline(next - Duration::from_nanos(1)),
+        Some(next)
     );
 
     // Reduced motion: no deadline, and the picked face rests.
