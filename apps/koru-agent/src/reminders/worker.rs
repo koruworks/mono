@@ -357,6 +357,7 @@ fn run_loop<S, N, L, C, Z, E, P>(
                 .filter(|category| automatic_retry(*category))
                 .map(|_| retry.next())
         };
+        let began_waiting = std::time::Instant::now();
         let work = if signal.is_stopping() {
             signal.wait(Some(Duration::ZERO))
         } else if reconciled_before_wait {
@@ -373,6 +374,18 @@ fn run_loop<S, N, L, C, Z, E, P>(
             None
         }
         .or_else(|| signal.wait(wait));
+        // **An event does not cut a retry short.** A run that failed waits
+        // its back-off, and an event used to end that wait at once. While
+        // the Store is busy it sends events many times a second, so a
+        // profile the Store could not read was asked for again on every
+        // one: 2,400 refused requests an hour in one report. An event says
+        // something changed; it does not make a Store that just refused
+        // answer sooner. Anything stronger (a reconnect, a resume, a
+        // person's action, shutdown) still ends the wait.
+        let retry_until = (!reconciled_before_wait && last_failure.is_some_and(automatic_retry))
+            .then(|| wait.map(|wait| began_waiting + wait))
+            .flatten();
+        let work = sit_out_events(work, retry_until, |left| signal.wait(Some(left)));
         match work {
             Some(Work::Command(Command::Shutdown)) => break,
             Some(Work::Command(command)) => next = command.trigger().unwrap_or(Trigger::Events),
@@ -569,6 +582,31 @@ fn run_loop<S, N, L, C, Z, E, P>(
             None => next = Trigger::Deadline,
         }
     }
+}
+
+/// Keep waiting until `until` while the only thing that arrives is an event.
+///
+/// `work` is what ended the wait. An event before `until` is held, and the
+/// wait goes on for what is left; anything else that arrives replaces it and
+/// ends the wait. When the time is up the held event is what the worker acts
+/// on, so nothing is lost: the run it asked for happens at the retry.
+fn sit_out_events(
+    mut work: Option<Work>,
+    until: Option<std::time::Instant>,
+    mut wait: impl FnMut(Duration) -> Option<Work>,
+) -> Option<Work> {
+    let Some(until) = until else { return work };
+    while matches!(work, Some(Work::Command(Command::Events))) {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match wait(left) {
+            Some(arrived) => work = Some(arrived),
+            None => break,
+        }
+    }
+    work
 }
 
 fn wait_after_run(
@@ -1021,6 +1059,33 @@ mod worker_tests {
             RegistrationId::new(format!("{suffix:064x}")).unwrap(),
             koru_native_notifications::Action::Open,
         )
+    }
+
+    /// Events that arrive during a retry's wait are held to its end; a
+    /// stronger command ends it at once, and with no retry in force an
+    /// event is acted on as it arrives.
+    #[test]
+    fn an_event_waits_for_the_retry_and_a_stronger_command_does_not() {
+        let events = || Some(Work::Command(Command::Events));
+        let soon = || Some(std::time::Instant::now() + Duration::from_secs(60));
+
+        let mut asked = 0;
+        let work = sit_out_events(events(), soon(), |_| {
+            asked += 1;
+            (asked < 3).then_some(Work::Command(Command::Events))
+        });
+        assert!(matches!(work, Some(Work::Command(Command::Events))));
+        assert_eq!(asked, 3, "it waited on until the time was up");
+
+        let work = sit_out_events(events(), soon(), |_| Some(Work::Command(Command::Resume)));
+        assert!(matches!(work, Some(Work::Command(Command::Resume))));
+
+        let work = sit_out_events(events(), None, |_| unreachable!("no retry in force"));
+        assert!(matches!(work, Some(Work::Command(Command::Events))));
+
+        let past = Some(std::time::Instant::now());
+        let work = sit_out_events(events(), past, |_| unreachable!("the retry is due"));
+        assert!(matches!(work, Some(Work::Command(Command::Events))));
     }
 
     #[test]

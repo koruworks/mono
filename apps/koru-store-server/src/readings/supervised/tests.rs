@@ -373,6 +373,22 @@ fn the_model_is_a_launch_argument_only_when_installed() {
     assert_eq!(with[4], model.into_os_string());
 }
 
+/// Letting an idle worker go keeps what it said about itself, so the
+/// coordinator's next plan does not start a worker only to ask again.
+#[test]
+fn letting_an_idle_worker_go_keeps_its_last_status() {
+    let mut reader = SupervisedReader::new(Path::new("root"), "nightly");
+    reader.last_status = Some(match status(Some("l"), PROTOCOL_VERSION) {
+        Event::Status(status) => status,
+        _ => unreachable!(),
+    });
+    reader.idle();
+    assert!(reader.status().is_some());
+    reader.unused();
+    assert!(reader.status().is_some());
+    assert!(reader.handle.is_none(), "nothing was started to find out");
+}
+
 /// A changed model lets the running supervision go, so the next worker
 /// starts with the new argument; the same model keeps it. Nothing is spawned:
 /// no supervision was running.

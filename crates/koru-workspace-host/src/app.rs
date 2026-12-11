@@ -21256,6 +21256,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let _stall = timing::Watch::start("about_to_wait");
         let pass_began = Instant::now();
+        self.loop_watch.begin(pass_began);
         // **A native Windows move owns the interaction until it settles.**
         //
         // `drag_window` enters Windows' modal move loop. winit still calls this
@@ -21296,6 +21297,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         for id in self.panes.keys().copied().collect::<Vec<_>>() {
             self.sync_native_input(id);
         }
+        self.loop_watch.step("documents");
         // The connected-Profile worker wakes this loop after every filesystem
         // boundary. Only this drain advances to the hosted acknowledgement.
         self.service_embedded_profile_restores();
@@ -21320,6 +21322,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.finish_connected_profile_creation(profile, false);
             }
         }
+        self.loop_watch.step("profile setup");
 
         // The whole of what this process now does about updating: notice that
         // the agent said something, and draw. The checking, the downloading and
@@ -21400,6 +21403,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if self.host.take_update_redraw() {
             self.request_redraw_all();
         }
+        self.loop_watch.step("account");
         // OS light/dark while System — ThemeChanged alone has missed the first
         // flip after launch; registry poll is the backstop.
         {
@@ -21412,6 +21416,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.menubar");
             self.service_menubar(event_loop);
         }
+        self.loop_watch.step("theme and menu");
         // A window drag, which on macOS has no events of its own to ride on.
         let dragging = self.drive_window_drags() | self.drive_view_drags();
         // A press whose release the OS never delivered — see
@@ -21422,6 +21427,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // **Free when nothing is held**: a `bool` per pane and no further call,
         // which is the bar anything added here has to meet.
         self.end_presses_the_os_dropped();
+        self.loop_watch.step("drags");
         // **The dictation drain, and the whole of what a partial costs an idle
         // loop.** Free when nothing is running: `pump` on an idle controller
         // drains an empty inbox and answers an empty vector. The reader thread
@@ -21481,6 +21487,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.host
                 .agent_showing(profile, workspace, &profile_name, &workspace_name, &pins);
         }
+        self.loop_watch.step("activations");
         // **Before the tray early-return below**, for the same reason profile
         // activations are: a window sitting in the notification area is exactly
         // the one an agent's `Restore` is addressed to, and a queue drained
@@ -21639,6 +21646,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 }
             }
         }
+        self.loop_watch.step("agent asks");
         // Profile activations are machine-local input, not visible-window
         // maintenance. A background/tray process can own the profile pipe, so
         // this must run before the tray early return or the listener will keep
@@ -21654,6 +21662,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.start_pending_content_drop();
             self.start_share_drain();
         }
+        self.loop_watch.step("import");
         self.drain_delegate_folder_checks();
         self.drain_recording_answers();
         {
@@ -21704,6 +21713,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.agent_requests");
             self.drain_agent_requests(event_loop);
         }
+        self.loop_watch.step("requests");
         let search_visible = self.panes.values().any(|pane| {
             (pane.view.is_global_search() || pane.view.is_auxiliary())
                 && pane.window.is_visible() == Some(true)
@@ -21786,6 +21796,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
         }
+        self.loop_watch.step("tray");
         // Touches disk only when one of the three files' contents actually
         // moved — which, until the clock stamp in `capture_geometry` was made
         // coarse, was every tick of every session.
@@ -21849,6 +21860,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.drain_popouts(event_loop);
             self.drain_session_popouts(event_loop);
         }
+        self.loop_watch.step("settings and popouts");
         // `/image` requests (a blocking file dialog) and any images not yet
         // decoded — on startup, after a peer added one, anywhere. A decode has
         // to paint, so it is a reason to draw alongside the caret.
@@ -21856,6 +21868,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _s = timing::Watch::start("service_images");
             self.service_images()
         };
+        self.loop_watch.step("images");
         // Tag traffic: create-tag requests up to the workspace system
         // document, the resolved table down into every pane. Lazy — a
         // workspace that never used a tag joins nothing.
@@ -21869,6 +21882,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _s = timing::Watch::start("workspace.tick");
             self.runtime.workspace.tick()
         };
+        self.loop_watch.step("workspace");
         let entries_changed = self.runtime.workspace.take_entries_changed();
         self.report_write_failure();
         self.reconcile_document_purge_ui(event_loop);
@@ -21889,12 +21903,14 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _s = timing::Watch::start("adopt_everywhere");
             self.adopt_everywhere();
         }
+        self.loop_watch.step("adopt");
         if entries_changed {
             // The manifest is separate from the active `WorkspaceDoc`. Refresh
             // Explore and pill captions without rebuilding the editor that may
             // currently be typing the title which caused this change.
             self.push_entries();
         }
+        self.loop_watch.step("entries");
         // The profile has its own, much slower loop: another window on this
         // folder may have added or renamed a workspace, and the switcher should
         // grow a row without either window knowing about the other.
@@ -21906,14 +21922,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.pane_context");
             self.poll_pane_context();
         }
+        self.loop_watch.step("profile and context");
         // Every one of these ends in a document swap, a folder picker or a new
         // process, and none of those may happen inside a press.
         {
             let _phase = timing::Watch::start("maintenance.pane_requests");
             self.drain_pane_requests(event_loop);
         }
+        self.loop_watch.step("pane requests");
         let background = self.background_maintain_all(Instant::now(), false);
         self.drain_background_intents(event_loop);
+        self.loop_watch.step("background");
         {
             let _phase = timing::Watch::start("maintenance.sync_titles");
             self.sync_titles();
@@ -21929,6 +21948,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.service_accessibility(event_loop);
             self.service_inspector_accessibility();
         }
+        self.loop_watch.step("titles and accessibility");
 
         // A view with motion in flight is the one thing that needs frames on a
         // clock rather than on input, so it gets a fast one — and only it does.
@@ -21943,14 +21963,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 .filter_map(|(id, pane)| pane.view.maintain(workspace, now).then_some(*id))
                 .collect()
         };
+        self.loop_watch.step("views");
         for id in self.panes.keys().copied().collect::<Vec<_>>() {
             self.reconcile_surface(id);
         }
         for id in maintained {
             self.request_redraw(id);
         }
+        self.loop_watch.step("after views");
         self.service_profile_opening();
         self.service_profile_waits(event_loop);
+        self.loop_watch.step("profile waits");
         // **Window requests a maintain pass raised** — presses drain their own
         // inside the press, but a maintain-raised request (the recording
         // countdown's `StartRecording`, a close re-asked after a finalize) has
@@ -21965,6 +21988,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.perform_window_request(event_loop, id, request);
             }
         }
+        self.loop_watch.step("pane upkeep");
         let any_visible = self.panes.values().any(|p| !self.pane_unshown(p));
         // A scrollbar fading in or out (koru_draw::scrollbar::reveal) is an
         // animation of its window's.
