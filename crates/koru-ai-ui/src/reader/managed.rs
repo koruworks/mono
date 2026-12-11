@@ -83,6 +83,7 @@ fn refreshed(
         cursor,
         gap,
         entries,
+        ..
     } = client.ai().bot_thread(&C::Observe {
         thread: poll.thread,
         boot: poll.boot,

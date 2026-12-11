@@ -130,6 +130,7 @@ pub enum Reply {
     Head(Option<Uuid>),
     Done,
     Refused(Error),
+    AssignedConfiguration(crate::configuration::Configuration),
 }
 
 pub struct Request {
@@ -218,9 +219,20 @@ fn execute(
                 .map(Reply::LoadContext);
         }
         Command::Configuration { .. } => {
-            return db
-                .configuration(who, reservation.key.thread)
-                .map(Reply::Configuration);
+            let thread = reservation.key.thread;
+            let configuration = db.configuration(who, thread)?;
+            // Only an authorized, submitted assignment selects the extra
+            // instructions. A message reference is caller-provided data.
+            let assigned = db.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM thread_assignments WHERE thread=?1 AND draft=0)",
+                [thread.to_string()],
+                |row| row.get(0),
+            )?;
+            return Ok(if assigned {
+                Reply::AssignedConfiguration(configuration)
+            } else {
+                Reply::Configuration(configuration)
+            });
         }
         Command::Publish { request, .. } => {
             check_turn(db, who, reservation, request.turn)?;

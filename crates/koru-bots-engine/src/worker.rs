@@ -41,6 +41,7 @@ pub fn endpoint(root: &Path, segment: &str) -> Result<koru_ipc::Endpoint, Error>
 pub enum Command {
     Hello,
     Status,
+    AssignmentStatus,
     Capacity,
     RefreshCapacity,
     ClockChanged,
@@ -90,6 +91,10 @@ pub enum Reply {
         launch_id: Uuid,
     },
     Status(Status),
+    AssignmentStatus {
+        engine_boot: Uuid,
+        assign_summary_rev: u64,
+    },
     Stopping,
     Queued,
     Capacity {

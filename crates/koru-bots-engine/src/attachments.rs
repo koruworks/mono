@@ -83,6 +83,14 @@ impl std::fmt::Debug for Request {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Command {
+    /// Startup-only check for a temporary upload directory whose draft
+    /// was cancelled before the gateway could remove all file leaves.
+    CollectStaging {
+        thread: Uuid,
+    },
+    Home {
+        thread: Uuid,
+    },
     Expire {
         after: Option<Uuid>,
         cutoff_ms: i64,
@@ -112,6 +120,7 @@ pub enum Command {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Reply {
+    Home(koru_ai_core::WorkspaceId),
     Sweep(Sweep),
     Collect(bool),
     Receipt(Option<crate::messages::Receipt<crate::messages::Accepted>>),
@@ -133,6 +142,25 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
         sender: request.sender,
     };
     match request.command {
+        Command::CollectStaging { thread } => {
+            if messages::assignment::retired_draft(&db.connection, &who, thread)? {
+                return Ok(Reply::Collect(true));
+            }
+            messages::authorize_including_drafts(&db.connection, &who, thread)?;
+            Ok(Reply::Collect(true))
+        }
+        Command::Home { thread } => {
+            messages::authorize_including_drafts(&db.connection, &who, thread)?;
+            let home: String = db.connection.query_row(
+                "SELECT json_extract(CAST(b.access AS TEXT),'$.workspace')
+                 FROM threads t JOIN bots b ON b.id=t.bot WHERE t.id=?1",
+                [thread.to_string()],
+                |r| r.get(0),
+            )?;
+            Ok(Reply::Home(koru_ai_core::WorkspaceId::from_uuid(
+                Uuid::parse_str(&home).map_err(|_| Error::StorageUnavailable)?,
+            )))
+        }
         Command::Expire { after, cutoff_ms } => db
             .expire_attachments(&who, after, cutoff_ms)
             .map(Reply::Sweep),
@@ -153,7 +181,7 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
                 |r| r.get(0),
             )?;
             if exists {
-                messages::authorize_thread(&db.connection, &who, thread)?;
+                messages::authorize_including_drafts(&db.connection, &who, thread)?;
             }
             Ok(Reply::Thread(exists))
         }
@@ -207,7 +235,7 @@ impl Database {
     pub fn stage_attachment(&mut self, who: &Person, record: &Record) -> Result<Record, Error> {
         record.validate()?;
         let tx = self.connection.transaction()?;
-        messages::authorize_thread(&tx, who, record.thread)?;
+        messages::authorize_including_drafts(&tx, who, record.thread)?;
         let active: bool = tx.query_row("SELECT t.lifecycle='active' AND b.lifecycle='active' FROM threads t JOIN bots b ON b.id=t.bot WHERE t.id=?1",
             [record.thread.to_string()], |r| r.get(0))?;
         if !active {
@@ -247,7 +275,7 @@ impl Database {
         thread: Uuid,
         id: Uuid,
     ) -> Result<Option<Record>, Error> {
-        messages::authorize_thread(&self.connection, who, thread)?;
+        messages::authorize_including_drafts(&self.connection, who, thread)?;
         match load(&self.connection, thread, id)? {
             Some(record) => Ok(Some(record)),
             None => copied(&self.connection, thread, id),
@@ -257,7 +285,7 @@ impl Database {
     /// A tombstone wins a race against a late upload. Sent content is immutable.
     pub fn remove_attachment(&mut self, who: &Person, thread: Uuid, id: Uuid) -> Result<(), Error> {
         let tx = self.connection.transaction()?;
-        messages::authorize_thread(&tx, who, thread)?;
+        messages::authorize_including_drafts(&tx, who, thread)?;
         let row: Option<(String, Option<String>)> = tx
             .query_row(
                 "SELECT thread,message FROM attachments WHERE id=?1",

@@ -7,6 +7,8 @@ const PAGE: usize = 64;
 pub struct Sweep {
     pub garbage: Vec<(Uuid, Uuid)>,
     pub next: Option<Uuid>,
+    #[serde(default)]
+    pub more_drafts: bool,
 }
 impl Database {
     pub(super) fn expire_attachments(
@@ -22,6 +24,7 @@ impl Database {
         let mut result = Sweep {
             garbage: vec![],
             next: None,
+            more_drafts: false,
         };
         for (id, thread, bytes) in &rows {
             let record: Record =
@@ -43,6 +46,19 @@ impl Database {
                 .map(|row| Uuid::parse_str(&row.0).map_err(|_| Error::StorageUnavailable))
                 .transpose()?;
         }
+        if result.next.is_none() {
+            let drafts = tx.prepare(
+                "SELECT thread FROM thread_assignments d WHERE owner=?1 AND draft=1 AND updated_at_ms<?2
+                 AND NOT EXISTS(SELECT 1 FROM messages WHERE thread=d.thread)
+                 AND NOT EXISTS(SELECT 1 FROM attachments WHERE thread=d.thread AND removed=0)
+                 LIMIT ?3",
+            )?.query_map(params![who.owner, cutoff, PAGE as u64], |r|r.get::<_,String>(0))?
+                .collect::<Result<Vec<_>,_>>()?;
+            result.more_drafts = drafts.len() == PAGE;
+            for thread in drafts {
+                messages::assignment::remove_draft(&tx, &who.owner, &thread)?;
+            }
+        }
         tx.commit()?;
         Ok(result)
     }
@@ -59,7 +75,10 @@ impl Database {
             return Err(Error::InvalidRequest);
         }
         let tx = self.connection.transaction()?;
-        messages::authorize_thread(&tx, who, thread)?;
+        if messages::assignment::retired_draft(&tx, who, thread)? {
+            return Ok(true);
+        }
+        messages::authorize_including_drafts(&tx, who, thread)?;
         let row: Option<(String, Option<String>, bool, Vec<u8>)> = tx
             .query_row(
                 "SELECT thread,message,removed,record FROM attachments WHERE id=?1",

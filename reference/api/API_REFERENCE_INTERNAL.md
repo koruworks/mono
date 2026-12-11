@@ -90,6 +90,7 @@ Generated from the route catalog. Do not edit.
 - GET `/v1/workspaces/{id}/manifest` — The document id a client joins to see the workspace's contents (Public)
 - GET `/v1/sync` — WebSocket carrying the standard Loro Protocol (Public)
 - POST `/v1/workspaces/{id}/snapshot/{document}` — A document's whole state, for a client that has none (Public)
+- POST `/v1/workspaces/{id}/updates-since/{document}` — Catch up a document from a binary Loro version vector (Public)
 - GET `/v1/workspaces/{id}/documents/{document}/history` — A document's durable history markers, newest first (Public)
 - POST `/v1/workspaces/{id}/documents/{document}/history` — Capture a durable document version and append a history marker (Public)
 - GET `/v1/workspaces/{id}/documents/{document}/cloud-sync` — What Cloud sync has done to one document, and where its last local change came from (Internal)

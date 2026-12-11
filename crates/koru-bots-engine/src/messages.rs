@@ -5,6 +5,7 @@
 //! Store, clock, process or network is opened by this core.
 
 mod accept;
+pub mod assignment;
 pub(crate) mod collaboration;
 mod history;
 mod publish;
@@ -272,10 +273,35 @@ pub(crate) fn authorize_thread(
     person: &Person,
     thread: Uuid,
 ) -> Result<(), Error> {
+    thread_access(connection, person, thread, false)
+}
+
+/// A reserved conversation can accept staged files, but cannot receive ordinary
+/// messages, be joined, or be changed before Assign commits.
+pub(crate) fn authorize_including_drafts(
+    connection: &rusqlite::Connection,
+    person: &Person,
+    thread: Uuid,
+) -> Result<(), Error> {
+    thread_access(connection, person, thread, true)
+}
+
+fn thread_access(
+    connection: &rusqlite::Connection,
+    person: &Person,
+    thread: Uuid,
+    include_drafts: bool,
+) -> Result<(), Error> {
     if person.owner.is_empty() || person.sender.is_empty() {
         return Err(Error::Unauthenticated);
     }
-    let allowed:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM threads t JOIN bots b ON b.id=t.bot WHERE t.id=?1 AND b.owner=?2 AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.participant=?3 AND p.kind='person')))",rusqlite::params![thread.to_string(),person.owner,person.sender],|r|r.get(0))?;
+    let allowed:bool=connection.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM threads t JOIN bots b ON b.id=t.bot
+         WHERE t.id=?1 AND b.owner=?2
+           AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p
+                WHERE p.thread=t.id AND p.participant=?3 AND p.kind='person'))
+           AND (?4 OR NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)))"
+    )?.query_row(rusqlite::params![thread.to_string(),person.owner,person.sender,include_drafts],|r|r.get(0))?;
     if allowed {
         Ok(())
     } else {

@@ -492,7 +492,13 @@ Returns: a WebSocket; the token travels on the upgrade, never in the protocol
 
 A document's whole state, for a client that has none
 
-Returns: application/octet-stream — a Loro snapshot, ready to import
+Returns: application/octet-stream — a Loro snapshot, ready to import. X-Koru-Document-Seq identifies the local journal position when the replica matches durable storage.
+
+## POST `/v1/workspaces/{id}/updates-since/{document}`
+
+Catch up a document from a binary Loro version vector
+
+Returns: Send a Loro version vector as application/octet-stream. Returns binary Loro updates or an empty body when current, with the local journal position in X-Koru-Document-Seq.
 
 ## GET `/v1/workspaces/{id}/documents/{document}/history`
 

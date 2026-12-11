@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 use koru_sqlite::{Migration, Schema};
 use rusqlite::{Connection, OpenFlags};
@@ -11,7 +15,7 @@ use crate::Error;
 pub const DATABASE_NAME: &str = "engine.db";
 const SCHEMA: Schema = Schema {
     database: DATABASE_NAME,
-    understood: 6,
+    understood: 7,
     migrations: &[
         Migration {
             to: 1,
@@ -53,26 +57,76 @@ const SCHEMA: Schema = Schema {
                 "INTEGER NOT NULL DEFAULT 0 CHECK(messages >= 0)",
             )],
         },
+        Migration {
+            to: 7,
+            name: "007_bot_assignments.sql",
+            sql: include_str!("../migrations/007_bot_assignments.sql"),
+            columns: &[],
+        },
     ],
 };
 
 /// Owned by the engine actor. No connection is shared with a Bot worker.
 pub struct Database {
     pub(crate) connection: Connection,
+    assign_summary_rev: Arc<AtomicU64>,
 }
 
 impl Database {
     pub fn open(root: &Path) -> Result<Self, Error> {
-        Ok(Self {
-            connection: koru_sqlite::open(&SCHEMA, &root.join("bots").join(DATABASE_NAME))?,
-        })
+        Self::from_connection(koru_sqlite::open(
+            &SCHEMA,
+            &root.join("bots").join(DATABASE_NAME),
+        )?)
     }
 
     /// Same schema and durability configuration, with no filesystem effects.
     pub fn in_memory() -> Result<Self, Error> {
+        Self::from_connection(koru_sqlite::open_in_memory(&SCHEMA)?)
+    }
+
+    /// Only the engine actor touches this connection. Group the affected rows
+    /// of one transaction into a single invalidation. Queue maintenance,
+    /// worker heartbeats and ordinary reads leave the revision untouched.
+    pub(crate) fn from_connection(mut connection: Connection) -> Result<Self, Error> {
+        let assign_summary_rev = Arc::new(AtomicU64::new(0));
+        let revision = assign_summary_rev.clone();
+        let changed = Arc::new(AtomicBool::new(false));
+        let dirty = changed.clone();
+        connection.update_hook(Some(move |_, _: &str, table: &str, _| {
+            if matches!(
+                table,
+                "thread_assignments"
+                    | "thread_artifacts"
+                    | "threads"
+                    | "participants"
+                    | "bots"
+                    | "inbox"
+                    | "turns"
+                    | "routine_occurrences"
+                    | "questions"
+                    | "outputs"
+                    | "delivery_obligations"
+            ) {
+                dirty.store(true, Ordering::Relaxed);
+            }
+        }))?;
+        let pending = changed.clone();
+        connection.commit_hook(Some(move || {
+            if pending.swap(false, Ordering::Relaxed) {
+                revision.fetch_add(1, Ordering::Relaxed);
+            }
+            false
+        }))?;
+        connection.rollback_hook(Some(move || changed.store(false, Ordering::Relaxed)))?;
         Ok(Self {
-            connection: koru_sqlite::open_in_memory(&SCHEMA)?,
+            connection,
+            assign_summary_rev,
         })
+    }
+
+    pub fn assign_summary_rev(&self) -> u64 {
+        self.assign_summary_rev.load(Ordering::Relaxed)
     }
 
     pub fn status(&self) -> Result<Status, Error> {
@@ -91,6 +145,12 @@ pub struct Status {
     pub workers: Vec<WorkerStatus>,
     /// The next scheduled occurrence; None when every Routine is off.
     pub next_routine_at_ms: Option<i64>,
+    #[serde(default)]
+    pub active_assignments: u64,
+    #[serde(default)]
+    pub draft_assignments: u64,
+    #[serde(default)]
+    pub pending_origin_links: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +220,22 @@ fn status(connection: &Connection) -> Result<Status, Error> {
         [],
         |r| r.get(0),
     )?;
+    // The read-only diagnostic may inspect a database from before assignments.
+    let (active_assignments, draft_assignments, pending_origin_links) = if count(
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='thread_assignments'",
+    )? > 0
+    {
+        transaction.query_row(
+            "SELECT count(*) FILTER (WHERE a.draft=0 AND t.lifecycle='active'),
+                        count(*) FILTER (WHERE a.draft=1),
+                        count(*) FILTER (WHERE a.draft=0 AND a.link_state='pending')
+                 FROM thread_assignments a JOIN threads t ON t.id=a.thread",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+    } else {
+        (0, 0, 0)
+    };
     transaction.commit()?;
     Ok(Status {
         awake_bots,
@@ -168,6 +244,9 @@ fn status(connection: &Connection) -> Result<Status, Error> {
         inbox_depth,
         workers,
         next_routine_at_ms,
+        active_assignments,
+        draft_assignments,
+        pending_origin_links,
     })
 }
 

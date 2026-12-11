@@ -1545,9 +1545,17 @@ fn is_public_documentation(path: &str) -> bool {
     )
 }
 
-async fn status(State(state): State<Arc<GatewayState>>) -> Response {
-    match state.store.store_status() {
-        Ok(_store) => Json(GatewayStatus {
+/// The readiness snapshot and the optional, independently authorized Bots
+/// probe. Keeping them separate allows the route to run against a fake probe.
+#[derive(Clone)]
+struct StatusInput {
+    ready: Option<GatewayStatus>,
+    bots: Option<Arc<bots_engine::Gateway>>,
+}
+
+impl axum::extract::FromRef<Arc<GatewayState>> for StatusInput {
+    fn from_ref(state: &Arc<GatewayState>) -> Self {
+        let ready = state.store.store_status().ok().map(|_| GatewayStatus {
             api_version: koru_api_wire::API_VERSION,
             capabilities: state.public_capabilities(),
             channel: state.channel.clone(),
@@ -1555,14 +1563,37 @@ async fn status(State(state): State<Arc<GatewayState>>) -> Response {
             gateway: DomainReadiness::Ready,
             store: DomainReadiness::Ready,
             ai: state.ai_readiness(),
-        })
-        .into_response(),
-        Err(_) => failure(
+            engine_boot: None,
+            assign_summary_rev: None,
+        });
+        Self {
+            ready,
+            bots: state.bots_engine.get().cloned(),
+        }
+    }
+}
+
+async fn status(
+    State(state): State<StatusInput>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let Some(mut status) = state.ready else {
+        return failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_unavailable",
             "the Store worker is unavailable",
-        ),
+        );
+    };
+    if headers
+        .get("x-koru-assignment-status")
+        .is_some_and(|v| v == "1")
+        && let Some(bots) = state.bots
+    {
+        (status.engine_boot, status.assign_summary_rev) =
+            bots.assignment_status(&principal).await.unzip();
     }
+    Json(status).into_response()
 }
 
 async fn shutdown(
@@ -2195,6 +2226,15 @@ pub fn public_openapi() -> serde_json::Value {
     document["paths"]["/v1/store/status"]["get"]["operationId"] = serde_json::json!("store_status");
     document["paths"]["/v1/status"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] =
         serde_json::to_value(gateway_status).expect("gateway status reference serializes");
+    let parameters = &mut document["paths"]["/v1/status"]["get"]["parameters"];
+    if parameters.is_null() {
+        *parameters = serde_json::json!([]);
+    }
+    parameters.as_array_mut().expect("status parameters").push(serde_json::json!({
+        "name":"X-Koru-Assignment-Status", "in":"header", "required":false,
+        "description":"A bots.manage session may request the engine boot ID and assignment summary revision for visible references.",
+        "schema":{"type":"string","enum":["1"]}
+    }));
     let store_search = document["paths"]["/v1/search"].clone();
     document["paths"]["/v1/store/search"] = store_search;
     document["paths"]["/v1/store/search"]["post"]["operationId"] =

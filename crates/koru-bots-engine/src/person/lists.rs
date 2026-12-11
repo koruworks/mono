@@ -48,7 +48,7 @@ pub(super) fn conversations(
     // Creating or editing a Routine reserves its session, but does not yet
     // create a conversation to read. Use the indexed message existence check
     // before pagination; timestamps also change on rename and are not evidence.
-    let keys = c.prepare("SELECT t.id FROM threads t JOIN participants pb ON pb.thread=t.id AND pb.kind='bot' AND pb.participant=?1 WHERE t.lifecycle='active' AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?2)) AND (t.kind<>'routine' OR EXISTS(SELECT 1 FROM messages m WHERE m.thread=t.id)) AND (?3 IS NULL OR (t.kind='main')<?4 OR ((t.kind='main')=?4 AND (t.updated_at_ms<?5 OR (t.updated_at_ms=?5 AND t.id>?3)))) ORDER BY (t.kind='main') DESC,t.updated_at_ms DESC,t.id LIMIT ?6")?
+    let keys = c.prepare("SELECT t.id FROM threads t JOIN participants pb ON pb.thread=t.id AND pb.kind='bot' AND pb.participant=?1 WHERE t.lifecycle='active' AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1) AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?2)) AND (t.kind<>'routine' OR EXISTS(SELECT 1 FROM messages m WHERE m.thread=t.id)) AND (?3 IS NULL OR (t.kind='main')<?4 OR ((t.kind='main')=?4 AND (t.updated_at_ms<?5 OR (t.updated_at_ms=?5 AND t.id>?3)))) ORDER BY (t.kind='main') DESC,t.updated_at_ms DESC,t.id LIMIT ?6")?
         .query_map(params![bot.to_string(), who.sender, after.as_ref().map(|v| v.thread.to_string()), after.as_ref().map(|v| v.main), after.as_ref().map(|v| v.updated_at_ms), count+1], |r| r.get(0))?
         .collect::<Result<Vec<String>,_>>()?;
     let (items, more) = threads(c, who, keys, count)?;
@@ -71,7 +71,7 @@ pub(super) fn trashed(
     count: u16,
 ) -> Result<Value, Error> {
     let count = limit(count)?;
-    let keys = c.prepare("SELECT t.id FROM threads t JOIN bots b ON b.id=t.bot JOIN participants p ON p.thread=t.id WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2 AND (t.lifecycle='trashed' OR b.lifecycle='trashed') AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT ?5")?
+    let keys = c.prepare("SELECT t.id FROM threads t JOIN bots b ON b.id=t.bot JOIN participants p ON p.thread=t.id WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2 AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1) AND (t.lifecycle='trashed' OR b.lifecycle='trashed') AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT ?5")?
         .query_map(params![who.owner, workspace.to_string(), who.sender, after.map(|id|id.to_string()), count+1], |r| r.get(0))?
         .collect::<Result<Vec<String>,_>>()?;
     let (items, more) = threads(c, who, keys, count)?;
@@ -99,6 +99,7 @@ pub(super) const ELIGIBLE: &str = "WITH eligible AS (
  JOIN bots b ON b.id=pb.participant WHERE b.owner=?1
  AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2
  AND b.lifecycle='active' AND t.lifecycle='active'
+ AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
  AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?3)))";
 
 #[cfg(test)]

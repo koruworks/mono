@@ -84,6 +84,7 @@ impl Fixture {
         let retained = receipt.clone();
         let scope = authority.owner.user_scope.to_storage();
         let gateway = Gateway {
+            assignment_status: Arc::new(|| None),
             attachments: Arc::new(|_| Err(Error::EngineUnavailable)),
             files: Arc::new(attachments::files::Native),
             capacity: capacity::Refresh::new(Arc::new(|| Ok(()))),
@@ -154,6 +155,63 @@ impl Fixture {
         }
     }
 }
+#[tokio::test]
+async fn status_probes_only_for_visible_references_from_a_bots_manager() {
+    use axum::{Router, body::Body, http::Request, routing::get};
+    use koru_api_wire::{DomainReadiness, GatewayStatus};
+    use tower::ServiceExt;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let boot = Uuid::new_v4();
+    let mut gateway = Fixture::new().gateway;
+    gateway.assignment_status = Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Some((boot.to_string(), 37))
+    });
+    let input = crate::StatusInput {
+        ready: Some(GatewayStatus {
+            api_version: koru_api_wire::API_VERSION,
+            capabilities: vec![],
+            channel: "test".into(),
+            started_at: 0,
+            gateway: DomainReadiness::Ready,
+            store: DomainReadiness::Ready,
+            ai: DomainReadiness::Ready,
+            engine_boot: None,
+            assign_summary_rev: None,
+        }),
+        bots: Some(Arc::new(gateway)),
+    };
+    let app = Router::new()
+        .route("/v1/status", get(crate::status))
+        .with_state(input);
+    for (manage, opted) in [(true, false), (false, true), (true, true)] {
+        let mut principal = Fixture::principal();
+        if !manage {
+            principal.scopes = vec!["bots.read".into()];
+        }
+        let mut req = Request::get("/v1/status").extension(principal);
+        if opted {
+            req = req.header("X-Koru-Assignment-Status", "1");
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let status: GatewayStatus = serde_json::from_slice(&bytes).unwrap();
+        let expected = manage && opted;
+        assert_eq!(status.engine_boot, expected.then(|| boot.to_string()));
+        assert_eq!(status.assign_summary_rev, expected.then_some(37));
+        assert_eq!(calls.load(Ordering::Relaxed), usize::from(expected));
+    }
+}
+
 #[test]
 fn read_run_and_unvouched_callers_cannot_reach_the_owner_carrier() {
     let f = Fixture::new();

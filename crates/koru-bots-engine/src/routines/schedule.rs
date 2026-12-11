@@ -305,18 +305,17 @@ pub(crate) fn published(
             [&bot],
             |r| r.get(0),
         )?;
-        let card = Uuid::new_v4();
-        let content = messages::Content {
-            body: String::new(),
-            attachments: vec![],
-            references: vec![
-                serde_json::json!({"thread":thread,"occurrence":key,"reply":reply,"kind":"routine_result"}),
-            ],
-            in_reply_to: None,
-            deadline_ms: None,
-            reply_to: messages::ReplyTo::Thread,
-        };
-        c.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'thread_reference',?5,'published',?6)",params![card.to_string(),main,messages::next_sequence(c,id(main.clone())?)?,bot,encode(&content)?,now])?;
+        let card = messages::collaboration::pointer(
+            c,
+            id(main)?,
+            id(thread)?,
+            id(bot.clone())?,
+            messages::collaboration::Pointer::Routine {
+                occurrence: id(key.clone())?,
+                reply,
+            },
+            now,
+        )?;
         c.execute("UPDATE routine_occurrences SET state='answered',reply=?2,card=?3,updated_at_ms=?4 WHERE id=?1",params![key,reply.to_string(),card.to_string(),now])?;
         super::review::published(c, turn, &key)?;
         super::review::invalidate(c, id(bot.clone())?, now)?;

@@ -264,11 +264,12 @@ pub(super) fn run(
                     if entries.contains_key(&reservation.key.thread) {
                         continue;
                     }
-                    let configuration = match exchange(
+                    let (configuration, assigned) = match exchange(
                         &mut stream,
                         &Command::Configuration { reservation },
                     )? {
-                        ControlReply::Configuration(configuration) => configuration,
+                        ControlReply::Configuration(configuration) => (configuration, false),
+                        ControlReply::AssignedConfiguration(configuration) => (configuration, true),
                         ControlReply::Refused(Error::InvalidRequest) => {
                             tracing::warn!(target: "koru::bots", event = "turn.configuration_refused", thread = %reservation.key.thread);
                             entries.insert(
@@ -343,7 +344,7 @@ pub(super) fn run(
                             pool.journal_database(),
                             paths.clone(),
                         )
-                        .with_instructions(instructions.clone()),
+                        .with_instructions(instructions.clone(), assigned),
                     );
                     let account_id = account.as_ref().map(|env| env.account.clone());
                     let request = ManagedProviderRequest {

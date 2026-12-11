@@ -340,6 +340,7 @@ impl AgentControl for Agent {
 
 struct TestPort {
     instructions: Mutex<koru_delegate_preamble::Resolved>,
+    assigned: Mutex<Option<koru_delegate_preamble::Resolved>>,
     db: Mutex<Database>,
     bot: Uuid,
     worker: Uuid,
@@ -354,6 +355,9 @@ struct TestPort {
 impl Port for TestPort {
     fn instructions(&self) -> koru_delegate_preamble::Resolved {
         self.instructions.lock().unwrap().clone()
+    }
+    fn assigned_instructions(&self) -> Option<koru_delegate_preamble::Resolved> {
+        self.assigned.lock().unwrap().clone()
     }
     fn input(&self, delivery: &Delivery) -> Result<crate::workspace::input::Prepared, Error> {
         use crate::workspace::input::{File, Prepared};
@@ -562,6 +566,7 @@ impl Fixture {
         let f = Self {
             port: Arc::new(TestPort {
                 instructions: Mutex::new(koru_delegate_preamble::session::bundled()),
+                assigned: Mutex::new(None),
                 db: Mutex::new(db),
                 bot,
                 worker: Uuid::new_v4(),

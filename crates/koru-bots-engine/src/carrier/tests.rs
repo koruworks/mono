@@ -145,6 +145,49 @@ fn configuration_is_current_and_a_registered_worker_cannot_publish_another_assig
 }
 
 #[test]
+fn assigned_instructions_require_a_submitted_assignment_on_this_thread() {
+    let mut f = Fixture::new();
+    let settings =
+        serde_json::to_vec(&serde_json::json!({"provider":"codex","selection":{}})).unwrap();
+    f.db.connection
+        .execute("UPDATE bots SET settings=?1", [settings])
+        .unwrap();
+    let thread = f.reservation.key.thread;
+    crate::configuration::seed(&f.db.connection, f.who.bot, thread).unwrap();
+    f.db.connection
+        .execute(
+            "INSERT INTO thread_assignments(thread,owner,entity_kind,workspace_id,title_snapshot,
+             excerpt_snapshot,supplied_context_json,draft,created_at_ms,updated_at_ms)
+         SELECT ?1,owner,'paragraph',?2,'Title','Excerpt',CAST('[]' AS BLOB),1,1,1
+         FROM bots WHERE id=?3",
+            [
+                thread.to_string(),
+                Uuid::new_v4().to_string(),
+                f.who.bot.to_string(),
+            ],
+        )
+        .unwrap();
+    assert!(matches!(
+        f.request(Command::Configuration {
+            reservation: f.reservation
+        }),
+        Reply::Configuration(_)
+    ));
+    f.db.connection
+        .execute(
+            "UPDATE thread_assignments SET draft=0 WHERE thread=?1",
+            [thread.to_string()],
+        )
+        .unwrap();
+    assert!(matches!(
+        f.request(Command::Configuration {
+            reservation: f.reservation
+        }),
+        Reply::AssignedConfiguration(_)
+    ));
+}
+
+#[test]
 fn context_and_session_head_require_current_registration_and_assignment() {
     let mut f = Fixture::new();
     let role = Uuid::new_v4();

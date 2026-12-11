@@ -154,6 +154,7 @@ pub(crate) fn execute(
                    (SELECT group_concat(b.name, ', ') FROM participants p JOIN bots b ON b.id=p.participant WHERE p.thread=t.id AND p.kind='bot' AND p.participant<>?1)
                  FROM threads t JOIN participants me ON me.thread=t.id AND me.participant=?1 AND me.kind='bot'
                  WHERE t.lifecycle='active' AND t.id<>?2
+                   AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
                    AND (?3 IS NULL OR t.updated_at_ms<?3 OR (t.updated_at_ms=?3 AND t.id<?4))
                  ORDER BY t.updated_at_ms DESC,t.id DESC LIMIT 33",
             )?

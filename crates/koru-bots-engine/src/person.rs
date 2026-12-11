@@ -47,6 +47,22 @@ impl std::fmt::Debug for Reply {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Command {
+    PrepareAssignment {
+        id: Uuid,
+        assignees: Vec<Uuid>,
+        entity: koru_ai_core::bots::assignment::EntityOrigin,
+    },
+    CancelPreparedAssignment {
+        thread: Uuid,
+    },
+    Assign {
+        request: messages::assignment::Assignment,
+    },
+    ReconcileOriginLink {
+        thread: Uuid,
+        observed_present: bool,
+        store_doc_rev: u64,
+    },
     SkipRoutineReview {
         id: Uuid,
         bot: Uuid,
@@ -133,6 +149,17 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    AssignmentOrigins {
+        workspace_id: Uuid,
+        document_id: Uuid,
+        after: Option<koru_ai_core::bots::assignment::OriginCursor>,
+    },
+    AssignmentReceipt {
+        request: messages::assignment::Assignment,
+    },
+    ReferenceSummaries {
+        targets: Vec<crate::references::ReferenceTarget>,
+    },
     /// The Bot's seen lists, with their counts (2026-11-25).
     SeenLists {
         bot: Uuid,
@@ -643,6 +670,31 @@ pub fn handle(
         sender: request.sender,
     };
     let result = match request.command {
+        Command::PrepareAssignment {
+            id,
+            assignees,
+            entity,
+        } => value(messages::assignment::prepare(
+            db, &who, id, &assignees, &entity, now,
+        )?),
+        Command::CancelPreparedAssignment { thread } => {
+            value(messages::assignment::cancel(db, &who, thread)?)
+        }
+        Command::Assign { request } => {
+            value(messages::assignment::assign(db, &who, &request, now)?)
+        }
+        Command::ReconcileOriginLink {
+            thread,
+            observed_present,
+            store_doc_rev,
+        } => value(messages::assignment::reconcile(
+            db,
+            &who,
+            thread,
+            observed_present,
+            store_doc_rev,
+            now,
+        )?),
         Command::SkipRoutineReview {
             id,
             bot,

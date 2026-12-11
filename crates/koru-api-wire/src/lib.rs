@@ -35,6 +35,11 @@ pub struct GatewayStatus {
     pub gateway: DomainReadiness,
     pub store: DomainReadiness,
     pub ai: DomainReadiness,
+    /// Supplied together on a first-party assignment status read only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_boot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assign_summary_rev: Option<u64>,
 }
 
 // ---------------------------------------------------- the workspace lifecycle

@@ -23,6 +23,7 @@ mod tests;
 
 pub(super) struct Port {
     instructions: koru_delegate_preamble::session::Configuration,
+    assigned: bool,
     paths: Arc<super::paths::Paths>,
     pub client: Client,
     pub reservation: Reservation,
@@ -49,6 +50,7 @@ impl Port {
     ) -> Self {
         Self {
             instructions: Default::default(),
+            assigned: false,
             paths,
             client,
             reservation,
@@ -62,8 +64,10 @@ impl Port {
     pub fn with_instructions(
         mut self,
         configuration: koru_delegate_preamble::session::Configuration,
+        assigned: bool,
     ) -> Self {
         self.instructions = configuration;
+        self.assigned = assigned;
         self
     }
     pub fn turn(&self) -> Option<Turn> {
@@ -92,6 +96,9 @@ impl Drop for Port {
 impl sessions::Port for Port {
     fn instructions(&self) -> koru_delegate_preamble::Resolved {
         self.instructions.resolve()
+    }
+    fn assigned_instructions(&self) -> Option<koru_delegate_preamble::Resolved> {
+        self.assigned.then(|| self.instructions.resolve_assigned())
     }
     fn input(&self, delivery: &Delivery) -> Result<workspace::input::Prepared, Error> {
         if delivery

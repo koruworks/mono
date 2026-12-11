@@ -657,6 +657,10 @@ impl WorkspaceRepo for SqliteWorkspace {
         Ok(n.max(0) as u64)
     }
 
+    fn journal_head(&self, id: DocumentId) -> Result<u64> {
+        Self::head(&self.connection, id)
+    }
+
     fn journal_since(&self, id: DocumentId, after: Option<u64>) -> Result<JournalSince> {
         let (head, bytes): (Option<i64>, i64) = self
             .connection

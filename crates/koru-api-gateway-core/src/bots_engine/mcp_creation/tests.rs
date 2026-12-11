@@ -202,6 +202,7 @@ impl CreationHarness {
         let events = LiveEvents::default();
         let answers = Arc::new(Mutex::new(Transient::default()));
         Gateway {
+            assignment_status: Arc::new(|| None),
             attachments: Arc::new(|_| Err(Error::EngineUnavailable)),
             files: Arc::new(attachments::files::Native),
             capacity: capacity::Refresh::new(Arc::new(|| Ok(()))),

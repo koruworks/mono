@@ -30,6 +30,7 @@ pub(crate) mod mcp_creation;
 pub(crate) mod mcp_service;
 mod window;
 pub(crate) struct Gateway {
+    assignment_status: Arc<dyn Fn() -> Option<(String, u64)> + Send + Sync>,
     attachments: attachments::Call,
     files: Arc<dyn attachments::files::Files>,
     capacity: Arc<capacity::Refresh>,
@@ -39,6 +40,26 @@ pub(crate) struct Gateway {
     permits: Arc<tokio::sync::Semaphore>,
     root: std::path::PathBuf,
     folders: Arc<dyn koru_bots_engine::folders::Folders + Send + Sync>,
+}
+impl Gateway {
+    /// The ordinary status probe never dials the engine. Only a window
+    /// observing visible assignment references opts into this content-free read.
+    pub(crate) async fn assignment_status(
+        self: Arc<Self>,
+        principal: &GatewayPrincipal,
+    ) -> Option<(String, u64)> {
+        if !permitted(principal) {
+            return None;
+        }
+        let permit = self.permits.clone().try_acquire_owned().ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            (self.assignment_status)()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
 }
 impl GatewayState {
     /// Only the supervised host installs this capability. It is separate from
@@ -52,8 +73,24 @@ impl GatewayState {
         let creation_engine = engine.clone();
         let attachment_engine = engine.clone();
         let capacity_engine = engine.clone();
+        let status_engine = engine.clone();
         self.bots_engine
             .set(Arc::new(Gateway {
+                assignment_status: Arc::new(move || {
+                    match worker::request(
+                        &status_engine.endpoint,
+                        status_engine.authority.expose(),
+                        worker::Command::AssignmentStatus,
+                    )
+                    .ok()?
+                    {
+                        worker::Reply::AssignmentStatus {
+                            engine_boot,
+                            assign_summary_rev,
+                        } => Some((engine_boot.to_string(), assign_summary_rev)),
+                        _ => None,
+                    }
+                }),
                 files: Arc::new(attachments::files::Native),
                 attachments: Arc::new(move |request| {
                     match worker::request(
@@ -203,6 +240,73 @@ impl Gateway {
         let mut pages = vec![];
         let mut accepted_send = None;
         match &command {
+            Command::CancelPreparedAssignment { thread } => {
+                // The worker removes only the caller's empty reservation.
+                // Discard exactly the files it retired, after commit.
+                let files: Vec<uuid::Uuid> = serde_json::from_value(send(command.clone())?)
+                    .map_err(|_| Error::EngineUnavailable)?;
+                for id in files {
+                    self.discard_attachment_files(*thread, id);
+                }
+                return Ok(Value::Null);
+            }
+            Command::PrepareAssignment {
+                assignees, entity, ..
+            }
+            | Command::Assign {
+                request:
+                    koru_bots_engine::messages::assignment::Assignment {
+                        assignees, entity, ..
+                    },
+            } => {
+                let [bot] = assignees.as_slice() else {
+                    return Err(Error::InvalidRequest);
+                };
+                let home = read_bot(*bot)?.definition.access.workspace;
+                if entity.workspace_id != home.as_uuid() {
+                    return Err(Error::NotAllowed);
+                }
+                workspaces.push(home);
+                pages.push(BotPage {
+                    workspace: home,
+                    document: koru_ai_core::DocumentId::from_uuid(entity.document_id),
+                });
+                if let Command::Assign { request } = &command {
+                    // Check before file validation. A committed retry already
+                    // owns its files and must not try to stage them again.
+                    let receipt = send(Command::Read {
+                        query: Query::AssignmentReceipt {
+                            request: request.clone(),
+                        },
+                    })?;
+                    if !receipt.is_null() {
+                        return Ok(receipt);
+                    }
+                    for page in &request.supplied_context {
+                        if page.workspace_id != home.as_uuid() {
+                            return Err(Error::NotAllowed);
+                        }
+                        pages.push(BotPage {
+                            workspace: home,
+                            document: koru_ai_core::DocumentId::from_uuid(page.document_id),
+                        });
+                    }
+                    if !request.attachments.is_empty() {
+                        self.validate_staged_files(
+                            &scope,
+                            request.thread.ok_or(Error::InvalidRequest)?,
+                            &request.attachments,
+                            home,
+                            &mut pages,
+                        )?;
+                    }
+                }
+            }
+            Command::Read {
+                query: Query::AssignmentOrigins { workspace_id, .. },
+            } => {
+                workspaces.push(koru_ai_core::WorkspaceId::from_uuid(*workspace_id));
+            }
             Command::Routine { action, .. } => {
                 let home = read_bot(action.bot())?.definition.access.workspace;
                 workspaces.push(home);

@@ -261,7 +261,9 @@ pub(super) fn apply(
             // the next turn starts fresh, and the Bot reads where it is now.
             let threads = {
                 let mut statement = tx.prepare(
-                    "SELECT p.thread FROM participants p JOIN threads t ON t.id=p.thread WHERE p.participant=?1 AND p.kind='bot' AND t.lifecycle='active'",
+                    "SELECT p.thread FROM participants p JOIN threads t ON t.id=p.thread
+                     WHERE p.participant=?1 AND p.kind='bot' AND t.lifecycle='active'
+                     AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)",
                 )?;
                 statement
                     .query_map([bot.to_string()], |r| r.get::<_, String>(0))?

@@ -160,6 +160,7 @@ fn typed_chat_uses_actual_message_identity_receipts_and_history() {
         cursor,
         gap,
         entries,
+        assign_summary_rev,
     } = request(
         &f,
         C::Observe {
@@ -173,17 +174,24 @@ fn typed_chat_uses_actual_message_identity_receipts_and_history() {
     };
     assert!(gap);
     assert!(entries.is_empty());
-    let R::Observed { gap, .. } = request(
+    assert!(assign_summary_rev > 0);
+    let R::Observed {
+        gap,
+        assign_summary_rev: unchanged,
+        ..
+    } = request(
         &f,
         C::Observe {
             thread: bot.main_chat,
             boot: Some(boot),
             after: cursor,
         },
-    ) else {
+    )
+    else {
         panic!()
     };
     assert!(!gap);
+    assert_eq!(unchanged, assign_summary_rev);
     let R::Attention { items, next } = request(
         &f,
         C::Attention {

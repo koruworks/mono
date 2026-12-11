@@ -15,6 +15,7 @@ enum ActorCommand {
     ClockChanged,
     Hello(mpsc::SyncSender<Reply>),
     Status(mpsc::SyncSender<Reply>),
+    AssignmentStatus(mpsc::SyncSender<Reply>),
     Capacity(mpsc::SyncSender<Reply>),
     RefreshCapacity(mpsc::SyncSender<Reply>),
     Person(crate::person::Request, mpsc::SyncSender<Reply>),
@@ -339,6 +340,12 @@ pub(super) fn serve(
                     sessions: launcher.capacity(),
                 });
             }
+            ActorCommand::AssignmentStatus(reply) => {
+                let _ = reply.try_send(Reply::AssignmentStatus {
+                    engine_boot: observations.boot(),
+                    assign_summary_rev: database.assign_summary_rev(),
+                });
+            }
             ActorCommand::Status(reply) => {
                 let response = database
                     .status()
@@ -523,11 +530,16 @@ fn handle(
                     Reply::Refused(Error::EngineUnavailable)
                 }
             }
-            Command::Hello | Command::Status | Command::Capacity | Command::RefreshCapacity => {
+            Command::Hello
+            | Command::Status
+            | Command::AssignmentStatus
+            | Command::Capacity
+            | Command::RefreshCapacity => {
                 let (reply, answer) = mpsc::sync_channel(1);
                 let command = match request.command {
                     Command::Hello => ActorCommand::Hello(reply),
                     Command::Status => ActorCommand::Status(reply),
+                    Command::AssignmentStatus => ActorCommand::AssignmentStatus(reply),
                     Command::RefreshCapacity => ActorCommand::RefreshCapacity(reply),
                     _ => ActorCommand::Capacity(reply),
                 };

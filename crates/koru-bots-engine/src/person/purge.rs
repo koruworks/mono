@@ -49,6 +49,9 @@ INSERT INTO purge_messages SELECT id FROM messages WHERE thread IN (SELECT id FR
 UPDATE threads SET origin_thread=NULL,origin_message=NULL
  WHERE origin_thread IN (SELECT id FROM purge_threads) AND id NOT IN (SELECT id FROM purge_threads);
 UPDATE routine_occurrences SET handled_by_message=NULL WHERE handled_by_message IN (SELECT id FROM purge_messages);
+DELETE FROM thread_artifacts WHERE thread IN (SELECT id FROM purge_threads);
+DELETE FROM thread_assignments WHERE thread IN (SELECT id FROM purge_threads);
+UPDATE thread_artifacts SET bot=NULL WHERE bot=?1 AND thread NOT IN (SELECT id FROM purge_threads);
 DELETE FROM outputs WHERE bot=?1 OR thread IN (SELECT id FROM purge_threads) OR message IN (SELECT id FROM purge_messages);
 DELETE FROM operations WHERE bot=?1 OR thread IN (SELECT id FROM purge_threads)
  OR recorded_call IN (SELECT binding FROM tool_calls WHERE turn IN (SELECT id FROM purge_turns));

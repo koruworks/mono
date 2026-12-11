@@ -9,6 +9,7 @@ use koru_delegate_schedule::{RecurrenceRule, ScheduleName};
 pub use koru_store_core::UserScopeId;
 use serde::{Deserialize, Serialize};
 pub mod admission;
+pub mod assignment;
 pub use admission::*;
 
 pub mod lifecycle;
@@ -27,6 +28,7 @@ pub mod children;
 pub use children::*;
 pub mod result_card;
 pub use result_card::*;
+pub mod references;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -97,6 +97,15 @@ fn page<T: Serialize>(
 pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, Error> {
     let c = &db.connection;
     match query {
+        Query::AssignmentOrigins {
+            workspace_id,
+            document_id,
+            after,
+        } => messages::assignment::origins(c, who, workspace_id, document_id, after),
+        Query::AssignmentReceipt { request } => {
+            value(messages::assignment::receipt(c, who, &request)?)
+        }
+        Query::ReferenceSummaries { targets } => value(db.reference_summaries(who, &targets)?),
         Query::SeenLists { bot } => value(db.seen_lists(who, bot)?),
         Query::SeenItems { bot, list } => value(db.seen_items(who, bot, &list)?),
         Query::SeenPage {
@@ -180,7 +189,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             lifecycle,
         } => {
             owner(c, who, bot)?;
-            let keys=c.prepare("SELECT t.id FROM threads t JOIN participants p ON p.thread=t.id WHERE t.bot=?1 AND p.kind='person' AND p.participant=?2 AND t.lifecycle=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT 65")?.query_map(params![bot.to_string(),who.sender,lifecycle.token(),after.map(|x|x.to_string())],|r|r.get(0))?.collect::<Result<Vec<String>,_>>()?;
+            let keys=c.prepare("SELECT t.id FROM threads t JOIN participants p ON p.thread=t.id WHERE t.bot=?1 AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1) AND p.kind='person' AND p.participant=?2 AND t.lifecycle=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT 65")?.query_map(params![bot.to_string(),who.sender,lifecycle.token(),after.map(|x|x.to_string())],|r|r.get(0))?.collect::<Result<Vec<String>,_>>()?;
             page(keys, |key| thread(c, who, key))
         }
         Query::Thread { thread: key } => {

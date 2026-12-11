@@ -4680,6 +4680,13 @@ how to find available Koru tools. Its shipped copy is
 artifact instructions below. Editing instructions does not grant additional
 tool access.
 
+When you assign work to a Bot, Koru also supplies
+`docs/prompts/assigned-bot.md` from the installation. It tells the Bot how
+to use the selected text and the background documents you supplied. By
+default the Bot leaves the source text intact and tasks unchecked. The
+file also explains how to report completed work. Updates can replace this
+installed file. The override locations below apply to `session.md`.
+
 To keep your own version across updates, copy that file into the `prompts`
 folder beside `preferences.conf` and edit it as UTF-8:
 

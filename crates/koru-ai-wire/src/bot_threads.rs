@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The shared chat surface's engine carrier. Accepted input is not an AI
 //! inference attempt: a live turn and its reserved reply arrive separately.
+pub use koru_ai_core::bots::{
+    assignment::{EntityOrigin, OriginCursor, SuppliedContextRef},
+    references::{LinkState, ReferenceSummary, ReferenceTarget},
+};
 use koru_ai_core::{
     ChatId, ModelSelection,
     bots::{BotConversation, BotId},
@@ -50,6 +54,36 @@ pub struct Handoff {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "BotThreadCommand")]
 pub enum Command {
+    AssignmentOrigins {
+        workspace_id: Uuid,
+        document_id: Uuid,
+        after: Option<OriginCursor>,
+    },
+    PrepareAssignment {
+        id: Uuid,
+        assignees: Vec<BotId>,
+        entity: EntityOrigin,
+    },
+    CancelPreparedAssignment {
+        thread: ChatId,
+    },
+    Assign {
+        id: Uuid,
+        thread: Option<ChatId>,
+        assignees: Vec<BotId>,
+        entity: EntityOrigin,
+        instructions: String,
+        supplied_context: Vec<SuppliedContextRef>,
+        attachments: Vec<Uuid>,
+    },
+    ReconcileOriginLink {
+        thread: ChatId,
+        observed_present: bool,
+        store_doc_rev: u64,
+    },
+    ReferenceSummaries {
+        targets: Vec<ReferenceTarget>,
+    },
     Cards {
         thread: ChatId,
         after: Option<Uuid>,
@@ -371,6 +405,25 @@ pub struct Question {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(rename = "BotThreadResponse")]
 pub enum Response {
+    AssignmentOrigins {
+        items: Vec<OriginCursor>,
+        next: Option<OriginCursor>,
+    },
+    PreparedAssignment {
+        thread: ChatId,
+    },
+    CancelledPreparedAssignment {
+        thread: ChatId,
+    },
+    OriginLink {
+        thread: ChatId,
+        link_state: LinkState,
+        link_seq: u64,
+        link_doc_rev: u64,
+    },
+    ReferenceSummaries {
+        items: Vec<ReferenceSummary>,
+    },
     Cards {
         items: Vec<Card>,
         next: Option<Uuid>,
@@ -411,6 +464,8 @@ pub enum Response {
     },
     Observed {
         boot: Uuid,
+        #[serde(default)]
+        assign_summary_rev: u64,
         cursor: u64,
         gap: bool,
         entries: Vec<Event>,

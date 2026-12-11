@@ -183,6 +183,138 @@ fn workspace_copy_rechecks_scope_before_reading_bytes() {
 }
 
 #[test]
+fn assignment_stages_through_shared_upload_and_retries_without_revalidating_bound_files() {
+    use koru_ai_wire::bot_threads::{EntityOrigin, ReferenceTarget, SuppliedContextRef};
+    let f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap();
+    // Use the desktop command/response JSON shape on both sides of the
+    // authenticated gateway adapter. All transports and files stay in memory.
+    let call = |command: C| {
+        let command = serde_json::from_slice(&serde_json::to_vec(&command).unwrap()).unwrap();
+        f.gateway
+            .thread_command(&principal(), command, |_| Ok(()))
+            .map(|response| {
+                serde_json::from_slice::<R>(&serde_json::to_vec(&response).unwrap()).unwrap()
+            })
+    };
+    let entity = EntityOrigin {
+        entity_kind: "task".into(),
+        workspace_id: f.store.home.as_uuid(),
+        document_id: Uuid::new_v4(),
+        node_id: Some(Uuid::new_v4()),
+        title_snapshot: "Task list".into(),
+        excerpt_snapshot: "Research".into(),
+    };
+    let reserve = |id| {
+        let Ok(R::PreparedAssignment { thread }) = call(C::PrepareAssignment {
+            id,
+            assignees: vec![bot.id],
+            entity: entity.clone(),
+        }) else {
+            panic!("reservation failed")
+        };
+        thread
+    };
+    let abandoned = reserve(Uuid::new_v4());
+    run(&f, abandoned, upload(ChatAttachmentId::new()))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        call(C::CancelPreparedAssignment { thread: abandoned }),
+        Ok(R::CancelledPreparedAssignment { .. })
+    ));
+    assert!(
+        run(&f, abandoned, upload(ChatAttachmentId::new()))
+            .unwrap()
+            .is_none()
+    );
+    let id = Uuid::new_v4();
+    let thread = reserve(id);
+    assert!(call(C::Read { thread }).is_err());
+    let file = ChatAttachmentId::new();
+    run(&f, thread, upload(file)).unwrap().unwrap();
+    let command = |workspace_id| C::Assign {
+        id,
+        thread: Some(thread),
+        assignees: vec![bot.id],
+        entity: entity.clone(),
+        instructions: String::new(),
+        supplied_context: vec![SuppliedContextRef {
+            workspace_id,
+            document_id: entity.document_id,
+            title: "Task list".into(),
+        }],
+        attachments: vec![file.as_uuid()],
+    };
+    let Err(error) = call(command(Uuid::new_v4())) else {
+        panic!("foreign context accepted")
+    };
+    assert_eq!(
+        error.response(false).status(),
+        axum::http::StatusCode::FORBIDDEN
+    );
+    let Ok(R::Accepted {
+        thread: actual,
+        message,
+        replayed: false,
+        ..
+    }) = call(command(entity.workspace_id))
+    else {
+        panic!("assign failed")
+    };
+    assert_eq!(actual, thread.as_uuid());
+    let Ok(R::Read { snapshot }) = call(C::Read { thread }) else {
+        panic!("assigned thread not readable")
+    };
+    assert_eq!(snapshot.conversation.chat.title, entity.title_snapshot);
+    assert!(
+        matches!(call(command(entity.workspace_id)),Ok(R::Accepted{message:same,replayed:true,..}) if same==message)
+    );
+    let Ok(R::History { messages, .. }) = call(C::History {
+        thread,
+        before: None,
+    }) else {
+        panic!("history failed")
+    };
+    assert_eq!(messages.len(), 1);
+    let attachment: koru_ai_core::ChatAttachment =
+        serde_json::from_value(messages[0].content.attachments[0].clone()).unwrap();
+    assert_eq!(attachment.id, file);
+    assert_eq!(attachment.message_id.unwrap().as_uuid(), message);
+    let Ok(R::AssignmentOrigins { items, next: None }) = call(C::AssignmentOrigins {
+        workspace_id: entity.workspace_id,
+        document_id: entity.document_id,
+        after: None,
+    }) else {
+        panic!("origins failed")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].thread, actual);
+    let Ok(R::ReferenceSummaries { items }) = call(C::ReferenceSummaries {
+        targets: vec![ReferenceTarget::Conversation { thread }],
+    }) else {
+        panic!("summaries failed")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].origin.as_ref().unwrap().node_id, entity.node_id);
+    assert!(matches!(
+        call(C::ReconcileOriginLink {
+            thread,
+            observed_present: true,
+            store_doc_rev: 5
+        }),
+        Ok(R::OriginLink {
+            link_state: koru_ai_wire::bot_threads::LinkState::Linked,
+            link_doc_rev: 5,
+            link_seq: 1,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn uploaded_files_bind_to_real_messages_replay_and_recall_without_legacy_state() {
     let f = Fixture::new();
     let bot = creation(f.gateway.window_command(form(&f)).unwrap())

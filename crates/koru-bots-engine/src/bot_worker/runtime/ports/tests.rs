@@ -35,6 +35,19 @@ fn fixture() -> (Port, mpsc::Receiver<Request>, Turn) {
 }
 
 #[test]
+fn assignment_instructions_are_separate_from_the_common_orientation() {
+    let (port, _, _) = fixture();
+    let common = port.instructions();
+    assert!(port.assigned_instructions().is_none());
+    let assigned = port.with_instructions(Default::default(), true);
+    assert_eq!(assigned.instructions().text, common.text);
+    assert_eq!(
+        assigned.assigned_instructions().unwrap().text,
+        koru_delegate_preamble::ASSIGNED_BUNDLED
+    );
+}
+
+#[test]
 fn lost_publish_reply_retries_the_exact_receipt_identity_and_content() {
     let (port, receiver, turn) = fixture();
     let command = Uuid::new_v4();

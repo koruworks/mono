@@ -54,12 +54,27 @@ impl Gateway {
             _ => return Err(Error::EngineUnavailable),
         }
         let thread = envelope.thread.ok_or(Error::InvalidRequest)?;
-        if envelope.attachments.len() > koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE {
+        let ids = envelope
+            .attachments
+            .iter()
+            .map(|value| serde_json::from_value(value.clone()).map_err(|_| Error::InvalidRequest))
+            .collect::<Result<Vec<Uuid>, _>>()?;
+        self.validate_staged_files(scope, thread, &ids, home, pages)?;
+        Ok(None)
+    }
+
+    pub(super) fn validate_staged_files(
+        &self,
+        scope: &str,
+        thread: Uuid,
+        ids: &[Uuid],
+        home: koru_ai_core::WorkspaceId,
+        pages: &mut Vec<BotPage>,
+    ) -> Result<(), Error> {
+        if ids.len() > koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE {
             return Err(Error::InvalidRequest);
         }
-        for value in &envelope.attachments {
-            let id: Uuid =
-                serde_json::from_value(value.clone()).map_err(|_| Error::InvalidRequest)?;
+        for &id in ids {
             let record = self.attachment_record(scope, thread, ChatAttachmentId::from_uuid(id))?;
             if record.attachment.message_id.is_some() {
                 return Err(Error::NotAllowed);
@@ -75,7 +90,7 @@ impl Gateway {
             }
             files::input_file(self.files.as_ref(), &self.root, &record)?;
         }
-        Ok(None)
+        Ok(())
     }
     pub(crate) fn input_files(
         &self,
@@ -173,25 +188,16 @@ impl Gateway {
         if !permitted(principal) {
             return Err(Error::NotAllowed);
         }
-        let view: person::ThreadView = serde_json::from_value(self.execute_owner(
-            owner,
-            Command::Read {
-                query: Query::Thread {
-                    thread: chat.as_uuid(),
-                },
+        // An idle reservation deliberately has no readable thread view.
+        let Reply::Home(home) = self.attachment_call(
+            &scope,
+            Control::Home {
+                thread: chat.as_uuid(),
             },
-        )?)
-        .map_err(|_| Error::EngineUnavailable)?;
-        let bot: person::Bot = serde_json::from_value(self.execute_owner(
-            owner,
-            Command::Read {
-                query: Query::Bot {
-                    bot: view.thread.bot,
-                },
-            },
-        )?)
-        .map_err(|_| Error::EngineUnavailable)?;
-        let home = bot.definition.access.workspace;
+        )?
+        else {
+            return Err(Error::EngineUnavailable);
+        };
         let snapshot = self
             .authority
             .inspect(&[home], &[])

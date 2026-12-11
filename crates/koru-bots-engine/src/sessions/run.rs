@@ -40,7 +40,13 @@ pub(super) fn run(
     let pages = start.port.context(thread).inspect_err(|error| {
         tracing::warn!(target: "koru::bots", event = "session.context_failed", %thread, %error);
     })?;
-    let context = prompt_context(&orientation.text, pages);
+    let mut context = prompt_context(&orientation.text, pages);
+    let mut notice = orientation.notice;
+    if let Some(assigned) = start.port.assigned_instructions() {
+        context.instructions.push_str("\n\n");
+        context.instructions.push_str(&assigned.text);
+        notice = notice.or(assigned.notice);
+    }
     let context_hash = *blake3::hash(&encode(&context)?).as_bytes();
     let previous = database
         .lock()
@@ -106,7 +112,7 @@ pub(super) fn run(
         previous,
         context,
         context_hash,
-        orientation.notice,
+        notice,
         &mut claimed,
     );
     if let Err(failure) = &result {

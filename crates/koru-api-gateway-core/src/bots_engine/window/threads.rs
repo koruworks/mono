@@ -24,6 +24,87 @@ impl Gateway {
         let read = |query| self.execute_owner(owner, Command::Read { query });
         let execute = |command| self.validated_execute(principal, command, &validate);
         Ok(match command {
+            wire::Command::AssignmentOrigins {
+                workspace_id,
+                document_id,
+                after,
+            } => {
+                let page = read(Query::AssignmentOrigins {
+                    workspace_id,
+                    document_id,
+                    after,
+                })?;
+                wire::Response::AssignmentOrigins {
+                    items: convert(&page["items"])?,
+                    next: convert(&page["next"])?,
+                }
+            }
+            wire::Command::ReferenceSummaries { targets } => wire::Response::ReferenceSummaries {
+                items: convert(read(Query::ReferenceSummaries { targets })?)?,
+            },
+            wire::Command::PrepareAssignment {
+                id,
+                assignees,
+                entity,
+            } => wire::Response::PreparedAssignment {
+                thread: convert(execute(Command::PrepareAssignment {
+                    id,
+                    assignees: assignees.into_iter().map(|bot| bot.as_uuid()).collect(),
+                    entity,
+                })?)?,
+            },
+            wire::Command::CancelPreparedAssignment { thread } => {
+                execute(Command::CancelPreparedAssignment {
+                    thread: thread.as_uuid(),
+                })?;
+                wire::Response::CancelledPreparedAssignment { thread }
+            }
+            wire::Command::Assign {
+                id,
+                thread,
+                assignees,
+                entity,
+                instructions,
+                supplied_context,
+                attachments,
+            } => {
+                let result: Receipt<messages::Accepted> = convert(execute(Command::Assign {
+                    request: messages::assignment::Assignment {
+                        id,
+                        thread: thread.map(|t| t.as_uuid()),
+                        assignees: assignees.into_iter().map(|bot| bot.as_uuid()).collect(),
+                        entity,
+                        instructions,
+                        supplied_context,
+                        attachments,
+                    },
+                })?)?;
+                wire::Response::Accepted {
+                    request: id,
+                    message: result.answer.message,
+                    thread: result.answer.thread,
+                    sequence: result.answer.sequence,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::ReconcileOriginLink {
+                thread,
+                observed_present,
+                store_doc_rev,
+            } => {
+                let result: messages::assignment::OriginLink =
+                    convert(execute(Command::ReconcileOriginLink {
+                        thread: thread.as_uuid(),
+                        observed_present,
+                        store_doc_rev,
+                    })?)?;
+                wire::Response::OriginLink {
+                    thread,
+                    link_state: result.link_state,
+                    link_seq: result.link_seq,
+                    link_doc_rev: result.link_doc_rev,
+                }
+            }
             wire::Command::Cards { thread, after } => {
                 let page = read(Query::Cards {
                     thread: thread.as_uuid(),
@@ -234,6 +315,7 @@ impl Gateway {
                     })?)?;
                 wire::Response::Observed {
                     boot: page.boot,
+                    assign_summary_rev: page.assign_summary_rev,
                     cursor: page.cursor,
                     gap: page.gap,
                     entries: convert(page.entries)?,
