@@ -123,6 +123,10 @@ impl MainView {
 
     /// **The status pass** — see the module docs. `true` when a mark moved
     /// or a ring turned, and a repaint is owed.
+    ///
+    /// The window calls `maintain_chat_status_detail`, which tells the two
+    /// apart; this is the single answer the tests ask for.
+    #[cfg(test)]
     pub(super) fn maintain_chat_status(&mut self) -> bool {
         let (structural, frame_tick) = self.maintain_chat_status_detail();
         structural || frame_tick
