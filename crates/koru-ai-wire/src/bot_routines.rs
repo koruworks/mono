@@ -306,6 +306,8 @@ pub struct ReviewItem {
     /// question or failed start belongs to a submitted assignment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment_origin: Option<AssignmentOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_hop_pause: Option<koru_ai_core::bots::references::RoomHopPause>,
 }
 
 /// An open question or approval in a Routine run or another conversation.

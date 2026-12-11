@@ -175,7 +175,7 @@ pub(super) fn serve(
             };
             let changes = matches!(&request.command,
                 crate::carrier::Command::OwnTool { tool, .. }
-                    if matches!(tool.as_str(), "message_bot" | "create_routine" | "edit_routine" | "run_routine" | "delete_routine" | "set_routine_attention" | "show_card" | "clear_routine_reviews"))
+                    if matches!(tool.as_str(), "message_bot" | "handoff_in_room" | "suggest_participant" | "create_routine" | "edit_routine" | "run_routine" | "delete_routine" | "set_routine_attention" | "show_card" | "clear_routine_reviews"))
                 || !matches!(
                     request.command,
                     crate::carrier::Command::Poll

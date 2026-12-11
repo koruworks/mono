@@ -259,10 +259,15 @@ impl Gateway {
                         assignees, entity, ..
                     },
             } => {
-                let [bot] = assignees.as_slice() else {
+                if !(1..=8).contains(&assignees.len()) {
                     return Err(Error::InvalidRequest);
-                };
-                let home = read_bot(*bot)?.definition.access.workspace;
+                }
+                let home = read_bot(assignees[0])?.definition.access.workspace;
+                for &member in &assignees[1..] {
+                    if read_bot(member)?.definition.access.workspace != home {
+                        return Err(Error::NotAllowed);
+                    }
+                }
                 if entity.workspace_id != home.as_uuid() {
                     return Err(Error::NotAllowed);
                 }
@@ -490,6 +495,17 @@ impl Gateway {
                     accepted_send = self.send_attachments(&scope, envelope, home, &mut pages)?;
                 }
                 workspaces.push(home);
+            }
+            Command::AddParticipant { bot, .. } | Command::SetRoomLead { bot, .. } => {
+                workspaces.push(read_bot(*bot)?.definition.access.workspace);
+            }
+            Command::ContinueRoom { thread, .. } | Command::StopRoom { thread, .. } => {
+                let view: person::ThreadView = serde_json::from_value(send(Command::Read {
+                    query: Query::Thread { thread: *thread },
+                })?)
+                .map_err(|_| Error::EngineUnavailable)?;
+                let room = view.thread.room.ok_or(Error::NotAllowed)?;
+                workspaces.push(koru_ai_core::WorkspaceId::from_uuid(room.workspace_id));
             }
             _ => {}
         }

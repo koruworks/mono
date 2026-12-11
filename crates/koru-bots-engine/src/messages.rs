@@ -11,6 +11,7 @@ mod history;
 mod publish;
 pub(crate) mod receipts;
 mod refusal;
+pub(crate) mod room;
 pub(crate) mod routine_context;
 pub use routine_context::Context as RoutineContext;
 mod skills;
@@ -45,6 +46,9 @@ impl Person {
 pub struct Envelope {
     pub id: Uuid,
     pub to: Uuid,
+    /// Explicit Room recipients in person-selected order. Prose is never parsed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Uuid>,
     pub thread: Option<Uuid>,
     pub in_reply_to: Option<Uuid>,
     pub body: String,
@@ -296,8 +300,9 @@ fn thread_access(
         return Err(Error::Unauthenticated);
     }
     let allowed:bool=connection.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM threads t JOIN bots b ON b.id=t.bot
-         WHERE t.id=?1 AND b.owner=?2
+        "SELECT EXISTS(SELECT 1 FROM threads t LEFT JOIN bots b ON b.id=t.bot
+         LEFT JOIN room_floor rf ON rf.thread=t.id
+         WHERE t.id=?1 AND COALESCE(b.owner,rf.owner)=?2
            AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p
                 WHERE p.thread=t.id AND p.participant=?3 AND p.kind='person'))
            AND (?4 OR NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)))"

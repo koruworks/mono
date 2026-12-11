@@ -172,6 +172,7 @@ fn main() {
                 owner: "owner".into(),
             },
             &messages::Envelope {
+                mentions: vec![],
                 id: Uuid::new_v4(),
                 to: bot,
                 thread: Some(thread),

@@ -285,6 +285,13 @@ fn execute(
                 code,
                 now,
             )?;
+            // A failure before Mint has no credential for refresh_stops to
+            // observe. Keep its Room reservation fenced until Retired too.
+            if session.is_none()
+                && crate::messages::turns::floor::is_room(&db.connection, reservation.key.thread)?
+            {
+                admission.stopping(reservation, who.incarnation)?;
+            }
         }
         Command::Head { .. } => {
             return db
@@ -328,6 +335,9 @@ fn execute(
             if request.thread != reservation.key.thread {
                 return Err(Error::NotAllowed);
             }
+            if !admission.may_claim(db, reservation)? {
+                return Err(Error::StaleTurn);
+            }
             let issued = db.mint_session(who, request, now)?;
             if !issued.replayed {
                 admission.bind_provider(reservation, who.incarnation, issued.session)?;
@@ -342,6 +352,9 @@ fn execute(
         } => {
             if admission.provider(reservation, who.incarnation)? != Some(session) {
                 return Err(Error::StaleTurn);
+            }
+            if !admission.may_claim(db, reservation)? {
+                return Ok(Reply::Delivery(None));
             }
             return Ok(Reply::Delivery(
                 db.claim_session_messages(who, session, resume, budget, now)?,

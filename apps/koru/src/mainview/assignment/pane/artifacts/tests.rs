@@ -41,6 +41,8 @@ fn make(count: u64) -> (RosterBot, ReferenceSummary) {
 fn page(count: usize, next: bool) -> Page {
     let items = (0..count)
         .map(|i| ThreadArtifact {
+            bot: None,
+            bot_name_snapshot: String::new(),
             id: Uuid::new_v4(),
             kind: if i == 0 {
                 ArtifactKind::Document

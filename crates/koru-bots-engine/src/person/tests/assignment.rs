@@ -90,6 +90,7 @@ impl Job {
             id,
             thread: Some(thread),
             assignees: vec![bot],
+            mentions: Vec::new(),
             entity,
             instructions: "Compare both sources".into(),
             supplied_context: vec![],

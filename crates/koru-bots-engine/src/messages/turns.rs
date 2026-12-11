@@ -3,6 +3,8 @@ use super::*;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
+pub(crate) mod floor;
+
 /// Thread, Bot, state, generation, worker incarnation and session. The
 /// session is absent on a setup failure recorded before one was granted.
 type TurnRow = (String, String, String, u64, String, Option<String>);
@@ -91,14 +93,27 @@ impl Database {
         if !allowed {
             return Ok(None);
         }
-        let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND state IN ('running','needs_you','parked')) OR EXISTS(SELECT 1 FROM operations WHERE bot=?1 AND thread=?2 AND (state='leased' OR (state='unresolved' AND json_extract(CAST(recovery AS TEXT),'$.continued_by') IS NULL)))",params![bot.to_string(),thread.to_string()],|r|r.get(0))?;
-        if busy {
+        let room = floor::is_room(&tx, thread)?;
+        let free: bool = tx.query_row(
+            concat!("SELECT ", floor::free!("?2", "?1", "?3")),
+            params![bot.to_string(), thread.to_string(), room],
+            |r| r.get(0),
+        )?;
+        if !free {
             return Ok(None);
         }
         expire(&tx, now)?;
-        let owed:Vec<(String,String)>=tx.prepare("SELECT o.id,o.message FROM obligations o JOIN inbox i ON i.id=o.id JOIN messages m ON m.id=o.message WHERE o.bot=?1 AND o.thread=?2 AND o.state IN ('owed','delivered') AND (o.state='delivered' OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?3) AND NOT EXISTS(SELECT 1 FROM routine_occurrences ro WHERE ro.message=m.id AND ro.state='queued' AND ro.deadline_ms<=?3) ORDER BY m.sequence,o.id LIMIT ?4")?.query_map(params![bot.to_string(),thread.to_string(),now,limit as u64],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
+        let owed = if room {
+            floor::prefix(&tx, thread, bot, now, limit)?
+        } else {
+            tx.prepare("SELECT o.id,o.message FROM obligations o JOIN inbox i ON i.id=o.id JOIN messages m ON m.id=o.message WHERE o.bot=?1 AND o.thread=?2 AND o.state IN ('owed','delivered') AND (o.state='delivered' OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?3) AND NOT EXISTS(SELECT 1 FROM routine_occurrences ro WHERE ro.message=m.id AND ro.state='queued' AND ro.deadline_ms<=?3) ORDER BY m.sequence,o.id LIMIT ?4")?.query_map(params![bot.to_string(),thread.to_string(),now,limit as u64],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?
+        };
         if owed.is_empty() {
+            let paused = room && floor::pause_if_exhausted(&tx, &thread.to_string(), now)?;
             tx.commit()?;
+            if paused {
+                tracing::info!(target:"koru_bots::assign", %thread, "Room paused at handoff limit");
+            }
             return Ok(None);
         }
         let generation: u64 = tx.query_row(

@@ -47,6 +47,28 @@ impl std::fmt::Debug for Reply {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Command {
+    AddParticipant {
+        id: Uuid,
+        thread: Uuid,
+        bot: Uuid,
+    },
+    SetRoomLead {
+        id: Uuid,
+        thread: Uuid,
+        bot: Uuid,
+    },
+    ContinueRoom {
+        id: Uuid,
+        thread: Uuid,
+        /// Exact head obligation of the pause the person reviewed.
+        target: Uuid,
+    },
+    StopRoom {
+        id: Uuid,
+        thread: Uuid,
+        /// Active turn, or front autonomous obligation when no turn is live.
+        target: Uuid,
+    },
     PrepareAssignment {
         id: Uuid,
         assignees: Vec<Uuid>,
@@ -99,7 +121,7 @@ pub enum Command {
     /// Delete one of a Bot's conversations in Trash forever.
     PurgeThread {
         id: Uuid,
-        bot: Uuid,
+        bot: Option<Uuid>,
         thread: Uuid,
     },
     ClaimRoutineStartup {
@@ -275,6 +297,11 @@ pub enum Query {
     Conversations {
         bot: Uuid,
         after: Option<ConversationCursor>,
+        limit: u16,
+    },
+    WorkspaceRooms {
+        workspace: Uuid,
+        after: Option<Uuid>,
         limit: u16,
     },
     TrashedConversations {
@@ -516,7 +543,9 @@ pub struct Bot {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Thread {
     pub id: Uuid,
-    pub bot: Uuid,
+    pub bot: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::references::RoomInfo>,
     pub title: String,
     pub kind: String,
     pub lifecycle: Lifecycle,
@@ -526,7 +555,7 @@ pub struct Thread {
     pub origin_message: Option<Uuid>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    pub settings: crate::configuration::ConversationSettings,
+    pub settings: Option<crate::configuration::ConversationSettings>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ActiveTurn {
@@ -565,8 +594,8 @@ pub struct Origin {
 pub struct Participant {
     pub bot: Uuid,
     pub name: String,
-    /// **A Bot deleted for good** (2026-11-24) whose messages stay in this
-    /// conversation: it is no participant any more, and has no name.
+    /// A former participant whose messages remain. Rooms retain the
+    /// speaker's last name and avatar after permanent Bot deletion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
 }
@@ -678,6 +707,28 @@ pub fn handle(
         sender: request.sender,
     };
     let result = match request.command {
+        Command::AddParticipant { id, thread, bot } => value(messages::room::change(
+            db,
+            &who,
+            id,
+            thread,
+            messages::room::Change::AddParticipant(bot),
+            now,
+        )?),
+        Command::SetRoomLead { id, thread, bot } => value(messages::room::change(
+            db,
+            &who,
+            id,
+            thread,
+            messages::room::Change::SetRoomLead(bot),
+            now,
+        )?),
+        Command::ContinueRoom { id, thread, target } => {
+            value(db.continue_room(&who, id, thread, target, now)?)
+        }
+        Command::StopRoom { id, thread, target } => {
+            value(db.stop_room(&who, id, thread, target, now)?)
+        }
         Command::PrepareAssignment {
             id,
             assignees,

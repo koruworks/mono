@@ -748,6 +748,9 @@ pub struct BotActivity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotActivityPage {
+    /// Idle Rooms remain discoverable, including those without a Bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<RoomActivity>,
     pub entries: Vec<BotActivity>,
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -757,8 +760,15 @@ pub struct BotActivityPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotActivityCursor {
-    pub bot: uuid::Uuid,
+    pub bot: Option<uuid::Uuid>,
     pub thread: uuid::Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RoomActivity {
+    pub thread: ChatId,
+    pub title: String,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -896,6 +906,8 @@ pub struct BotChatCursor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotTrashedChatPage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<references::RoomThread>,
     pub chats: Vec<BotTrashedChat>,
     pub next_cursor: Option<BotTrashedChatCursor>,
 }

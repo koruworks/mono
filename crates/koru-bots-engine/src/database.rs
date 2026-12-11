@@ -15,39 +15,45 @@ use crate::Error;
 pub const DATABASE_NAME: &str = "engine.db";
 pub(crate) const SCHEMA: Schema = Schema {
     database: DATABASE_NAME,
-    understood: 7,
+    understood: 8,
     migrations: &[
         Migration {
+            rebuild_tables: false,
             to: 1,
             name: "001_engine.sql",
             sql: include_str!("../migrations/001_engine.sql"),
             columns: &[],
         },
         Migration {
+            rebuild_tables: false,
             to: 2,
             name: "002_routines.sql",
             sql: include_str!("../migrations/002_routines.sql"),
             columns: &[],
         },
         Migration {
+            rebuild_tables: false,
             to: 3,
             name: "003_routine_review.sql",
             sql: include_str!("../migrations/003_routine_review.sql"),
             columns: &[],
         },
         Migration {
+            rebuild_tables: false,
             to: 4,
             name: "004_routine_deletion.sql",
             sql: include_str!("../migrations/004_routine_deletion.sql"),
             columns: &[("routines", "deleted_at_ms", "INTEGER")],
         },
         Migration {
+            rebuild_tables: false,
             to: 5,
             name: "005_seen_lists.sql",
             sql: include_str!("../migrations/005_seen_lists.sql"),
             columns: &[],
         },
         Migration {
+            rebuild_tables: false,
             to: 6,
             name: "006_bot_messages.sql",
             sql: include_str!("../migrations/006_bot_messages.sql"),
@@ -58,9 +64,17 @@ pub(crate) const SCHEMA: Schema = Schema {
             )],
         },
         Migration {
+            rebuild_tables: false,
             to: 7,
             name: "007_bot_assignments.sql",
             sql: include_str!("../migrations/007_bot_assignments.sql"),
+            columns: &[],
+        },
+        Migration {
+            rebuild_tables: true,
+            to: 8,
+            name: "008_room_floor.sql",
+            sql: include_str!("../migrations/008_room_floor.sql"),
             columns: &[],
         },
     ],
@@ -97,6 +111,7 @@ impl Database {
             if matches!(
                 table,
                 "thread_assignments"
+                    | "room_floor"
                     | "thread_artifacts"
                     | "threads"
                     | "participants"

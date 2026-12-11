@@ -16,6 +16,8 @@ pub struct Assignment {
     pub id: Uuid,
     pub thread: Option<Uuid>,
     pub assignees: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Uuid>,
     pub entity: EntityOrigin,
     pub instructions: String,
     pub supplied_context: Vec<SuppliedContextRef>,
@@ -84,9 +86,7 @@ fn lead(
     assignees: &[Uuid],
     entity: &EntityOrigin,
 ) -> Result<Uuid, Error> {
-    let [bot] = assignees else {
-        return Err(Error::InvalidRequest);
-    };
+    room::distinct(assignees)?;
     if request.is_nil()
         || entity.workspace_id.is_nil()
         || entity.document_id.is_nil()
@@ -99,25 +99,21 @@ fn lead(
     {
         return Err(Error::InvalidRequest);
     }
-    authorize_bot(c, who, *bot)?;
-    let matches: bool = c.query_row(
-        "SELECT COALESCE(json_extract(CAST(access AS TEXT),'$.workspace')=?2,0) FROM bots WHERE id=?1",
-        params![bot.to_string(),entity.workspace_id.to_string()], |r| r.get(0),
-    )?;
-    if !matches {
-        return Err(Error::NotAllowed);
+    for bot in assignees {
+        room::authorize_member(c, who, *bot, entity.workspace_id)?;
     }
-    Ok(*bot)
+    Ok(assignees[0])
 }
 
 fn reserve(
     c: &Connection,
     who: &Person,
-    bot: Uuid,
+    assignees: &[Uuid],
     entity: &EntityOrigin,
     now: i64,
 ) -> Result<Uuid, Error> {
     let thread = Uuid::new_v4();
+    let bot = assignees[0];
     let key = thread.to_string();
     // Match RenameThread's conversation-title limit without changing the
     // original document title captured in the assignment.
@@ -131,7 +127,9 @@ fn reserve(
         "INSERT INTO participants(thread,participant,kind) VALUES (?1,?2,'person')",
         params![key, who.sender],
     )?;
-    collaboration::participant(c, thread, bot)?;
+    for &member in assignees {
+        collaboration::participant(c, thread, member)?;
+    }
     c.execute(
         "INSERT INTO thread_assignments(thread,owner,entity_kind,workspace_id,document_id,node_id,
            title_snapshot,excerpt_snapshot,supplied_context_json,draft,created_at_ms,updated_at_ms)
@@ -176,7 +174,7 @@ pub(crate) fn prepare(
         authorize_including_drafts(&tx, who, thread)?;
         return Ok(thread);
     }
-    let thread = reserve(&tx, who, bot, entity, now)?;
+    let thread = reserve(&tx, who, assignees, entity, now)?;
     receipts::save(&tx, &subject, request, &digest, &thread, now)?;
     tx.commit()?;
     tracing::info!(target:"koru_bots::assign", %thread, %bot, "assignment prepared");
@@ -225,7 +223,9 @@ pub(crate) fn assign(
             authorize_including_drafts(&tx, who, thread)?;
             thread
         }
-        None if request.attachments.is_empty() => reserve(&tx, who, bot, entity, now)?,
+        None if request.attachments.is_empty() => {
+            reserve(&tx, who, &request.assignees, entity, now)?
+        }
         None => return Err(Error::InvalidRequest),
     };
     // A staged file must never be redirected to a different bot or origin.
@@ -251,9 +251,16 @@ pub(crate) fn assign(
     if changed != 1 {
         return Err(Error::NotAllowed);
     }
+    // Bind staged files to exactly the reserved members. Order beyond the
+    // lead is routing metadata and grants no additional access.
+    room::verify_members(&tx, thread, &request.assignees)?;
+    if request.assignees.len() > 1 {
+        room::create(&tx, who, thread, entity.workspace_id, bot, now)?;
+    }
     let envelope = Envelope {
         id: request.id,
         to: bot,
+        mentions: request.mentions.clone(),
         thread: Some(thread),
         body: request.instructions.clone(),
         attachments: request.attachments.iter().map(|id| json!(id)).collect(),

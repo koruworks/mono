@@ -18,9 +18,18 @@ impl Database {
         cutoff: i64,
     ) -> Result<Sweep, Error> {
         let tx = self.connection.transaction()?;
-        let rows: Vec<(String, String, Vec<u8>)> = tx.prepare(
-            "SELECT a.id,a.thread,a.record FROM attachments a JOIN threads t ON t.id=a.thread JOIN bots b ON b.id=t.bot WHERE b.owner=?1 AND a.message IS NULL AND a.removed=0 AND (?2 IS NULL OR a.id>?2) ORDER BY a.id LIMIT ?3"
-        )?.query_map(params![who.owner, after.map(|id| id.to_string()), PAGE as u64], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<Result<_,_>>()?;
+        let rows: Vec<(String, String, Vec<u8>)> = tx
+            .prepare(
+                "SELECT a.id,a.thread,a.record FROM attachments a JOIN threads t ON t.id=a.thread
+             LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
+             WHERE COALESCE(b.owner,rf.owner)=?1 AND a.message IS NULL AND a.removed=0
+               AND (?2 IS NULL OR a.id>?2) ORDER BY a.id LIMIT ?3",
+            )?
+            .query_map(
+                params![who.owner, after.map(|id| id.to_string()), PAGE as u64],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?
+            .collect::<Result<_, _>>()?;
         let mut result = Sweep {
             garbage: vec![],
             next: None,

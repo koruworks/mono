@@ -226,6 +226,15 @@ impl Database {
         }) {
             return Ok(());
         }
+        if crate::messages::turns::floor::is_room(&tx, thread)? {
+            let current = match &existing {
+                Some((_, state)) => state == "running",
+                None => crate::messages::turns::floor::may_fail_start(&tx, thread, who.bot, now)?,
+            };
+            if !current {
+                return Err(Error::StaleTurn);
+            }
+        }
         let turn = if let Some((turn, _)) = existing {
             tx.execute("UPDATE turns SET state='needs_you',details=CAST(json_set(CAST(details AS TEXT),'$.setup_failure',?2) AS BLOB) WHERE id=?1",params![turn,serde_json::to_value(code).map_err(|_|Error::InvalidRequest)?.as_str()])?;
             turn

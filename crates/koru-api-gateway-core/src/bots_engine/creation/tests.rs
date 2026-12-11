@@ -794,6 +794,7 @@ fn window_reads_the_actual_first_input_freeze_time() {
         sender: format!("person:{scope}"),
         command: Command::Send {
             envelope: koru_bots_engine::messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: bot.id.as_uuid(),
                 thread: Some(bot.main_chat.as_uuid()),

@@ -156,6 +156,7 @@ impl ChatSurface {
         self.queue_command(Command::Engine {
             thread,
             command: C::Send {
+                mentions: Vec::new(),
                 id: uuid::Uuid::new_v4(),
                 bot,
                 thread,
@@ -243,6 +244,7 @@ impl ChatSurface {
                         .map(|name| serde_json::json!({"kind": "skill", "name": name})),
                 );
                 C::Send {
+                    mentions: Vec::new(),
                     id: request.operation_id,
                     bot,
                     thread,

@@ -44,6 +44,7 @@ pub fn assignment(stack: &Stack, bot: Uuid, main: Uuid) {
         .unwrap();
     assert!(upload.status().is_success(), "prepared assignment upload");
     let assign = Command::Assign {
+        mentions: vec![],
         id,
         thread: Some(thread),
         assignees,
@@ -224,6 +225,7 @@ pub fn branch_output(stack: &Stack, bot: Uuid, thread: Uuid, attachment: Uuid) {
 }
 fn send(stack: &Stack, bot: Uuid, thread: Uuid, body: &str) {
     stack.send(messages::Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: Some(thread),

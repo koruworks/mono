@@ -184,6 +184,117 @@ fn workspace_copy_rechecks_scope_before_reading_bytes() {
 }
 
 #[test]
+fn room_thread_actions_require_management_and_confirm_the_current_member_set() {
+    use crate::bots_engine::window::readiness::Refusal;
+    use koru_ai_core::bots::BotCommand;
+    use koru_ai_wire::bot_threads::EntityOrigin;
+    let f = Fixture::new();
+    let create = |name: &str| {
+        let mut command = form(&f);
+        if let BotCommand::CreateBotWithRole { config, .. } = &mut command {
+            config.name = name.into();
+        }
+        creation(f.gateway.window_command(command).unwrap())
+            .bot
+            .unwrap()
+            .id
+    };
+    let (a, b, c) = (create("First"), create("Second"), create("Third"));
+    let call = |cmd: C| {
+        let encoded = serde_json::to_vec(&cmd).unwrap();
+        f.gateway.thread_command(
+            &principal(),
+            serde_json::from_slice(&encoded).unwrap(),
+            |_| Ok(()),
+        )
+    };
+    let Ok(R::Accepted { thread, .. }) = call(C::Assign {
+        id: Uuid::new_v4(),
+        thread: None,
+        assignees: vec![a, b],
+        mentions: vec![b],
+        entity: EntityOrigin {
+            workspace_id: f.store.home.as_uuid(),
+            document_id: Uuid::new_v4(),
+            node_id: None,
+            entity_kind: "document".into(),
+            title_snapshot: "Plan".into(),
+            excerpt_snapshot: String::new(),
+        },
+        instructions: "Review".into(),
+        attachments: vec![],
+        supplied_context: vec![],
+    }) else {
+        panic!("Room assignment")
+    };
+    let thread = ChatId::from_uuid(thread);
+    let add = C::AddParticipant {
+        id: Uuid::new_v4(),
+        thread,
+        bot: c,
+    };
+    let mut denied = principal();
+    denied.scopes.clear();
+    assert!(matches!(
+        f.gateway.thread_command(&denied, add.clone(), |_| Ok(())),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
+    let send = || C::Send {
+        id: Uuid::new_v4(),
+        bot: a,
+        thread,
+        mentions: vec![c],
+        body: "Review".into(),
+        in_reply_to: None,
+        attachments: vec![],
+        references: vec![],
+    };
+    assert!(matches!(
+        call(send()),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
+    assert!(matches!(
+        call(add.clone()),
+        Ok(R::Changed {
+            replayed: false,
+            ..
+        })
+    ));
+    assert!(matches!(call(add), Ok(R::Changed { replayed: true, .. })));
+    assert!(matches!(call(send()), Ok(R::Accepted { .. })));
+    assert!(matches!(
+        call(C::SetRoomLead {
+            id: Uuid::new_v4(),
+            thread,
+            bot: c
+        }),
+        Ok(R::Changed { .. })
+    ));
+    let Ok(R::Read { snapshot }) = call(C::Read { thread }) else {
+        panic!("Room read")
+    };
+    assert_eq!(snapshot.room.unwrap().lead_bot, Some(c.as_uuid()));
+    let target = Uuid::new_v4();
+    for action in [
+        C::ContinueRoom {
+            id: Uuid::new_v4(),
+            thread,
+            target,
+        },
+        C::StopRoom {
+            id: Uuid::new_v4(),
+            thread,
+            target,
+        },
+    ] {
+        assert!(matches!(
+            call(action),
+            Err(Refusal::Engine(Error::StaleTurn))
+        ));
+    }
+}
+
+#[test]
 fn assignment_stages_through_shared_upload_and_retries_without_revalidating_bound_files() {
     use base64::Engine as _;
     use koru_ai_wire::bot_threads::{EntityOrigin, ReferenceTarget, SuppliedContextRef};
@@ -259,6 +370,7 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
         id,
         thread: Some(thread),
         assignees: vec![bot.id],
+        mentions: Vec::new(),
         entity: entity.clone(),
         instructions: String::new(),
         supplied_context: vec![SuppliedContextRef {
@@ -453,6 +565,7 @@ fn uploaded_files_bind_to_real_messages_replay_and_recall_without_legacy_state()
     let id = ChatAttachmentId::new();
     run(&f, bot.main_chat, upload(id)).unwrap();
     let command = C::Send {
+        mentions: Vec::new(),
         id: Uuid::new_v4(),
         bot: bot.id,
         thread: bot.main_chat,
@@ -547,6 +660,7 @@ fn workspace_source_is_fresh_for_new_sends_but_cannot_revoke_a_retained_receipt(
         .unwrap();
     }
     let command = |id| C::Send {
+        mentions: Vec::new(),
         id: Uuid::new_v4(),
         bot: bot.id,
         thread: bot.main_chat,
@@ -615,6 +729,7 @@ fn startup_collects_unaccepted_uploads_but_preserves_recent_drafts_and_sent_byte
             .thread_command(
                 &principal(),
                 C::Send {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     bot: bot.id,
                     thread: bot.main_chat,

@@ -138,6 +138,7 @@ fn human_message_in_routine_thread_precedes_an_older_scheduled_message() {
     f.db.accept_message(
         &f.who,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.bot,
             thread: Some(human.thread),
@@ -820,6 +821,7 @@ fn normal_admission_starts_three_routines_and_prioritizes_human_work() {
     f.db.accept_message(
         &f.who,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.bot,
             thread: Some(f.main),
@@ -944,6 +946,7 @@ fn a_person_waiting_in_the_routine_thread_keeps_the_retry() {
     f.db.accept_message(
         &f.who,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.bot,
             thread: Some(a.thread),

@@ -84,6 +84,7 @@ pub(crate) fn opened() -> Opened {
     Opened {
         navigation: Default::default(),
         snapshot: wire::Snapshot {
+            room: None,
             joined: true,
             participants: vec![],
             origin: None,
@@ -163,6 +164,7 @@ pub(crate) fn event(state: &State, cursor: u64, text: Option<&str>) -> wire::Eve
 
 pub(crate) fn message(sequence: u64, id: Uuid) -> wire::Message {
     wire::Message {
+        sender_info: None,
         id,
         sequence,
         sender: Uuid::new_v4().to_string(),

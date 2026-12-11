@@ -139,6 +139,7 @@ impl Draft {
             id: self.id,
             thread: self.thread,
             assignees: vec![self.bot.as_ref().ok_or(Key::AssignUnavailable)?.id],
+            mentions: Vec::new(),
             entity: self.entity.clone(),
             instructions,
             supplied_context: self.context.clone(),

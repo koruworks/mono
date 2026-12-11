@@ -82,18 +82,41 @@ pub(crate) fn wake(
     expired: bool,
     now: i64,
 ) -> Result<(), Error> {
+    enqueue_recipient(c, thread, message, bot, expired, now, Order::Person(0))
+}
+
+pub(super) enum Order {
+    Person(usize),
+    Handoff,
+}
+
+pub(super) fn enqueue_recipient(
+    c: &Connection,
+    thread: Uuid,
+    message: Uuid,
+    bot: Uuid,
+    expired: bool,
+    now: i64,
+    order: Order,
+) -> Result<(), Error> {
+    let (priority, ordinal) = match order {
+        Order::Person(ordinal) => (0, ordinal),
+        Order::Handoff => (1, 0),
+    };
     let obligation = Uuid::new_v4();
     c.execute("INSERT INTO obligations(id,thread,message,bot,state,accepted_at_ms) VALUES (?1,?2,?3,?4,?5,?6)",
         params![obligation.to_string(),thread.to_string(),message.to_string(),bot.to_string(),if expired {"expired"} else {"owed"},now])?;
     if !expired {
         c.execute(
-            "INSERT INTO inbox(id,thread,message,bot,accepted_at_ms) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT INTO inbox(id,thread,message,bot,accepted_at_ms,priority,recipient_ordinal) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 obligation.to_string(),
                 thread.to_string(),
                 message.to_string(),
                 bot.to_string(),
-                now
+                now,
+                priority,
+                ordinal
             ],
         )?;
     }
@@ -197,6 +220,16 @@ pub(crate) fn ask(
     }
     if let Some(answer) = receipts::find::<Value>(&tx, &subject, request.id, &digest)? {
         return Ok(answer);
+    }
+    // A legacy direct ask can create participants or open a side thread.
+    // Neither is a valid substitute for the person's Room membership decision.
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM room_floor WHERE thread=?1)
+              OR EXISTS(SELECT 1 FROM thread_assignments WHERE thread=?1)",
+        [identity.thread.to_string()],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::NotAllowed);
     }
     permitted(&tx, identity.bot, request.to)?;
     let may_ask: bool = tx.query_row(
@@ -351,7 +384,15 @@ pub(crate) fn published(
             [asker.to_string()],
             |r| r.get(0),
         )?;
-        if active {
+        // A side conversation may have been requested before an upgrade.
+        // Its reply remains readable through the original pointer. A Room
+        // accepts autonomous work only through an explicit member handoff.
+        let upgraded: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM room_floor WHERE thread=?1)",
+            [origin.to_string()],
+            |r| r.get(0),
+        )?;
+        if active && !upgraded {
             wake(c, origin, message, asker, false, now)?;
         }
     }

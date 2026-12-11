@@ -8,6 +8,16 @@ use uuid::Uuid;
 pub const MAX_REFERENCE_TARGETS: usize = 64;
 pub const MAX_REFERENCE_BYTES: usize = 2560;
 
+/// The exact autonomous obligation waiting behind a Room's exhausted budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RoomHopPause {
+    pub thread: Uuid,
+    pub target: Uuid,
+    pub hop_count: u64,
+    pub hop_limit: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -72,6 +82,10 @@ pub struct ArtifactCursor {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ThreadArtifact {
     pub id: Uuid,
+    #[serde(default)]
+    pub bot: Option<Uuid>,
+    #[serde(default)]
+    pub bot_name_snapshot: String,
     pub kind: ArtifactKind,
     pub title: String,
     pub workspace_id: Option<Uuid>,
@@ -88,7 +102,38 @@ pub struct ReferenceParticipant {
     pub bot_id: Uuid,
     pub name: String,
     pub avatar: Option<u8>,
+    #[serde(default)]
     pub active: bool,
+}
+
+/// A Room remains workspace-owned even when no Bot remains to run it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RoomInfo {
+    pub workspace_id: Uuid,
+    pub lead_bot: Option<Uuid>,
+    pub last_active_bot: Option<Uuid>,
+    pub hop_count: u32,
+    pub hop_limit: u32,
+    pub paused_reason: Option<String>,
+    pub pause_target: Option<Uuid>,
+    pub queue_target: Option<Uuid>,
+    pub participants: Vec<ReferenceParticipant>,
+}
+
+/// A durable thread without requiring a Bot configuration or live model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RoomThread {
+    pub thread: Uuid,
+    pub bot: Option<Uuid>,
+    pub settings_revision: Option<u64>,
+    pub title: String,
+    pub revision: u64,
+    pub lifecycle: String,
+    pub held_by: Option<Uuid>,
+    pub updated_at_ms: i64,
+    pub room: RoomInfo,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

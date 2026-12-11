@@ -27,7 +27,7 @@ impl Database {
         messages::authorize_thread(&self.connection, who, thread)?;
         let mut statement = self.connection.prepare_cached(
             "SELECT id,kind,substr(title_snapshot,1,256),workspace_id,document_id,
-                    attachment_id,mime_type,byte_count,updated_at_ms
+                    attachment_id,mime_type,byte_count,updated_at_ms,bot,bot_name_snapshot
              FROM thread_artifacts WHERE thread=?1 AND owner=?2
                AND (?3 IS NULL OR ((kind='document'),updated_at_ms,id)<(?3,?4,?5))
              ORDER BY kind='document' DESC,updated_at_ms DESC,id DESC LIMIT ?6",
@@ -52,6 +52,8 @@ impl Database {
                 break;
             }
             items.push(ThreadArtifact {
+                bot: row.get::<_, Option<String>>(9)?.map(uuid).transpose()?,
+                bot_name_snapshot: row.get(10)?,
                 id: uuid(row.get(0)?)?,
                 kind: artifact_kind(&row.get::<_, String>(1)?)?,
                 title: row.get(2)?,
@@ -171,26 +173,41 @@ fn summary(c: &Connection, target: ReferenceTarget) -> Result<Option<ReferenceSu
         None => None,
         _ => return Err(Error::StorageUnavailable),
     };
-    let participants = c
+    let mut participants = c
         .prepare_cached(
-            "SELECT b.id,substr(b.name,1,48),b.avatar FROM participants p
+            "SELECT b.id,substr(b.name,1,48),b.avatar,b.lifecycle='active' FROM participants p
          JOIN bots b ON b.id=p.participant JOIN threads t ON t.id=p.thread
          WHERE p.thread=?1 AND p.kind='bot'
          ORDER BY b.id=t.bot DESC,b.id LIMIT 8",
         )?
         .query_map([&thread], |r| {
-            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .map(|r| {
-            let (id, name, avatar) = r?;
+            let (id, name, avatar, active) = r?;
             Ok(ReferenceParticipant {
                 bot_id: uuid(id)?,
                 name: bounded(name, 48),
                 avatar,
-                active: true,
+                active,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
+    if participants.len() < 8 {
+        let mut removed = c.prepare_cached(
+            "SELECT json_extract(j.value,'$.bot_id'),substr(json_extract(j.value,'$.name'),1,48),json_extract(j.value,'$.avatar')
+             FROM room_floor f,json_each(CAST(f.removed_participants_json AS TEXT)) j
+             WHERE f.thread=?1 LIMIT ?2")?;
+        let mut rows = removed.query(params![thread, 8 - participants.len()])?;
+        while let Some(row) = rows.next()? {
+            participants.push(ReferenceParticipant {
+                bot_id: uuid(row.get(0)?)?,
+                name: bounded(row.get(1)?, 48),
+                avatar: row.get(2)?,
+                active: false,
+            });
+        }
+    }
     let mut item = ReferenceSummary {
         target,
         status: ReferenceStatus::Idle,
@@ -259,10 +276,14 @@ fn conversation(c: &Connection, thread: &str, item: &mut ReferenceSummary) -> Re
              t.state IN ('running','queued') DESC,t.created_at_ms DESC,t.id DESC LIMIT 1")?
         .query_row([thread],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,
             r.get::<_,i64>(2)?,r.get::<_,Option<i64>>(3)?))).optional()?;
-    let queued: bool = c
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM inbox WHERE thread=?1)")?
-        .query_row([thread], |r| r.get(0))?;
+    let (queued, paused): (bool, bool) = c
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE thread=?1),
+        EXISTS(SELECT 1 FROM room_floor WHERE thread=?1 AND paused_reason='hop_limit')",
+        )?
+        .query_row([thread], |r| Ok((r.get(0)?, r.get(1)?)))?;
     item.status = match latest.as_ref().map(|t| t.0.as_str()) {
+        _ if paused => ReferenceStatus::NeedsYou,
         Some("needs_you" | "parked") => ReferenceStatus::NeedsYou,
         _ if queued => ReferenceStatus::Working,
         Some("answered") => ReferenceStatus::Replied,

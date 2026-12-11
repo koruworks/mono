@@ -337,6 +337,7 @@ impl Fixture {
                 sender: "person".into(),
             },
             &Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: who.bot,
                 thread: Some(thread),

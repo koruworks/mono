@@ -84,6 +84,39 @@ pub fn run() {
                     .unwrap();
                 let input: Value = serde_json::from_str(input).unwrap();
                 let work = input["delivery"]["work"].as_array().unwrap();
+                if work
+                    .iter()
+                    .any(|m| m["content"]["body"] == "SYNTHETIC ROOM")
+                {
+                    assert_eq!(work.len(), 1);
+                    assert_eq!(work[0]["content"]["references"][0]["kind"], "assignment");
+                    let roster = call("list_bots", json!({}));
+                    let peers: Vec<_> = roster["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|b| b["room_member"] == true)
+                        .collect();
+                    assert_eq!(peers.len(), 1);
+                    let target = &peers[0]["id"];
+                    let args = json!({"request_id":work[0]["id"],"to":target,"body":"SYNTHETIC ROOM HANDOFF"});
+                    let first = call("handoff_in_room", args.clone());
+                    assert_eq!(&first["to"], target);
+                    assert!(first["message"].is_string());
+                    assert_eq!(call("handoff_in_room", args), first);
+                    complete("SYNTHETIC ROOM LEAD COMPLETE");
+                    continue;
+                }
+                if work
+                    .iter()
+                    .any(|m| m["content"]["body"] == "SYNTHETIC ROOM HANDOFF")
+                {
+                    assert_eq!(work.len(), 1);
+                    assert_eq!(work[0]["content"]["references"][0]["kind"], "room_handoff");
+                    trace("room-handoff-delivered");
+                    complete("SYNTHETIC ROOM PEER COMPLETE");
+                    continue;
+                }
                 if let Some(message) = work.iter().find(|m| m["content"]["body"] == "COLLABORATE") {
                     let roster = call("list_bots", json!({}));
                     let targets = message["content"]["references"][0]["targets"]

@@ -63,6 +63,27 @@ pub(super) fn conversations(
     };
     value(serde_json::json!({"items":items,"next":next}))
 }
+pub(super) fn rooms(
+    c: &Connection,
+    who: &Person,
+    workspace: Uuid,
+    after: Option<Uuid>,
+    count: u16,
+) -> Result<Value, Error> {
+    let count = limit(count)?;
+    let keys=c.prepare(
+        "SELECT t.id FROM room_floor rf JOIN threads t ON t.id=rf.thread
+         LEFT JOIN bots b ON b.id=t.bot JOIN participants p ON p.thread=t.id
+         WHERE COALESCE(b.owner,rf.owner)=?1 AND COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)=?2
+           AND rf.owner=?1 AND rf.workspace_id=?2 AND t.lifecycle<>'trashed'
+           AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4)
+         ORDER BY t.id LIMIT ?5")?
+        .query_map(params![who.owner,workspace.to_string(),who.sender,after.map(|id|id.to_string()),count+1],|r|r.get(0))?
+        .collect::<Result<Vec<_>,_>>()?;
+    let (items, more) = threads(c, who, keys, count)?;
+    let next = items.last().filter(|_| more).map(|item| item.id);
+    value(serde_json::json!({"items":items,"next":next}))
+}
 pub(super) fn trashed(
     c: &Connection,
     who: &Person,
@@ -71,7 +92,12 @@ pub(super) fn trashed(
     count: u16,
 ) -> Result<Value, Error> {
     let count = limit(count)?;
-    let keys = c.prepare("SELECT t.id FROM threads t JOIN bots b ON b.id=t.bot JOIN participants p ON p.thread=t.id WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2 AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1) AND (t.lifecycle='trashed' OR b.lifecycle='trashed') AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT ?5")?
+    let keys = c.prepare("SELECT t.id FROM threads t LEFT JOIN bots b ON b.id=t.bot
+         LEFT JOIN room_floor rf ON rf.thread=t.id JOIN participants p ON p.thread=t.id
+         WHERE COALESCE(b.owner,rf.owner)=?1 AND COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)=?2
+         AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
+         AND (t.lifecycle='trashed' OR (rf.thread IS NULL AND b.lifecycle='trashed'))
+         AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT ?5")?
         .query_map(params![who.owner, workspace.to_string(), who.sender, after.map(|id|id.to_string()), count+1], |r| r.get(0))?
         .collect::<Result<Vec<String>,_>>()?;
     let (items, more) = threads(c, who, keys, count)?;
@@ -113,9 +139,19 @@ pub(super) fn activity_page(
     after: Option<koru_ai_core::bots::BotActivityCursor>,
 ) -> Result<Value, Error> {
     let sql = format!(
-        "{ELIGIBLE} SELECT bot,thread,needs_you,failed_start FROM eligible
-        WHERE working AND (?4 IS NULL OR bot>?4 OR (bot=?4 AND thread>?5))
-        ORDER BY bot,thread LIMIT 201"
+        "{ELIGIBLE}, activity AS (
+         SELECT bot,thread,needs_you,failed_start,NULL AS room_title FROM eligible WHERE working
+         UNION ALL
+         SELECT NULL,t.id,0,0,substr(t.title,1,160) FROM threads t
+         LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
+         WHERE rf.thread IS NOT NULL AND t.lifecycle='active'
+           AND COALESCE(b.owner,rf.owner)=?1 AND COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)=?2
+           AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?3)
+           AND NOT EXISTS(SELECT 1 FROM eligible e WHERE e.thread=t.id AND e.working))
+         SELECT bot,thread,needs_you,failed_start,room_title FROM activity
+         WHERE ?5 IS NULL OR COALESCE(bot,'')>COALESCE(?4,'')
+            OR (bot IS ?4 AND thread>?5)
+         ORDER BY bot,thread LIMIT 201"
     );
     let mut statement = c.prepare(&sql)?;
     let mut rows = statement
@@ -124,21 +160,22 @@ pub(super) fn activity_page(
                 who.owner,
                 workspace.to_string(),
                 who.sender,
-                after.map(|v| v.bot.to_string()),
+                after.and_then(|v| v.bot.map(|b|b.to_string())),
                 after.map(|v| v.thread.to_string())
             ],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, bool>(2)?,
                     r.get::<_, bool>(3)?,
+                    r.get::<_, Option<String>>(4)?,
                 ))
             },
         )?
         .map(|row| {
-            let (bot, thread, needs_you, failed_start) = row?;
-            Ok(serde_json::json!({"bot":id(bot)?,"thread":id(thread)?,"needs_you":needs_you,"failed_start":failed_start}))
+            let (bot, thread, needs_you, failed_start,room_title) = row?;
+            Ok(serde_json::json!({"bot":bot.map(id).transpose()?,"thread":id(thread)?,"needs_you":needs_you,"failed_start":failed_start,"room_title":room_title}))
         })
         .collect::<Result<Vec<Value>, Error>>()?;
     let truncated = rows.len() > 200;

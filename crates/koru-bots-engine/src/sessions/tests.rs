@@ -592,6 +592,7 @@ impl Fixture {
                     sender: "person".into(),
                 },
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: bot,
                     thread: Some(thread),
@@ -658,6 +659,7 @@ fn selected_skills_reach_the_provider_once_in_first_seen_order() {
                     sender: "person".into(),
                 },
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: f.port.bot,
                     thread: Some(f.thread),
@@ -709,6 +711,7 @@ fn provider_capability_selects_native_image_or_explicit_path_input() {
             db.accept_message(
                 &person,
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: f.port.bot,
                     thread: Some(f.thread),
@@ -764,6 +767,7 @@ fn file_paths_are_part_of_the_exact_journaled_input_and_resume_proof() {
         db.accept_message(
             &person,
             &Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.port.bot,
                 thread: Some(f.thread),
@@ -872,6 +876,7 @@ fn unqualified_input(unqualified_claude: bool) {
         ..Default::default()
     });
     *f.port.steering_message.lock().unwrap() = Some(Envelope {
+        mentions: Vec::new(),
         id: Uuid::new_v4(),
         to: f.port.bot,
         thread: Some(f.thread),
@@ -900,6 +905,7 @@ fn native_steer_confirmation_and_lost_confirmation_preserve_delivery_evidence() 
             ..Default::default()
         });
         *f.port.steering_message.lock().unwrap() = Some(Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.port.bot,
             thread: Some(f.thread),
@@ -1070,6 +1076,7 @@ fn two_conversations_have_independent_sessions_and_retirement() {
                 sender: "person".into(),
             },
             &Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.port.bot,
                 thread: Some(thread),

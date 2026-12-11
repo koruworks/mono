@@ -3,6 +3,7 @@ use super::*;
 use crate::{authority::Binding, person};
 mod branches;
 mod returns;
+mod rooms;
 
 struct Fixture {
     db: Database,
@@ -62,6 +63,7 @@ impl Fixture {
             .accept_message(
                 &self.person,
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: self.bots[0].0,
                     thread: Some(self.bots[0].1),
@@ -544,9 +546,9 @@ fn delete_forever_of_one_conversation_leaves_the_bot() {
     let (_, sent) = f.ask(&first, a, b.0);
     let side: Uuid = serde_json::from_value(sent["thread"].clone()).unwrap();
     f.publish(&first);
-    let main = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, a.1, 7);
+    let main = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), Some(a.0), a.1, 7);
     assert_eq!(main.err(), Some(Error::NotAllowed), "never the main one");
-    let active = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, side, 7);
+    let active = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), Some(a.0), side, 7);
     assert_eq!(active.err(), Some(Error::NotAllowed), "only from Trash");
     f.db.connection
         .execute(
@@ -554,7 +556,7 @@ fn delete_forever_of_one_conversation_leaves_the_bot() {
             [side.to_string()],
         )
         .unwrap();
-    let purged = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, side, 7)
+    let purged = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), Some(a.0), side, 7)
         .unwrap()
         .answer;
     assert!(!purged.whole);

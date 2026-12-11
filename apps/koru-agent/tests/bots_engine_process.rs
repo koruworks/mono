@@ -107,6 +107,7 @@ fn main() {
         .unwrap();
     assert!(uploaded.status().is_success(), "native attachment upload");
     let message = messages::Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: Some(thread),

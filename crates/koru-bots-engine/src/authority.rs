@@ -221,7 +221,9 @@ impl Database {
             return Err(Error::SessionConflict);
         }
         let running: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND state IN ('running','needs_you'))",
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE thread=?2 AND (
+               (bot=?1 AND state IN ('running','needs_you')) OR
+               (state IN ('running','needs_you','parked') AND EXISTS(SELECT 1 FROM room_floor WHERE thread=?2))))",
             params![who.bot.to_string(), request.thread.to_string()],
             |r| r.get(0),
         )?;

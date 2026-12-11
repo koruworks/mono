@@ -7,7 +7,9 @@
 //! - the pages it made — they are the workspace's pages, not the engine's;
 //! - its messages in a conversation another Bot still takes part in, which
 //!   that Bot then holds; their sender names a Bot that no longer exists,
-//!   and readers say so. Once no Bot is left in it, it goes too;
+//!   and readers say so.
+//! - Rooms, their history and their files, until the person explicitly
+//!   deletes the Room, even if all its Bots are gone.
 //! - the receipts of commands about it, so a replay answers as before.
 //!
 //! The answer names the conversations removed, so their attached files can
@@ -20,7 +22,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Purged {
-    pub bot: Uuid,
+    pub bot: Option<Uuid>,
     /// The whole Bot, not one of its conversations.
     pub whole: bool,
     /// Every conversation removed.
@@ -50,6 +52,7 @@ UPDATE threads SET origin_thread=NULL,origin_message=NULL
  WHERE origin_thread IN (SELECT id FROM purge_threads) AND id NOT IN (SELECT id FROM purge_threads);
 UPDATE routine_occurrences SET handled_by_message=NULL WHERE handled_by_message IN (SELECT id FROM purge_messages);
 DELETE FROM thread_artifacts WHERE thread IN (SELECT id FROM purge_threads);
+DELETE FROM room_floor WHERE thread IN (SELECT id FROM purge_threads);
 DELETE FROM thread_assignments WHERE thread IN (SELECT id FROM purge_threads);
 UPDATE thread_artifacts SET bot=NULL WHERE bot=?1 AND thread NOT IN (SELECT id FROM purge_threads);
 DELETE FROM outputs WHERE bot=?1 OR thread IN (SELECT id FROM purge_threads) OR message IN (SELECT id FROM purge_messages);
@@ -138,32 +141,67 @@ pub(crate) fn bot(
         .and_then(|w| Uuid::parse_str(w).ok());
     tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
     tx.execute_batch(SETUP)?;
+    // An unsubmitted reservation is private to the exact original selection.
+    // Retire it even if the deleted Bot was not the first assignee.
+    let drafts = tx
+        .prepare(
+            "SELECT a.thread FROM thread_assignments a JOIN participants p ON p.thread=a.thread
+         WHERE a.owner=?1 AND a.draft=1 AND p.kind='bot' AND p.participant=?2",
+        )?
+        .query_map(params![who.owner, bot.to_string()], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for draft in drafts {
+        messages::assignment::remove_draft(&tx, &who.owner, &draft)?;
+        tx.execute("INSERT INTO purge_threads VALUES (?1)", [draft])?;
+    }
+    // Preserve attribution independently of artifacts, including people
+    // reading a Room after every participating Bot has been removed.
+    tx.execute(
+        "UPDATE room_floor SET removed_participants_json=CAST(json_insert(
+           CAST(removed_participants_json AS TEXT),'$[#]',json_object('bot_id',?1,
+           'name',(SELECT name FROM bots WHERE id=?1),'avatar',(SELECT avatar FROM bots WHERE id=?1))) AS BLOB)
+         WHERE thread IN (SELECT thread FROM participants WHERE kind='bot' AND participant=?1)
+           AND NOT EXISTS (SELECT 1 FROM json_each(CAST(removed_participants_json AS TEXT))
+                           WHERE json_extract(value,'$.bot_id')=?1)",[bot.to_string()])?;
+    tx.execute("UPDATE room_floor SET lead_bot=NULLIF(lead_bot,?1),last_active_bot=NULLIF(last_active_bot,?1),
+            updated_at_ms=?2,paused_reason=CASE WHEN EXISTS(
+               SELECT 1 FROM inbox i JOIN obligations o ON o.id=i.id
+               WHERE i.thread=room_floor.thread AND i.bot<>?1 AND i.priority=1 AND o.state IN ('owed','delivered')
+            ) THEN paused_reason ELSE NULL END
+         WHERE thread IN (SELECT thread FROM participants WHERE kind='bot' AND participant=?1)
+           OR lead_bot=?1 OR last_active_bot=?1",params![bot.to_string(),now])?;
     // Its conversations — except one another Bot still takes part in, which
     // that Bot now holds.
     tx.execute(
         "INSERT INTO purge_threads SELECT t.id FROM threads t WHERE t.bot=?1
+         AND NOT EXISTS(SELECT 1 FROM room_floor rf WHERE rf.thread=t.id)
          AND NOT (t.kind='between_bots' AND EXISTS(SELECT 1 FROM participants p JOIN bots b ON b.id=p.participant
              WHERE p.thread=t.id AND p.kind='bot' AND p.participant<>?1))",
         [bot.to_string()],
     )?;
     tx.execute(
         "UPDATE threads SET bot=(SELECT p.participant FROM participants p JOIN bots b ON b.id=p.participant
-             WHERE p.thread=threads.id AND p.kind='bot' AND p.participant<>?1 ORDER BY p.participant LIMIT 1),
+             WHERE p.thread=threads.id AND p.kind='bot' AND p.participant<>?1
+               AND (b.lifecycle='active' OR NOT EXISTS(SELECT 1 FROM room_floor rf WHERE rf.thread=threads.id))
+             ORDER BY p.participant LIMIT 1),
          revision=revision+1
          WHERE bot=?1 AND id NOT IN (SELECT id FROM purge_threads)",
         [bot.to_string()],
     )?;
     // A conversation it took part in that another Bot started stays that
-    // Bot's; one left with no Bot at all goes.
+    // Bot's. Only ordinary conversations disappear with their last Bot.
     tx.execute(
         "INSERT OR IGNORE INTO purge_threads SELECT t.id FROM threads t JOIN participants me ON me.thread=t.id
          WHERE me.kind='bot' AND me.participant=?1 AND t.kind='between_bots'
+         AND NOT EXISTS(SELECT 1 FROM room_floor rf WHERE rf.thread=t.id)
          AND NOT EXISTS(SELECT 1 FROM participants p JOIN bots b ON b.id=p.participant
              WHERE p.thread=t.id AND p.kind='bot' AND p.participant<>?1)",
         [bot.to_string()],
     )?;
     let answer = Purged {
-        bot,
+        bot: Some(bot),
         whole: true,
         threads: threads(&tx)?,
         workspace,
@@ -188,7 +226,7 @@ pub(crate) fn thread(
     db: &mut Database,
     who: &Person,
     command: Uuid,
-    bot: Uuid,
+    bot: Option<Uuid>,
     thread: Uuid,
     now: i64,
 ) -> Result<Receipt<Purged>, Error> {
@@ -204,10 +242,13 @@ pub(crate) fn thread(
             replayed: true,
         });
     }
+    messages::authorize_thread(&tx, who, thread)?;
     let row: Option<(String, String, String)> = tx
         .query_row(
-            "SELECT b.owner,t.kind,t.lifecycle FROM threads t JOIN bots b ON b.id=t.bot WHERE t.id=?1 AND t.bot=?2",
-            params![thread.to_string(), bot.to_string()],
+            "SELECT COALESCE(b.owner,rf.owner),t.kind,t.lifecycle FROM threads t
+             LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
+             WHERE t.id=?1 AND ((?2 IS NULL AND rf.thread IS NOT NULL) OR t.bot=?2)",
+            params![thread.to_string(), bot.map(|b| b.to_string())],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;

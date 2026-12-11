@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod retention;
 use crate::{
     attachments::{self, ArtifactPublication, Command as Control, Reply, Request},
     authority::Secret,
@@ -242,7 +243,7 @@ fn tied_artifacts_page_once_and_only_whole_thread_purge_removes_their_bindings()
             &mut job.f.db,
             &job.f.who,
             request,
-            job.worker.bot,
+            Some(job.worker.bot),
             thread,
             20,
         )

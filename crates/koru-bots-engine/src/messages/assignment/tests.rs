@@ -16,6 +16,7 @@ fn fixture() -> (Fixture, Assignment) {
         id: Uuid::new_v4(),
         thread: None,
         assignees: vec![bot],
+        mentions: Vec::new(),
         entity: EntityOrigin {
             entity_kind: "paragraph".into(),
             workspace_id: workspace,

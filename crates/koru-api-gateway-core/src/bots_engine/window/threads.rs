@@ -11,6 +11,25 @@ fn convert<T: serde::de::DeserializeOwned>(value: impl serde::Serialize) -> Resu
 }
 
 impl Gateway {
+    pub(super) fn room_view(thread: person::Thread) -> Result<wire::RoomThread, Error> {
+        Ok(wire::RoomThread {
+            thread: thread.id,
+            bot: thread.bot,
+            settings_revision: thread.settings.map(|s| s.revision),
+            title: thread.title,
+            revision: thread.revision,
+            updated_at_ms: thread.updated_at_ms,
+            lifecycle: match thread.lifecycle {
+                person::Lifecycle::Active => "active",
+                person::Lifecycle::Archived => "archived",
+                person::Lifecycle::Trashed => "trashed",
+            }
+            .into(),
+            held_by: thread.held_by.map(|h| h.request),
+            room: thread.room.ok_or(Error::NotAllowed)?,
+        })
+    }
+
     pub(in crate::bots_engine) fn thread_command(
         &self,
         principal: &GatewayPrincipal,
@@ -23,7 +42,84 @@ impl Gateway {
         let owner = self.authority.owner().map_err(authority_error)?;
         let read = |query| self.execute_owner(owner, Command::Read { query });
         let execute = |command| self.validated_execute(principal, command, &validate);
+        let room_change =
+            |id, thread: ChatId, revision, lifecycle, source| -> Result<wire::Response, Refusal> {
+                let current: person::ThreadView = convert(read(Query::Thread {
+                    thread: thread.as_uuid(),
+                })?)?;
+                let room = current.thread.room.ok_or(Error::NotAllowed)?;
+                self.window_workspace(owner, WorkspaceId::from_uuid(room.workspace_id))?;
+                let receipt: Receipt<person::Thread> = convert(execute(Command::Change {
+                    id,
+                    action: Change::ThreadLifecycle {
+                        thread: thread.as_uuid(),
+                        revision,
+                        lifecycle,
+                        source,
+                    },
+                })?)?;
+                Ok(wire::Response::RoomChanged {
+                    request: id,
+                    room: Self::room_view(receipt.answer)?,
+                    replayed: receipt.replayed,
+                })
+            };
         Ok(match command {
+            wire::Command::WorkspaceRooms {
+                workspace,
+                after,
+                limit,
+            } => {
+                self.window_workspace(owner, WorkspaceId::from_uuid(workspace))?;
+                let page = read(Query::WorkspaceRooms {
+                    workspace,
+                    after,
+                    limit,
+                })?;
+                let items: Vec<person::Thread> = convert(&page["items"])?;
+                wire::Response::WorkspaceRooms {
+                    items: items
+                        .into_iter()
+                        .map(Self::room_view)
+                        .collect::<Result<_, _>>()?,
+                    next: convert(&page["next"])?,
+                }
+            }
+            wire::Command::ArchiveRoom {
+                id,
+                thread,
+                revision,
+            } => room_change(id, thread, revision, person::Lifecycle::Archived, None)?,
+            wire::Command::TrashRoom {
+                id,
+                thread,
+                revision,
+            } => room_change(id, thread, revision, person::Lifecycle::Trashed, None)?,
+            wire::Command::RestoreRoom {
+                id,
+                thread,
+                revision,
+                source,
+            } => room_change(
+                id,
+                thread,
+                revision,
+                person::Lifecycle::Active,
+                Some(source),
+            )?,
+            wire::Command::PurgeRoom { id, thread } => {
+                let receipt: Receipt<person::Purged> = convert(execute(Command::PurgeThread {
+                    id,
+                    bot: None,
+                    thread: thread.as_uuid(),
+                })?)?;
+                self.remove_purged_folders(&receipt.answer)?;
+                wire::Response::RoomPurged {
+                    request: id,
+                    thread,
+                    replayed: receipt.replayed,
+                }
+            }
             wire::Command::AssignmentOrigins {
                 workspace_id,
                 document_id,
@@ -68,6 +164,51 @@ impl Gateway {
                     entity,
                 })?)?,
             },
+            wire::Command::AddParticipant { id, thread, bot } => {
+                let result: Receipt<()> = convert(execute(Command::AddParticipant {
+                    id,
+                    thread: thread.as_uuid(),
+                    bot: bot.as_uuid(),
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::SetRoomLead { id, thread, bot } => {
+                let result: Receipt<()> = convert(execute(Command::SetRoomLead {
+                    id,
+                    thread: thread.as_uuid(),
+                    bot: bot.as_uuid(),
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::ContinueRoom { id, thread, target } => {
+                let result: Receipt<()> = convert(execute(Command::ContinueRoom {
+                    id,
+                    thread: thread.as_uuid(),
+                    target,
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::StopRoom { id, thread, target } => {
+                let result: Receipt<messages::Stopped> = convert(execute(Command::StopRoom {
+                    id,
+                    thread: thread.as_uuid(),
+                    target,
+                })?)?;
+                wire::Response::Stopped {
+                    request: id,
+                    cancelled: result.answer.cancelled,
+                    replayed: result.replayed,
+                }
+            }
             wire::Command::CancelPreparedAssignment { thread } => {
                 execute(Command::CancelPreparedAssignment {
                     thread: thread.as_uuid(),
@@ -78,6 +219,7 @@ impl Gateway {
                 id,
                 thread,
                 assignees,
+                mentions,
                 entity,
                 instructions,
                 supplied_context,
@@ -86,6 +228,7 @@ impl Gateway {
                 let result: Receipt<messages::Accepted> = convert(execute(Command::Assign {
                     request: messages::assignment::Assignment {
                         id,
+                        mentions: mentions.into_iter().map(|bot| bot.as_uuid()).collect(),
                         thread: thread.map(|t| t.as_uuid()),
                         assignees: assignees.into_iter().map(|bot| bot.as_uuid()).collect(),
                         entity,
@@ -223,19 +366,25 @@ impl Gateway {
                 let view: person::ThreadView = convert(read(Query::Thread {
                     thread: thread.as_uuid(),
                 })?)?;
-                let bot = self.bot_view(
-                    owner,
-                    convert(read(Query::Bot {
-                        bot: view.thread.bot,
-                    })?)?,
-                )?;
+                let Some(bot) = view.thread.bot else {
+                    let room = Self::room_view(view.thread)?;
+                    self.window_workspace(owner, WorkspaceId::from_uuid(room.room.workspace_id))?;
+                    return Ok(wire::Response::Room { room });
+                };
+                let bot = self.bot_view(owner, convert(read(Query::Bot { bot })?)?)?;
                 let profile = self.window_profile(owner, bot.home_workspace)?;
                 let team: person::Team = convert(read(Query::Team)?)?;
                 wire::Response::Read {
                     snapshot: wire::Snapshot {
                         conversation: Self::conversation_view(&bot, &view.thread, profile)?,
                         revision: view.thread.revision,
-                        settings_revision: view.thread.settings.revision,
+                        settings_revision: view
+                            .thread
+                            .settings
+                            .as_ref()
+                            .ok_or(Error::StorageUnavailable)?
+                            .revision,
+                        room: view.thread.room,
                         paused: bot.paused,
                         team_paused: team.paused,
                         waiting_messages: view.waiting_messages,
@@ -279,6 +428,7 @@ impl Gateway {
             wire::Command::Send {
                 id,
                 bot,
+                mentions,
                 thread,
                 body,
                 in_reply_to,
@@ -288,6 +438,7 @@ impl Gateway {
                 let result: Receipt<messages::Accepted> = convert(execute(Command::Send {
                     envelope: messages::Envelope {
                         id,
+                        mentions: mentions.into_iter().map(|bot| bot.as_uuid()).collect(),
                         to: bot.as_uuid(),
                         thread: Some(thread.as_uuid()),
                         body,
@@ -484,7 +635,7 @@ impl Gateway {
                 let bot = self.bot_view(
                     owner,
                     convert(read(Query::Bot {
-                        bot: view.thread.bot,
+                        bot: view.thread.bot.ok_or(Error::NotAllowed)?,
                     })?)?,
                 )?;
                 // The Bot's own workspace, where its Role and Memory live.

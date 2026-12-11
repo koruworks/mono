@@ -128,6 +128,7 @@ fn prove_interrupted_recovery(root: &Path) {
         assert_eq!(receipt.answer.revision, revision + 1);
     };
     let envelope = Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: Some(thread),

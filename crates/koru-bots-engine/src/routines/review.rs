@@ -46,6 +46,8 @@ pub struct Item {
     /// The submitted assignment behind this conversation question or failed start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment_origin: Option<AssignmentOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_hop_pause: Option<koru_ai_core::bots::references::RoomHopPause>,
 }
 
 /// An open question or approval waiting on the person.
@@ -141,6 +143,7 @@ fn waiting_questions(c: &Connection, bot: Uuid, routine: Option<Uuid>) -> Result
             }),
             failed_start: None,
             assignment_origin: None,
+            room_hop_pause: None,
         });
     }
     Ok(items)
@@ -180,6 +183,78 @@ fn conversation_filter(thread: Option<Uuid>) -> &'static str {
     }
 }
 
+const ROOM_HOP_PAUSES: &str = "FROM room_floor rf JOIN threads th ON th.id=rf.thread
+    JOIN participants pb ON pb.thread=rf.thread AND pb.kind='bot' AND pb.participant=?1
+    LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=rf.owner
+    WHERE rf.owner=?3 AND th.lifecycle='active' AND rf.paused_reason='hop_limit'
+      AND (?4 IS NULL OR rf.thread=?4)
+      AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=rf.thread AND p.kind='person' AND p.participant=?2)
+      AND EXISTS(SELECT 1 FROM inbox i JOIN obligations o ON o.id=i.id
+                 WHERE i.thread=rf.thread AND i.priority=1 AND o.state='owed')";
+
+fn room_hop_pauses(
+    c: &Connection,
+    who: &Person,
+    bot: Uuid,
+    thread: Option<Uuid>,
+) -> Result<Vec<Item>, Error> {
+    let rows = c
+        .prepare(&format!(
+            "SELECT rf.thread,rf.hop_count,rf.hop_limit,rf.updated_at_ms,substr(th.title,1,256),
+         ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
+         {ROOM_HOP_PAUSES} ORDER BY rf.updated_at_ms DESC,rf.thread LIMIT 16"
+        ))?
+        .query_map(
+            params![
+                bot.to_string(),
+                who.sender,
+                who.owner,
+                thread.map(|id| id.to_string())
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    OriginColumns::read(r, 5)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut items = Vec::new();
+    for (thread, hop_count, hop_limit, at, name, origin) in rows {
+        let thread = id(thread)?;
+        let Some(target) = messages::room::pause_target(c, thread)? else {
+            continue;
+        };
+        items.push(Item {
+            occurrence: target,
+            routine: Uuid::nil(),
+            name,
+            card: Uuid::nil(),
+            reply: Uuid::nil(),
+            published_at_ms: at,
+            review: Some("room_hop_pause".into()),
+            preview: String::new(),
+            truncated: false,
+            revision: 0,
+            shown_card: None,
+            question: None,
+            failed_start: None,
+            assignment_origin: origin.map(OriginColumns::resolve).transpose()?,
+            room_hop_pause: Some(koru_ai_core::bots::references::RoomHopPause {
+                thread,
+                target,
+                hop_count,
+                hop_limit,
+            }),
+        });
+    }
+    Ok(items)
+}
+
 fn conversation_count(
     c: &Connection,
     who: &Person,
@@ -190,7 +265,8 @@ fn conversation_count(
     Ok(c.query_row(
         &format!(
             "SELECT (SELECT count(*) {CONVERSATION_QUESTIONS} {filter}) +
-                         (SELECT count(*) {CONVERSATION_FAILED_STARTS} {filter})"
+                         (SELECT count(*) {CONVERSATION_FAILED_STARTS} {filter}) +
+                         (SELECT count(*) {ROOM_HOP_PAUSES})"
         ),
         params![
             bot.to_string(),
@@ -269,6 +345,7 @@ fn conversation_questions(
             }),
             failed_start: None,
             assignment_origin: row.8.map(OriginColumns::resolve).transpose()?,
+            room_hop_pause: None,
         });
     }
     Ok(items)
@@ -340,6 +417,7 @@ fn conversation_failed_starts(
                 thread_kind: Some(row.7),
             }),
             assignment_origin: row.10.map(OriginColumns::resolve).transpose()?,
+            room_hop_pause: None,
         });
     }
     Ok(items)
@@ -502,6 +580,7 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
             question: None,
             failed_start: None,
             assignment_origin: None,
+            room_hop_pause: None,
             revision: row.7,
             // A card that no longer reads is left out; the words remain.
             shown_card: row
@@ -514,7 +593,7 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
 }
 
 impl Database {
-    /// Only the current questions and failed starts for this assignment.
+    /// Only the current questions, failed starts and Room pauses for this assignment.
     /// Check the target separately: a settled thread is an authorized empty
     /// queue, whereas a draft or an inaccessible conversation is refused.
     pub(crate) fn assignment_reviews(
@@ -528,7 +607,9 @@ impl Database {
         messages::authorize_thread(c, who, thread)?;
         let submitted: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads t JOIN thread_assignments a ON a.thread=t.id
-                WHERE t.id=?1 AND t.bot=?2 AND t.kind='conversation' AND t.lifecycle='active'
+                WHERE t.id=?1 AND t.kind='conversation' AND t.lifecycle='active'
+                AND (t.bot=?2 OR EXISTS(SELECT 1 FROM room_floor rf JOIN participants p ON p.thread=rf.thread
+                    WHERE rf.thread=t.id AND p.kind='bot' AND p.participant=?2))
                 AND a.draft=0 AND a.owner=?3)",
             params![thread.to_string(), bot.to_string(), who.owner],
             |r| r.get(0),
@@ -538,6 +619,7 @@ impl Database {
         }
         let mut items = conversation_questions(c, who, bot, Some(thread))?;
         items.extend(conversation_failed_starts(c, who, bot, Some(thread))?);
+        items.extend(room_hop_pauses(c, who, bot, Some(thread))?);
         Ok(Page {
             bot,
             count: conversation_count(c, who, bot, Some(thread))?,
@@ -605,6 +687,7 @@ impl Database {
             let mut items = waiting_questions(&self.connection, bot, routine)?;
             if routine.is_none() {
                 items.extend(conversation_questions(&self.connection, who, bot, None)?);
+                items.extend(room_hop_pauses(&self.connection, who, bot, None)?);
                 items.extend(conversation_failed_starts(
                     &self.connection,
                     who,

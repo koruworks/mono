@@ -751,6 +751,7 @@ fn activity_page(
     truncated: bool,
 ) -> BotActivityPage {
     BotActivityPage {
+        rooms: vec![],
         next_cursor: None,
         entries: entries
             .into_iter()
@@ -2247,6 +2248,7 @@ fn running_activity_schedules_bounded_reread_until_work_stops() {
         seq,
         workspace,
         Ok(BotActivityPage {
+            rooms: vec![],
             entries: vec![BotActivity {
                 bot_id: bot.id,
                 chat_id: bot.main_chat,
@@ -2268,6 +2270,7 @@ fn running_activity_schedules_bounded_reread_until_work_stops() {
         seq,
         workspace,
         Ok(BotActivityPage {
+            rooms: vec![],
             entries: Vec::new(),
             truncated: false,
             next_cursor: None,

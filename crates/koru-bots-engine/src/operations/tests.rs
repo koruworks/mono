@@ -84,6 +84,7 @@ impl Fixture {
         db.accept_message(
             &person,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: bot,
                 thread: Some(thread),

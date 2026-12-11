@@ -238,7 +238,7 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(combined.len(), 41);
+    assert_eq!(combined.len(), 43);
 
     struct StaticDoorPort(Vec<Value>);
     impl Port for StaticDoorPort {
@@ -260,9 +260,12 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         secret.clone(),
         std::sync::Arc::new(StaticDoorPort(combined)),
     )
-    .expect("door accepts the complete 41-tool Bot catalog");
+    .expect("door accepts the complete 43-tool Bot catalog");
     let listed = door.catalog().unwrap();
-    assert_eq!(listed.len(), 41);
+    assert_eq!(listed.len(), 43);
+    for name in ["handoff_in_room", "suggest_participant"] {
+        assert!(listed.iter().any(|t| t["name"] == name));
+    }
     assert!(listed.iter().any(|t| t["name"] == "publish_artifact"));
 
     for disallowed in [
@@ -290,8 +293,8 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
                 .expect("valid MCP tool name")
         })
         .collect();
-    let allowlist = McpToolAllowlist::new(names).expect("41 tools pass MAX_MCP_TOOLS");
-    assert_eq!(allowlist.len(), 41);
+    let allowlist = McpToolAllowlist::new(names).expect("43 tools pass MAX_MCP_TOOLS");
+    assert_eq!(allowlist.len(), 43);
 
     let launch = DelegationLaunch {
         model: None,

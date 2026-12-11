@@ -184,7 +184,7 @@ impl Gateway {
             None => Command::PurgeBot { id, bot },
             Some(chat) => Command::PurgeThread {
                 id,
-                bot,
+                bot: Some(bot),
                 thread: chat.as_uuid(),
             },
         };
@@ -204,6 +204,15 @@ impl Gateway {
                 );
             }
         }
+        self.remove_purged_folders(&purged)?;
+        Ok(BotResponse::DeletedForever {
+            bot_id,
+            chat_id,
+            replayed: result.replayed,
+        })
+    }
+
+    pub(super) fn remove_purged_folders(&self, purged: &person::Purged) -> Result<(), Error> {
         let bots = self.root.join("bots");
         let mut folders: Vec<std::path::PathBuf> = purged
             .threads
@@ -211,14 +220,10 @@ impl Gateway {
             .map(|thread| bots.join("attachments").join(thread.to_string()))
             .collect();
         if purged.whole {
-            folders.push(bots.join(purged.bot.to_string()));
+            folders.push(bots.join(purged.bot.ok_or(Error::StorageUnavailable)?.to_string()));
         }
         remove_folders(self.files.clone(), folders);
-        Ok(BotResponse::DeletedForever {
-            bot_id,
-            chat_id,
-            replayed: result.replayed,
-        })
+        Ok(())
     }
 }
 

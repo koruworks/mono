@@ -161,8 +161,9 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
         Command::Home { thread } => {
             messages::authorize_including_drafts(&db.connection, &who, thread)?;
             let home: String = db.connection.query_row(
-                "SELECT json_extract(CAST(b.access AS TEXT),'$.workspace')
-                 FROM threads t JOIN bots b ON b.id=t.bot WHERE t.id=?1",
+                "SELECT COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)
+                 FROM threads t LEFT JOIN bots b ON b.id=t.bot
+                 LEFT JOIN room_floor rf ON rf.thread=t.id WHERE t.id=?1",
                 [thread.to_string()],
                 |r| r.get(0),
             )?;

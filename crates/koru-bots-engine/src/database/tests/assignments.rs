@@ -333,7 +333,7 @@ fn purge_preserves_shared_artifacts_and_removes_the_others() {
         &mut h.db,
         Command::PurgeThread {
             id: Uuid::new_v4(),
-            bot,
+            bot: Some(bot),
             thread,
         },
     );

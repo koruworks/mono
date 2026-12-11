@@ -104,15 +104,7 @@ pub(super) fn enqueue(
         thread,
         sequence: next_sequence(tx, thread)?,
     };
-    // **Only the conversation's own Bot answers** (Steven, 2026-11-23).
-    // A Bot named in the message is a reference for it — it may ask
-    // that Bot itself — never a second recipient answering here.
-    let starter: String = tx.query_row(
-        "SELECT bot FROM threads WHERE id=?1",
-        [thread.to_string()],
-        |r| r.get(0),
-    )?;
-    let recipients = vec![id(starter)?];
+    let recipients = room::recipients(tx, thread, envelope, now)?;
     // Result authority is scoped to this Bot. Do not accept a contextual
     // instruction whose mentions redirect its work to a different Bot.
     if context.is_some() && recipients.iter().any(|recipient| *recipient != envelope.to) {
@@ -157,12 +149,20 @@ pub(super) fn enqueue(
     )?;
     collaboration::person_message(tx, thread)?;
     let chain = collaboration::chain(tx, thread)?;
-    for recipient in recipients {
+    for (ordinal, recipient) in recipients.into_iter().enumerate() {
         tx.execute(
             "INSERT OR IGNORE INTO chain_bots(chain,bot) VALUES (?1,?2)",
             rusqlite::params![chain.to_string(), recipient.to_string()],
         )?;
-        collaboration::wake(tx, thread, answer.message, recipient, expired, now)?;
+        collaboration::enqueue_recipient(
+            tx,
+            thread,
+            answer.message,
+            recipient,
+            expired,
+            now,
+            collaboration::Order::Person(ordinal),
+        )?;
         tx.execute("UPDATE questions SET state='cancelled',delivery_state='sent' WHERE state='open' AND json_extract(CAST(prompt AS TEXT),'$.delivery')='next_message' AND turn IN (SELECT id FROM turns WHERE thread=?1 AND bot=?2 AND state='answered')",rusqlite::params![thread.to_string(),recipient.to_string()])?;
     }
     Ok(answer)
