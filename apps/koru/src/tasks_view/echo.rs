@@ -180,6 +180,7 @@ pub(super) fn provisional_entry(
     TaskEntry {
         workspace,
         document,
+        assignments: Vec::new(),
         node: NodeId::new(),
         task: String::new(),
         kind: RowKind::Text,

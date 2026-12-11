@@ -1456,6 +1456,23 @@ const DRAWING_RECORDS: [Entry; 19] = [
                         literal("Skill"),
                         literal("Mention"),
                         literal("Bot"),
+                        literal("Assignment"),
+                    ],
+                )],
+                Story::NoStoryYet,
+            ),
+            plain_with(
+                "koru_draw::pill::AssignmentMark",
+                &[values(
+                    Key::UiLabControlKind,
+                    "koru_draw::pill::AssignmentMark",
+                    "crates/koru-draw/src/pill.rs",
+                    Declared::Enum,
+                    &[
+                        literal("None"),
+                        literal("Working"),
+                        literal("Attention"),
+                        literal("Glyph"),
                     ],
                 )],
                 Story::NoStoryYet,

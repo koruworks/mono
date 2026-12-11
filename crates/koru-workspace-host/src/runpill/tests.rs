@@ -42,6 +42,58 @@ fn only_run_attr(doc: &WorkspaceDoc, node: NodeId) -> koru_core::node::Attr {
     attrs[0].clone()
 }
 
+#[test]
+fn assignment_appends_once_to_the_final_task_or_blob_without_changing_task_state() {
+    let (mut workspace, document, root) = holding();
+    let first = row(&mut workspace, root, "前");
+    let task = workspace
+        .ws
+        .insert(Parent::Node(root), Node::task("Plan 🕘").unwrap())
+        .unwrap();
+    let blob = workspace
+        .ws
+        .insert(
+            Parent::Node(root),
+            Node::file("brief.pdf", BlobHash::new("b3", "abc"), "application/pdf").unwrap(),
+        )
+        .unwrap();
+    for node in [task, blob] {
+        let thread = uuid::Uuid::new_v4();
+        let pill = AssignmentPill {
+            workspace: WorkspaceId::new(),
+            document,
+            node,
+            thread,
+            label: "CFO".into(),
+        };
+        pill.insert(&mut workspace.ws).unwrap();
+        let version = workspace.ws.version();
+        pill.insert(&mut workspace.ws).unwrap();
+        assert_eq!(version, workspace.ws.version());
+        let read = workspace.ws.read(node).unwrap();
+        let ids: Vec<_> = read
+            .content
+            .attrs()
+            .iter()
+            .filter_map(koru_core::attributes::assignment_thread)
+            .collect();
+        assert_eq!(ids, [thread]);
+        if node == task {
+            assert_eq!(
+                read.content.as_text().unwrap(),
+                format!("Plan 🕘 {}", koru_core::ANCHOR)
+            );
+            assert!(!read.meta.done);
+        } else {
+            assert!(workspace.ws.runs(node).unwrap().is_empty());
+        }
+    }
+    assert_eq!(
+        workspace.ws.read(first).unwrap().content.as_text(),
+        Some("前")
+    );
+}
+
 /// **The crumb follows the origin.** The pill goes after what is written on
 /// the row, with one space between, and nothing somebody typed is touched.
 #[test]

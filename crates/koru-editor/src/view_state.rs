@@ -861,6 +861,7 @@ pub struct ViewState {
     /// run's views and never a document tab — a `koru-run` document has no
     /// node tree to draw.
     pub wants_run_open: Option<(koru_core::DocumentId, OpenWhere)>,
+    pub wants_assignment_open: Option<(uuid::Uuid, OpenWhere)>,
     /// The run a **right-click** landed on. Its menu lists what the run
     /// produced, and this layer can name none of that: an artifact is not a
     /// node and this view holds no catalog. So the ask travels and the
@@ -1266,6 +1267,7 @@ impl Default for ViewState {
             wants_chat_open: None,
             wants_place_chooser: None,
             wants_run_open: None,
+            wants_assignment_open: None,
             wants_run_menu: None,
             wants_schedule_open: None,
             wants_schedule_menu: None,

@@ -818,6 +818,9 @@ impl RowKind {
 /// One row of the list, read from an answer rather than from a document.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TaskEntry {
+    /// Assignment thread IDs and their stored offline captions. The wire row
+    /// already includes attributes, so displaying these requires no Store read.
+    pub assignments: Vec<(uuid::Uuid, String)>,
     pub workspace: WorkspaceId,
     pub document: DocumentId,
     pub node: NodeId,
@@ -896,6 +899,17 @@ impl TaskEntry {
             document: DocumentId::from_uuid(row.document.as_uuid()),
             node,
             task: row.task.clone(),
+            assignments: row
+                .attributes
+                .iter()
+                .filter(|attr| attr.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT)
+                .filter_map(|attr| {
+                    Some((
+                        uuid::Uuid::parse_str(&attr.value).ok()?,
+                        attr.label.clone().unwrap_or_default(),
+                    ))
+                })
+                .collect(),
             kind: RowKind::of(&row.node_kind),
             mime: attr(row, "koru.mime").map(|a| a.value.clone()),
             title,

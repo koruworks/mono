@@ -170,6 +170,18 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/agent_providers.rs"),
     ),
     (
+        "apps/koru/src/mainview/assign_observer.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer/transport.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer/transport.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment_pills.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment_pills.rs"),
+    ),
+    (
         "apps/koru/src/mainview/canvas.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/canvas.rs"),
     ),
@@ -2089,6 +2101,18 @@ pub(super) const ROOTS: &[Root] = &[
                 "agent_providers",
                 Module::Excluded(
                     "data: the coding-agent provider catalog the container offers; draws nothing",
+                ),
+            ),
+            (
+                "assign_observer",
+                Module::Excluded(
+                    "orchestration: observes durable document changes and refreshes visible assignment summaries on the worker",
+                ),
+            ),
+            (
+                "assignment_pills",
+                Module::Excluded(
+                    "data: maps thread summaries to localized captions and routes activation. P-PILL paints the result in Documents and Tasks",
                 ),
             ),
             (

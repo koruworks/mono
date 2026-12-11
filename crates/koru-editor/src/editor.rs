@@ -936,6 +936,69 @@ pub trait Editing {
         }
     }
 
+    /// Only the active tab receives a projection. Dormant bodies retain
+    /// their prior visuals until the activation refresh.
+    fn set_assignment_captions(
+        &mut self,
+        captions: &std::collections::HashMap<uuid::Uuid, crate::assignments::Caption>,
+        visible: bool,
+    ) -> bool {
+        if !visible {
+            return false;
+        }
+        let inset = self.top_inset();
+        let (body, view) = self.parts();
+        if !crate::assignments::project(body, view, captions) {
+            return false;
+        }
+        if !body.assignment_heights.is_empty() {
+            let width = view.view_mode.effective_w(view.viewport.0);
+            let (scroll, height) = (view.scroll, view.viewport.1);
+            self.refresh_dirty_rows(width, inset, scroll, height);
+        }
+        true
+    }
+
+    fn refresh_dirty_rows(
+        &mut self,
+        viewport_w: f32,
+        top_inset: f32,
+        scroll: f32,
+        viewport_h: f32,
+    ) {
+        let (body, view) = self.parts();
+        if body.assignment_heights.is_empty() {
+            return;
+        }
+        rowlayout::reflow(
+            &mut view.engine,
+            body,
+            viewport_w,
+            top_inset,
+            scroll,
+            viewport_h,
+        );
+        crate::draw::reserve_reminder_space(
+            body,
+            &mut view.engine,
+            &view.tags,
+            &view.lists,
+            &view.reminder_chips,
+            viewport_w,
+        );
+        let mut offset = 0.0;
+        for (id, (i, y, height)) in body.assignment_heights.drain() {
+            if y + height <= scroll
+                && let Some(row) = body.rows.get(i).filter(|r| r.id == id)
+            {
+                offset += row.height - height;
+            }
+        }
+        view.scroll = scroll + offset;
+        view.content_h = rowlayout::content_height(body);
+        view.clamp_scroll(view.content_h);
+    }
+
     /// Every document an open row deep-links into.
     ///
     /// Read back out of the caption keys rather than the attributes: the key is
@@ -4393,14 +4456,23 @@ pub trait Editing {
             // host's id for the choice under the role its section named,
             // captioned by the choice's title. One with no target is the
             // caption as text, like every other spec that names nothing.
-            PillKind::Mention | PillKind::Bot(_) => match &spec.mention {
-                Some(target) => Attr::labelled(
-                    target.role.clone(),
-                    AttrValue::Text(target.id.clone()),
-                    spec.label.clone(),
-                ),
-                None => Attr::new("document", AttrValue::Text(spec.label.clone())),
-            },
+            PillKind::Mention | PillKind::Bot(_) | PillKind::Assignment(..) => {
+                match &spec.mention {
+                    Some(target) if target.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT => {
+                        uuid::Uuid::parse_str(&target.id)
+                            .map(|id| koru_core::attributes::bot_assignment(id, &spec.label))
+                            .unwrap_or_else(|_| {
+                                Attr::new("document", AttrValue::Text(spec.label.clone()))
+                            })
+                    }
+                    Some(target) => Attr::labelled(
+                        target.role.clone(),
+                        AttrValue::Text(target.id.clone()),
+                        spec.label.clone(),
+                    ),
+                    None => Attr::new("document", AttrValue::Text(spec.label.clone())),
+                }
+            }
         }
     }
 
@@ -8436,7 +8508,8 @@ pub trait Editing {
 
     fn document_pill_at(&self, ws: &WorkspaceDoc, x: f32, y: f32) -> Option<(usize, AttrId)> {
         let (i, attr) = self.pill_at(x, y)?;
-        if self.entity_document_behind(ws, i, attr).is_some()
+        if self.body().assignment_behind(i, attr).is_some()
+            || self.entity_document_behind(ws, i, attr).is_some()
             || self.document_behind(ws, i, attr).is_some()
         {
             Some((i, attr))
@@ -8599,6 +8672,10 @@ pub trait Editing {
         // document tab would show an empty page. It goes out on its own
         // request, which the container answers with the run's own views. This
         // check comes first because `as_document_reference` answers for both.
+        if let Some(thread) = self.body().assignment_behind(row, attr) {
+            self.view_mut().wants_assignment_open = Some((thread, where_));
+            return true;
+        }
         if let Some(schedule) = self.schedule_behind(ws, row, attr) {
             self.view_mut().wants_schedule_open = Some((schedule, where_));
             return true;
@@ -8699,6 +8776,10 @@ pub trait Editing {
     /// container, which is the only thing that can put a run on screen.
     fn take_wants_run_open(&mut self) -> Option<(koru_core::DocumentId, OpenWhere)> {
         self.view_mut().wants_run_open.take()
+    }
+
+    fn take_wants_assignment_open(&mut self) -> Option<(uuid::Uuid, OpenWhere)> {
+        self.view_mut().wants_assignment_open.take()
     }
 
     /// The run a right-click asked for a menu about, if any. Taken by the

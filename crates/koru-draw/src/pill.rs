@@ -50,6 +50,16 @@ pub enum PillKind {
     Mention,
     /// A Bot mention, with the host's current avatar choice.
     Bot(u8),
+    /// Same face and outline as a Bot mention, with locally projected status.
+    Assignment(u8, AssignmentMark),
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum AssignmentMark {
+    None,
+    Working,
+    Attention,
+    Glyph(char),
 }
 
 impl PillKind {
@@ -61,7 +71,8 @@ impl PillKind {
             | Self::Quote
             | Self::Skill
             | Self::Mention
-            | Self::Bot(_) => &p.document,
+            | Self::Bot(_)
+            | Self::Assignment(..) => &p.document,
             Self::Contact => &p.contact,
             Self::Date => &p.date,
             Self::Link => &p.link,
@@ -222,7 +233,7 @@ pub fn draw(
 ) {
     let palette = kind.palette();
     let foreground = match kind {
-        PillKind::Bot(face) => {
+        PillKind::Bot(face) | PillKind::Assignment(face, _) => {
             theme::p().accents
                 [crate::face::ROWS[face as usize % crate::face::ROWS.len()].accent as usize]
                 .ink
@@ -230,7 +241,7 @@ pub fn draw(
         _ => palette.fg,
     };
     let alpha = if dimmed { 0.5 } else { 1.0 };
-    if let PillKind::Bot(face) = kind {
+    if let PillKind::Bot(face) | PillKind::Assignment(face, _) = kind {
         draw_bot_chip_outline(
             scene,
             root,
@@ -259,13 +270,34 @@ pub fn draw(
             avatar,
             Some(root * Affine::translate((icon_x as f64, avatar_y as f64))),
         );
-        if let PillKind::Bot(face) = kind {
+        if let PillKind::Bot(face) | PillKind::Assignment(face, _) = kind {
             draw_bot_avatar_border(
                 scene,
                 root,
                 face,
                 crate::geometry::Rect::new(icon_x, avatar_y, slot, slot),
             );
+        }
+        if let PillKind::Assignment(_, mark) = kind {
+            match mark {
+                AssignmentMark::Working | AssignmentMark::Attention => {
+                    let dot = crate::scene::circle(icon_x + slot, avatar_y + slot, slot * 0.18);
+                    let color = if mark == AssignmentMark::Working {
+                        theme::p().success
+                    } else {
+                        theme::p().accent
+                    };
+                    fill(scene, root, color.multiply_alpha(alpha), &dot);
+                }
+                AssignmentMark::Glyph(_) => {
+                    if let Some(icon) = &visual.icon {
+                        let gx = label_x + visual.label.width() + gap + (slot - icon.width()) * 0.5;
+                        let gy = y + (visual.height - icon.height()) * 0.5;
+                        draw_layout(scene, root, icon, gx, gy, Some(icon_color));
+                    }
+                }
+                AssignmentMark::None => {}
+            }
         }
     } else if kind == PillKind::File && (trashed || dangling) {
         if trashed {
@@ -318,7 +350,7 @@ pub fn draw(
         );
     }
 
-    if (hovered || selected) && !matches!(kind, PillKind::Bot(_)) {
+    if (hovered || selected) && !matches!(kind, PillKind::Bot(_) | PillKind::Assignment(..)) {
         let underline_y = (baseline_y + 1.5) as f64;
         stroke(
             scene,
@@ -484,7 +516,7 @@ pub fn draw_icon(
         | PillKind::Skill
         // A mention has no glyph: its caption starts with `@`. Never reached
         // (its slot is zero wide), and the page mark is the fallback here.
-        | PillKind::Mention | PillKind::Bot(_) => {
+        | PillKind::Mention | PillKind::Bot(_) | PillKind::Assignment(..) => {
             let inset = width * 0.08;
             stroke(
                 scene,

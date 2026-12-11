@@ -67,6 +67,12 @@ pub(crate) fn text_right(row: &Paragraph, viewport_w: f32) -> f32 {
 /// that two shapings never share a number, which `fetch_add` gives on its own.
 static SHAPINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    // Per test thread: other simultaneous layouts must not inflate the count.
+    pub(crate) static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) };
+}
+
 /// How many rows have been shaped in this process. See [`SHAPINGS`].
 pub fn shapings() -> u64 {
     SHAPINGS.load(std::sync::atomic::Ordering::Relaxed)
@@ -79,6 +85,8 @@ fn next_shaping() -> u64 {
 
 /// Rebuild one row's parley layout.
 pub fn build_row(engine: &mut TextEngine, row: &mut Paragraph, viewport_w: f32) {
+    #[cfg(test)]
+    WORK.with(|work| work.set((work.get().0 + 1, work.get().1)));
     // Stamped before the early returns, not after the shaping: an image row and
     // a divider are *laid out* by this call even though neither shapes text,
     // and a projection cache keyed on the stamp has to see them change too.
@@ -502,6 +510,8 @@ pub(crate) fn reflow_all(
 /// a dirty text row (not yet in the shape band) uses an estimate so the scroll
 /// position and shape band stay approximately right. Cheap — no shaping here.
 fn position_rows(outline: &mut Body, viewport_w: f32, top_inset: f32, pills: &PillCache) {
+    #[cfg(test)]
+    WORK.with(|work| work.set((work.get().0, work.get().1 + 1)));
     // How many callout boxes begin and end at each row. A box's tinted panel
     // is painted around its rows, so the first row needs room above it and
     // the last room below, or the panel paints into the paragraph beside it.

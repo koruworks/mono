@@ -73,6 +73,9 @@ pub(super) const RECORDS: &[Entry] = &[
             painter("koru_editor::draw::draw_drag_feedback"),
             support("koru_editor::Editor::apply_pending_cut_image"),
             support("koru_editor::Editing"),
+            support("koru_editor::body::Body::mark_row_dirty"),
+            support("koru_editor::assignments::Caption"),
+            support("koru_editor::assignments::Caption::on"),
             support("koru_editor::prepare"),
             support_with(
                 "koru_editor::AttrPicker",

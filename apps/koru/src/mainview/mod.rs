@@ -67,6 +67,8 @@ mod agent_cli_updates;
 mod agent_install;
 mod agent_mcp;
 mod agent_providers;
+mod assign_observer;
+mod assignment_pills;
 mod bot_context;
 mod bot_lifecycle;
 mod bot_onboard;
@@ -1069,6 +1071,7 @@ pub struct MainView {
     /// The Welcome page's machine-wide ticks, read from and written to the Store.
     welcome_progress: welcome_progress::WelcomeProgress,
     app_menu_changes: Vec<(bool, std::sync::mpsc::Receiver<crate::app_menu::Outcome>)>,
+    assignment_observer: assign_observer::Observer,
     /// Renaming a workspace in its switcher row.
     ///
     /// **The field lives here, not in the pane.** The pane was built in a chrome
@@ -1671,6 +1674,7 @@ pub struct MainView {
     /// because the document the gesture named is not necessarily the one this
     /// view is holding — `koru_workspace_host::runpill` says why.
     pending_run_pills: Vec<koru_workspace_host::runpill::RunPill>,
+    pending_assignment_pills: Vec<koru_workspace_host::runpill::AssignmentPill>,
     /// Schedule crumbs owed to their document-origin rows, through the same
     /// workspace edit seam as Run crumbs.
     pending_schedule_pills: Vec<koru_workspace_host::schedulepill::SchedulePill>,
@@ -2228,6 +2232,7 @@ impl MainView {
             welcome_workspace_hint: None,
             welcome_progress: welcome_progress::WelcomeProgress::default(),
             app_menu_changes: Vec::new(),
+            assignment_observer: Default::default(),
             workspace_rename: None,
             sidebar_drag: None,
             sidebar_drag_from_bots_rail: false,
@@ -2416,6 +2421,7 @@ impl MainView {
             clean_frame_drawn: false,
             delegate_job: None,
             pending_run_pills: Vec::new(),
+            pending_assignment_pills: Vec::new(),
             pending_schedule_pills: Vec::new(),
             run_pill_states: std::collections::HashMap::new(),
             run_pill_worker: delegate::pills::RunPills::default(),
@@ -15087,6 +15093,7 @@ impl View for MainView {
 
     fn background_deadline(&self) -> Option<Instant> {
         [
+            self.assignment_observer.deadline(),
             self.support.as_ref().and_then(|s| s.maintenance_deadline()),
             (!self.app_menu_changes.is_empty())
                 .then(|| Instant::now() + std::time::Duration::from_millis(50)),
@@ -15094,6 +15101,26 @@ impl View for MainView {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    fn assignment_committed(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        document: koru_core::DocumentId,
+        thread: uuid::Uuid,
+    ) {
+        self.assignment_observer
+            .committed(workspace, document, thread);
+    }
+
+    fn maintain_assignments(
+        &mut self,
+        workspace: &koru_workspace::Workspace,
+        now: Instant,
+        visible: bool,
+        focused: bool,
+    ) -> bool {
+        self.poll_assignments(workspace, now, visible, focused)
     }
 
     fn background_maintain(&mut self, now: Instant, app_hidden: bool) -> bool {
@@ -16944,6 +16971,10 @@ impl View for MainView {
     /// workspace. The list request's contract exactly, one layer along.
     fn take_wants_run_pills(&mut self) -> Vec<koru_workspace_host::runpill::RunPill> {
         std::mem::take(&mut self.pending_run_pills)
+    }
+
+    fn take_wants_assignment_pills(&mut self) -> Vec<koru_workspace_host::runpill::AssignmentPill> {
+        std::mem::take(&mut self.pending_assignment_pills)
     }
 
     fn take_wants_schedule_pills(

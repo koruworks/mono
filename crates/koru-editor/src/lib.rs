@@ -36,6 +36,7 @@
 /// technology's request to select text means in bytes. No platform, no
 /// identity, no editing — see the module's own doc.
 pub mod accessibility;
+pub mod assignments;
 pub mod body;
 pub mod browser;
 pub mod chips;

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! One active-tab projection for task rows and inline document references.
+//! A missing summary uses the authored fallback, including while disconnected.
+
+use super::{Editing, MainView, OpenWhere, TabView};
+use koru_ai_core::bots::references::{ReferenceStatus, ReferenceSummary};
+use koru_editor::assignments::Caption;
+use koru_i18n::{Key, t};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+impl MainView {
+    pub(super) fn visible_assignment_threads(&self) -> Vec<Uuid> {
+        let mut threads = Vec::new();
+        if let Some(leaf) = self.active_editing_leaf_ref() {
+            threads.extend(Editing::body(leaf).assignment_threads());
+        }
+        if let TabView::Tasks(tasks) = &self.tabs().active_tab().view {
+            threads.extend(tasks.assignment_threads());
+        }
+        threads
+    }
+
+    pub(super) fn set_assignment_summaries(&mut self, summaries: &[ReferenceSummary]) -> bool {
+        let captions: HashMap<_, _> = summaries
+            .iter()
+            .map(|summary| {
+                (
+                    summary.target.thread().as_uuid(),
+                    caption(summary, &self.entity_titles),
+                )
+            })
+            .collect();
+        let mut changed = self.active_editing_leaf().is_some_and(|leaf| {
+            // Being on screen is independent of whether a caret owns focus.
+            Editing::set_assignment_captions(leaf, &captions, true)
+        });
+        if let TabView::Tasks(tasks) = self.active_view() {
+            changed |= tasks.set_assignment_captions(&captions);
+        }
+        changed
+    }
+
+    pub(crate) fn take_wants_assignment_open(&mut self) -> Option<(Uuid, OpenWhere)> {
+        if let TabView::Tasks(tasks) = self.active_view()
+            && let Some(thread) = tasks.take_assignment_open()
+        {
+            return Some((thread, OpenWhere::SameTab));
+        }
+        self.active_editing_leaf()
+            .and_then(Editing::take_wants_assignment_open)
+    }
+}
+
+fn compact(title: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = title.chars();
+    let mut text: String = chars.by_ref().take(28).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
+fn caption(summary: &ReferenceSummary, titles: &HashMap<String, String>) -> Caption {
+    let lang = crate::format::lang();
+    let bot = summary.participants.first();
+    let name = compact(bot.map_or("", |b| b.name.as_str()));
+    let title = compact(&summary.title);
+    let origin = summary
+        .origin
+        .as_ref()
+        .and_then(|o| o.node_id)
+        .map(koru_core::NodeId::from_uuid);
+    let state = match summary.status {
+        ReferenceStatus::Working => Some(Key::AssignmentWorking),
+        ReferenceStatus::NeedsYou => Some(Key::AssignmentNeedsYou),
+        ReferenceStatus::Stopped => Some(Key::AssignmentStopped),
+        ReferenceStatus::Failed => Some(Key::AssignmentFailed),
+        ReferenceStatus::Replied if summary.primary_artifact.is_none() => {
+            Some(Key::AssignmentReplied)
+        }
+        _ => None,
+    };
+    let base = if name.is_empty() {
+        title.as_str()
+    } else {
+        name.as_str()
+    };
+    let linked = if title.is_empty() || title == base {
+        base.to_owned()
+    } else {
+        format!("{base} · {title}")
+    };
+    let tail = if let Some(key) = state {
+        format!(" · {}", t(lang, key))
+    } else if let Some(artifact) = &summary.primary_artifact {
+        let live = artifact
+            .document_id
+            .and_then(|id| titles.get(&id.to_string()));
+        let text = live
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&artifact.title);
+        let text = if text.trim().is_empty() {
+            t(lang, Key::AssignmentUntitledDocument)
+        } else {
+            text
+        };
+        let mut detail = format!(" | {}", compact(text));
+        if summary.artifact_count > 1 {
+            detail.push_str(&format!(" +{}", summary.artifact_count - 1));
+        }
+        detail
+    } else {
+        String::new()
+    };
+    use koru_ai_core::bots::references::ArtifactKind;
+    use koru_draw::{icons, pill::AssignmentMark};
+    let mark = match summary.status {
+        ReferenceStatus::Working => AssignmentMark::Working,
+        ReferenceStatus::NeedsYou => AssignmentMark::Attention,
+        ReferenceStatus::Stopped | ReferenceStatus::Failed => AssignmentMark::Glyph(icons::WARNING),
+        _ => match summary.primary_artifact.as_ref().map(|a| a.kind) {
+            Some(ArtifactKind::Document) => AssignmentMark::Glyph(icons::DOCUMENT),
+            Some(ArtifactKind::Image) => AssignmentMark::Glyph(icons::IMAGE),
+            Some(ArtifactKind::File) => AssignmentMark::Glyph(icons::FILE),
+            None if summary.status == ReferenceStatus::Replied => {
+                AssignmentMark::Glyph(icons::CHECK)
+            }
+            None => AssignmentMark::None,
+        },
+    };
+    Caption {
+        mark,
+        avatar: bot.and_then(|b| b.avatar).unwrap_or_default(),
+        origin,
+        label: format!("{base}{tail}"),
+        linked: format!("{linked}{tail}"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

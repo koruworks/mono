@@ -547,9 +547,11 @@ impl TextEngine {
             | PillKind::Quote
             | PillKind::Skill
             | PillKind::Mention => 0.0,
-            PillKind::File | PillKind::Contact | PillKind::Date | PillKind::Bot(_) => {
-                theme::PILL_PAD_X
-            }
+            PillKind::File
+            | PillKind::Contact
+            | PillKind::Date
+            | PillKind::Bot(_)
+            | PillKind::Assignment(..) => theme::PILL_PAD_X,
         };
         // Document titles: peel a leading emoji into the icon slot (Explore/tabs
         // rule) so spacing matches a kind glyph and the emoji is not drawn twice.
@@ -622,7 +624,7 @@ impl TextEngine {
         // no icon and so no slot: its caption's own `@` leads it.
         let icon_slot = if kind == PillKind::Mention {
             0.0
-        } else if matches!(kind, PillKind::Bot(_)) {
+        } else if matches!(kind, PillKind::Bot(_) | PillKind::Assignment(..)) {
             style.size.min(label_baseline)
         } else {
             cap_height_of(&label_layout)
@@ -633,6 +635,8 @@ impl TextEngine {
             Some(self.icon_layout(crate::icons::for_scheme(url), icon_slot.max(1.0)))
         } else if kind == PillKind::File {
             Some(self.icon_layout(crate::icons::FILE, icon_slot.max(1.0)))
+        } else if let PillKind::Assignment(_, crate::pill::AssignmentMark::Glyph(glyph)) = kind {
+            Some(self.icon_layout(glyph, icon_slot.max(1.0)))
         } else if kind == PillKind::Run {
             // An agent is doing this somewhere. One glyph for every state —
             // the caption is what changes as the run runs.
@@ -655,7 +659,7 @@ impl TextEngine {
         } else {
             0.0
         };
-        let avatar = if let PillKind::Bot(face) = kind {
+        let avatar = if let PillKind::Bot(face) | PillKind::Assignment(face, _) = kind {
             let mut scene = vello::Scene::new();
             crate::face::Face::new(face, label.trim_start_matches('@')).draw_in(
                 &mut scene,
@@ -674,7 +678,15 @@ impl TextEngine {
         let height = style.line_height;
         let inline_ascent = (style.line_height + cap_height_of(&label_layout)) * 0.5;
         let visual = PillVisual {
-            width: horizontal_padding * 2.0 + icon_slot + gap + label_layout.width(),
+            width: horizontal_padding * 2.0
+                + icon_slot
+                + gap
+                + label_layout.width()
+                + if avatar.is_some() && icon.is_some() {
+                    icon_slot + gap
+                } else {
+                    0.0
+                },
             height,
             horizontal_padding,
             inline_ascent,

@@ -534,7 +534,9 @@ impl Paragraph {
                 next.trashed = current.trashed;
                 if matches!(
                     current.kind,
-                    koru_draw::pill::PillKind::Schedule | koru_draw::pill::PillKind::SchedulePaused
+                    koru_draw::pill::PillKind::Schedule
+                        | koru_draw::pill::PillKind::SchedulePaused
+                        | koru_draw::pill::PillKind::Assignment(..)
                 ) {
                     next.kind = current.kind;
                 }

@@ -34,7 +34,7 @@ use koru_ai_wire::{
 };
 
 #[cfg(feature = "ai")]
-pub use koru_ai_wire::bot_routines;
+pub use koru_ai_wire::{bot_routines, bot_threads};
 use koru_store_core::errors::{Code, Error, Result};
 
 pub use koru_api_wire::WorkspaceLifecycleAction;
@@ -641,6 +641,24 @@ impl Client {
         path: &str,
         body: Option<Bytes>,
     ) -> Result<T> {
+        self.gateway_request(method, path, body, false)
+    }
+
+    /// Opt in only while a surface displaying assignment summaries is visible.
+    #[cfg(feature = "ai")]
+    pub fn assignment_status(&self) -> Result<Option<(String, u64)>> {
+        let status: koru_api_wire::GatewayStatus =
+            self.gateway_request(reqwest::Method::GET, "/v1/status", None, true)?;
+        Ok(status.engine_boot.zip(status.assign_summary_rev))
+    }
+
+    fn gateway_request<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Bytes>,
+        assignment_status: bool,
+    ) -> Result<T> {
         let session = self.gateway.as_ref().ok_or_else(|| {
             Error::new(
                 Code::StoreUnreachable,
@@ -656,6 +674,9 @@ impl Client {
             let mut request = http
                 .request(method.clone(), format!("{}{}", current.api_endpoint, path))
                 .bearer_auth(current.session.expose());
+            if assignment_status {
+                request = request.header("X-Koru-Assignment-Status", "1");
+            }
             if let Some(body) = &body {
                 request = request
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
