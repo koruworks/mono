@@ -1,0 +1,30 @@
+title = "Less background work and more responsive workspaces"
+
+summary = [
+  "Koru does less CPU and GPU work while Bot indicators animate or a desktop window is out of focus.",
+  "Large workspaces avoid repeated file checks that could stall the window after an import.",
+  "Stopped Bots and completed background tabs clear their working indicators, and more math and Unicode symbols display correctly.",
+]
+
+body = """
+## Desktop performance
+
+- Bot faces and tab spinners can redraw just their small area instead of the whole window. Working animations update less often, especially while the window is out of focus, and the caret stops blinking until you return.
+- Background chat updates do less polling and reuse a worker instead of starting a new thread for each check.
+- On Windows, Koru now detects windows covered by other windows, on another virtual desktop, or behind a locked or sleeping display, and pauses their redraws. An uncovered window that still lacks focus can take up to a second to resume its animations; focusing it wakes it immediately.
+
+## Workspaces
+
+- Opening a large workspace or importing more documents no longer makes the window read every indexed file document to find out which files are on this device. Those repeated checks could stall the window behind thousands of requests. Files still being indexed are checked separately, and repeated listing changes share one check at a time.
+- An empty Profile no longer repeatedly announces a workspace catalog change when nothing changed, addressing a loop between "preparing" and "no workspaces".
+
+## Bots and navigation
+
+- Interrupted Bots and Bots waiting to continue stop showing as working when they have no queued work. A Bot that finishes in a background tab also clears its tab spinner without needing you to open the tab.
+- Live context usage is no longer replaced by an older reading during a turn, and changing models clears the previous model's reading.
+- Sidebar hover highlights clear when the pointer leaves quickly, including when it moves into a Bot's context pane.
+
+## Text
+
+- Math letters and more Unicode symbols use the available system math and symbol fonts instead of showing missing-character boxes. Color emoji keep their color. Coverage depends on the fonts installed on your device.
+"""
