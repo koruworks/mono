@@ -151,7 +151,7 @@ fn authority_error(error: BotError) -> Error {
         _ => Error::StorageUnavailable,
     }
 }
-fn permitted(principal: &GatewayPrincipal) -> bool {
+pub(super) fn permitted(principal: &GatewayPrincipal) -> bool {
     // Management is granted only to an Agent-vouched first-party session.
     // The narrow external task facade has separate read/run projections.
     principal

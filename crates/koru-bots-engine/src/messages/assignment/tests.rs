@@ -433,6 +433,56 @@ fn every_newer_observation_advances_the_watermark_even_without_a_transition() {
 }
 
 #[test]
+fn assignment_crash_recovery_discovers_missing_origins_and_watermarks_each_durable_edit() {
+    use LinkState::*;
+    for initially_saved in [false, true] {
+        let (mut f, request) = fixture();
+        let accepted = assign(&mut f.db, &f.person, &request, 1).unwrap().answer;
+        let thread = accepted.thread;
+        if initially_saved {
+            let first = reconcile(&mut f.db, &f.person, thread, true, 10, 2).unwrap();
+            assert_eq!(first.link_state, Linked);
+        }
+        // Lose the process before the initial pill is saved, or after
+        // deletion is durable but before the engine hears about it.
+        f.db = Database::from_connection(f.db.connection).unwrap();
+        f.db.recover_interrupted_turns().unwrap();
+        assert_eq!(
+            discover(&f, &request, None)["items"][0]["thread"],
+            json!(thread)
+        );
+        let state = if initially_saved { Unlinked } else { Pending };
+        let mut see = |present, rev| {
+            reconcile(&mut f.db, &f.person, thread, present, rev, 4)
+                .map(|r| (r.link_state, r.link_doc_rev))
+        };
+        assert_eq!(see(false, 11), Ok((state, 11)));
+        assert_eq!(see(true, 10), Ok((state, 11)));
+        assert_eq!(see(false, 11), Ok((state, 11)));
+        assert_eq!(see(true, 11), Err(Error::Conflict));
+        // An undo and a redo coalesced at 13 overtake the delayed restore.
+        assert_eq!(see(false, 13), Ok((state, 13)));
+        assert_eq!(see(true, 12), Ok((state, 13)));
+        // Only an explicit repair, observed at a newer sequence, links it.
+        assert_eq!(see(true, 14), Ok((Linked, 14)));
+        f.db = Database::from_connection(f.db.connection).unwrap();
+        assert_eq!(
+            reconcile(&mut f.db, &f.person, thread, false, 13, 5)
+                .unwrap()
+                .link_state,
+            Linked
+        );
+        assert_eq!(
+            assign(&mut f.db, &f.person, &request, 6).unwrap().answer,
+            accepted
+        );
+        assert_eq!(f.count("messages"), 2);
+        assert_eq!(f.count("inbox"), 1);
+        assert_eq!(f.count("turns"), 0);
+    }
+}
+
+#[test]
 fn discovery_pages_every_origin_even_on_one_node_after_a_missing_link() {
     let (mut f, mut request) = fixture();
     let mut expected = vec![];

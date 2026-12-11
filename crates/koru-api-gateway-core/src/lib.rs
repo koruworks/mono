@@ -1588,10 +1588,18 @@ async fn status(
     if headers
         .get("x-koru-assignment-status")
         .is_some_and(|v| v == "1")
-        && let Some(bots) = state.bots
     {
-        (status.engine_boot, status.assign_summary_rev) =
-            bots.assignment_status(&principal).await.unzip();
+        if !bots_engine::permitted(&principal) {
+            return failure(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "The assignment status requires Bot management access.",
+            );
+        }
+        if let Some(bots) = state.bots {
+            (status.engine_boot, status.assign_summary_rev) =
+                bots.assignment_status(&principal).await.unzip();
+        }
     }
     Json(status).into_response()
 }

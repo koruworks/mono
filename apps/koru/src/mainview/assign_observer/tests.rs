@@ -6,6 +6,136 @@ use koru_core::{Parent, attributes::bot_assignment, node::Node};
 use std::cell::{Cell, RefCell};
 use transport::Transport;
 
+#[test]
+fn assignment_closed_source_restart_repair_removal_and_unavailable_are_distinct() {
+    use koru_ai_core::{
+        ChatId,
+        bots::{
+            BotId,
+            references::{LinkState, ReferenceOrigin, ReferenceStatus, ReferenceTarget},
+        },
+    };
+    use koru_i18n::Key as Words;
+    let mut store = Store::new(1, false, 2);
+    let (id, node) = store.origins[0];
+    let (workspace, document) = store.key;
+    let thread = ChatId::from_uuid(id);
+    let view = crate::bots::BotView::labelled(BotId::mint(), thread, "CFO", None);
+    let mut summary = ReferenceSummary {
+        target: ReferenceTarget::Conversation { thread },
+        origin: Some(ReferenceOrigin {
+            workspace_id: workspace.as_uuid(),
+            document_id: Some(document.as_uuid()),
+            node_id: Some(node.as_uuid()),
+            title_snapshot: "Research this".into(),
+            entity_kind: "paragraph".into(),
+        }),
+        link_state: Some(LinkState::Pending),
+        title: "Proposal".into(),
+        status: ReferenceStatus::Working,
+        participants: vec![],
+        updated_at_ms: 0,
+        duration_ms: None,
+        reply: None,
+        primary_artifact: None,
+        artifact_count: 0,
+    };
+    let open = |summary: &ReferenceSummary| {
+        let mut observer = Observer {
+            header_thread: Some(id),
+            ..Observer::default()
+        };
+        observer.apply_status(
+            observer.stamp,
+            Ok(("engine".into(), 1)),
+            Some(vec![summary.clone()]),
+            Instant::now(),
+        );
+        assert_eq!(observer.header_key(), Some((workspace, document)));
+        observer
+    };
+    let check = |observer: &mut Observer, store: &Store| {
+        let state = observer
+            .documents
+            .get_mut(&store.key)
+            .expect("source registered without an editor");
+        let now = Instant::now();
+        let (flight, mut replica) = state.launch(now).unwrap();
+        let result = replica.reconcile(store, store.key, &flight);
+        state.complete(flight, replica, result, None, now);
+        idle(state);
+        observer.header_view(&view).expect("assignment header")
+    };
+    // Restart after the engine committed but the writer never saved.
+    let before = store.doc.version();
+    let mut observer = open(&summary);
+    let header = check(&mut observer, &store);
+    assert_eq!(header.notice, Some(Words::AssignmentOriginPending));
+    assert!(header.repair);
+    assert_eq!(header.source.unwrap().node, node);
+    assert_eq!(store.doc.version(), before, "no silent reinsertion");
+    observer.writing.insert(id);
+    observer.written(
+        workspace,
+        document,
+        id,
+        Err(koru_store_core::Code::Forbidden),
+    );
+    assert_eq!(
+        check(&mut observer, &store).notice,
+        Some(Words::AssignmentOriginDenied)
+    );
+    assert_eq!(store.doc.version(), before);
+    // A deliberate repair is followed by its durable writer acknowledgement.
+    set(&mut store.doc, (id, node), true);
+    store.seq = 12;
+    observer.written(workspace, document, id, Ok(()));
+    let linked = check(&mut observer, &store);
+    assert_eq!(linked.notice, None);
+    assert!(!linked.repair);
+    assert_eq!(store.writes(id), [(false, 11), (true, 12)]);
+    // Deletion reached Store while the app died before the engine report.
+    drop(observer);
+    summary.link_state = Some(LinkState::Linked);
+    set(&mut store.doc, (id, node), false);
+    store.seq = 13;
+    let mut observer = open(&summary);
+    let header = check(&mut observer, &store);
+    assert_eq!(header.notice, Some(Words::AssignmentOriginUnlinked));
+    assert!(header.repair);
+    assert_eq!(store.writes(id).last(), Some(&(false, 13)));
+    let snapshots = store.snapshots.get();
+    // Engine reconnect checks the same closed source incrementally.
+    store.doc.delete(node).unwrap();
+    store.seq = 14;
+    observer.apply_status(
+        observer.stamp,
+        Ok(("other-engine".into(), 0)),
+        Some(vec![summary]),
+        Instant::now(),
+    );
+    let removed = check(&mut observer, &store);
+    assert_eq!(store.snapshots.get(), snapshots);
+    assert_eq!(removed.notice, Some(Words::AssignmentOriginRemoved));
+    assert!(removed.source.is_none() && !removed.repair);
+    for (failure, words) in [
+        (Failure::Unavailable, Words::AssignmentOriginUnavailable),
+        (Failure::Removed, Words::AssignmentOriginRemoved),
+        (Failure::Denied, Words::AssignmentOriginDenied),
+        (Failure::Offline, Words::AssignmentOriginUnavailable),
+    ] {
+        let state = observer.documents.get_mut(&store.key).unwrap();
+        state.failure = Some(failure);
+        let header = observer.header_view(&view).unwrap();
+        assert_eq!(header.notice, Some(words));
+        assert!(header.source.is_none() && !header.repair);
+    }
+    assert_eq!(
+        store.writes(id),
+        [(false, 11), (true, 12), (false, 13), (false, 14)]
+    );
+}
+
 struct Store {
     key: Key,
     doc: WorkspaceDoc,
@@ -24,7 +154,7 @@ impl Transport for Store {
         &self,
         key: Key,
         after: Option<OriginCursor>,
-    ) -> Option<(Vec<OriginCursor>, Option<OriginCursor>)> {
+    ) -> Result<(Vec<OriginCursor>, Option<OriginCursor>), Failure> {
         assert_eq!(key, self.key);
         self.pages.set(self.pages.get() + 1);
         let index = after
@@ -37,15 +167,15 @@ impl Transport for Store {
             })
             .unwrap_or(0);
         let Some(&(thread, node)) = self.origins.get(index) else {
-            return Some((vec![], None));
+            return Ok((vec![], None));
         };
         let item = OriginCursor {
             thread,
             node_id: Some(node.as_uuid()),
         };
-        Some((vec![item], (index + 1 < self.origins.len()).then_some(item)))
+        Ok((vec![item], (index + 1 < self.origins.len()).then_some(item)))
     }
-    fn read(&self, key: Key, from: Option<VersionVector>) -> Option<(Vec<u8>, u64)> {
+    fn read(&self, key: Key, from: Option<VersionVector>) -> Result<(Vec<u8>, u64), Failure> {
         assert_eq!(key, self.key);
         let bytes = if let Some(from) = from {
             self.updates.set(self.updates.get() + 1);
@@ -57,11 +187,11 @@ impl Transport for Store {
             self.snapshots.set(self.snapshots.get() + 1);
             self.doc.export_snapshot().unwrap()
         };
-        Some((bytes, self.seq))
+        Ok((bytes, self.seq))
     }
-    fn report(&self, thread: Uuid, present: bool, seq: u64) -> Option<()> {
+    fn report(&self, thread: Uuid, present: bool, seq: u64) -> Result<(), Failure> {
         self.reports.borrow_mut().push((thread, present, seq));
-        Some(())
+        Ok(())
     }
 }
 
@@ -142,7 +272,7 @@ impl Store {
         replica
             .reconcile(self, self.key, &flight)
             .expect("reconcile");
-        state.complete(flight, replica, true, Some(live), Instant::now());
+        state.complete(flight, replica, Ok(()), Some(live), Instant::now());
         assert_eq!(before, live.version(), "inspecting origins wrote content");
     }
 
@@ -194,7 +324,7 @@ fn discovered_after_crash_with_live_removal_while_cold_read_is_paused() {
 }
 
 #[test]
-fn no_origin_means_no_replica_or_store_reads_and_denial_retries_are_bounded() {
+fn no_origin_means_no_replica_or_store_reads_and_offline_retries_are_bounded() {
     let store = Store::new(0, false, 2);
     let mut state = store.open(&store.doc);
     idle(&mut state);
@@ -204,7 +334,7 @@ fn no_origin_means_no_replica_or_store_reads_and_denial_retries_are_bounded() {
     let mut now = Instant::now();
     for _ in 0..3 {
         let (flight, replica) = state.launch(now).unwrap();
-        state.complete(flight, replica, false, None, now);
+        state.complete(flight, replica, Err(Failure::Offline), None, now);
         now += Duration::from_secs(10);
     }
     assert!(state.launch(now).is_none());
@@ -233,45 +363,46 @@ fn hidden_tab_stops_deadlines_and_task_sources_include_last_pill_removed() {
     assert_ne!(observer.stamp, stamp);
     assert!(
         observer
-            .apply_status(stamp, Some(("old".into(), 42)), Some(vec![]), now)
+            .apply_status(stamp, Ok(("old".into(), 42)), Some(vec![]), now)
             .is_none()
     );
     observer.maintain(&workspace, tasks, vec![id], HashMap::new(), now);
     assert!(observer.deadline().is_some());
 }
 
-#[test]
-fn missing_target_isolated_and_stale_tab_and_request_results_are_dropped() {
+fn working(id: &Uuid) -> ReferenceSummary {
     use koru_ai_core::{
         ChatId,
         bots::references::{ReferenceStatus, ReferenceTarget},
     };
+    ReferenceSummary {
+        target: ReferenceTarget::Conversation {
+            thread: ChatId::from_uuid(*id),
+        },
+        status: ReferenceStatus::Working,
+        duration_ms: None,
+        reply: None,
+        artifact_count: 0,
+        primary_artifact: None,
+        title: "Bot".into(),
+        participants: vec![],
+        origin: None,
+        link_state: None,
+        updated_at_ms: 0,
+    }
+}
+
+#[test]
+fn missing_target_isolated_and_stale_tab_and_request_results_are_dropped() {
     let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
     let mut items = vec![];
     transport::resolve(
         &ids,
         &mut |batch| {
             if batch.contains(&ids[1]) {
-                return Err(false);
+                return Err(Failure::Unavailable);
             }
-            Ok(batch
-                .iter()
-                .map(|id| ReferenceSummary {
-                    target: ReferenceTarget::Conversation {
-                        thread: ChatId::from_uuid(*id),
-                    },
-                    status: ReferenceStatus::Working,
-                    duration_ms: None,
-                    reply: None,
-                    artifact_count: 0,
-                    primary_artifact: None,
-                    title: "Bot".into(),
-                    participants: vec![],
-                    origin: None,
-                    link_state: None,
-                    updated_at_ms: 0,
-                })
-                .collect())
+            Ok(batch.iter().map(working).collect())
         },
         &mut items,
     )
@@ -285,7 +416,7 @@ fn missing_target_isolated_and_stale_tab_and_request_results_are_dropped() {
     );
     let mut observer = Observer::default();
     let now = Instant::now();
-    let revision = Some(("boot".into(), 8));
+    let revision = Ok(("boot".into(), 8));
     observer.refresh();
     observer.stamp.1 = 2;
     for stale in [(0, 2), (1, 1)] {
@@ -304,6 +435,214 @@ fn missing_target_isolated_and_stale_tab_and_request_results_are_dropped() {
     observer.refresh();
     observer.apply_status(observer.stamp, revision, Some(vec![]), now);
     assert!(observer.paused && observer.poll.is_none());
+}
+
+#[derive(Default)]
+struct Status {
+    polls: Cell<usize>,
+    fetches: Cell<usize>,
+    rev: Cell<u64>,
+    denied: bool,
+    offline: Cell<bool>,
+}
+
+impl transport::StatusApi for Status {
+    fn revision(&self) -> Result<Revision, Failure> {
+        self.polls.set(self.polls.get() + 1);
+        if self.offline.get() {
+            return Err(Failure::Offline);
+        }
+        Ok(("boot".into(), self.rev.get()))
+    }
+    fn summaries(&self, batch: &[Uuid]) -> Result<Vec<ReferenceSummary>, Failure> {
+        self.fetches.set(self.fetches.get() + 1);
+        if self.denied {
+            return Err(Failure::Denied);
+        }
+        Ok(batch.iter().map(working).collect())
+    }
+}
+
+#[test]
+fn visible_status_recovers_after_an_extended_outage_without_waking_document_reads() {
+    let status = Status::default();
+    let mut observer = Observer {
+        visible_threads: vec![Uuid::new_v4()],
+        ..Default::default()
+    };
+    let mut now = Instant::now();
+    status.offline.set(true);
+    for seconds in [5, 10, 20, 30, 30] {
+        assert_eq!(observer.due(None, now), (true, None));
+        let (stamp, rev, items) = observer.status_job().run(&status);
+        observer.apply_status(stamp, rev, items, now);
+        assert_eq!(observer.status_failure, Some(Failure::Offline));
+        now += Duration::from_secs(seconds);
+        assert_eq!(
+            observer.due(None, now - Duration::from_millis(1)),
+            (false, None)
+        );
+    }
+    assert_eq!(status.fetches.get(), 0);
+    status.offline.set(false);
+    assert_eq!(observer.due(None, now), (true, None));
+    let (stamp, rev, items) = observer.status_job().run(&status);
+    let items = observer.apply_status(stamp, rev, items, now).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(status.fetches.get(), 1);
+    assert_eq!(observer.status_failure, None);
+    assert_eq!(observer.poll, Some(now + Duration::from_secs(1)));
+    assert!(observer.documents.is_empty());
+}
+
+#[test]
+fn global_refusal_is_one_request_preserves_denial_and_never_retries_per_target() {
+    let status = Status {
+        denied: true,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut observer = Observer {
+        visible_threads: (0..64).map(|_| Uuid::new_v4()).collect(),
+        ..Default::default()
+    };
+    let (stamp, rev, items) = observer.status_job().run(&status);
+    observer.apply_status(stamp, rev, items, now);
+    assert_eq!(status.fetches.get(), 1);
+    assert_eq!(observer.status_failure, Some(Failure::Denied));
+    assert_eq!(
+        observer.due(None, now + Duration::from_secs(60)),
+        (false, None)
+    );
+    let mut doc = Document::default();
+    doc.discover();
+    let (flight, replica) = doc.launch(now).unwrap();
+    doc.complete(flight, replica, Err(Failure::Denied), None, now);
+    assert_eq!(doc.failure, Some(Failure::Denied));
+    assert!(!doc.ready);
+    idle(&mut doc);
+    for (code, expected) in [
+        (
+            koru_store_core::Code::DocumentNotFound,
+            Failure::Unavailable,
+        ),
+        (koru_store_core::Code::Forbidden, Failure::Denied),
+        (koru_store_core::Code::Unauthenticated, Failure::Denied),
+        (koru_store_core::Code::StoreUnreachable, Failure::Offline),
+    ] {
+        assert_eq!(
+            Failure::from(koru_store_core::Error::new(code, "refused")),
+            expected
+        );
+    }
+}
+
+#[test]
+fn one_authoritative_delta_reports_other_changed_origins_ahead_of_live_delivery() {
+    let mut store = Store::new(3, true, 4);
+    let mut live = copy(&store.doc);
+    let mut state = store.open(&live);
+    let first = store.origins[0];
+    let second = store.origins[1];
+    set(&mut store.doc, first, false);
+    sync(&store.doc, &mut live);
+    state.observe(&live, 0, None);
+    assert_eq!(state.dirty_origins, HashSet::from([first.0]));
+    set(&mut store.doc, second, false);
+    store.seq = 13;
+    store.run(&mut state, &live);
+    idle(&mut state);
+    assert_eq!(store.writes(first.0), [(true, 11), (false, 13)]);
+    assert_eq!(store.writes(second.0), [(true, 11), (false, 13)]);
+    assert_eq!(store.writes(store.origins[2].0), [(true, 11)]);
+    sync(&store.doc, &mut live);
+    state.observe(&live, 0, None);
+    store.run(&mut state, &live);
+    assert_eq!(store.counts(), (3, 1, 2, 5));
+}
+
+/// Exercise the real activation, Tasks source, scheduling, polling and stale
+/// response paths. Replace only the gateway and the live session with fakes.
+fn timed_windows(typing: bool) -> (usize, usize) {
+    let store = Store::new(3, true, 5);
+    let workspace = Workspace::new(copy(&store.doc));
+    let status = Status::default();
+    let mut windows: [Observer; 3] = Default::default();
+    let mut live = copy(&store.doc);
+    let mut other = copy(&store.doc);
+    let ids: Vec<_> = store.origins.iter().map(|o| o.0).collect();
+    let sources = HashMap::from([(store.key, ids.iter().copied().collect::<HashSet<_>>())]);
+    let start = Instant::now();
+    // Ten seconds. Window 0 types, window 1 imports each delta, and a
+    // Tasks window shows the same three threads without a local editor.
+    for tick in 0..=200 {
+        let now = start + Duration::from_millis(tick * 50);
+        if typing && tick > 0 {
+            let node = if tick % 2 == 0 {
+                store.origins[0].1
+            } else {
+                store.other
+            };
+            live.insert_text(node, live.text_len(node).unwrap(), "k")
+                .unwrap();
+            sync(&live, &mut other);
+        }
+        if tick == 100 {
+            status.rev.set(1);
+        }
+        for (index, window) in windows.iter_mut().enumerate() {
+            let key = (index < 2).then_some(store.key);
+            let doc = if index == 0 { &live } else { &other };
+            if tick > 0 && key.is_some() {
+                window
+                    .documents
+                    .get_mut(&store.key)
+                    .unwrap()
+                    .observe(doc, 0, Some(&doc.version()));
+            }
+            window.maintain(
+                &workspace,
+                Some((1, key, true)),
+                ids.clone(),
+                if index == 2 {
+                    sources.clone()
+                } else {
+                    HashMap::new()
+                },
+                now,
+            );
+            let (probe, read) = window.due(key, now);
+            if let Some(read) = read {
+                assert_eq!(tick, 0, "typing scheduled observer work");
+                let state = window.documents.get_mut(&read).unwrap();
+                state.live = Some(doc.version());
+                store.run(state, doc);
+            }
+            if probe {
+                let (stamp, rev, items) = window.status_job().run(&status);
+                window.apply_status(stamp, rev, items, now);
+            }
+        }
+    }
+    assert_eq!(
+        store.counts(),
+        (9, 3, 0, 9),
+        "only the three initial discoveries"
+    );
+    for window in &mut windows {
+        let later = start + Duration::from_secs(20);
+        window.maintain(&workspace, None, vec![], HashMap::new(), later);
+        assert_eq!(window.deadline(), None);
+        assert_eq!(window.due(None, later), (false, None));
+    }
+    (status.polls.get(), status.fetches.get())
+}
+
+#[test]
+fn typing_and_idle_have_identical_clock_polls_and_only_fetch_on_revision_change() {
+    let idle = timed_windows(false);
+    assert_eq!(idle, (33, 6));
+    assert_eq!(timed_windows(true), idle);
 }
 
 #[test]
@@ -362,6 +701,47 @@ fn deleting_and_restoring_an_origin_node() {
         store.writes(origin.0),
         [(true, 11), (false, 12), (true, 13)]
     );
+}
+
+#[test]
+fn unrelated_pills_and_mixed_external_text_deletes_do_not_wake_a_local_change_before_ack() {
+    use koru_core::node::{Attr, AttrValue};
+    let mut store = Store::new(1, true, 2);
+    let mut live = copy(&store.doc);
+    let mut second = copy(&store.doc);
+    let mut state = store.open(&live);
+    let mut peer = store.open(&second);
+    let origin = store.origins[0];
+    let tag = Attr::new("example.tag", AttrValue::Text("Research".into()));
+    live.insert_pill(origin.1, 0, &tag).unwrap();
+    for removed in [false, true] {
+        if removed {
+            live.delete_text(origin.1, 0..koru_core::text::ANCHOR_LEN)
+                .unwrap();
+        }
+        state.observe(&live, 0, Some(&live.version()));
+        sync(&live, &mut second);
+        peer.observe(&second, 0, None);
+        idle(&mut state);
+        idle(&mut peer);
+    }
+    assert_eq!(store.counts(), (2, 2, 0, 2));
+    // Remove a plain letter remotely and the assignment locally. The
+    // external edit must not cause any read of the uncommitted change.
+    let end = second.text_len(origin.1).unwrap();
+    second.delete_text(origin.1, end - 1..end).unwrap();
+    set(&mut live, origin, false);
+    sync(&second, &mut live);
+    state.observe(&live, 0, None);
+    assert_eq!(state.local_unacked_origins.len(), 1);
+    idle(&mut state);
+    sync(&live, &mut store.doc);
+    store.seq = 12;
+    state.observe(&live, 0, Some(&live.version()));
+    store.run(&mut state, &live);
+    idle(&mut state);
+    assert_eq!(store.counts(), (2, 2, 1, 3));
+    assert_eq!(store.writes(origin.0).last(), Some(&(false, 12)));
 }
 
 #[test]

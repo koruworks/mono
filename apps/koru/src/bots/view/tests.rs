@@ -5,6 +5,94 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use super::*;
 use crate::bots::tests::bot;
 
+#[test]
+fn assignment_header_keyboard_pointer_accessibility_and_narrow_bounds_share_one_layout() {
+    use super::assignment::{BUTTONS, Header, NOTICE, Request};
+    use koru_workspace_host::runpill::AssignmentPill;
+    let thread = ChatId::new();
+    let mut f = listed(&[(thread, koru_ai_core::bots::BotChatPurpose::Additional)]);
+    assert!(f.view.show_conversation(thread));
+    let source = AssignmentPill {
+        thread: thread.as_uuid(),
+        workspace: koru_core::WorkspaceId::new(),
+        document: koru_core::DocumentId::new(),
+        node: koru_core::NodeId::new(),
+        label: "@Scout".into(),
+    };
+    let [open, repair, retry] = BUTTONS;
+    assert!(!f.view.set_assignment_header(None));
+    assert!(f.view.assignment.is_none());
+    for lang in Lang::ALL {
+        f.view.lang = lang;
+        f.view.set_viewport(320.0, 480.0);
+        let mut header = Header {
+            thread,
+            title: "Research this · البحث في هذا الموضوع".into(),
+            notice: Some(Words::AssignmentOriginUnlinked),
+            source: Some(source.clone()),
+            repair: true,
+            retry: Some((
+                koru_ai_core::bots::references::ReferenceStatus::Stopped,
+                uuid::Uuid::new_v4(),
+            )),
+        };
+        assert!(f.view.set_assignment_header(Some(header.clone())));
+        let allocation = std::ptr::from_ref(f.view.assignment.as_deref().unwrap());
+        assert!(std::sync::Arc::ptr_eq(
+            &header.title,
+            &f.view.assignment_title(&header.title),
+        ));
+        assert!(!f.view.set_assignment_header(Some(header.clone())));
+        let controls = f.view.controls();
+        for key in [NOTICE, repair, retry] {
+            let control = controls
+                .iter()
+                .find(|c| c.key == key)
+                .expect("accessible header");
+            assert!(!control.label.is_empty());
+            let rect = control.rect;
+            assert!(
+                rect.w > 0.0 && rect.h > 0.0 && rect.x >= 0.0 && rect.x + rect.w <= 320.5,
+                "{lang:?} {key:?} {rect:?}"
+            );
+            f.view.with_frame(|_, frame| {
+                assert_eq!(frame.node(key).unwrap().rect, rect);
+                assert!(f.view.conversation_area(frame).y >= rect.y + rect.h - 0.5);
+            });
+        }
+        assert!(f.view.focus_header());
+        assert_eq!(f.view.focus, Some(repair));
+        assert_eq!(
+            f.view.region_key(
+                &named(winit::keyboard::NamedKey::Enter),
+                None,
+                ModifiersState::empty()
+            ),
+            Some(true)
+        );
+        assert!(
+            matches!(f.view.take_assignment_request(), Some(Request::Repair(pill)) if pill == source)
+        );
+        header.notice = None;
+        header.repair = false;
+        assert!(f.view.set_assignment_header(Some(header)));
+        assert_eq!(
+            allocation,
+            std::ptr::from_ref(f.view.assignment.as_deref().unwrap())
+        );
+        assert!(f.view.focus.is_none());
+        let rect = f.view.with_frame(|_, frame| frame.node(open).unwrap().rect);
+        assert_eq!(
+            f.view
+                .region_press(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            Some(true)
+        );
+        assert!(
+            matches!(f.view.take_assignment_request(), Some(Request::Open(pill)) if pill == source)
+        );
+    }
+}
+
 struct Fixture {
     view: BotView,
     commands: Receiver<Command>,

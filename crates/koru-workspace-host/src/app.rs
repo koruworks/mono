@@ -2920,7 +2920,10 @@ struct App<H: Host> {
     selection_move_tx: mpsc::Sender<SelectionMoveJob>,
     selection_move_rx: mpsc::Receiver<SelectionMoveResult>,
     assignment_tx: mpsc::SyncSender<crate::runpill::AssignmentPill>,
-    assignment_rx: mpsc::Receiver<crate::runpill::AssignmentPill>,
+    assignment_rx: mpsc::Receiver<(
+        crate::runpill::AssignmentPill,
+        Result<(), koru_store_core::Code>,
+    )>,
     profile_cascade_tx: mpsc::Sender<ProfileCascadeCompletion>,
     profile_cascade_rx: mpsc::Receiver<ProfileCascadeCompletion>,
     profile_cascades_in_flight: HashSet<koru_core::ProfileId>,
@@ -6618,13 +6621,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let factory: koru_workspace::store::ClientFactory = std::sync::Arc::new(move ||
                     client_at_segment(&segment, assignment_root.as_deref()));
                 while let Ok(pill) = assignment_jobs.recv() {
-                    if pill.publish(factory.clone()).is_err() {
+                    let result = pill.publish(factory.clone()).map_err(|error| error.code);
+                    if let Err(code) = result {
                         // Keep Pending for explicit repair. Never replay this
                         // gesture in response to later observer notifications.
-                        tracing::warn!(thread = %pill.thread, document = %pill.document, "assignment link pending repair");
-                        continue;
+                        tracing::warn!(thread = %pill.thread, document = %pill.document, ?code, "assignment link pending repair");
                     }
-                    if committed.send(pill).is_err() { break; }
+                    if committed.send((pill, result)).is_err() { break; }
                     let _ = assignment_proxy.send_event(Wake::Store);
                 }
             });
@@ -7864,12 +7867,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let (mpsc::TrySendError::Full(pill) | mpsc::TrySendError::Disconnected(pill)) =
                     error;
                 tracing::warn!(thread = %pill.thread, document = %pill.document, "assignment writer unavailable, link pending repair");
+                for pane in self.panes.values_mut() {
+                    pane.view.assignment_written(
+                        pill.workspace,
+                        pill.document,
+                        pill.thread,
+                        Err(koru_store_core::Code::StorageFailed),
+                    );
+                }
             }
         }
-        while let Ok(pill) = self.assignment_rx.try_recv() {
+        while let Ok((pill, result)) = self.assignment_rx.try_recv() {
             for pane in self.panes.values_mut() {
                 pane.view
-                    .assignment_committed(pill.workspace, pill.document, pill.thread);
+                    .assignment_written(pill.workspace, pill.document, pill.thread, result);
             }
         }
         let schedule_pills: Vec<crate::schedulepill::SchedulePill> = self

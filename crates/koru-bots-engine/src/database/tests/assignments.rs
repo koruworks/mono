@@ -50,6 +50,10 @@ struct History {
 
 impl History {
     fn new(kind: &str) -> Self {
+        Self::before_upgrade(kind, 3)
+    }
+
+    fn before_upgrade(kind: &str, attempts: usize) -> Self {
         let old = Schema {
             database: DATABASE_NAME,
             understood: 6,
@@ -76,7 +80,23 @@ impl History {
                 effective_at_ms,created_at_ms,updated_at_ms) VALUES
                 ('{routine}','{bot}','{thread}','person',1,1,1,'Daily','Report',x'00',x'00',x'00',0,0,0)")).unwrap();
         }
-        for (index, occurrence) in occurrences.iter().enumerate() {
+        if kind == "conversation" {
+            let settings = crate::configuration::Configuration {
+                provider: "claude-acp".parse().unwrap(),
+                selection: Default::default(),
+                working_folder: None,
+                folder_since_ms: None,
+                switched_at_ms: None,
+                fresh_session: false,
+            };
+            c.execute(
+                "UPDATE bots SET settings=?1",
+                [serde_json::to_vec(&settings).unwrap()],
+            )
+            .unwrap();
+            crate::configuration::seed(&c, bot, thread).unwrap();
+        }
+        for (index, occurrence) in occurrences.iter().take(attempts).enumerate() {
             let [request, turn, delivery, owed, operation, output] =
                 std::array::from_fn(|_| Uuid::new_v4());
             let reply = replies[index];
@@ -167,6 +187,49 @@ impl History {
         ReferenceTarget::Conversation {
             thread: ChatId::from_uuid(self.thread),
         }
+    }
+}
+
+#[test]
+fn assignment_picker_can_link_a_pre_seven_conversation_and_its_page_without_any_new_work() {
+    let mut h = History::before_upgrade("conversation", 1);
+    let counts = |db: &Database| -> (u64, u64, u64, u64) {
+        db.connection
+            .query_row(
+                "SELECT (SELECT count(*) FROM turns),(SELECT count(*) FROM messages),
+            (SELECT count(*) FROM inbox),(SELECT count(*) FROM thread_assignments)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+    };
+    let before = counts(&h.db);
+    assert_eq!(before, (1, 2, 0, 0));
+    let list = command(
+        &mut h.db,
+        Command::Read {
+            query: Query::Conversations {
+                bot: h.bot,
+                after: None,
+                limit: 32,
+            },
+        },
+    );
+    let thread = serde_json::from_value(list["items"][0]["id"].clone()).unwrap();
+    let target = ReferenceTarget::Conversation { thread };
+    assert_eq!(target, h.target());
+    for _ in 0..2 {
+        let summary =
+            h.db.reference_summaries(&owner(), &[target])
+                .unwrap()
+                .remove(0);
+        assert_eq!(summary.status, ReferenceStatus::Replied);
+        assert!(summary.origin.is_none() && summary.link_state.is_none());
+        let page = summary.primary_artifact.unwrap();
+        assert_eq!(page.document_id, Some(h.doc));
+        assert_eq!(page.title, "First");
+        assert_eq!(counts(&h.db), before);
+        assert_eq!(h.db.assign_summary_rev(), 0);
     }
 }
 

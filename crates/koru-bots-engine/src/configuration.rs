@@ -193,9 +193,10 @@ impl Database {
         if current.provider != saved.provider {
             return Err(Error::InvalidRequest);
         }
-        // The newest turn, interrupted by the person's *Start new*.
+        // The newest turn, interrupted by the person's *Start new*, or
+        // explicitly retried after Stop revoked its provider credential.
         saved.fresh_session = self.connection.query_row(
-            "SELECT COALESCE((SELECT state='interrupted' AND json_extract(CAST(details AS TEXT),'$.fresh_session')=1 FROM turns WHERE bot=?1 AND thread=?2 ORDER BY generation DESC LIMIT 1),0)",
+            "SELECT COALESCE((SELECT state IN ('interrupted','stopped') AND json_extract(CAST(details AS TEXT),'$.fresh_session')=1 FROM turns WHERE bot=?1 AND thread=?2 ORDER BY generation DESC LIMIT 1),0)",
             [who.bot.to_string(), thread.to_string()],
             |r| r.get(0),
         )?;

@@ -15118,14 +15118,15 @@ impl View for MainView {
         .min()
     }
 
-    fn assignment_committed(
+    fn assignment_written(
         &mut self,
         workspace: koru_core::WorkspaceId,
         document: koru_core::DocumentId,
         thread: uuid::Uuid,
+        result: Result<(), koru_store_core::Code>,
     ) {
         self.assignment_observer
-            .committed(workspace, document, thread);
+            .written(workspace, document, thread, result);
     }
 
     fn maintain_assignments(
@@ -18323,6 +18324,8 @@ impl View for MainView {
             | self.open_pending_bot_role()
             | self.drain_bot_lifecycle_asks()
             | self.drain_bot_create_asks()
+            | self.drain_assignment_origin()
+            | self.drain_assignment_open()
             | self.drain_bot_child_open()
             | self.drain_bot_routine_open()
             | self.maintain_bot_trash();

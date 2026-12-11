@@ -186,7 +186,7 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
     let app = Router::new()
         .route("/v1/status", get(crate::status))
         .with_state(input);
-    for (manage, opted) in [(true, false), (false, true), (true, true)] {
+    for (manage, opted) in [(true, false), (false, false), (false, true), (true, true)] {
         let mut principal = Fixture::principal();
         if !manage {
             principal.scopes = vec!["bots.read".into()];
@@ -200,6 +200,16 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
             .oneshot(req.body(Body::empty()).unwrap())
             .await
             .unwrap();
+        if opted && !manage {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(error["code"], "forbidden");
+            continue;
+        }
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), 4096)
             .await

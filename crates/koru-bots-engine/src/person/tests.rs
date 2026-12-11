@@ -2,6 +2,7 @@
 use super::*;
 use crate::capacity::{Admission, Decision};
 use rusqlite::params;
+mod assignment;
 mod cards;
 mod handoff;
 mod lifecycle;

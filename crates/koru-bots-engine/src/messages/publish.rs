@@ -144,6 +144,15 @@ impl Database {
         if newer {
             return Err(Error::StaleTurn);
         }
+        // A delayed Stop for the old generation cannot cancel a retry
+        // between requeueing it and the worker's next claim.
+        if tx.query_row(
+            "SELECT json_extract(CAST(details AS TEXT),'$.assignment_retried') IS NOT NULL FROM turns WHERE id=?1",
+            [turn.id.to_string()],
+            |r| r.get::<_,bool>(0),
+        )? {
+            return Err(Error::StaleTurn);
+        }
         if !matches!(
             row.2.as_str(),
             "running" | "interrupted" | "needs_you" | "stopped"
@@ -161,6 +170,16 @@ impl Database {
         let mut cancelled=tx.execute("UPDATE obligations SET state='cancelled' WHERE state IN ('owed','delivered') AND id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])? as u64;
         tx.execute("DELETE FROM inbox WHERE id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])?;
         if failed_start {
+            if row.2 != "stopped" {
+                tx.execute(
+                    "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.stopped_pending',
+                        (SELECT i.id FROM inbox i JOIN messages m ON m.id=i.message
+                         WHERE i.thread=?1 AND i.bot=?2 AND m.sender=?4 ORDER BY m.sequence LIMIT 1)) AS BLOB)
+                     WHERE id=?3 AND reply_message IS NULL
+                       AND EXISTS(SELECT 1 FROM thread_assignments WHERE thread=?1 AND draft=0)",
+                    params![row.0, row.1, turn.id.to_string(), person.sender],
+                )?;
+            }
             tx.execute("DELETE FROM inbox WHERE thread=?1 AND bot=?2 AND id IN (SELECT id FROM obligations WHERE thread=?1 AND bot=?2 AND state='owed')",params![row.0, row.1])?;
             cancelled += tx.execute("UPDATE obligations SET state='cancelled' WHERE thread=?1 AND bot=?2 AND state='owed'",params![row.0, row.1])? as u64;
         }

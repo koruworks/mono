@@ -103,6 +103,14 @@ impl AssignmentReplica {
         Ok(())
     }
 
+    /// Distinguish a removed origin from a live node with a removed link.
+    pub fn origin_node(&self, origin: Option<NodeId>) -> Option<NodeId> {
+        let id = node(&self.0, origin)?;
+        let tid = self.0.tree_id(id).ok()?;
+        (!self.0.nodes().is_node_deleted(&tid).unwrap_or(true) && !self.0.in_trash(id))
+            .then_some(id)
+    }
+
     pub fn present(&self, origin: Option<NodeId>, thread: Uuid) -> bool {
         node(&self.0, origin).is_some_and(|id| assignments(&self.0, id).contains(&thread))
     }
@@ -116,6 +124,8 @@ pub struct AssignmentWatch {
     containers: HashMap<ContainerID, NodeId>,
     ancestry: HashMap<TreeID, HashSet<NodeId>>,
     last_live_seen: HashSet<Uuid>,
+    assignment_attrs: HashMap<NodeId, HashSet<AttrId>>,
+    seeded_at: Option<VersionVector>,
 }
 
 #[derive(Default)]
@@ -132,6 +142,7 @@ impl AssignmentWatch {
         origins: impl IntoIterator<Item = (Uuid, Option<NodeId>)>,
     ) {
         *self = Self::default();
+        self.seeded_at = Some(doc.version());
         for (thread, origin) in origins {
             if let Some(id) = node(doc, origin) {
                 self.nodes.entry(id).or_default().push(thread);
@@ -139,7 +150,9 @@ impl AssignmentWatch {
         }
         for id in self.nodes.keys().copied().collect::<Vec<_>>() {
             self.index(doc, id);
-            self.last_live_seen.extend(assignments(doc, id));
+            let linked = assignments(doc, id);
+            self.last_live_seen
+                .extend(self.nodes[&id].iter().filter(|t| linked.contains(t)));
         }
     }
 
@@ -154,6 +167,14 @@ impl AssignmentWatch {
             return;
         };
         self.containers.insert(meta.id(), id);
+        self.assignment_attrs.insert(
+            id,
+            read_attrs(&meta)
+                .iter()
+                .filter(|a| assignment_thread(a).is_some())
+                .map(|a| a.id)
+                .collect(),
+        );
         for key in [K_ATTRS, K_TEXT] {
             if let Some(ValueOrContainer::Container(c)) = meta.get(key) {
                 self.containers.insert(c.id(), id);
@@ -170,6 +191,11 @@ impl AssignmentWatch {
         to: &VersionVector,
     ) -> AssignmentTouches {
         let mut out = AssignmentTouches::default();
+        // During initial discovery the live document can change while
+        // the Store read is in flight. Its deleted attribute ids then
+        // predate this index. Inspect those once, even if absent now.
+        let catching_up = self.seeded_at.take().is_some_and(|v| &v != from);
+        let mut assigned = [false; 2];
         let mut candidates: HashMap<(NodeId, bool), bool> = HashMap::new();
         let mut structure = HashMap::new();
         for change in doc
@@ -198,14 +224,18 @@ impl AssignmentWatch {
                         key,
                         value: LoroValue::String(role),
                     }) if key == K_ATTR_ROLE && role.as_str() == ROLE_BOT_ASSIGNMENT => {
+                        assigned[usize::from(local)] = true;
                         out.discover |= !local;
                         continue;
                     }
                     JsonOpContent::Map(
                         JsonMapOp::Insert { key, .. } | JsonMapOp::Delete { key },
                     ) => {
-                        if AttrId::parse(&key).is_some() {
-                            true
+                        if let Some(attr) = AttrId::parse(&key) {
+                            catching_up
+                                || id
+                                    .and_then(|node| self.assignment_attrs.get(&node))
+                                    .is_some_and(|ids| ids.contains(&attr))
                         } else if key == K_ATTRS || key == K_TEXT || key == K_TRASHED_AT {
                             false
                         } else {
@@ -215,13 +245,13 @@ impl AssignmentWatch {
                     JsonOpContent::Text(JsonTextOp::Mark { style_key, .. })
                         if style_key == PILL_KEY =>
                     {
-                        true
+                        false
                     }
                     JsonOpContent::Text(JsonTextOp::Delete { .. }) => false,
                     JsonOpContent::Text(JsonTextOp::Insert { text, .. })
                         if text.contains(ANCHOR_STR) =>
                     {
-                        true
+                        false
                     }
                     _ => continue,
                 };
@@ -248,17 +278,30 @@ impl AssignmentWatch {
                 }
             }
         }
+        // Local edits and an incoming frame may touch the same row in
+        // one pass. Compare both to the same previous membership before
+        // updating it. A known assignment operation wins over incidental
+        // text deletes from the other side.
+        let mut rows: HashMap<NodeId, [Option<bool>; 2]> = HashMap::new();
         for ((id, local), forced) in candidates {
+            let side = usize::from(local);
+            rows.entry(id).or_default()[side] = Some(forced || assigned[side]);
+        }
+        for (id, sides) in rows {
             let now = assignments(doc, id);
             self.index(doc, id);
             for thread in &self.nodes[&id] {
                 let present = now.contains(thread);
-                if forced || present != self.last_live_seen.contains(thread) {
-                    if local {
-                        out.local.insert(*thread);
-                    } else {
-                        out.external.insert(*thread);
-                    }
+                let changed = present != self.last_live_seen.contains(thread);
+                let touched = |side: usize| {
+                    sides[side]
+                        .is_some_and(|forced| forced || (changed && sides[1 - side] != Some(true)))
+                };
+                if touched(1) {
+                    out.local.insert(*thread);
+                }
+                if touched(0) {
+                    out.external.insert(*thread);
                 }
                 if present {
                     self.last_live_seen.insert(*thread);

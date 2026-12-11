@@ -864,6 +864,51 @@ impl MainView {
         self.ask_abandon_creation(name, super::trash::AbandonFrom::Tab(draft))
     }
 
+    /// Pills and Main timeline references both lead to an interactive Bot
+    /// conversation. Preserve the source tab and honor split/background
+    /// dispositions. The normal asynchronous label reader handles a click
+    /// that beats the first authorized summaries read.
+    pub(super) fn drain_assignment_open(&mut self) -> bool {
+        let Some((thread, where_)) = self.take_wants_assignment_open() else {
+            return false;
+        };
+        self.open_assignment_thread(thread, where_)
+    }
+
+    fn open_assignment_thread(
+        &mut self,
+        thread: uuid::Uuid,
+        where_: koru_editor::OpenWhere,
+    ) -> bool {
+        use koru_editor::OpenWhere;
+        if !crate::bots::shown() {
+            return false;
+        }
+        let chat = koru_ai_ui::ChatId::from_uuid(thread);
+        let known = self.known_chat(chat);
+        if matches!(known, Some(Known::Ordinary)) {
+            return false;
+        }
+        let where_ = match where_ {
+            OpenWhere::Split(_) | OpenWhere::BackgroundTab => where_,
+            _ => {
+                if let Some(Known::Bot { bot, .. }) = known
+                    && let Some(row) = self.roster_bot(bot)
+                {
+                    return self.open_bot_conversation(row, chat);
+                }
+                OpenWhere::NewTab
+            }
+        };
+        self.open_chat_where(
+            koru_editor::ChatTarget {
+                chat: thread,
+                block: None,
+            },
+            where_,
+        )
+    }
+
     /// **A link in the band over a Bot's conversation** (M6, contract 7.5):
     /// a request card's *Open conversation* — the asked Bot's — or a child
     /// conversation's *Open {bot}'s conversation* — the asking Bot's. Both

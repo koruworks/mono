@@ -84,6 +84,11 @@ impl AiChatView {
         self.surface.drain_in_background(std::time::Instant::now())
     }
 
+    /// Accept replies already in transit without scheduling a hidden poll.
+    pub(crate) fn drain_queued_updates(&mut self) -> bool {
+        self.surface.drain_updates()
+    }
+
     /// When a tab behind another should next hear its news: while a reply
     /// it sent is on its way or running, and never otherwise.
     pub fn background_deadline(&self) -> Option<std::time::Instant> {

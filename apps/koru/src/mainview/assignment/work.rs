@@ -22,7 +22,7 @@ pub(super) fn failure(code: &str) -> Key {
         // The gateway scope check and the engine ownership check both
         // answer HTTP 403, with distinct stable codes.
         code if code == koru_ai_core::bots::BotError::Forbidden.code() => Key::AssignDenied,
-        "forbidden" | "not_allowed" | "access_denied" => Key::AssignDenied,
+        "forbidden" | "not_allowed" | "access_denied" | "unauthenticated" => Key::AssignDenied,
         "offline" | "gateway_unavailable" | "transport" => Key::AssignOffline,
         _ => Key::AssignUnavailable,
     }

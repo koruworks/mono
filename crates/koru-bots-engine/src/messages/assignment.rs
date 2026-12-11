@@ -428,5 +428,66 @@ pub(crate) fn reconcile(
     Ok(link)
 }
 
+/// Retry a terminal assignment in the same transaction as the person's
+/// command receipt. Reuse the original obligations and their bound files.
+/// A stopped reply and any saved output remain immutable history.
+pub(crate) fn retry(
+    c: &Connection,
+    who: &Person,
+    thread: Uuid,
+    bot: Uuid,
+    turn: Uuid,
+    now: i64,
+) -> Result<(), Error> {
+    let params = params![
+        thread.to_string(),
+        bot.to_string(),
+        turn.to_string(),
+        who.owner
+    ];
+    let changed = c.execute(
+        "UPDATE turns AS t SET details=CAST(json_set(CAST(details AS TEXT),
+             '$.assignment_retried',json('true'),'$.fresh_session',json('true')) AS BLOB)
+         WHERE thread=?1 AND bot=?2 AND id=?3 AND state IN ('stopped','interrupted')
+           AND json_extract(CAST(details AS TEXT),'$.assignment_retried') IS NULL
+           AND EXISTS(SELECT 1 FROM thread_assignments WHERE thread=?1 AND owner=?4 AND draft=0)
+           AND NOT EXISTS(SELECT 1 FROM turns WHERE thread=?1 AND bot=?2 AND generation>t.generation)
+           AND NOT EXISTS(SELECT 1 FROM inbox WHERE thread=?1)",
+        params,
+    )?;
+    if changed != 1 {
+        return Err(Error::StaleTurn);
+    }
+    // A failed start may not have had a delivery yet. In that case Stop
+    // captured the first waiting request, not an arbitrary old cancellation.
+    let queued = c.execute(
+        "INSERT INTO inbox(id,thread,message,bot,accepted_at_ms)
+         SELECT o.id,o.thread,o.message,o.bot,?4 FROM obligations o
+         JOIN messages m ON m.id=o.message
+         WHERE o.thread=?1 AND o.bot=?2 AND o.state IN ('cancelled','refused')
+           AND o.answered_by IS NULL AND m.sender=?5
+           AND (o.id IN (SELECT x.obligation FROM delivery_obligations x
+                         JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?3)
+                OR o.id=(SELECT json_extract(CAST(details AS TEXT),'$.stopped_pending')
+                         FROM turns WHERE id=?3))",
+        params![
+            thread.to_string(),
+            bot.to_string(),
+            turn.to_string(),
+            now,
+            who.sender
+        ],
+    )?;
+    if queued == 0 {
+        return Err(Error::StaleTurn);
+    }
+    c.execute(
+        "UPDATE obligations SET state='owed' WHERE id IN
+        (SELECT id FROM inbox WHERE thread=?1 AND bot=?2)",
+        params![thread.to_string(), bot.to_string()],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

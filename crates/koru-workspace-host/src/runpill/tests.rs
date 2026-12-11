@@ -8,6 +8,56 @@ use koru_core::{DocumentId, DocumentReference, NodeId, WorkspaceId};
 
 use super::*;
 
+#[test]
+fn assignment_checks_trash_and_missing_catalog_entries_before_publishing() {
+    use koru_store_core::{ids, manifest::Manifest, model::Timestamp};
+    let at = Timestamp::from_millis(123);
+    let mut catalog = Manifest::create(ids::WorkspaceId::new(), "Workspace", at).unwrap();
+    let parent = ids::DocumentId::new();
+    let page = ids::DocumentId::new();
+    catalog
+        .add_document(parent, "Folder", "page", None)
+        .unwrap();
+    assert_eq!(
+        assignment_live(&catalog.entries(), page).unwrap_err().code,
+        koru_store_core::Code::DocumentNotFound
+    );
+    catalog
+        .add_document(page, "Page", "page", Some(parent))
+        .unwrap();
+    assert!(assignment_live(&catalog.entries(), page).unwrap());
+    catalog.trash_document(parent, at, None).unwrap();
+    assert!(!assignment_live(&catalog.entries(), page).unwrap());
+}
+
+#[test]
+fn assignment_never_resurrects_an_origin_deleted_in_flight_and_repair_preserves_edits() {
+    let (mut workspace, document, root) = holding();
+    let node = row(&mut workspace, root, "Draft");
+    let pill = AssignmentPill {
+        workspace: WorkspaceId::new(),
+        document,
+        node,
+        thread: uuid::Uuid::new_v4(),
+        label: "@CFO".into(),
+    };
+    workspace.ws.insert_text(node, 5, " after edit").unwrap();
+    workspace.ws.enable_undo();
+    workspace.ws.trash(node, 1, None).unwrap();
+    let version = workspace.ws.version();
+    assert!(pill.insert(&mut workspace.ws).is_err());
+    assert_eq!(workspace.ws.version(), version);
+    assert!(workspace.ws.undo().unwrap());
+    pill.insert(&mut workspace.ws).unwrap();
+    let repaired = workspace.ws.version();
+    pill.insert(&mut workspace.ws).unwrap();
+    assert_eq!(workspace.ws.version(), repaired);
+    assert_eq!(
+        workspace.ws.read(node).unwrap().content.as_text().unwrap(),
+        format!("Draft after edit {}", koru_core::ANCHOR)
+    );
+}
+
 /// A workspace holding one document, no store behind it.
 fn holding() -> (koru_workspace::Workspace, DocumentId, NodeId) {
     let mut doc = WorkspaceDoc::create(WorkspaceId::new(), "Work").unwrap();

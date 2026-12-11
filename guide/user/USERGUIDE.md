@@ -7153,6 +7153,16 @@ To link to an existing conversation, type `@`, highlight a Bot, then
 type `#` and choose the thread. This adds a link without sending a
 message. Backspace over the `#` returns to the Bot list. Escape cancels.
 
+Open the link to ask a follow-up, answer a question or stop the Bot.
+If work stops or fails, review any partial results before choosing
+**Retry**. The conversation keeps the files you sent. You can also
+find the conversation in the Bot's Main chat.
+
+If the source still exists but its link is missing, open the conversation
+and choose **Link to origin** to put the link back. If the source is
+unavailable, check access to its workspace. A removed paragraph or task
+must be restored before you can link it again.
+
 ## A Bot's Library
 
 Open a Bot, then **Settings → Library**. **Open role page** opens its standing

@@ -2396,12 +2396,13 @@ pub trait View {
     fn background_deadline(&self) -> Option<std::time::Instant> {
         None
     }
-    /// A pill insertion received durable confirmation from Store.
-    fn assignment_committed(
+    /// A pill insertion received durable confirmation or requires explicit repair.
+    fn assignment_written(
         &mut self,
         _workspace: koru_core::WorkspaceId,
         _document: koru_core::DocumentId,
         _thread: uuid::Uuid,
+        _result: Result<(), koru_store_core::Code>,
     ) {
     }
 

@@ -540,7 +540,7 @@ pub(super) const RECORDS: &[Entry] = &[
     ),
     // Construction: each view wraps a domain surface (see each crate's
     // record for what building that surface starts); the app adds only a
-    // clip, a translate and, for a terminal, a status line
+    // clip, a translate, a terminal status line or the assignment origin bar
     record(
         "H-APP-TAB-HOSTS",
         "AiChatView",
@@ -554,6 +554,7 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_NOT_ON_PHONES,
         &[
             support("koru::ai_chat_view::AiChatView"),
+            painter("koru::bots::view::BotView::origin_bar"),
             support("koru::search::SearchSurface"),
             support("koru::search::SearchSurface::draw_modal"),
             support("koru::settings_view::SettingsView"),

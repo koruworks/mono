@@ -67,6 +67,43 @@ pub struct AssignmentPill {
     pub label: String,
 }
 
+/// Check the manifest on the worker before touching a source. A missing
+/// catalog entry is not proof of a deletion. Trash is inherited from a parent.
+pub fn assignment_document(
+    client: &koru_api_client::Client,
+    workspace: koru_core::WorkspaceId,
+    document: DocumentId,
+) -> Result<bool, koru_store_core::Error> {
+    use koru_store_core::ids::{DocumentId, WorkspaceId};
+    let entries = client
+        .store()
+        .documents(WorkspaceId::from_uuid(workspace.as_uuid()))?;
+    assignment_live(&entries, DocumentId::from_uuid(document.as_uuid()))
+}
+
+fn assignment_live(
+    entries: &[koru_store_core::model::DocumentEntry],
+    mut document: koru_store_core::ids::DocumentId,
+) -> Result<bool, koru_store_core::Error> {
+    let rows: std::collections::HashMap<_, _> = entries.iter().map(|e| (e.id, e)).collect();
+    for _ in 0..rows.len() {
+        let Some(row) = rows.get(&document) else {
+            break;
+        };
+        if row.trashed_at.is_some() {
+            return Ok(false);
+        }
+        let Some(parent) = row.parent else {
+            return Ok(true);
+        };
+        document = parent;
+    }
+    Err(koru_store_core::Error::new(
+        koru_store_core::Code::DocumentNotFound,
+        "assignment document unavailable",
+    ))
+}
+
 impl AssignmentPill {
     /// Keep the write on its own replica. The only success signal is a durable
     /// Store acknowledgement (or a snapshot already containing the anchor).
@@ -74,13 +111,13 @@ impl AssignmentPill {
         &self,
         factory: koru_workspace::store::ClientFactory,
     ) -> Result<(), koru_store_core::Error> {
+        if !assignment_document(&factory()?, self.workspace, self.document)? {
+            return Err(koru_store_core::Error::new(
+                koru_store_core::Code::DocumentNotFound,
+                "assignment origin in trash",
+            ));
+        }
         koru_workspace::edit_foreign_document(factory, self.workspace, self.document, |doc| {
-            if !doc.compatibility().writable() || doc.in_trash(self.node) {
-                return Err(koru_store_core::Error::new(
-                    koru_store_core::Code::CrdtRejected,
-                    "assignment origin is not writable",
-                ));
-            }
             self.insert(doc).map_err(|_| {
                 koru_store_core::Error::new(
                     koru_store_core::Code::CrdtRejected,
@@ -91,6 +128,11 @@ impl AssignmentPill {
     }
 
     fn insert(&self, doc: &mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError> {
+        if !doc.compatibility().writable() || doc.in_trash(self.node) {
+            return Err(koru_core::StoreError::Malformed(
+                "assignment origin is not writable",
+            ));
+        }
         append(
             doc,
             self.node,

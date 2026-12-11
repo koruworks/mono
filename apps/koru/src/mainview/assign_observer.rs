@@ -3,6 +3,7 @@
 //! One bounded background reader per window. Live versions tell us when to
 //! look. Only a replica read with Store's durable sequence can report a link.
 
+mod header;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -26,6 +27,14 @@ use uuid::Uuid;
 type Key = (WorkspaceId, DocumentId);
 type Stamp = (u64, u64);
 type Revision = (String, u64);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Failure {
+    Denied,
+    Unavailable,
+    Removed,
+    Offline,
+}
 
 struct PendingLocal {
     earliest_vv: VersionVector,
@@ -54,6 +63,8 @@ struct Document {
     replica: Replica,
     tracked: bool,
     committed: bool,
+    ready: bool,
+    failure: Option<Failure>,
     retry: Option<Instant>,
     attempts: u8,
 }
@@ -157,13 +168,15 @@ impl Document {
         &mut self,
         flight: InFlight,
         replica: Replica,
-        success: bool,
+        result: Result<(), Failure>,
         doc: Option<&WorkspaceDoc>,
         now: Instant,
     ) {
         self.in_flight = false;
         self.replica = replica;
-        if !success && self.attempts < 2 {
+        self.ready = result.is_ok();
+        self.failure = result.err();
+        if self.failure == Some(Failure::Offline) && self.attempts < 2 {
             self.attempts += 1;
             self.all_dirty |= flight.launch_all;
             self.discover |= flight.discover;
@@ -174,7 +187,7 @@ impl Document {
         } else {
             self.committed = self.pending && self.committed;
         }
-        if success && flight.discover {
+        if self.ready && flight.discover {
             self.tracked = !self.replica.origins.is_empty();
             self.watch = AssignmentWatch::default();
             if let Some(doc) = doc {
@@ -193,11 +206,16 @@ impl Document {
 
 #[derive(Default)]
 pub(super) struct Observer {
+    header_thread: Option<Uuid>,
+    header: Option<ReferenceSummary>,
+    writing: HashSet<Uuid>,
+    write_failure: Option<koru_i18n::Key>,
     documents: HashMap<Key, Document>,
     active: Option<(u64, Option<Key>, bool)>,
     stamp: Stamp,
     visible_threads: Vec<Uuid>,
     revision: Option<Revision>,
+    status_failure: Option<Failure>,
     poll: Option<Instant>,
     deadline: Option<Instant>,
     worker: Option<Worker>,
@@ -229,29 +247,48 @@ impl Observer {
         self.offline_attempts = 0;
         self.stamp.0 += 1;
         self.revision = None;
+        self.status_failure = None;
         self.poll = None;
     }
 
     fn apply_status(
         &mut self,
         stamp: Stamp,
-        revision: Option<Revision>,
+        revision: Result<Revision, Failure>,
         items: Option<Vec<ReferenceSummary>>,
         now: Instant,
     ) -> Option<Vec<ReferenceSummary>> {
         if stamp != self.stamp {
             return None;
         }
-        self.revision = revision;
+        let reconnect = match (&self.revision, &revision) {
+            (Some((before, _)), Ok((after, _))) => before != after,
+            (None, Ok(_)) => self.header.is_some(),
+            _ => false,
+        };
+        self.status_failure = revision.as_ref().err().copied();
+        self.revision = revision.ok();
         self.offline_attempts = if self.revision.is_none() {
             self.offline_attempts.saturating_add(1)
         } else {
             0
         };
-        self.paused = self.offline_attempts >= 3
+        self.paused = self.status_failure == Some(Failure::Denied)
             || (self.revision.is_some() && items.as_ref().is_some_and(Vec::is_empty));
-        self.poll = (!self.paused)
-            .then_some(now + Duration::from_secs(if self.revision.is_some() { 1 } else { 5 }));
+        // An engine restart need not reconnect the document's Store session.
+        // Back off just the visible status probe. This never schedules a
+        // reconciliation read or a content write.
+        let seconds = match self.offline_attempts {
+            0 => 1,
+            1 => 5,
+            2 => 10,
+            3 => 20,
+            _ => 30,
+        };
+        self.poll = (!self.paused).then_some(now + Duration::from_secs(seconds));
+        if let Some(items) = &items {
+            self.receive_header(items, reconnect);
+        }
         items
     }
 
@@ -266,6 +303,7 @@ impl Observer {
         let mut summaries = None;
         let key = active.and_then(|(_, k, _)| k);
         let activated = self.active != active;
+        let switched = self.active.map(|v| v.0) != active.map(|v| v.0);
         let changed = self.visible_threads != threads;
         if activated || changed {
             self.refresh();
@@ -276,13 +314,13 @@ impl Observer {
             }
         }
         self.deadline = None;
-        self.update_sources(task_sources, activated);
-        if self.observe_documents(workspace, key, changed) {
+        self.update_sources(task_sources, switched);
+        if self.observe_documents(workspace, key.or_else(|| self.header_key()), changed) {
             self.refresh()
         }
         summaries = self.receive(workspace, now).or(summaries);
         if active.is_some() {
-            self.schedule(workspace, key, now)
+            self.schedule(workspace, key.or_else(|| self.header_key()), now)
         }
         summaries
     }
@@ -407,12 +445,10 @@ impl Observer {
         None
     }
 
-    fn schedule(&mut self, workspace: &Workspace, key: Option<Key>, now: Instant) {
-        let wait = now + Duration::from_millis(40);
-        if self.busy {
-            self.deadline = Some(wait);
-            return;
-        }
+    /// The status cadence belongs to the clock, independent of document
+    /// edits. A visible pill needs the existing gateway probe even without
+    /// any Bot tabs. Only a revision change needs a summary fetch.
+    fn due(&mut self, key: Option<Key>, now: Instant) -> (bool, Option<Key>) {
         let status_due = !self.paused
             && !self.visible_threads.is_empty()
             && self.poll.is_none_or(|at| now >= at);
@@ -437,6 +473,25 @@ impl Observer {
         {
             self.deadline = Some(self.deadline.map_or(poll, |t| t.min(poll)));
         }
+        (status_due, read_key)
+    }
+
+    fn status_job(&mut self) -> StatusJob {
+        self.stamp.1 += 1;
+        StatusJob {
+            stamp: self.stamp,
+            threads: self.visible_threads.clone(),
+            previous: self.revision.clone(),
+        }
+    }
+
+    fn schedule(&mut self, workspace: &Workspace, key: Option<Key>, now: Instant) {
+        let wait = now + Duration::from_millis(40);
+        if self.busy {
+            self.deadline = Some(wait);
+            return;
+        }
+        let (status_due, read_key) = self.due(key, now);
         if !status_due && read_key.is_none() {
             return;
         }
@@ -446,22 +501,18 @@ impl Observer {
         if self.worker.is_none() {
             self.worker = Worker::spawn()
         }
-        let Some(worker) = self.worker.as_ref() else {
+        if self.worker.is_none() {
             return;
-        };
+        }
         let read = read_key.and_then(|k| {
             let (flight, replica) = self.documents.get_mut(&k)?.launch(now)?;
             Some((k, flight, replica))
         });
-        let status = status_due.then(|| {
-            self.stamp.1 += 1;
-            StatusJob {
-                stamp: self.stamp,
-                threads: self.visible_threads.clone(),
-                previous: self.revision.clone(),
-            }
-        });
-        if worker
+        let status = status_due.then(|| self.status_job());
+        if self
+            .worker
+            .as_ref()
+            .expect("worker started")
             .tx
             .try_send(Work {
                 client,
@@ -487,6 +538,9 @@ impl MainView {
         visible: bool,
         focused: bool,
     ) -> bool {
+        if !koru_features::bots() {
+            return false;
+        }
         let tab = self.tabs().active_tab();
         let tasks = tab.view.tasks();
         let key = tab
@@ -505,15 +559,31 @@ impl MainView {
             }
         }
         let active = visible.then_some((tab.id, key, focused));
+        let header_thread = match &tab.view {
+            super::TabView::Bot(view) if visible => view.assignment_thread_to_observe(),
+            _ => None,
+        };
         let mut threads = if visible {
             self.visible_assignment_threads()
         } else {
             Vec::new()
         };
+        let observer = &mut self.assignment_observer;
+        if observer.header_thread != header_thread || observer.active != active {
+            observer.header = None;
+            observer.write_failure = None;
+            observer.header_thread = header_thread;
+        }
+        threads.extend(header_thread);
         threads.sort_unstable();
         threads.dedup();
-        self.assignment_observer
-            .maintain(workspace, active, threads, sources, now)
-            .is_some_and(|items| visible && self.set_assignment_summaries(&items))
+        let items = observer.maintain(workspace, active, threads, sources, now);
+        if !visible {
+            return false;
+        }
+        if matches!(self.tabs().active_tab().view, super::TabView::Bot(_)) {
+            return self.update_assignment_header();
+        }
+        items.is_some_and(|items| self.set_assignment_summaries(&items))
     }
 }

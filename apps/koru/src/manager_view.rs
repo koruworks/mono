@@ -1095,14 +1095,15 @@ impl View for ManagerView {
         }
     }
 
-    fn assignment_committed(
+    fn assignment_written(
         &mut self,
         workspace: koru_core::WorkspaceId,
         document: koru_core::DocumentId,
         thread: uuid::Uuid,
+        result: Result<(), koru_store_core::Code>,
     ) {
         if let Self::Container(view) = self {
-            view.assignment_committed(workspace, document, thread);
+            view.assignment_written(workspace, document, thread, result);
         }
     }
 

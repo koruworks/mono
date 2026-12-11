@@ -1514,7 +1514,7 @@ pub(crate) fn read(reply: Result<BotResponse, Said>) -> Result<Bot, Failure> {
 pub(crate) fn connect(root: Option<&std::path::Path>) -> Option<koru_api_client::Client> {
     connect_checked(root).ok()
 }
-fn connect_checked(
+pub(crate) fn connect_checked(
     root: Option<&std::path::Path>,
 ) -> Result<koru_api_client::Client, koru_store_core::Error> {
     let segment = koru_channel::segment();

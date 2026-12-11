@@ -103,6 +103,7 @@ fn assignment_forbidden_and_offline_keep_staged_ids_for_retry_or_cancel() {
         .unwrap();
     for (code, key) in [
         ("forbidden", Key::AssignDenied),
+        ("unauthenticated", Key::AssignDenied),
         ("wrong_owner", Key::AssignDenied),
         ("gateway_unavailable", Key::AssignOffline),
         ("busy", Key::AssignUnavailable),
@@ -127,6 +128,61 @@ fn assignment_forbidden_and_offline_keep_staged_ids_for_retry_or_cancel() {
     assert!(
         matches!(draft.cancel(),Some(Command::CancelPreparedAssignment{thread:held}) if held==thread)
     );
+}
+
+#[test]
+fn assignment_uses_the_pinned_tab_home_and_the_task_rows_own_home() {
+    use crate::panes::explore::rail::{Bucket, RailTarget};
+    let (mut view, _) = super::super::harness::on_document();
+    let index = view.tabs().active();
+    let other = WorkspaceId::new();
+    let document = DocumentId::new();
+    let tab = view.tabs_mut().get_mut(index).unwrap();
+    tab.document = Some(document);
+    tab.home = Some(other);
+    assert_ne!(view.current_workspace(), Some(other));
+    assert_eq!(view.assignment_home(), Some(other));
+    assert!(view.begin_assignment(document, NodeId::new(), "Research".into(), None, false));
+    let modal = view.assignments.modal.take().unwrap();
+    assert_eq!(modal.workspace, other);
+    assert_eq!(modal.draft.entity.workspace_id, other.as_uuid());
+    assert_eq!(modal.draft.context[0].workspace_id, other.as_uuid());
+    assert!(modal.pages.is_empty());
+
+    assert!(view.open_tasks_tab(RailTarget::Bucket(Bucket::Today), false));
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let node = NodeId::new();
+    let row = crate::tasks_view::TaskEntry::of(
+        &koru_store_wire::tasks::TaskRow {
+            workspace: koru_store_core::ids::WorkspaceId::new(),
+            document: koru_store_core::ids::DocumentId::new(),
+            node: node.to_storage(),
+            task: "task".into(),
+            node_kind: "paragraph".into(),
+            lifecycle: "open".into(),
+            document_trashed: false,
+            in_trash: false,
+            breadcrumb: String::new(),
+            title: "Research".into(),
+            attributes: Vec::new(),
+            bucket: None,
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    let (document, home) = (row.document, row.workspace);
+    let super::super::TabView::Tasks(page) = view.active_view() else {
+        panic!()
+    };
+    page.seed_for_test(vec![row], today);
+    assert_ne!(view.current_workspace(), Some(home));
+    assert!(view.begin_assignment(document, node, "Research".into(), None, true));
+    let modal = view.assignments.modal.take().unwrap();
+    assert_eq!(modal.workspace, home);
+    assert_eq!(modal.draft.entity.workspace_id, home.as_uuid());
+    assert_eq!(modal.draft.context[0].workspace_id, home.as_uuid());
+    assert!(modal.pages.is_empty());
 }
 
 #[test]

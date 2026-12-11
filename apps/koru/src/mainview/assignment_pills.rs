@@ -23,6 +23,17 @@ impl MainView {
     }
 
     pub(super) fn set_assignment_summaries(&mut self, summaries: &[ReferenceSummary]) -> bool {
+        // Only the authorized, target-addressed read may tell us who owns a
+        // thread. A pasted pill's label can be stale or user-authored.
+        for summary in summaries {
+            if let Some(bot) = summary.participants.first() {
+                self.bot_labels.learn_bot(
+                    summary.target.thread(),
+                    koru_ai_core::bots::BotId::from_uuid(bot.bot_id),
+                    &bot.name,
+                );
+            }
+        }
         let captions: HashMap<_, _> = summaries
             .iter()
             .map(|summary| {

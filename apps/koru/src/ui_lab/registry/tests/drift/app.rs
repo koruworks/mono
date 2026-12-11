@@ -38,6 +38,14 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/app_menu.rs"),
     ),
     (
+        "apps/koru/src/bots/view.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view.rs"),
+    ),
+    (
+        "apps/koru/src/bots/view/assignment.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view/assignment.rs"),
+    ),
+    (
         "apps/koru/src/build_stamp.rs",
         include_str!("../../../../../../../apps/koru/src/build_stamp.rs"),
     ),
@@ -172,6 +180,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/assign_observer.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/assign_observer.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer/header.rs"),
     ),
     (
         "apps/koru/src/mainview/assign_observer/transport.rs",
@@ -1726,12 +1738,9 @@ pub(super) const ROOTS: &[Root] = &[
                 "app_menu",
                 Module::Excluded("io: the Linux desktop entry's worker; draws nothing"),
             ),
-            (
-                "bots",
-                Module::Excluded(
-                    "Bots branch: the Bot tab, roster, context panes and their links; UI Lab record pending",
-                ),
-            ),
+            // The Bot tab hosts the managed conversation and the assignment
+            // origin bar. Roster and context panes still await dedicated records.
+            ("bots", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "build_stamp",
                 Module::Excluded("data: the build's branch, which the caption's branch chip draws"),

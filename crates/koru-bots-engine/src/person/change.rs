@@ -608,7 +608,7 @@ pub(super) fn apply(
             messages::authorize_bot(&tx, who, current.bot)?;
             let changed=tx.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0 AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread AND newer.bot=turns.bot AND newer.generation>turns.generation)",params![turn.to_string(),thread.to_string()])?;
             if changed != 1 {
-                return Err(Error::StaleTurn);
+                messages::assignment::retry(&tx, who, *thread, current.bot, *turn, now)?;
             }
             let turn_bot: String = tx.query_row(
                 "SELECT bot FROM turns WHERE id=?1",

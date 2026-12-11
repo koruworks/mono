@@ -140,6 +140,13 @@ impl folders::Folders for Fs {
     }
 }
 struct Fixture {
+    engine: Arc<
+        Mutex<(
+            koru_bots_engine::Database,
+            koru_bots_engine::observations::LiveEvents,
+            koru_bots_engine::questions::Transient,
+        )>,
+    >,
     gateway: Gateway,
     store: Arc<Store>,
     fs: Arc<Fs>,
@@ -178,6 +185,7 @@ impl Fixture {
             koru_bots_engine::questions::Transient::default(),
         )));
         let person_database = database.clone();
+        let engine = database.clone();
         let attachment_database = database.clone();
         let abandon = Arc::new(AtomicBool::new(false));
         let flag = abandon.clone();
@@ -271,6 +279,7 @@ impl Fixture {
             panic!()
         };
         Self {
+            engine,
             gateway,
             store,
             fs,

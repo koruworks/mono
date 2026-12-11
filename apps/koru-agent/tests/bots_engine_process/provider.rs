@@ -139,14 +139,24 @@ pub fn run() {
                     }
                     trace("attachment-bytes-verified");
                 }
-                let workspace = input["delivery"]["work"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .flat_map(|m| m["content"]["references"].as_array().unwrap())
-                    .find(|r| r["kind"] == "fixture_workspace")
-                    .unwrap()["workspace"]
-                    .clone();
+                let workspace = if work[0]["content"]["body"] == "SYNTHETIC ASSIGNMENT" {
+                    assert_eq!(work.len(), 1);
+                    let content = &work[0]["content"];
+                    assert_eq!(content["references"][0]["kind"], "assignment");
+                    assert_eq!(input["files"].as_array().unwrap().len(), 1);
+                    assert_eq!(content["attachments"][0]["id"], input["files"][0]["id"]);
+                    assert_eq!(content["attachments"][0]["message_id"], work[0]["id"]);
+                    content["references"][0]["entity"]["workspace_id"].clone()
+                } else {
+                    input["delivery"]["work"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|m| m["content"]["references"].as_array().unwrap())
+                        .find(|r| r["kind"] == "fixture_workspace")
+                        .unwrap()["workspace"]
+                        .clone()
+                };
                 let arguments = json!({"operation_id":work[0]["id"],"workspace_id":workspace,"title":"Synthetic engine result","initial_operations":[{"op":"insert","node_id":"body","parent_id":"root","after_node_id":null,"kind":"paragraph","text":"SYNTHETIC ORIGINAL"}]});
                 let created = call("create_document", arguments.clone());
                 assert_eq!(created["status"], "applied");

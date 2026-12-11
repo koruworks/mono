@@ -179,6 +179,7 @@ fn main() {
     );
     println!("PASS public HTTP Send/replay and native attachment delivery/read protection");
     scenarios::branch_output(&stack, bot, thread, attachment);
+    scenarios::assignment(&stack, bot, thread);
     scenarios::run(&mut stack, bot);
     stack.finish();
 }

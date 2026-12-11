@@ -184,6 +184,7 @@ fn workspace_copy_rechecks_scope_before_reading_bytes() {
 
 #[test]
 fn assignment_stages_through_shared_upload_and_retries_without_revalidating_bound_files() {
+    use base64::Engine as _;
     use koru_ai_wire::bot_threads::{EntityOrigin, ReferenceTarget, SuppliedContextRef};
     let f = Fixture::new();
     let bot = creation(f.gateway.window_command(form(&f)).unwrap())
@@ -235,6 +236,24 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
     assert!(call(C::Read { thread }).is_err());
     let file = ChatAttachmentId::new();
     run(&f, thread, upload(file)).unwrap().unwrap();
+    let image = ChatAttachmentId::new();
+    let png=base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    assert!(
+        run(
+            &f,
+            thread,
+            Operation::Upload {
+                id: image,
+                name: "sample.png".into(),
+                source: AttachmentSource::Drop,
+                bytes: png.clone().into()
+            }
+        )
+        .unwrap()
+        .unwrap()
+        .status()
+        .is_success()
+    );
     let command = |workspace_id| C::Assign {
         id,
         thread: Some(thread),
@@ -246,7 +265,7 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
             document_id: entity.document_id,
             title: "Task list".into(),
         }],
-        attachments: vec![file.as_uuid()],
+        attachments: vec![file.as_uuid(), image.as_uuid()],
     };
     let Err(error) = call(command(Uuid::new_v4())) else {
         panic!("foreign context accepted")
@@ -283,6 +302,111 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
         serde_json::from_value(messages[0].content.attachments[0].clone()).unwrap();
     assert_eq!(attachment.id, file);
     assert_eq!(attachment.message_id.unwrap().as_uuid(), message);
+    let scope = f.store.owner.user_scope.to_storage();
+    let who = koru_bots_engine::messages::Person {
+        sender: format!("person:{scope}"),
+        owner: scope.clone(),
+    };
+    let mut state = f.engine.lock().unwrap();
+    let db = &mut state.0;
+    let take = |db: &mut koru_bots_engine::Database| {
+        db.claim_messages(
+            bot.id.as_uuid(),
+            actual,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            koru_bots_engine::messages::Resume::Rebuilt,
+            256 * 1024,
+            5,
+        )
+        .unwrap()
+    };
+    let delivery = take(db).unwrap();
+    assert_eq!(delivery.work.len(), 1);
+    assert_eq!(delivery.work[0].id, message);
+    // The authenticated grant is separately exercised by the engine's
+    // assignment lifecycle test. Pass its exact retained records to the real
+    // gateway path resolver over the memory-only file authority.
+    let files = [file, image]
+        .into_iter()
+        .map(|id| {
+            db.read_attachment(&who, actual, id.as_uuid())
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let grant = koru_bots_engine::authority::input::Grant {
+        resolution: koru_bots_engine::authority::Resolution {
+            scope,
+            bot: bot.id.as_uuid(),
+            thread: actual,
+            binding: koru_bots_engine::authority::Binding {
+                id: Uuid::new_v4(),
+                turn: delivery.turn,
+            },
+            captured_grant: serde_json::Value::Null,
+            current_grant: serde_json::Value::Null,
+        },
+        delivery,
+        files,
+    };
+    let prepared = f.gateway.input_files(&grant).unwrap();
+    prepared.validate(&grant.delivery).unwrap();
+    assert_eq!(prepared.files.len(), 2);
+    for (resource, (id, bytes)) in prepared
+        .files
+        .iter()
+        .zip([(file, b"synthetic".as_slice()), (image, png.as_slice())])
+    {
+        assert_eq!(resource.id, id.as_uuid());
+        assert_eq!(
+            f.gateway
+                .files
+                .read(Path::new(&resource.path), bytes.len())
+                .unwrap(),
+            bytes
+        );
+        assert_eq!(resource.image.is_some(), id == image);
+    }
+    db.delivery_accepted(grant.delivery.turn, grant.delivery.id)
+        .unwrap();
+    let published = db
+        .publish_reply(
+            &koru_bots_engine::messages::Publish {
+                command: Uuid::new_v4(),
+                turn: grant.delivery.turn,
+                body: "Read both files".into(),
+                outputs: vec![],
+                stats: None,
+            },
+            6,
+        )
+        .unwrap()
+        .answer;
+    assert_eq!(published.answered, 1);
+    assert!(take(db).is_none());
+    drop(state);
+    assert!(
+        matches!(call(command(entity.workspace_id)),Ok(R::Accepted{message:same,replayed:true,..}) if same==message)
+    );
+    assert!(take(&mut f.engine.lock().unwrap().0).is_none());
+    let Ok(R::History { messages, .. }) = call(C::History {
+        thread: bot.main_chat,
+        before: None,
+    }) else {
+        panic!("main chat history")
+    };
+    let pointers: Vec<_> = messages
+        .iter()
+        .filter(|m| {
+            m.content
+                .references
+                .first()
+                .is_some_and(|p| p["thread"] == serde_json::json!(actual))
+        })
+        .collect();
+    assert_eq!(pointers.len(), 1);
+    assert_eq!(pointers[0].content.references[0]["ref_kind"], "assignment");
     let Ok(R::AssignmentOrigins { items, next: None }) = call(C::AssignmentOrigins {
         workspace_id: entity.workspace_id,
         document_id: entity.document_id,
@@ -299,6 +423,11 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
     };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].origin.as_ref().unwrap().node_id, entity.node_id);
+    assert_eq!(items[0].reply, Some(published.message));
+    assert_eq!(
+        items[0].status,
+        koru_bots_engine::references::ReferenceStatus::Replied
+    );
     assert!(matches!(
         call(C::ReconcileOriginLink {
             thread,

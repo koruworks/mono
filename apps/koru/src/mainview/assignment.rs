@@ -37,8 +37,12 @@ fn background<T: Send + 'static>(
         let _ = std::thread::Builder::new()
             .name("bot-assignment".into())
             .spawn(move || {
-                let result = crate::bots::link::connect(root.as_deref())
-                    .ok_or(Key::AssignOffline)
+                let result = crate::bots::link::connect_checked(root.as_deref())
+                    .map_err(|e| match e.code {
+                        koru_store_core::Code::Forbidden
+                        | koru_store_core::Code::Unauthenticated => Key::AssignDenied,
+                        _ => Key::AssignOffline,
+                    })
                     .and_then(run);
                 let _ = tx.send(result);
             });
@@ -114,6 +118,13 @@ impl Assignments {
 }
 
 impl MainView {
+    fn assignment_home(&self) -> Option<WorkspaceId> {
+        self.tabs()
+            .active_tab()
+            .home_workspace()
+            .or_else(|| self.current_workspace())
+    }
+
     pub(super) fn begin_assignment(
         &mut self,
         document: DocumentId,
@@ -122,7 +133,14 @@ impl MainView {
         bot: Option<String>,
         task: bool,
     ) -> bool {
-        let Some(workspace) = self.current_workspace() else {
+        // A pinned editor may belong to another workspace. A projected task
+        // carries its own home, which takes precedence even over the tab's.
+        let Some(workspace) = task
+            .then(|| self.task_row(document, node))
+            .flatten()
+            .map(|row| row.workspace)
+            .or_else(|| self.assignment_home())
+        else {
             return false;
         };
         if self.assignments.open() {
@@ -147,6 +165,7 @@ impl MainView {
         let pages: Vec<_> = self
             .entries
             .iter()
+            .filter(|_| self.current_workspace() == Some(workspace))
             .flatten()
             .filter(|e| e.trashed_at.is_none() && e.mime.is_none())
             .map(|e| SuppliedContextRef {
@@ -162,7 +181,11 @@ impl MainView {
             .unwrap_or_else(|| SuppliedContextRef {
                 workspace_id: workspace.as_uuid(),
                 document_id: document.as_uuid(),
-                title: String::new(),
+                title: if self.tabs().active_tab().edits() == Some(document) {
+                    self.tabs().active_tab().label.clone()
+                } else {
+                    String::new()
+                },
             });
         excerpt.truncate(excerpt.floor_char_boundary(4096));
         let page = if bot.is_some() {
@@ -221,7 +244,7 @@ impl MainView {
             self.assignments.threads = None;
             return false;
         }
-        let Some(workspace) = self.current_workspace() else {
+        let Some(workspace) = self.assignment_home() else {
             return false;
         };
         if !self.assignments.picker_open || self.assignments.scope != Some(workspace) {
@@ -333,7 +356,7 @@ impl MainView {
                 }
                 changed = true;
             }
-        } else if let Some(document) = self.active_document
+        } else if let Some(document) = self.tabs().active_tab().edits()
             && let Some((node, excerpt, bot)) = self
                 .active_editing_leaf()
                 .and_then(|leaf| leaf.view_mut().wants_assignment.take())

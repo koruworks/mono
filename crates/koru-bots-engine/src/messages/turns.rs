@@ -145,7 +145,21 @@ impl Database {
             delivery.continuation |= previous.is_some();
             // Join the small proof set rather than loading every historical
             // delivery payload again on each resume.
-            let proven_ids:Vec<String>=tx.prepare("SELECT x.delivery FROM delivery_obligations x JOIN json_each(CAST(?2 AS TEXT)) f ON f.value=x.delivery WHERE x.obligation=?1")?.query_map(params![obligation,encode(&found)?],|r|r.get(0))?.collect::<Result<_,_>>()?;
+            // A recovered delivery proves that the provider already saw
+            // this input, except when the person explicitly requested a new
+            // attempt after that delivery was stopped.
+            let proven_ids: Vec<String> = tx
+                .prepare(
+                    "SELECT x.delivery FROM delivery_obligations x
+                     JOIN json_each(CAST(?2 AS TEXT)) f ON f.value=x.delivery
+                     JOIN deliveries d ON d.id=x.delivery JOIN turns t ON t.id=d.turn
+                     WHERE x.obligation=?1 AND NOT EXISTS(
+                        SELECT 1 FROM turns retry WHERE retry.thread=t.thread AND retry.bot=t.bot
+                        AND retry.generation>=t.generation
+                        AND json_extract(CAST(retry.details AS TEXT),'$.assignment_retried')=1)",
+                )?
+                .query_map(params![obligation, encode(&found)?], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
             let proven = !proven_ids.is_empty();
             for prior in proven_ids {
                 delivery.resume_accepted.push(id(prior)?);
