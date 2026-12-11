@@ -178,6 +178,14 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/assign_observer/transport.rs"),
     ),
     (
+        "apps/koru/src/mainview/assignment.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/panel.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/panel.rs"),
+    ),
+    (
         "apps/koru/src/mainview/assignment_pills.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/assignment_pills.rs"),
     ),
@@ -2109,6 +2117,7 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: observes durable document changes and refreshes visible assignment summaries on the worker",
                 ),
             ),
+            ("assignment", Module::Records(&["C-DELEGATE-FORM"])),
             (
                 "assignment_pills",
                 Module::Excluded(

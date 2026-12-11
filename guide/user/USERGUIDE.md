@@ -7129,6 +7129,30 @@ or deleted; it does not appear in this runtime. Connection screens and remote
 Bot access remain later work. Archive, Trash and Restore are available;
 permanent Bot deletion is not yet implemented.
 
+### Assign a paragraph, selection or task to a Bot
+
+On Windows, choose **Assign to @** from the menu for a paragraph,
+selection or task. Pick a Bot or choose **New bot** to create one. You
+can also type `@` in a paragraph and choose a Bot. Review the quoted
+text and add instructions if you want to. Only **Assign** starts work.
+You can also press Ctrl+Enter to submit.
+
+The containing document or task list appears under **Context**. Remove
+its chip to leave it out of the prompt. Use **Add context** to supply
+other documents, files or images. These choices leave the Bot's existing
+workspace permissions in place. If sending fails, retry from the same
+draft to keep your instructions and files.
+
+Koru adds a link at the end of the last selected paragraph or on the
+task. Your text stays in place and the task keeps its check state. The
+link shows progress and the result. If the Bot is unavailable, you can
+still read the saved label. Removing the link keeps the conversation
+and its results.
+
+To link to an existing conversation, type `@`, highlight a Bot, then
+type `#` and choose the thread. This adds a link without sending a
+message. Backspace over the `#` returns to the Bot list. Escape cancels.
+
 ## A Bot's Library
 
 Open a Bot, then **Settings → Library**. **Open role page** opens its standing

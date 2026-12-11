@@ -68,6 +68,7 @@ mod agent_install;
 mod agent_mcp;
 mod agent_providers;
 mod assign_observer;
+mod assignment;
 mod assignment_pills;
 mod bot_context;
 mod bot_lifecycle;
@@ -1634,6 +1635,7 @@ pub struct MainView {
     /// **The one delegation surface** (ROADMAP P1.14). Four gestures reach it
     /// and `MainView::begin_delegation` is the only thing that opens it.
     delegation: Option<delegate::Delegation>,
+    assignments: assignment::Assignments,
     /// **The session recorder's setup modal** (SESSIONRECORD, internal Windows
     /// builds only). The caption-menu row and F9 are gated before this is
     /// reached, so on a public build the field is `None` forever.
@@ -2411,6 +2413,7 @@ impl MainView {
             pending_forward: None,
             provider_readiness: None,
             delegation: None,
+            assignments: Default::default(),
             recording_modal: None,
             recording_lifecycle: None,
             recording_request: None,
@@ -5998,6 +6001,9 @@ impl MainView {
                         .task_row(document, node)
                         .map(|row| row.title)
                         .unwrap_or_default();
+                    if koru_features::bots() {
+                        return self.begin_assignment(document, node, title, None, true);
+                    }
                     self.begin_delegation(delegate::DelegationOrigin::TaskContextMenu {
                         task: delegate::TaskSubject {
                             document,
@@ -12648,6 +12654,9 @@ impl View for MainView {
 
     fn ime_target(&self) -> Option<koru_workspace_host::ImeTarget> {
         use koru_workspace_host::{ImeTarget, ImeTargetId};
+        if self.assignments.open() {
+            return self.assignment_ime_target();
+        }
         if self.blockers().is_blocking()
             || (self.ai_visible() && self.ai_focused)
             || (self.sidebar.is_open() && self.explore.has_focus())
@@ -12682,6 +12691,12 @@ impl View for MainView {
         target: koru_workspace_host::ImeTargetId,
         event: &winit::event::Ime,
     ) -> bool {
+        if self
+            .assignment_ime_target()
+            .is_some_and(|active| active.id == target)
+        {
+            return self.assignment_ime(event);
+        }
         if matches!(event, winit::event::Ime::Disabled) {
             for (_, group) in self.panes.iter_groups_mut() {
                 for tab in group.iter_tabs_mut() {
@@ -17797,7 +17812,7 @@ impl View for MainView {
                 .map(|at| (at, "view:tooltip")),
             self.explore_preview_deadline
                 .map(|at| (at, "view:explore_preview")),
-            self.entity_search.pending().then(|| {
+            (self.entity_search.pending() || self.assignments.pending()).then(|| {
                 (
                     Instant::now() + std::time::Duration::from_millis(16),
                     "view:entity_search",
@@ -17961,7 +17976,7 @@ impl View for MainView {
         // rather than read when the modal opens, because opening the modal may
         // touch no disk and this is the only thread that could.
         let delegate_folder = self.maintain_delegate_folder();
-        let delegation_requested = self.drain_delegate_request();
+        let delegation_requested = self.drain_delegate_request() | self.maintain_assignments();
         let delegation_answered = self.maintain_delegation() | self.maintain_routine_timing();
         self.refresh_device_names();
         let root_sync_changed = self.refresh_root_sync();
@@ -20676,7 +20691,8 @@ impl MainView {
     }
 
     fn sync_entity_picker(&mut self) -> bool {
-        let link = self.sync_link_picker() | self.sync_bot_page_picker();
+        let link =
+            self.sync_link_picker() | self.sync_bot_page_picker() | self.sync_assignment_picker();
         let Some((_, _, _, current)) = self.pane_context.as_ref() else {
             return link;
         };

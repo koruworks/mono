@@ -930,6 +930,8 @@ pub struct ViewState {
     /// the view says *what* it would delegate and the shell opens the surface.
     /// Cleared by the shell.
     pub wants_delegate: Option<DelegateRequest>,
+    /// Last selected paragraph, quoted text and optional Bot chosen with @.
+    pub wants_assignment: Option<(NodeId, String, Option<String>)>,
     /// `/remind` requests for the host to drain. Store work never runs from
     /// editor input, layout, or drawing, and one request cannot overwrite
     /// another before maintenance runs.
@@ -1282,6 +1284,7 @@ impl Default for ViewState {
             attachment_at: None,
             wants_dictation: false,
             wants_delegate: None,
+            wants_assignment: None,
             wants_reminder: std::collections::VecDeque::new(),
             pending_reminder_text: HashMap::new(),
             reminder_chips: HashMap::new(),

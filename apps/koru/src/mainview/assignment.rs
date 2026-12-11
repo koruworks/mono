@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! One handoff for a document gesture, a Tasks row and the inline picker.
+//! Listing, draft attachment work and activation are separate operations.
+//! Only a matching Accepted response authorizes writing the origin pill.
+
+mod panel;
+mod work;
+
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use super::MainView;
+use koru_ai_core::bots::assignment::{EntityOrigin, SuppliedContextRef};
+use koru_api_client::Client;
+use koru_core::{DocumentId, NodeId, WorkspaceId};
+use koru_draw::{geometry::Rect, theme};
+use koru_editor::Editing;
+use koru_editor::components::{
+    Overlay,
+    entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection},
+};
+use koru_i18n::{Key, t};
+use koru_ui::text_input::TextInput;
+use koru_workspace_host::runpill::AssignmentPill;
+use panel::{Action, Page};
+use uuid::Uuid;
+use work::{Bot, Draft, Job};
+
+type Pending<T> = Option<Receiver<Result<T, Key>>>;
+
+fn background<T: Send + 'static>(
+    run: impl FnOnce(Client) -> Result<T, Key> + Send + 'static,
+) -> Pending<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    if !cfg!(test) {
+        let root = crate::search::gateway_root();
+        let _ = std::thread::Builder::new()
+            .name("bot-assignment".into())
+            .spawn(move || {
+                let result = crate::bots::link::connect(root.as_deref())
+                    .ok_or(Key::AssignOffline)
+                    .and_then(run);
+                let _ = tx.send(result);
+            });
+    } else {
+        let _ = tx.send(Err(Key::AssignOffline));
+    }
+    Some(rx)
+}
+
+fn poll<T>(pending: &mut Pending<T>) -> Option<Result<T, Key>> {
+    let result = match pending.as_ref()?.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err(Key::AssignUnavailable),
+    };
+    *pending = None;
+    Some(result)
+}
+
+#[derive(Default)]
+pub(super) struct Assignments {
+    modal: Option<Composer>,
+    scope: Option<WorkspaceId>,
+    bots: Vec<Bot>,
+    listing: Pending<Vec<Bot>>,
+    error: Option<Key>,
+    picker_open: bool,
+    threads: Pending<Vec<ExtraChoice>>,
+    requested_bot: String,
+}
+
+struct Composer {
+    workspace: WorkspaceId,
+    document: DocumentId,
+    node: NodeId,
+    anchor: (f32, f32),
+    draft: Draft,
+    pages: Vec<SuppliedContextRef>,
+    input: TextInput,
+    job: Pending<(Draft, Result<Option<Uuid>, Key>)>,
+    submitting: bool,
+    error: Option<Key>,
+    page: Page,
+    focus: Action,
+    offset: usize,
+    bounds: Option<Rect>,
+    hits: Vec<(Action, Rect)>,
+}
+
+impl Assignments {
+    pub(super) fn open(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.listing.is_some()
+            || self.threads.is_some()
+            || self.modal.as_ref().is_some_and(|m| m.job.is_some())
+    }
+
+    fn load(&mut self, workspace: WorkspaceId) {
+        if self.scope != Some(workspace) {
+            *self = Self {
+                scope: Some(workspace),
+                ..Self::default()
+            };
+        }
+        if self.listing.is_none() {
+            self.error = None;
+            self.listing = background(move |c| work::bots(c, workspace.as_uuid()));
+        }
+    }
+}
+
+impl MainView {
+    pub(super) fn begin_assignment(
+        &mut self,
+        document: DocumentId,
+        node: NodeId,
+        mut excerpt: String,
+        bot: Option<String>,
+        task: bool,
+    ) -> bool {
+        let Some(workspace) = self.current_workspace() else {
+            return false;
+        };
+        if self.assignments.open() {
+            return false;
+        }
+        self.assignments.load(workspace);
+        let anchor = bot
+            .as_ref()
+            .and_then(|_| {
+                let caret = self.active_editing_leaf_ref()?.native_ime_rect()?;
+                let pane = self.focused_view_rect();
+                Some((pane.x + caret.x, pane.y + caret.y + caret.h))
+            })
+            .unwrap_or(self.pointer);
+        let bot = bot.and_then(|id| {
+            self.assignments
+                .bots
+                .iter()
+                .find(|b| b.id.as_uuid().to_string() == id)
+                .cloned()
+        });
+        let pages: Vec<_> = self
+            .entries
+            .iter()
+            .flatten()
+            .filter(|e| e.trashed_at.is_none() && e.mime.is_none())
+            .map(|e| SuppliedContextRef {
+                workspace_id: workspace.as_uuid(),
+                document_id: e.id.as_uuid(),
+                title: e.title.clone(),
+            })
+            .collect();
+        let parent = pages
+            .iter()
+            .find(|p| p.document_id == document.as_uuid())
+            .cloned()
+            .unwrap_or_else(|| SuppliedContextRef {
+                workspace_id: workspace.as_uuid(),
+                document_id: document.as_uuid(),
+                title: String::new(),
+            });
+        excerpt.truncate(excerpt.floor_char_boundary(4096));
+        let page = if bot.is_some() {
+            Page::Compose
+        } else {
+            Page::Bots
+        };
+        self.assignments.modal = Some(Composer {
+            workspace,
+            document,
+            node,
+            anchor,
+            pages,
+            draft: Draft {
+                id: Uuid::new_v4(),
+                bot,
+                thread: None,
+                files: Vec::new(),
+                entity: EntityOrigin {
+                    entity_kind: if task { "task" } else { "paragraph" }.into(),
+                    workspace_id: workspace.as_uuid(),
+                    document_id: document.as_uuid(),
+                    node_id: Some(node.as_uuid()),
+                    title_snapshot: parent.title.clone(),
+                    excerpt_snapshot: excerpt,
+                },
+                context: vec![parent],
+            },
+            input: TextInput::new(&mut self.engine, theme::role::row()),
+            job: None,
+            submitting: false,
+            error: None,
+            page,
+            focus: if page == Page::Compose {
+                Action::Input
+            } else {
+                Action::Choose(0)
+            },
+            offset: 0,
+            bounds: None,
+            hits: Vec::new(),
+        });
+        true
+    }
+
+    pub(super) fn sync_assignment_picker(&mut self) -> bool {
+        if !koru_features::bots() {
+            return false;
+        }
+        let open = self.active_editing_leaf_ref().is_some_and(|leaf| {
+            !leaf.view().read_only
+                && matches!(&leaf.view().overlay, Overlay::Entity(picker) if !picker.move_mode && !picker.link_mode)
+        });
+        if !open {
+            self.assignments.picker_open = false;
+            self.assignments.threads = None;
+            return false;
+        }
+        let Some(workspace) = self.current_workspace() else {
+            return false;
+        };
+        if !self.assignments.picker_open || self.assignments.scope != Some(workspace) {
+            self.assignments.load(workspace);
+            // A roster already on screen is usable immediately, including
+            // when the next keystroke is '#'. Refresh it once per opening.
+            if self.assignments.bots.is_empty() {
+                self.assignments.bots = self
+                    .explore
+                    .bots()
+                    .bots()
+                    .iter()
+                    .filter(|bot| {
+                        bot.home.as_uuid() == workspace.as_uuid() && !bot.archived && !bot.paused
+                    })
+                    .map(|bot| Bot {
+                        id: bot.id,
+                        name: bot.name.clone(),
+                        avatar: bot.avatar,
+                        role: Uuid::nil(),
+                    })
+                    .collect();
+            }
+            self.assignments.picker_open = true;
+        }
+        let section = ExtraSection {
+            role: ASSIGN_BOT.into(),
+            label: t(crate::format::lang(), Key::BotsMentionKind).into(),
+            icon: Some(koru_draw::icons::ROBOT),
+            choices: self
+                .assignments
+                .bots
+                .iter()
+                .map(|bot| ExtraChoice {
+                    id: bot.id.as_uuid().to_string(),
+                    title: bot.name.clone(),
+                    note: None,
+                })
+                .collect(),
+        };
+        let Some(leaf) = self.active_editing_leaf() else {
+            return false;
+        };
+        let changed = leaf.set_entity_extras(section);
+        if let Overlay::Entity(picker) = &mut leaf.view_mut().overlay
+            && let Some(id) = picker.take_bot_thread_request()
+        {
+            let bot = self
+                .assignments
+                .bots
+                .iter()
+                .find(|b| b.id.as_uuid().to_string() == id)
+                .map(|b| b.id);
+            self.assignments.requested_bot = id;
+            self.assignments.threads =
+                background(move |c| work::threads(c, bot.ok_or(Key::AssignUnavailable)?));
+            return true;
+        }
+        changed
+    }
+
+    pub(super) fn maintain_assignments(&mut self) -> bool {
+        if !koru_features::bots() {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(result) = poll(&mut self.assignments.listing) {
+            match result {
+                Ok(bots) => self.assignments.bots = bots,
+                Err(error) => self.assignments.error = Some(error),
+            }
+            changed = true;
+            if self.assignments.picker_open {
+                self.sync_assignment_picker();
+            }
+        }
+        if let Some(result) = poll(&mut self.assignments.threads) {
+            let bot = self.assignments.requested_bot.clone();
+            if let Some(leaf) = self.active_editing_leaf()
+                && let Overlay::Entity(picker) = &mut leaf.view_mut().overlay
+            {
+                changed |= picker
+                    .set_bot_threads(&bot, result.map_err(|k| t(crate::format::lang(), k).into()));
+            }
+        }
+        if let Some(modal) = self.assignments.modal.as_mut() {
+            if let Some(result) = poll(&mut modal.job) {
+                modal.submitting = false;
+                let result = result.and_then(|(draft, result)| {
+                    modal.draft = draft;
+                    result
+                });
+                if let Ok(Some(thread)) = result {
+                    self.pending_assignment_pills.push(AssignmentPill {
+                        workspace: modal.workspace,
+                        document: modal.document,
+                        node: modal.node,
+                        thread,
+                        label: modal
+                            .draft
+                            .bot
+                            .as_ref()
+                            .map(|b| format!("@{}", b.name))
+                            .unwrap_or_default(),
+                    });
+                    self.assignments.modal = None;
+                } else {
+                    modal.error = result.err()
+                }
+                changed = true;
+            }
+        } else if let Some(document) = self.active_document
+            && let Some((node, excerpt, bot)) = self
+                .active_editing_leaf()
+                .and_then(|leaf| leaf.view_mut().wants_assignment.take())
+        {
+            changed |= self.begin_assignment(document, node, excerpt, bot, false);
+        }
+        changed
+    }
+
+    fn assignment_action(&mut self, action: Action) {
+        let Some(modal) = self.assignments.modal.as_mut() else {
+            return;
+        };
+        if modal.job.is_some() && (modal.submitting || action != Action::Cancel) {
+            return;
+        }
+        let job = match action {
+            Action::Cancel | Action::New => {
+                let waiting = modal.job.take();
+                let cancel = modal.draft.cancel();
+                if waiting.is_some() || cancel.is_some() {
+                    // A file picker or upload can finish after dismissal. Its
+                    // result may be the first time we know the draft id.
+                    let _ = background(move |c| {
+                        let prepared = waiting
+                            .and_then(|rx| rx.recv().ok()?.ok()?.0.cancel())
+                            .or(cancel);
+                        if let Some(command) = prepared {
+                            let _ = c.ai().bot_thread(&command);
+                        }
+                        Ok(())
+                    });
+                }
+                self.assignments.modal = None;
+                if action == Action::New {
+                    self.open_bot_create_tab();
+                }
+                return;
+            }
+            Action::Retry => {
+                let workspace = modal.workspace;
+                self.assignments.load(workspace);
+                return;
+            }
+            Action::Choose(index) => {
+                let Some(bot) = self.assignments.bots.get(index).cloned() else {
+                    return;
+                };
+                modal.page(Page::Compose);
+                if modal.draft.bot.as_ref().is_some_and(|b| b.id != bot.id)
+                    && modal.draft.thread.is_some()
+                {
+                    Job::Switch(bot)
+                } else {
+                    modal.draft.bot = Some(bot);
+                    return;
+                }
+            }
+            Action::Context(index) => {
+                if let Some(page) = modal.pages.get(index) {
+                    modal.draft.toggle(page.clone());
+                }
+                modal.page(Page::Compose);
+                return;
+            }
+            Action::Remove(index) => {
+                if index < modal.draft.context.len() {
+                    modal.draft.context.remove(index);
+                }
+                modal.focus = Action::Input;
+                return;
+            }
+            Action::Go(page) => {
+                modal.page(page);
+                return;
+            }
+            Action::Input => {
+                modal.focus = action;
+                return;
+            }
+            Action::RemoveFile(index) => Job::Remove(index),
+            Action::Files => {
+                modal.page(Page::Compose);
+                Job::Attach(t(crate::format::lang(), Key::AssignAddFiles).into())
+            }
+            Action::Submit => Job::Submit(modal.input.value()),
+        };
+        let mut draft = modal.draft.clone();
+        modal.error = None;
+        modal.submitting = matches!(job, Job::Submit(_));
+        modal.job = background(move |client| {
+            let answer = draft.run(&client, job);
+            Ok((draft, answer))
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,7 @@ mod reply;
 mod reply_context;
 mod routine;
 mod tile;
+pub(crate) mod timeline;
 mod turn;
 
 static THREAD_STATES: koru_draw::el::StateRecipe = koru_draw::el::StateRecipe {
@@ -29,12 +30,15 @@ static THREAD_STATES: koru_draw::el::StateRecipe = koru_draw::el::StateRecipe {
 
 #[derive(Default)]
 pub(crate) struct Page {
+    pub references: timeline::Batch,
     pub after: Option<Uuid>,
     pub items: Vec<wire::Card>,
     pub next: Option<Uuid>,
 }
 #[derive(Default)]
 pub(crate) struct State {
+    references: timeline::Batch,
+    reference_scan: timeline::Batch,
     items: Vec<wire::Card>,
     scan: Vec<wire::Card>,
     pub next: Option<Uuid>,
@@ -51,6 +55,7 @@ pub(crate) struct State {
 }
 #[derive(Clone)]
 enum Action {
+    Timeline(koru_ai_core::bots::BotId, String, ChatId),
     Thread(koru_ai_core::bots::BotId, String, ChatId),
     Document(DocumentId),
     /// **A file on this computer**, opened as a changed file's path is: a
@@ -117,7 +122,7 @@ impl Row {
             || self.handoff.is_some()
             || matches!(
                 self.action,
-                Some(Action::Thread(..) | Action::Review(..)) | None
+                Some(Action::Timeline(..) | Action::Thread(..) | Action::Review(..)) | None
             )
     }
     fn compact_tree(
@@ -129,6 +134,9 @@ impl Row {
     ) -> koru_draw::el::El {
         if let Some(tile) = &self.tile {
             return tile::tree(self, tile);
+        }
+        if matches!(self.action, Some(Action::Timeline(..))) {
+            return timeline::tree(self, engine, faces, width);
         }
         if let Some(card) = &self.handoff {
             return handoff::tree(self, card);
@@ -204,6 +212,10 @@ impl Row {
     }
 }
 impl State {
+    pub(crate) fn reference_stamp(&self) -> Option<timeline::Stamp> {
+        self.references.stamp
+    }
+
     pub fn new(page: Page) -> Self {
         let mut s = Self::default();
         s.ingest(page);
@@ -215,13 +227,31 @@ impl State {
         }
         if page.after.is_none() {
             self.scan.clear();
+            self.reference_scan = timeline::Batch {
+                stamp: page.references.stamp,
+                ..Default::default()
+            };
+        } else if page.references.stamp != self.reference_scan.stamp {
+            // A change in the middle of a paginated scan requires one more
+            // pass before this projection can claim the newer revision.
+            self.reference_scan.stamp = None;
+        }
+        if page.references.unchanged {
+            for card in &page.items {
+                if let Some(item) = self.references.items.get(&card.id) {
+                    self.reference_scan.items.insert(card.id, item.clone());
+                }
+            }
+        } else {
+            self.reference_scan.items.extend(page.references.items);
         }
         self.scan.extend(page.items);
         self.next = page.next;
         if self.next.is_some() {
             return false;
         }
-        let changed = self.items != self.scan;
+        let changed = self.items != self.scan || self.references.items != self.reference_scan.items;
+        self.references = std::mem::take(&mut self.reference_scan);
         if changed {
             self.items = std::mem::take(&mut self.scan);
         }
@@ -604,6 +634,27 @@ impl ChatSurface {
             .and_then(|m| m.id);
         let mut tiles = Vec::new();
         for card in &state.navigation.items {
+            if state.snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main
+                && card.dispatches.is_empty()
+                && let (Some(bot), Some(thread)) = (card.bot, card.thread)
+            {
+                if !oldest_loaded.is_some_and(|oldest| card.sequence < oldest) {
+                    let (heading, body) = timeline::describe(
+                        card,
+                        state.navigation.references.items.get(&card.id),
+                        lang,
+                    );
+                    push(
+                        card.id,
+                        heading,
+                        body,
+                        t(lang, Words::BotsChildOpenConversation).into(),
+                        Some(Action::Timeline(bot, card.bot_name.clone(), thread)),
+                        next_visible_after(card.sequence),
+                    );
+                }
+                continue;
+            }
             if !card.dispatches.is_empty() || card.routine.is_some() {
                 continue;
             }
@@ -834,6 +885,7 @@ impl ChatSurface {
                     Some(Action::Join) => 0,
                     Some(
                         Action::Thread(..)
+                        | Action::Timeline(..)
                         | Action::Document(..)
                         | Action::File(..)
                         | Action::Review(..),
@@ -1322,7 +1374,7 @@ impl ChatSurface {
             self.navigation_mut().open_bot = Some((target.owner, target.owner_name));
             return true;
         }
-        if let Some(Action::Thread(bot, name, chat)) = self
+        if let Some(Action::Thread(bot, name, chat) | Action::Timeline(bot, name, chat)) = self
             .navigation()
             .rows
             .get(index)
@@ -1348,7 +1400,7 @@ impl ChatSurface {
         let thread = state.thread();
         let command = match action {
             Action::Review(bot, occurrence) => return self.open_routine_result(bot, occurrence),
-            Action::Thread(bot, name, chat) => {
+            Action::Thread(bot, name, chat) | Action::Timeline(bot, name, chat) => {
                 state.navigation.open = Some((bot, name, chat));
                 return true;
             }

@@ -277,9 +277,8 @@ fn with_every_surface_on_the_launcher_offers_all_seven() {
 
 /// **Delegate goes with the agent views** (`koru_features::delegate`): the
 /// build that ships Koru AI chat with the Agents and Artifacts views hidden
-/// offers no way to start a delegation — no `+` row, no task or selection
-/// row, no chord, and the one door refuses every origin — while chat stays,
-/// and so do the menus over runs and schedules already made.
+/// keeps the Bots actions and the menus for historical work. The legacy
+/// delegation shortcut and every legacy entry point remain unavailable.
 #[test]
 fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
     use crate::mainview::delegate::{DelegationOrigin, TaskSubject};
@@ -290,8 +289,12 @@ fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
     testing::with(chat_ships, || {
         let (mut v, _workspace) = on_document();
 
-        assert!(!MenuAction::TaskDelegate.shown_in_product());
-        assert!(!koru_document::context_menu::Choice::Delegate.shown_in_product());
+        assert!(MenuAction::TaskDelegate.shown_in_product());
+        assert_eq!(
+            MenuAction::TaskDelegate.label(),
+            koru_i18n::t(crate::format::lang(), koru_i18n::Key::AssignToBot)
+        );
+        assert!(koru_document::context_menu::Choice::Delegate.shown_in_product());
         assert!(!koru_keys::ShortcutId::Delegate.shown_in_product());
         for kept in [
             MenuAction::OpenRunResult(0),
@@ -328,4 +331,15 @@ fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
         }
         assert!(!v.delegation_open());
     });
+    testing::with(
+        Features {
+            agents: false,
+            ..Features::ALL_ON
+        },
+        || {
+            assert!(!MenuAction::TaskDelegate.shown_in_product());
+            assert!(!koru_document::context_menu::Choice::Delegate.shown_in_product());
+            assert!(!koru_keys::ShortcutId::Delegate.shown_in_product());
+        },
+    );
 }

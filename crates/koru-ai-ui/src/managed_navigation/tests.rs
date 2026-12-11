@@ -626,7 +626,8 @@ fn outputs_open_native_document_and_partial_pages_keep_the_complete_view() {
     assert!(!state.ingest(Page {
         items: vec![],
         next: Some(Uuid::new_v4()),
-        after: None
+        after: None,
+        ..Default::default()
     }));
     assert_eq!(state.items.len(), 1);
     surface.rebuild_managed_navigation(420.0);

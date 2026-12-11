@@ -511,6 +511,7 @@ impl MainView {
         rev.u64(self.profile_wait.revision);
         self.revise_first_bot(rev);
         self.revise_routine_creation(rev);
+        self.revise_assignment(rev);
         rev.bool(self.sidebar.is_open());
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
@@ -624,7 +625,9 @@ impl MainView {
         if blocking && !menus::is_blocker_target(self, target) {
             return false;
         }
-        if self.routine_creation_action(target, action, data) {
+        if self.assignment_accessible_action(target, action, data)
+            || self.routine_creation_action(target, action, data)
+        {
             return true;
         }
         if !blocking && self.bot_context_accessible_action(target, action) {

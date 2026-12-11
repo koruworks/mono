@@ -1170,7 +1170,8 @@ impl MenuAction {
                         .is_none_or(|profile| profile.kind != ProfileKind::Agent)
             }
             // Starting Delegate: with Koru AI *and* the agent views.
-            Self::Delegate | Self::TaskDelegate => f::delegate(),
+            Self::TaskDelegate => f::bots() || f::delegate(),
+            Self::Delegate => f::delegate(),
             // Koru AI chat, with the runs and schedules Delegate has made —
             // those keep their menus whether or not a new one can be started.
             Self::NewAiChat
@@ -1332,6 +1333,12 @@ impl MenuAction {
             MenuAction::ActiveShells | MenuAction::ActiveAgents => "Active",
             MenuAction::TerminalProfile(index) => {
                 return Cow::Owned(terminal_profile_label(index));
+            }
+            MenuAction::TaskDelegate if koru_features::bots() => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::AssignToBot,
+                ));
             }
             MenuAction::Delegate | MenuAction::TaskDelegate => {
                 return Cow::Borrowed(koru_i18n::t(

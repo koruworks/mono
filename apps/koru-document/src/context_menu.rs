@@ -495,7 +495,7 @@ impl Choice {
             | Self::ReminderPause
             | Self::ReminderResume
             | Self::ReminderDelete => koru_features::reminders(),
-            Self::Delegate => koru_features::delegate(),
+            Self::Delegate => koru_features::bots() || koru_features::delegate(),
             // A developer's switch rather than a product flag, filtered the
             // same way so the drawn rows and the map agree.
             Self::SaveReading => koru_workspace_host::reading_file::enabled(),
@@ -867,9 +867,16 @@ fn full_rows(
         // Enabled whenever there is a row under the pointer: a delegation
         // needs an objective, not a selection, and the selection is only what
         // it starts with.
-        menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::DelegateMenuRow))
-            .with_icon(icons::ROBOT)
-            .enabled(has_target),
+        menu::Row::item(koru_i18n::t(
+            lang,
+            if koru_features::bots() {
+                koru_i18n::Key::AssignToBot
+            } else {
+                koru_i18n::Key::DelegateMenuRow
+            },
+        ))
+        .with_icon(icons::ROBOT)
+        .enabled(has_target),
         // **The last row of the row menu, below a hairline, in red** — the
         // design's card, and the only place in this menu something is taken
         // away. `icons::CLEAR` rather than `icons::TRASH`, deliberately:

@@ -874,7 +874,7 @@ impl MainView {
     }
 
     pub(crate) fn delegation_open(&self) -> bool {
-        self.delegation.is_some()
+        self.delegation.is_some() || self.assignments.open()
     }
 
     /// Keys, while the surface stands. It is a blocker, so **every** key is
@@ -885,6 +885,9 @@ impl MainView {
         text: Option<&str>,
         mods: winit::keyboard::ModifiersState,
     ) -> bool {
+        if self.assignments.open() {
+            return self.assignment_key(key, text, mods);
+        }
         let Some(modal) = self.delegation.as_mut() else {
             return false;
         };
@@ -895,6 +898,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_scroll(&mut self, delta: f32) -> bool {
+        if self.assignments.open() {
+            return self.assignments.scroll(delta);
+        }
         let viewport = self.viewport;
         let (x, y) = self.pointer;
         let Some(modal) = self.delegation.as_mut() else {
@@ -915,6 +921,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if self.assignments.open() {
+            return self.assignment_click(x, y);
+        }
         let viewport = self.viewport;
         let Some(modal) = self.delegation.as_mut() else {
             return false;
@@ -992,6 +1001,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.assignments.open() {
+            return self.assignment_drag(x);
+        }
         let viewport = self.viewport;
         let Some(modal) = self.delegation.as_mut() else {
             return false;
@@ -1045,6 +1057,9 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_up(&mut self) -> bool {
+        if self.assignments.open() {
+            return self.assignment_release();
+        }
         let Some(modal) = self.delegation.as_mut() else {
             return false;
         };
@@ -1277,6 +1292,7 @@ impl MainView {
         canvas: &mut vello::Scene,
         root: vello::kurbo::Affine,
     ) {
+        self.draw_assignment(canvas, root);
         let viewport = self.viewport;
         if let Some(modal) = self.delegation.as_mut() {
             paint::draw(modal, canvas, root, &mut self.engine, viewport);

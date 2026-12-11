@@ -732,9 +732,52 @@ pub trait Editing {
         self.view_mut().wants_delegate.take()
     }
 
-    /// Ask for the delegation modal from a non-text entry point — the
-    /// document's right-click menu over a selection. Writes nothing, so
-    /// cancelling has nothing to take back.
+    /// Capture the origin before a menu or picker changes the selection.
+    fn request_bot_assignment(&mut self, ws: &WorkspaceDoc, node: NodeId, bot: Option<String>) {
+        let body = self.body();
+        if bot.is_none()
+            && let Some(((start, _), (end, _))) = body.text_selection_span()
+            && body.rows[start..=end].iter().any(|row| row.id == node)
+        {
+            let target = body.rows[end].id;
+            let mut quote = String::new();
+            for index in start..=end {
+                if index != start {
+                    quote.push('\n')
+                }
+                if let Some(range) = body.row_text_selection(index)
+                    && let Some(selected) = body.rows[index].text.get(range)
+                {
+                    quote.push_str(selected);
+                }
+                if quote.len() >= 4096 {
+                    quote.truncate(quote.floor_char_boundary(4096));
+                    break;
+                }
+            }
+            self.view_mut().wants_assignment = Some((target, quote, None));
+            return;
+        }
+        let mut nodes = body.selected_ids();
+        if !nodes.contains(&node) || bot.is_some() {
+            nodes = vec![node];
+        }
+        let target = nodes.last().copied().unwrap_or(node);
+        let mut quote = String::new();
+        for id in nodes {
+            let text = crate::objective::row_words(ws, id);
+            if !quote.is_empty() {
+                quote.push('\n');
+            }
+            quote.push_str(&text);
+            if quote.len() >= 4096 {
+                quote.truncate(quote.floor_char_boundary(4096));
+                break;
+            }
+        }
+        self.view_mut().wants_assignment = Some((target, quote, bot));
+    }
+
     fn request_delegation(&mut self, node: Option<NodeId>, objective: String) {
         self.view_mut().wants_delegate = Some(crate::view_state::DelegateRequest {
             node,
@@ -4554,8 +4597,21 @@ pub trait Editing {
         }
 
         self.body_mut().focus_on(trigger.node);
-        let attr = self.attr_for(ws, &spec);
         let id = trigger.node;
+        if let Some(mention) = &spec.mention
+            && mention.role == crate::components::entity_picker::ASSIGN_BOT
+        {
+            if matches!(trigger.anchor, Anchor::TriggerText) && end > start {
+                ws.checkpoint();
+                let _ = ws.delete_text(id, start..end);
+                self.body_mut().refresh(ws, id);
+                self.place_caret(start);
+                self.reflow();
+            }
+            self.request_bot_assignment(ws, id, Some(mention.id.clone()));
+            return;
+        }
+        let attr = self.attr_for(ws, &spec);
         ws.checkpoint();
         if end > start {
             let _ = ws.delete_text(id, start..end);
@@ -12607,6 +12663,110 @@ mod tests {
         assert!(!e.body.has_cross_row_text_selection());
         assert_eq!(e.body.rows.len(), 3, "rows 0 and 1 merged at the cut");
         assert!(e.body.rows[0].text.starts_with("alX"));
+    }
+
+    #[test]
+    fn assignment_quotes_the_selection_and_places_the_pill_on_its_last_row() {
+        let (ws, mut e) = editor_over(&["hello world", "second line", "tail end"]);
+        e.body.focus = 0;
+        e.body.rows[0].select_range_now(6, 6);
+        e.extend_text_selection_to(2, 4);
+        let node = e.body.rows[1].id;
+        e.request_bot_assignment(&ws, node, None);
+        let (target, excerpt, bot) = e.view.wants_assignment.take().unwrap();
+        assert_eq!(target, e.body.rows[2].id);
+        assert_eq!(excerpt, "world\nsecond line\ntail");
+        assert!(bot.is_none());
+        assert_eq!(e.body.text_selection_span(), Some(((0, 6), (2, 4))));
+    }
+
+    #[test]
+    fn assignment_picker_escape_never_dispatches_and_enter_only_requests_a_composer() {
+        use crate::components::entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection};
+        for key in [NamedKey::Escape, NamedKey::Enter] {
+            let (mut ws, mut e) = editor_over(&[""]);
+            e.view.active = true;
+            e.key(
+                &mut ws,
+                &Key::Character("@".into()),
+                Some("@"),
+                ModifiersState::empty(),
+            );
+            assert!(e.set_entity_extras(ExtraSection {
+                role: ASSIGN_BOT.into(),
+                choices: vec![ExtraChoice {
+                    id: "bot-id".into(),
+                    title: "CFO".into(),
+                    note: None
+                }],
+                ..Default::default()
+            }));
+            e.key(&mut ws, &Key::Named(key), None, ModifiersState::empty());
+            assert!(!e.view.overlay.is_open());
+            assert_eq!(
+                e.view.wants_assignment.and_then(|(_, _, bot)| bot),
+                (key == NamedKey::Enter).then(|| "bot-id".into())
+            );
+            assert!(e.view.wants_delegate.is_none());
+        }
+    }
+
+    #[test]
+    fn assignment_thread_link_replaces_the_trigger_without_requesting_an_assignment() {
+        use crate::components::entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection};
+        let (mut ws, mut editor) = editor_over(&[""]);
+        editor.view.active = true;
+        let node = editor.body.rows[0].id;
+        let bot = uuid::Uuid::new_v4().to_string();
+        let thread = uuid::Uuid::new_v4();
+        for c in ["@", "c", "#"] {
+            editor.key(
+                &mut ws,
+                &Key::Character(c.into()),
+                Some(c),
+                ModifiersState::empty(),
+            );
+            if c == "@" {
+                editor.set_entity_extras(ExtraSection {
+                    role: ASSIGN_BOT.into(),
+                    choices: vec![ExtraChoice {
+                        id: bot.clone(),
+                        title: "CFO".into(),
+                        note: None,
+                    }],
+                    ..Default::default()
+                });
+            }
+        }
+        let Overlay::Entity(picker) = &mut editor.view.overlay else {
+            panic!()
+        };
+        assert_eq!(picker.take_bot_thread_request(), Some(bot.clone()));
+        assert!(picker.set_bot_threads(
+            &bot,
+            Ok(vec![ExtraChoice {
+                id: thread.to_string(),
+                title: "Forecast".into(),
+                note: None,
+            }])
+        ));
+        editor.key(
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(editor.view.wants_assignment.is_none());
+        assert!(!editor.body.rows[0].text.contains("@c#"));
+        let stored = ws.read(node).unwrap();
+        assert_eq!(
+            stored
+                .content
+                .attrs()
+                .iter()
+                .find_map(koru_core::attributes::assignment_thread),
+            Some(thread)
+        );
     }
 
     #[test]

@@ -3035,10 +3035,25 @@ impl BuiltInDocument {
                         // `/delegate` reads the same row the same way (see
                         // `koru_editor::objective`), and two answers to "what
                         // does this line say" is exactly the pair that drifts.
-                        let objective = node
-                            .map(|node| koru_editor::row_words(ws, node))
-                            .unwrap_or_default();
-                        koru_editor::Editing::request_delegation(&mut self.editor, node, objective);
+                        if koru_features::bots() {
+                            if let Some(node) = node {
+                                koru_editor::Editing::request_bot_assignment(
+                                    &mut self.editor,
+                                    ws,
+                                    node,
+                                    None,
+                                );
+                            }
+                        } else {
+                            let objective = node
+                                .map(|node| koru_editor::row_words(ws, node))
+                                .unwrap_or_default();
+                            koru_editor::Editing::request_delegation(
+                                &mut self.editor,
+                                node,
+                                objective,
+                            );
+                        }
                         None
                     }
                     Some(context_menu::Choice::Tags) => {

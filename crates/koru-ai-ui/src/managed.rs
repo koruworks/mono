@@ -52,6 +52,7 @@ pub(crate) struct Refreshed {
     pub attention: crate::managed_attention::Page,
 }
 pub(crate) struct Poll {
+    pub reference_stamp: Option<crate::managed_navigation::timeline::Stamp>,
     pub navigation_after: Option<Uuid>,
     pub thread: ChatId,
     pub after: u64,
@@ -221,6 +222,7 @@ impl State {
         self.polling = true;
         let full = !self.running() || now >= self.full_refresh_at;
         Some(Poll {
+            reference_stamp: self.navigation.reference_stamp(),
             navigation_after: self.navigation.next,
             thread: self.thread(),
             after: self.after,
@@ -250,6 +252,7 @@ impl State {
         self.polling = true;
         self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
         Some(Poll {
+            reference_stamp: self.navigation.reference_stamp(),
             navigation_after: self.navigation.next,
             thread: self.thread(),
             after: self.after,
