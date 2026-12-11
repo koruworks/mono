@@ -1364,7 +1364,7 @@ impl Workspace {
     /// Cached lookup of `KIND_SYSTEM` document IDs keyed by `manifest.frontiers()`.
     /// Avoids walking the full Loro manifest tree on every `ensure_page` / tick
     /// while staying exact across every local write and remote import.
-    fn cached_system_ids(&mut self) -> Vec<DocumentId> {
+    pub(super) fn cached_system_ids(&mut self) -> Vec<DocumentId> {
         let Some(manifest) = &self.manifest else {
             self.system_ids_cache = None;
             return Vec::new();

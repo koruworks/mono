@@ -19892,6 +19892,8 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
     /// included, and that is where the drain has always been. Doing the work
     /// here as well would give it two entry points and one of them would drift.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
+        let kind = format!("wake:{wake:?}");
+        self.loop_watch.woke(|| kind.clone(), |name| name == kind);
         // Do not ask the accessibility revision to walk document rows on every
         // inspector redraw. An asynchronous app change instead retires the pin;
         // AT revisions are reused only when the normal AT pass computes them.
@@ -19989,6 +19991,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // and it names the *kind* of event, never its content: a log somebody
         // can attach to a report must not be a record of what they typed.
         let _stall = timing::Watch::start(stall_name(&event));
+        let kind = stall_name(&event);
+        self.loop_watch
+            .woke(|| kind.to_owned(), |name| name == kind);
         note_focus_modality(&event);
         if note_scrollbar_pointer(id, &event) {
             self.request_redraw(id);

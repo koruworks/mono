@@ -32,6 +32,12 @@ const NAMED: usize = 4;
 /// The most stretches of the pass, and the most pieces of named work, one
 /// line names.
 const NAMED_WORK: usize = 6;
+/// The most pieces of named work one line names. More than the stretches,
+/// because a piece inside another is named too, and the inner one is the
+/// answer: `workspace.tick` alone says where the time went, not what took it.
+const NAMED_PIECES: usize = 12;
+/// The most things that ended a wait one line names.
+const NAMED_CAUSES: usize = 6;
 
 /// What one pass of the loop decided about its next wake.
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +73,10 @@ pub(crate) struct Tally {
     /// stretches follow one another from the pass's start to its end, so
     /// together they are `in_passes`.
     pub(crate) steps: Vec<(&'static str, Duration, Duration)>,
+    /// What ended the loop's waits: a worker's wake, by its kind, or a window
+    /// event, by its kind. A clock says when the loop meant to wake; this says
+    /// what woke it before then.
+    pub(crate) causes: Vec<(String, u32)>,
 }
 
 impl Tally {
@@ -85,6 +95,18 @@ impl Tally {
             .iter()
             .take(NAMED)
             .map(|(name, wakes, no_sleep)| format!("{name} {wakes}/{no_sleep}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// What ended the most waits, as `kind count`.
+    fn named_causes(&self) -> String {
+        let mut causes = self.causes.clone();
+        causes.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        causes
+            .iter()
+            .take(NAMED_CAUSES)
+            .map(|(name, count)| format!("{name} {count}"))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -111,7 +133,7 @@ impl Tally {
 fn named_work(mut work: Vec<(&'static str, u32, Duration)>) -> String {
     work.sort_by_key(|(_, _, total)| std::cmp::Reverse(*total));
     work.iter()
-        .take(NAMED_WORK)
+        .take(NAMED_PIECES)
         .map(|(name, count, total)| format!("{name} {}x{count}", total.as_millis()))
         .collect::<Vec<_>>()
         .join(", ")
@@ -161,6 +183,15 @@ impl LoopWatch {
         }
     }
 
+    /// Something ended the loop's wait: `kind` is a worker's wake or a window
+    /// event, never its content.
+    pub(crate) fn woke(&mut self, kind: impl FnOnce() -> String, same: impl Fn(&str) -> bool) {
+        match self.tally.causes.iter_mut().find(|(name, _)| same(name)) {
+            Some((_, count)) => *count += 1,
+            None => self.tally.causes.push((kind(), 1)),
+        }
+    }
+
     /// One pass of the loop ended at `now`.
     pub(crate) fn pass(&mut self, pass: Pass, now: Instant) {
         self.step_at("clocks", now);
@@ -204,6 +235,7 @@ impl LoopWatch {
                 earliest_clocks = %tally.named(),
                 pass_steps = %tally.named_steps(),
                 longest_work = %named_work(work),
+                woken_by = %tally.named_causes(),
                 "the window's loop did not rest"
             );
         }
@@ -356,5 +388,14 @@ mod tests {
         assert_eq!(earliest.clock, "caret");
         earliest.offer(Some(now), "view");
         assert_eq!((earliest.at, earliest.clock), (now, "view"));
+    }
+
+    #[test]
+    fn what_ended_the_waits_is_counted_by_kind_and_named_most_first() {
+        let mut watch = LoopWatch::default();
+        for kind in ["wake:Store", "pointer move", "wake:Store"] {
+            watch.woke(|| kind.to_owned(), |name| name == kind);
+        }
+        assert_eq!(watch.tally.named_causes(), "wake:Store 2, pointer move 1");
     }
 }
