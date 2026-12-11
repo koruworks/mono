@@ -1619,11 +1619,7 @@ pub enum Key {
     DelegatePreambleBadEncoding,
     DelegatePreambleOversized,
 
-    // ---------------------------------------- delegating work to an agent
-    // One entry behind four gestures and one modal (ROADMAP D7, D9, D18,
-    // D28). `DelegateCommand` is the slash menu's row; `DelegateMenuRow` is
-    // the same entry in the three menus, where an ellipsis says a surface
-    // opens.
+    // Assignments and the historical run and schedule controls.
     AssignToBot,
     AssignLoading,
     AssignNoThreads,
@@ -1649,8 +1645,6 @@ pub enum Key {
     AssignRemoveDocument,
     AssignRoutine,
     AssignTook,
-    DelegateCommand,
-    DelegateMenuRow,
     DelegateTitle,
     DelegateModeLabel,
     DelegateRunOnce,
@@ -6085,7 +6079,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4416] = [
+    pub const ALL: [Key; 4414] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7284,8 +7278,6 @@ impl Key {
         Key::AssignRemoveDocument,
         Key::AssignRoutine,
         Key::AssignTook,
-        Key::DelegateCommand,
-        Key::DelegateMenuRow,
         Key::DelegateTitle,
         Key::DelegateModeLabel,
         Key::DelegateRunOnce,
@@ -18948,28 +18940,6 @@ pub const ROWS: &[Row] = &[
         ar: "استغرق {}",
         zh_hans: "用时 {}",
         ja: "所要時間 {}",
-    },
-    Row {
-        key: Key::DelegateCommand,
-        en: "Delegate",
-        es: "Delegar",
-        pt_br: "Delegar",
-        de: "Delegieren",
-        fr: "Déléguer",
-        ar: "تفويض",
-        zh_hans: "委派",
-        ja: "委任",
-    },
-    Row {
-        key: Key::DelegateMenuRow,
-        en: "Delegate",
-        es: "Delegar",
-        pt_br: "Delegar",
-        de: "Delegieren",
-        fr: "Déléguer",
-        ar: "تفويض",
-        zh_hans: "委派",
-        ja: "委任",
     },
     Row {
         key: Key::DelegateTitle,

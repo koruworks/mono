@@ -4216,36 +4216,17 @@ command to add by hand.
 
 ### Handing a piece of work over
 
-*Delegating is switched off in this build for now; it returns with the Agents
-views. Runs you have already delegated still show as described below.*
+To hand over new work, use [**Assign to @**](#assign-a-document-paragraph-selection-or-task-to-a-bot)
+on a document, paragraph, selection or task. This replaces **Delegate…**
+and `/delegate`. A link from an older document still opens its original
+run. You can read the results without starting anything.
 
-Delegating is asking an agent to go and do something while you get on with
-something else. There are five ways to start one, and all five open the same
-window:
+#### Existing runs and schedules
 
-- **The + menu** at the end of the tab strip, the row called **Delegate…** —
-  when you have no particular page in mind.
-- **`/delegate`** in a document. Type `/` at the start of a word, pick
-  **Delegate** (or type enough of it), and the row you typed on comes along as
-  context. The typed `/delegate` is removed before the window opens, so
-  cancelling leaves your page exactly as it was — and **anything else on that
-  line becomes the objective**, so writing what you want done and then typing
-  `/delegate` at the end of it is the whole gesture.
-- **Right-click a task** in the Tasks tab and choose **Delegate…**. The task's
-  title becomes the first line of the objective, and the task's own row is
-  attached.
-- **Right-click inside a document** and choose **Delegate…**, beside *Add
-  reminder*. The row you clicked on is attached, and its words become the
-  objective.
-- **Re-run**, on a run that has ended — see *Asking for the same work again*
-  below.
-
-The window first asks **When**. **Run once** is selected by default and keeps
-the ordinary delegation path below. **Repeat** creates a routine instead of a
-run. Nothing runs at the moment the routine is created. When Repeat began
-from a document or task, Koru leaves one routine pill on that originating
-row; the `+` menu has no document and therefore leaves none. Each later firing
-creates its own separately named run without adding another routine pill.
+Where the Agents view offers **Re-run**, you can start a new run from
+an old one. The window first asks **When**. **Run once** is selected by
+default. **Repeat** creates a routine. Nothing runs at the moment you
+create it. Each later firing creates its own separately named run.
 
 For a repeating delegation, choose **Hourly**, **Daily**, **Weekly** or
 **Monthly**. Weekly rules offer Monday-through-Sunday chips, while daily,
@@ -4622,16 +4603,10 @@ result, the machine running it — and there is nothing to press. Only the
 device actually running the work can act on it.
 #### The pill it leaves behind
 
-Delegating leaves a small pill in the document you started from, so the line
-you were working on remembers that you handed it to an agent. Where it lands
-depends on where you started:
-
-- **`/delegate`** and **Delegate… in a document** put it at the end of the row
-  you were on, after your words. Nothing you typed is changed.
-- **Delegate… on a task** puts it on the task's own row, so the task itself
-  tells you it has been handed over.
-- **The + menu** leaves none — it was not about any page, so there is nowhere
-  in your writing it belongs. Those runs are found from the runs list.
+Older documents can have a link to a delegated run at the end of a
+paragraph or on a task. Select the link to read the recorded run.
+The link stays attached to that run even if you assign the same
+paragraph to a Bot later.
 
 The pill says **Delegated run** for a moment, then starts saying how the run is
 going: *Starting…*, *Working…*, *Needs you* when the agent is waiting on an

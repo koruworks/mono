@@ -1180,7 +1180,7 @@ fn the_row_menu_is_the_rows_as_drawn() {
             MenuAction::TaskDue,
             MenuAction::TaskPriority,
             MenuAction::TaskList,
-            MenuAction::TaskDelegate,
+            MenuAction::AssignTask,
             MenuAction::Divider,
             MenuAction::TaskRemove,
         ]

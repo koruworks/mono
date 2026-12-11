@@ -533,10 +533,6 @@ impl Leaf {
         Editing::take_reminder_request(self)
     }
 
-    pub fn take_delegate_request(&mut self) -> Option<koru_editor::DelegateRequest> {
-        Editing::take_delegate_request(self)
-    }
-
     pub fn reminder_submitted(
         &mut self,
         ws: &mut WorkspaceDoc,

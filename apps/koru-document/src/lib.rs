@@ -3016,42 +3016,20 @@ impl BuiltInDocument {
                         self.editor.open_move_selection_picker(ws);
                         None
                     }
-                    // The view only asks. Starting an agent needs the gateway,
-                    // a device and a store, none of which is a view's, so the
-                    // shell drains this and opens the one delegation modal —
-                    // the same surface `/delegate` reaches.
-                    Some(context_menu::Choice::Delegate) => {
+                    Some(context_menu::Choice::AssignToBot) => {
                         let node = self.context_reminder_node.or_else(|| {
                             koru_editor::Editing::body(&self.editor)
                                 .focused()
                                 .map(|row| row.id)
                         });
-                        // **What the row says becomes what was asked for.**
-                        // Somebody who right-clicks a line and chooses
-                        // *Delegate* has written the objective already; the
-                        // modal opening empty asks them to write it twice.
-                        // Read here because this is where the document is.
-                        // **`koru_editor`'s reading, not a second copy.**
-                        // `/delegate` reads the same row the same way (see
-                        // `koru_editor::objective`), and two answers to "what
-                        // does this line say" is exactly the pair that drifts.
-                        if koru_features::bots() {
-                            if let Some(node) = node {
-                                koru_editor::Editing::request_bot_assignment(
-                                    &mut self.editor,
-                                    ws,
-                                    node,
-                                    None,
-                                );
-                            }
-                        } else {
-                            let objective = node
-                                .map(|node| koru_editor::row_words(ws, node))
-                                .unwrap_or_default();
-                            koru_editor::Editing::request_delegation(
+                        if koru_features::bots()
+                            && let Some(node) = node
+                        {
+                            koru_editor::Editing::request_bot_assignment(
                                 &mut self.editor,
+                                ws,
                                 node,
-                                objective,
+                                None,
                             );
                         }
                         None

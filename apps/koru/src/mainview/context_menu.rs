@@ -338,12 +338,8 @@ pub enum MenuAction {
     /// One arm of *Move*: split the focused pane and put the current document
     /// on that side.
     MoveToSplit(koru_editor::SplitSide),
-    /// Start a delegation without a document or task as its context.
-    Delegate,
-    /// *Delegate…* on a task (ROADMAP D7): its title becomes the objective's
-    /// first line. It reaches `MainView::begin_delegation`, the same single
-    /// path the editor's `/delegate` and a document selection's row reach.
-    TaskDelegate,
+    /// Assign a task from its own menu.
+    AssignTask,
     /// **A Tasks page to write a new task on** — the New… launcher's
     /// Shift+T list: the queues, then the person's lists. Choosing one opens
     /// the page with the caret in its *Add a task* row.
@@ -1172,10 +1168,7 @@ impl MenuAction {
                         .nth(index)
                         .is_none_or(|profile| profile.kind != ProfileKind::Agent)
             }
-            // Starting Delegate: with Koru AI *and* the agent views.
-            Self::TaskDelegate => f::bots() || f::delegate(),
-            Self::AssignDocument | Self::Assignment(_) => f::bots(),
-            Self::Delegate => f::delegate(),
+            Self::AssignTask | Self::AssignDocument | Self::Assignment(_) => f::bots(),
             // Koru AI chat, with the runs and schedules Delegate has made —
             // those keep their menus whether or not a new one can be started.
             Self::NewAiChat
@@ -1339,16 +1332,10 @@ impl MenuAction {
             MenuAction::TerminalProfile(index) => {
                 return Cow::Owned(terminal_profile_label(index));
             }
-            MenuAction::AssignDocument | MenuAction::TaskDelegate if koru_features::bots() => {
+            MenuAction::AssignDocument | MenuAction::AssignTask => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::AssignToBot,
-                ));
-            }
-            MenuAction::Delegate | MenuAction::TaskDelegate | MenuAction::AssignDocument => {
-                return Cow::Borrowed(koru_i18n::t(
-                    crate::format::lang(),
-                    koru_i18n::Key::DelegateMenuRow,
                 ));
             }
             MenuAction::OpenRunningSession(id) => {
@@ -1791,7 +1778,6 @@ impl MenuAction {
             MenuAction::Tasks => Some('t'),
             MenuAction::NewShell => Some('s'),
             MenuAction::NewAgent => Some('a'),
-            MenuAction::Delegate => Some('g'),
             MenuAction::Chats => Some('c'),
             MenuAction::Socials => Some('o'),
             MenuAction::Move => Some('m'),
@@ -1927,11 +1913,7 @@ impl MenuAction {
             }
             MenuAction::NewTaskIn(_) => Some(koru_draw::icons::LIST),
             MenuAction::ImportAs | MenuAction::ImportFiles => Some(koru_draw::icons::IMPORT),
-            // The Agents identity glyph, the same one the slash row and
-            // the document's row wear: four gestures, one mark.
-            MenuAction::Delegate | MenuAction::TaskDelegate | MenuAction::AssignDocument => {
-                Some(koru_draw::icons::ROBOT)
-            }
+            MenuAction::AssignTask | MenuAction::AssignDocument => Some(koru_draw::icons::ROBOT),
             MenuAction::Assignment(verb) => Some(verb.icon()),
             // A result is a document, and it opens as one.
             MenuAction::OpenRunResult(_) => Some(koru_draw::icons::FILE),
@@ -2526,7 +2508,6 @@ pub fn new_tab_items() -> Vec<MenuAction> {
         MenuAction::Tasks,
         MenuAction::NewShell,
         MenuAction::NewAgent,
-        MenuAction::Delegate,
         MenuAction::Chats,
         MenuAction::NewBot,
         MenuAction::Socials,

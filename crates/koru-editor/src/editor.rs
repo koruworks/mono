@@ -723,15 +723,6 @@ pub trait Editing {
         self.view_mut().wants_reminder.pop_front()
     }
 
-    /// Drain `/delegate`, or a document selection's *Delegate…* row.
-    ///
-    /// `Option` rather than a queue, unlike the reminder above: a delegation
-    /// opens a modal that stands over the whole window, so a second request
-    /// cannot be made before the first is drained.
-    fn take_delegate_request(&mut self) -> Option<crate::view_state::DelegateRequest> {
-        self.view_mut().wants_delegate.take()
-    }
-
     /// Capture the origin before a menu or picker changes the selection.
     fn request_bot_assignment(&mut self, ws: &WorkspaceDoc, node: NodeId, bot: Option<String>) {
         let body = self.body();
@@ -776,14 +767,6 @@ pub trait Editing {
             }
         }
         self.view_mut().wants_assignment = Some((target, quote, bot));
-    }
-
-    fn request_delegation(&mut self, node: Option<NodeId>, objective: String) {
-        self.view_mut().wants_delegate = Some(crate::view_state::DelegateRequest {
-            node,
-            from_selection: true,
-            objective,
-        });
     }
 
     /// Start the same reminder flow from a non-text entry point. Unlike the
@@ -6456,35 +6439,6 @@ pub trait Editing {
             // The shell drains this and asks the controller, which is what
             // makes the row and the chord one action.
             self.view_mut().wants_dictation = true;
-            return;
-        }
-        if cmd == command_menu::Command::Delegate {
-            self.view_mut().overlay = Overlay::None;
-            // The typed `/delegate` goes first, so the modal opens over the
-            // row rather than over the command that asked for it — and so
-            // cancelling leaves the document as it was, with nothing to undo.
-            let from_trigger = trigger.as_ref().map(|t| t.node);
-            if let Some(t) = trigger {
-                self.erase_trigger(ws, t);
-            }
-            // Handing work to an agent is the container's, not the view's:
-            // the shell drains this and opens the one delegation modal, the
-            // same one the `+` menu and the two right-click rows reach.
-            let node = from_trigger.or_else(|| self.body().focused().map(|row| row.id));
-            // **What is left on the row is what was asked for.** The command
-            // itself is already gone — `erase_trigger` above ran first — so
-            // this reads the words a person wrote *around* it, exactly as a
-            // selection's *Delegate…* reads the line it was raised on. A row
-            // holding nothing but `/delegate` leaves an empty objective, which
-            // is the same empty box that gesture always opened.
-            let objective = node
-                .map(|node| crate::objective::row_words(ws, node))
-                .unwrap_or_default();
-            self.view_mut().wants_delegate = Some(crate::view_state::DelegateRequest {
-                node,
-                from_selection: false,
-                objective,
-            });
             return;
         }
         if cmd == command_menu::Command::Attachment {
@@ -12796,7 +12750,6 @@ mod tests {
                 e.view.wants_assignment.and_then(|(_, _, bot)| bot),
                 (key == NamedKey::Enter).then(|| "bot-id".into())
             );
-            assert!(e.view.wants_delegate.is_none());
         }
     }
 
@@ -16192,6 +16145,47 @@ mod tests {
             }
         });
         point.expect("the pill has a rect")
+    }
+
+    /// Freeze the literal role and both stored reference shapes. A new assignment
+    /// writer must never be needed to read an old document.
+    #[test]
+    fn historical_run_snapshot_renders_and_opens_read_only() {
+        let run = koru_core::DocumentId::new();
+        for reference in [
+            AttrValue::Document(koru_core::DocumentReference::new(run)),
+            AttrValue::Ref(Ref::in_doc(
+                NodeId::from_uuid(run.as_uuid()),
+                DocRef::Document(run),
+            )),
+        ] {
+            let (mut fixture, original) = editor_over(&["Release notes"]);
+            let row = original.body.rows[0].id;
+            let attr = Attr::labelled("koru.run", reference, "Review build");
+            let id = fixture.insert_pill(row, 0, &attr).unwrap();
+            let mut ws = WorkspaceDoc::from_snapshot(&fixture.export_snapshot().unwrap()).unwrap();
+            let before = ws.version();
+            let mut editor = Editor::over(&ws);
+            editor.view.read_only = true;
+            editor.set_viewport(900.0, 560.0);
+
+            let info = &editor.body.rows[0].pills[&id];
+            assert_eq!(info.kind, koru_draw::pill::PillKind::Run);
+            assert_eq!(info.label, "Review build");
+            assert_eq!(editor.run_pill_documents(), vec![run]);
+            let rect = editor.pill_viewport_rect(0, id).expect("laid out run pill");
+            assert!(rect.w > 0. && rect.h > 0.);
+            let (x, y) = rect.centre();
+            assert_eq!(editor.run_pill_at(&ws, x, y), Some(run));
+            assert!(editor.mouse_down(&mut ws, x, y, false));
+            assert_eq!(
+                editor.take_wants_run_open(),
+                Some((run, OpenWhere::SameTab))
+            );
+            assert!(editor.view.wants_open.is_none());
+            assert!(editor.view.wants_assignment_open.is_none());
+            assert_eq!(ws.version(), before);
+        }
     }
 
     #[test]

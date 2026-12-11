@@ -1633,8 +1633,7 @@ pub struct MainView {
     /// A forwarded message waiting for its chat's view, by the chat.
     pending_forward: Option<(koru_ai_ui::ChatId, String)>,
     provider_readiness: Option<Vec<koru_session_protocol::ProviderReadiness>>,
-    /// **The one delegation surface** (ROADMAP P1.14). Four gestures reach it
-    /// and `MainView::begin_delegation` is the only thing that opens it.
+    /// The editor for re-runs and schedules.
     delegation: Option<delegate::Delegation>,
     assignments: assignment::Assignments,
     assignment_actions: assignment::menu::Actions,
@@ -4995,7 +4994,6 @@ impl MainView {
                         | MenuAction::OpenWelcome
                         | MenuAction::ViewOpenTabs
                         | MenuAction::Socials
-                        | MenuAction::Delegate
                         | MenuAction::NewDocument
                         | MenuAction::NewBot
                         | MenuAction::MiniApp
@@ -5331,7 +5329,7 @@ impl MainView {
                     | MenuAction::TaskDue
                     | MenuAction::TaskPriority
                     | MenuAction::TaskList
-                    | MenuAction::TaskDelegate
+                    | MenuAction::AssignTask
                     | MenuAction::TaskRemove
             ),
             // A computed queue cannot go away while its menu is open, so its one
@@ -5484,7 +5482,6 @@ impl MainView {
                 // The quick switch, for somebody who has not met its chord.
                 MenuAction::ViewOpenTabs => self.cycle_tab(1),
                 MenuAction::Socials => self.open_socials_tab(),
-                MenuAction::Delegate => self.begin_delegation(delegate::DelegationOrigin::Blank),
                 MenuAction::NewCanvas => self.new_canvas(),
                 MenuAction::OpenRecentDocument(id) => self.open_recent_document(id),
                 MenuAction::Documents
@@ -6004,23 +6001,11 @@ impl MainView {
                 MenuAction::TaskDue => self.open_task_due_picker(document, node),
                 MenuAction::TaskPriority => self.open_task_priority_picker(document, node),
                 MenuAction::TaskList => self.open_task_list_picker(document, node),
-                // The task's title becomes the objective's first line, and
-                // the task's own row becomes the context.
-                MenuAction::TaskDelegate => {
-                    let title = self
-                        .task_row(document, node)
-                        .map(|row| row.title)
-                        .unwrap_or_default();
-                    if koru_features::bots() {
-                        return self.begin_assignment(document, node, title, None, true);
-                    }
-                    self.begin_delegation(delegate::DelegationOrigin::TaskContextMenu {
-                        task: delegate::TaskSubject {
-                            document,
-                            node,
-                            title,
-                        },
-                    })
+                MenuAction::AssignTask => {
+                    let Some(row) = self.task_row(document, node) else {
+                        return false;
+                    };
+                    self.begin_assignment(document, node, row.title, None, true)
                 }
                 MenuAction::TaskRemove => self.ask_remove_from_tasks(document, node),
                 _ => false,
@@ -18024,9 +18009,7 @@ impl View for MainView {
         // rather than read when the modal opens, because opening the modal may
         // touch no disk and this is the only thread that could.
         let delegate_folder = self.maintain_delegate_folder();
-        let delegation_requested = self.drain_delegate_request()
-            | self.maintain_assignments()
-            | self.maintain_assignment_actions(ws);
+        let assignment_changed = self.maintain_assignments() | self.maintain_assignment_actions(ws);
         let delegation_answered = self.maintain_delegation() | self.maintain_routine_timing();
         self.refresh_device_names();
         let root_sync_changed = self.refresh_root_sync();
@@ -18585,7 +18568,7 @@ impl View for MainView {
             || favorites_saved
             || chat_accounts_changed
             || fonts_arrived
-            || delegation_requested
+            || assignment_changed
             || delegation_answered
             || run_pills
             || reminder_requested

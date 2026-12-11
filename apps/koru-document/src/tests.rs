@@ -3616,10 +3616,6 @@ fn the_title_offers_emoji_and_its_attributes_from_the_slash_menu() {
             Command::Attr,
             Command::Color,
             Command::Complete,
-            // Delegating writes nothing into the document, so it survives the
-            // block gate and the pill gate the way Emoji and Dictate do: a
-            // page's title is a reasonable place to hand its work over from.
-            Command::Delegate,
             Command::Dictate,
             Command::Due,
             Command::Emoji,
