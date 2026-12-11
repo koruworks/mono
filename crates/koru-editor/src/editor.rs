@@ -8589,6 +8589,50 @@ pub trait Editing {
         self.run_behind(ws, row, attr)
     }
 
+    /// Container menus use one target for a right click and a keyboard
+    /// selection. Coordinates are viewport-local, including Page's inset.
+    fn assignment_menu_target(
+        &self,
+        point: Option<(f32, f32)>,
+    ) -> Option<(NodeId, AttrId, uuid::Uuid, (f32, f32))> {
+        if self.view().overlay.is_open() {
+            return None;
+        }
+        let (row, attr) = match point {
+            Some((x, y)) => self.pill_at(x - self.view().content_x, y)?,
+            None => self.view().selected_pill?,
+        };
+        let thread = self.body().assignment_behind(row, attr)?;
+        let r = self.pill_viewport_rect(row, attr)?;
+        Some((
+            self.body().rows.get(row)?.id,
+            attr,
+            thread,
+            point.unwrap_or((r.x, r.y + r.h)),
+        ))
+    }
+
+    /// Normal undoable text deletion on the live replica. The window's
+    /// assignment observer waits for StoreSession::acked before reconciling.
+    fn remove_assignment_pill(
+        &mut self,
+        ws: &mut WorkspaceDoc,
+        node: NodeId,
+        attr: AttrId,
+        thread: uuid::Uuid,
+    ) -> bool {
+        if self.view().read_only
+            || self.body().row(node).is_none()
+            || ws.remove_assignment(node, attr, thread).is_err()
+        {
+            return false;
+        }
+        self.view_mut().selected_pill = None;
+        self.body_mut().rebuild(ws);
+        self.reflow();
+        true
+    }
+
     /// A schedule pill under a point, as its opaque storage id.
     fn schedule_pill_at(&self, ws: &WorkspaceDoc, x: f32, y: f32) -> Option<String> {
         let (row, attr) = self.pill_at(x, y)?;
@@ -8845,7 +8889,14 @@ pub trait Editing {
     }
 
     fn assignment_splits(&self) -> Vec<crate::assignments::Split> {
-        crate::assignments::visible_splits(self.body(), self.view())
+        self.assignment_controls()
+            .into_iter()
+            .filter_map(|c| c.split)
+            .collect()
+    }
+
+    fn assignment_controls(&self) -> Vec<crate::assignments::AssignmentControl> {
+        crate::assignments::visible_controls(self.body(), self.view())
     }
 
     /// The run a right-click asked for a menu about, if any. Taken by the
@@ -12747,6 +12798,48 @@ mod tests {
             );
             assert!(e.view.wants_delegate.is_none());
         }
+    }
+
+    #[test]
+    fn assignment_context_removes_one_exact_anchor_with_undo_and_no_stale_fallback() {
+        let (mut ws, mut editor) = editor_over(&["明日"]);
+        let node = editor.body.rows[0].id;
+        let thread = uuid::Uuid::new_v4();
+        let mut add = || {
+            ws.insert_pill(
+                node,
+                0,
+                &koru_core::attributes::bot_assignment(thread, "Scout"),
+            )
+            .unwrap()
+        };
+        let first = add();
+        let second = add();
+        editor.body.rebuild(&ws);
+        editor.reflow();
+        editor.view.content_x = 37.;
+        let r = editor.pill_viewport_rect(0, first).unwrap();
+        let point = (r.x + r.w / 2., r.y + r.h / 2.);
+        assert_eq!(
+            editor.assignment_menu_target(Some(point)),
+            Some((node, first, thread, point))
+        );
+        editor.view.selected_pill = Some((0, first));
+        assert_eq!(editor.assignment_menu_target(None).unwrap().1, first);
+        ws.enable_undo();
+        assert!(editor.remove_assignment_pill(&mut ws, node, first, thread));
+        assert_eq!(editor.view.selected_pill, None);
+        assert_eq!(editor.body.assignment_behind(0, second), Some(thread));
+        assert!(!editor.remove_assignment_pill(&mut ws, node, first, thread));
+        assert!(!editor.remove_assignment_pill(&mut ws, node, second, uuid::Uuid::new_v4()));
+        assert_eq!(
+            ws.read(node).unwrap().content.as_text().unwrap(),
+            format!("{}明日", koru_core::ANCHOR)
+        );
+        assert!(ws.undo().unwrap());
+        assert_eq!(ws.read(node).unwrap().content.attrs().len(), 2);
+        assert!(ws.redo().unwrap());
+        assert_eq!(ws.read(node).unwrap().content.attrs()[0].id, second);
     }
 
     #[test]

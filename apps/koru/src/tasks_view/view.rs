@@ -1334,6 +1334,40 @@ impl TasksView {
         }
     }
 
+    pub(crate) fn assignment_menu_target(
+        &self,
+        point: Option<(f32, f32)>,
+    ) -> Option<(&TaskEntry, usize, (f32, f32))> {
+        if self.overflow.is_some() || self.picker.is_some() {
+            return None;
+        }
+        let (i, thread) = match point {
+            Some((x, y)) => {
+                let Hit::Assignment(i, thread) = self.hit_at(x, y)? else {
+                    return None;
+                };
+                (i, thread)
+            }
+            None => (self.selected_row()?, self.assignment_focus?.2),
+        };
+        let row = self.rows.get(i)?;
+        let line = self.lines.iter().position(|l| l == &Line::Task(i))?;
+        let rects = self.row_chip_rects(self.table().row_rect(&self.bands(), line), i);
+        let index = match point {
+            Some((x, y)) => rects.iter().position(|r| r.contains(x, y))?,
+            None => {
+                let (node, index, _) = self.assignment_focus?;
+                (node == row.node).then_some(index)?
+            }
+        };
+        let r = rects.get(index)?;
+        (row.assignments.get(index)?.0 == thread).then_some((
+            row,
+            index,
+            point.unwrap_or((r.x, r.y + r.h)),
+        ))
+    }
+
     pub(crate) fn assignment_threads(&self) -> impl Iterator<Item = uuid::Uuid> + '_ {
         self.assignment_rows
             .iter()
@@ -1392,11 +1426,52 @@ impl TasksView {
         self.artifact_open.take()
     }
 
+    /// The child editor is inset within its band. Its own hit tests take
+    /// editor-local coordinates, the host menu takes Tasks coordinates.
+    pub(crate) fn assignment_note(&self) -> Option<(&Leaf, Rect, (f32, f32), bool)> {
+        let body = self.body.as_ref()?;
+        (body.band.h > 0.).then(|| (body.leaf(), body.band, body.origin, body.focused))
+    }
+
+    pub(crate) fn assignment_controls(&self) -> Vec<koru_editor::assignments::AssignmentControl> {
+        let mut controls = Vec::new();
+        self.visit_assignments(|row, i, thread, label, rect, focus, split| {
+            let Some(attr) = row.assignment_attrs.get(i).copied().flatten() else {
+                return;
+            };
+            controls.push(koru_editor::assignments::AssignmentControl {
+                attr,
+                thread,
+                label: label.to_owned(),
+                bot: split.map_or(rect, |s| s.bot),
+                split,
+                focus: focus.map(|a| a && split.is_some()),
+            });
+        });
+        controls
+    }
+
     pub(crate) fn assignment_splits(&self) -> Vec<koru_editor::assignments::Split> {
-        use koru_editor::assignments::Split;
         let mut splits = Vec::new();
+        self.visit_assignments(|_, _, _, _, _, _, split| splits.extend(split));
+        splits
+    }
+
+    fn visit_assignments(
+        &self,
+        mut visit: impl FnMut(
+            &TaskEntry,
+            usize,
+            uuid::Uuid,
+            &str,
+            Rect,
+            Option<bool>,
+            Option<koru_editor::assignments::Split>,
+        ),
+    ) {
+        use koru_editor::assignments::Split;
         if self.assignment_rows.is_empty() {
-            return splits;
+            return;
         }
         let table = self.table();
         let bands = self.bands();
@@ -1408,25 +1483,22 @@ impl TasksView {
                 continue;
             };
             let rects = self.row_chip_rects(table.row_rect(&bands, line), *index);
-            for (i, ((thread, _), rect)) in row.assignments.iter().zip(rects).enumerate() {
+            for (i, ((thread, fallback), rect)) in row.assignments.iter().zip(rects).enumerate() {
+                let focus = (self.assignment_focus == Some((row.node, i, *thread)))
+                    .then_some(self.artifact_focus);
                 let Some(c) = self.assignment_captions.get(thread) else {
+                    visit(row, i, *thread, fallback, rect, focus, None);
                     continue;
                 };
                 let kind = koru_draw::pill::PillKind::Assignment(c.avatar, c.mark);
-                let focus = (self.assignment_focus == Some((row.node, i, *thread)))
-                    .then_some(self.artifact_focus);
-                if let Some(visual) = self.engine.pills.get_with_style(
-                    kind,
-                    c.on(row.node),
-                    None,
-                    super::row::assignment_style(),
-                ) && let Some(split) = Split::measured(*thread, rect, visual, focus)
-                {
-                    splits.push(split);
-                }
+                let split = self
+                    .engine
+                    .pills
+                    .get_with_style(kind, c.on(row.node), None, super::row::assignment_style())
+                    .and_then(|visual| Split::measured(*thread, rect, visual, focus));
+                visit(row, i, *thread, c.on(row.node), rect, focus, split);
             }
         }
-        splits
     }
 
     /// Take the page the panel answered with, and compute the one thing the

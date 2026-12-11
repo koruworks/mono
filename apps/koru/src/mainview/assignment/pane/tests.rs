@@ -77,6 +77,25 @@ fn key(v: &mut MainView, key: NamedKey) -> bool {
 }
 
 #[test]
+fn assignment_follow_up_focuses_the_composer_while_loading_and_on_reopen() {
+    let (mut v, _) = container();
+    let (bot, mut summary) = fixture();
+    summary.status = ReferenceStatus::NeedsYou;
+    let thread = summary.target.thread();
+    assert!(v.assignment_pane_follow_up(thread));
+    resolve_with(&mut v, Ok((bot, summary)));
+    assert!(v.ai_focused);
+    assert!(!v.ai_chat.assignment_attention_open());
+    type_in(&mut v.ai_chat, "One");
+    assert!(v.open_assignment_pane(thread));
+    assert!(v.ai_chat.assignment_attention_open());
+    assert!(v.assignment_pane_follow_up(thread));
+    assert!(v.ai_focused && !v.ai_chat.assignment_attention_open());
+    type_in(&mut v.ai_chat, " more");
+    assert_eq!(v.ai_chat.composer_text_for_host_test(), "One more");
+}
+
+#[test]
 fn pane_close_restores_prior_chat_focus_width_and_both_drafts() {
     let (mut v, _) = container();
     let (bot, summary) = fixture();

@@ -43,7 +43,7 @@ fn assignment_caption_distinguishes_origin_from_thread_link_and_resolves_artifac
         (ReferenceStatus::Stopped, Key::AssignmentStopped),
     ] {
         summary.status = status;
-        let reading = caption(&summary, &HashMap::new());
+        let reading = caption_on(&summary, &HashMap::new(), None);
         assert!(reading.on(node).contains(t(crate::format::lang(), key)));
         assert!(!reading.on(node).contains("Capital plan"));
         assert!(
@@ -53,6 +53,19 @@ fn assignment_caption_distinguishes_origin_from_thread_link_and_resolves_artifac
         );
     }
     let doc = Uuid::new_v4();
+    let origin = summary.origin.as_mut().unwrap();
+    origin.node_id = None;
+    origin.entity_kind = "document".into();
+    origin.document_id = Some(doc);
+    summary.status = ReferenceStatus::NeedsYou;
+    let here = caption_on(&summary, &HashMap::new(), Some((doc, node)));
+    assert!(!here.on(node).contains("Capital plan"));
+    assert!(
+        here.on(node)
+            .contains(t(crate::format::lang(), Key::AssignmentNeedsYou))
+    );
+    let copy = caption_on(&summary, &HashMap::new(), Some((Uuid::new_v4(), node)));
+    assert!(copy.on(node).contains("Capital plan"));
     summary.status = ReferenceStatus::Replied;
     summary.artifact_count = 3;
     summary.primary_artifact = Some(ReferenceArtifact {
@@ -63,15 +76,16 @@ fn assignment_caption_distinguishes_origin_from_thread_link_and_resolves_artifac
         document_id: Some(doc),
         attachment_id: None,
     });
-    let fallback = caption(&summary, &HashMap::new());
+    let fallback = caption_on(&summary, &HashMap::new(), None);
     assert!(
         fallback
             .label
             .contains(t(crate::format::lang(), Key::AssignmentUntitledDocument))
     );
-    let live = caption(
+    let live = caption_on(
         &summary,
         &HashMap::from([(doc.to_string(), "Investors".into())]),
+        None,
     );
     assert_eq!(live.label, "CFO | Investors +2");
 }

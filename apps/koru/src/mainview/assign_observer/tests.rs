@@ -137,6 +137,7 @@ fn assignment_closed_source_restart_repair_removal_and_unavailable_are_distinct(
 }
 
 struct Store {
+    whole_document: Option<Uuid>,
     key: Key,
     doc: WorkspaceDoc,
     seq: u64,
@@ -171,7 +172,7 @@ impl Transport for Store {
         };
         let item = OriginCursor {
             thread,
-            node_id: Some(node.as_uuid()),
+            node_id: (self.whole_document != Some(thread)).then_some(node.as_uuid()),
         };
         Ok((vec![item], (index + 1 < self.origins.len()).then_some(item)))
     }
@@ -234,6 +235,7 @@ impl Store {
             }
         }
         Self {
+            whole_document: None,
             key,
             doc,
             seq: 11,
@@ -646,6 +648,60 @@ fn typing_and_idle_have_identical_clock_polls_and_only_fetch_on_revision_change(
 }
 
 #[test]
+fn assignment_whole_document_repair_finds_the_actual_title_when_origin_has_no_node() {
+    use koru_ai_core::{
+        ChatId,
+        bots::{
+            BotId,
+            references::{LinkState, ReferenceOrigin},
+        },
+    };
+    let mut store = Store::new(1, false, 1);
+    let id = store.origins[0].0;
+    store.whole_document = Some(id);
+    let root = koru_workspace::document_root(&store.doc).unwrap();
+    let (workspace, document) = store.key;
+    let mut summary = working(&id);
+    summary.origin = Some(ReferenceOrigin {
+        workspace_id: workspace.as_uuid(),
+        document_id: Some(document.as_uuid()),
+        node_id: None,
+        entity_kind: "document".into(),
+        title_snapshot: "Page".into(),
+    });
+    summary.link_state = Some(LinkState::Pending);
+    let mut observer = Observer {
+        header_thread: Some(id),
+        ..Observer::default()
+    };
+    observer.apply_status(
+        observer.stamp,
+        Ok(("boot".into(), 1)),
+        Some(vec![summary]),
+        Instant::now(),
+    );
+    let view = crate::bots::BotView::labelled(BotId::mint(), ChatId::from_uuid(id), "Scout", None);
+    let read = |observer: &mut Observer, store: &Store| {
+        let state = observer.documents.get_mut(&store.key).unwrap();
+        let now = Instant::now();
+        let (flight, mut replica) = state.launch(now).unwrap();
+        let result = replica.reconcile(store, store.key, &flight);
+        state.complete(flight, replica, result, None, now);
+        idle(state);
+        observer.header_view(&view).unwrap()
+    };
+    let header = read(&mut observer, &store);
+    assert!(header.repair);
+    let source = header.source.unwrap();
+    assert_eq!((source.node, source.remove), (root, None));
+    set(&mut store.doc, (id, root), true);
+    store.seq = 12;
+    observer.written(workspace, document, id, Ok(()));
+    assert!(!read(&mut observer, &store).repair);
+    assert_eq!(store.writes(id), [(false, 11), (true, 12)]);
+}
+
+#[test]
 fn title_and_blob_have_distinct_origins_and_copies_elsewhere_do_not_link() {
     let mut store = Store::new(1, false, 2);
     let doc = &mut store.doc;
@@ -922,6 +978,46 @@ fn import_gap_reseeds_once() {
     idle(&mut state);
     assert_eq!(store.counts(), (1, 2, 1, 2));
     assert_eq!(store.writes(origin.0), [(true, 11), (false, 13)]);
+}
+
+#[test]
+fn assignment_menu_remove_reports_only_the_last_origin_after_ack_even_with_copies() {
+    let mut store = Store::new(1, true, 2);
+    let (thread, node) = store.origins[0];
+    let other = store.other;
+    let first = store.doc.read(node).unwrap().content.attrs()[0].id;
+    let second = store
+        .doc
+        .insert_pill(node, 0, &bot_assignment(thread, "Second"))
+        .unwrap();
+    let copied = store
+        .doc
+        .insert_pill(other, 0, &bot_assignment(thread, "Linked"))
+        .unwrap();
+    let mut live = copy(&store.doc);
+    let mut state = store.open(&live);
+    live.remove_assignment(other, copied, thread).unwrap();
+    state.observe(&live, 0, Some(&live.version()));
+    idle(&mut state);
+    assert_eq!(store.writes(thread), [(true, 11)]);
+    for (attr, revision, present) in [(first, 12, true), (second, 13, false)] {
+        let prior = live.version();
+        live.remove_assignment(node, attr, thread).unwrap();
+        state.observe(&live, 0, Some(&prior));
+        assert!(state.local_unacked_origins.contains_key(&thread));
+        idle(&mut state);
+        assert_eq!(store.writes(thread).last(), Some(&(true, revision - 1)));
+        sync(&live, &mut store.doc);
+        store.seq = revision;
+        state.observe(&live, 0, Some(&live.version()));
+        store.run(&mut state, &live);
+        assert_eq!(store.writes(thread).last(), Some(&(present, revision)));
+        assert!(state.local_unacked_origins.is_empty());
+        idle(&mut state);
+    }
+    assert_eq!(store.writes(thread), [(true, 11), (true, 12), (false, 13)]);
+    assert_eq!(store.snapshots.get(), 1);
+    assert_eq!(store.updates.get(), 2);
 }
 
 #[test]

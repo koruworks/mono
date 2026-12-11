@@ -90,8 +90,11 @@ fn lead(
     if request.is_nil()
         || entity.workspace_id.is_nil()
         || entity.document_id.is_nil()
-        || entity.node_id.is_none_or(|v| v.is_nil())
-        || !matches!(entity.entity_kind.as_str(), "paragraph" | "task")
+        || match entity.entity_kind.as_str() {
+            "paragraph" | "task" => entity.node_id.is_none_or(|v| v.is_nil()),
+            "document" => entity.node_id.is_some(),
+            _ => true,
+        }
         || entity.excerpt_snapshot.len() > 4096
     {
         return Err(Error::InvalidRequest);

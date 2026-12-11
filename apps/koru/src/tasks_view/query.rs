@@ -821,6 +821,9 @@ pub struct TaskEntry {
     /// Assignment thread IDs and their stored offline captions. The wire row
     /// already includes attributes, so displaying these requires no Store read.
     pub assignments: Vec<(uuid::Uuid, String)>,
+    /// The identity of each projected occurrence, even for two links to
+    /// the same thread on a single task. Never delete by ordinal or title.
+    pub assignment_attrs: Vec<Option<koru_core::AttrId>>,
     pub workspace: WorkspaceId,
     pub document: DocumentId,
     pub node: NodeId,
@@ -899,6 +902,15 @@ impl TaskEntry {
             document: DocumentId::from_uuid(row.document.as_uuid()),
             node,
             task: row.task.clone(),
+            assignment_attrs: row
+                .attributes
+                .iter()
+                .filter(|a| {
+                    a.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT
+                        && uuid::Uuid::parse_str(&a.value).is_ok()
+                })
+                .map(|a| koru_core::AttrId::parse(&a.id))
+                .collect(),
             assignments: row
                 .attributes
                 .iter()

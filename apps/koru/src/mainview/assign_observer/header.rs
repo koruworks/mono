@@ -140,6 +140,7 @@ impl Observer {
                 return Some(header);
             };
             header.source = Some(AssignmentPill {
+                remove: None,
                 workspace,
                 document,
                 node: *node,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Passive reads of assignment anchors. A removed anchor can leave its
+//! Assignment anchors. A removed anchor can leave its
 //! attribute behind. Neither inspecting a text node nor replaying changes
 //! should create a missing text container.
 
@@ -17,6 +17,42 @@ fn node(doc: &WorkspaceDoc, origin: Option<NodeId>) -> Option<NodeId> {
             .into_iter()
             .find(|id| doc.kind_of(*id) == Some(Kind::Document))
     })
+}
+
+impl WorkspaceDoc {
+    /// Remove exactly the reference selected in the editor or a projected
+    /// Tasks row. Resolve the byte offset again after intervening edits.
+    /// A stale menu never falls back to another copy of the same thread.
+    pub fn remove_assignment(&mut self, id: NodeId, attr: AttrId, thread: Uuid) -> Result<()> {
+        let stale = StoreError::Malformed("assignment reference unavailable");
+        if !self.compatibility().writable()
+            || self.in_trash(id)
+            || self
+                .nodes()
+                .is_node_deleted(&self.tree_id(id)?)
+                .unwrap_or(true)
+        {
+            return Err(stale);
+        }
+        let row = self.read(id)?;
+        if !row
+            .content
+            .attrs()
+            .iter()
+            .any(|a| a.id == attr && assignment_thread(a) == Some(thread))
+        {
+            return Err(stale);
+        }
+        if row.content.as_text().is_none() {
+            return self.remove_attr(id, attr);
+        }
+        let run = self
+            .runs(id)?
+            .into_iter()
+            .find(|r| r.pill == Some(attr) && r.text == ANCHOR_STR)
+            .ok_or(stale)?;
+        self.edit_group(|doc| doc.delete_text(id, run.start.get()..run.end.get()))
+    }
 }
 
 fn assignments(doc: &WorkspaceDoc, id: NodeId) -> HashSet<Uuid> {

@@ -77,6 +77,35 @@ fn discover(f: &Fixture, request: &Assignment, after: Option<OriginCursor>) -> s
 }
 
 #[test]
+fn assignment_document_is_the_only_origin_without_a_node() {
+    let (mut f, mut request) = fixture();
+    for (kind, node) in [
+        ("document", Some(Uuid::new_v4())),
+        ("paragraph", None),
+        ("task", None),
+        ("task", Some(Uuid::nil())),
+        ("unknown", None),
+    ] {
+        request.entity.entity_kind = kind.into();
+        request.entity.node_id = node;
+        assert!(matches!(
+            assign(&mut f.db, &f.person, &request, 1),
+            Err(Error::InvalidRequest)
+        ));
+    }
+    assert_eq!(f.count("thread_assignments"), 0);
+    request.entity.entity_kind = "document".into();
+    request.entity.node_id = None;
+    let thread = assign(&mut f.db, &f.person, &request, 2)
+        .unwrap()
+        .answer
+        .thread;
+    let origins = discover(&f, &request, None);
+    assert_eq!(origins["items"][0]["thread"], json!(thread));
+    assert!(origins["items"][0]["node_id"].is_null());
+}
+
+#[test]
 fn reserving_an_attachment_does_not_publish_or_start_and_cancel_reclaims_the_draft() {
     let (mut f, mut request) = fixture();
     let thread = reserve_file(&mut f, &mut request);

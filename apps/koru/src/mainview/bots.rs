@@ -890,7 +890,7 @@ impl MainView {
         self.open_assignment_thread(thread, where_)
     }
 
-    fn open_assignment_thread(
+    pub(super) fn open_assignment_thread(
         &mut self,
         thread: uuid::Uuid,
         where_: koru_editor::OpenWhere,

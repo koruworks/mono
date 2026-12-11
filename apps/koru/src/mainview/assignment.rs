@@ -4,6 +4,7 @@
 //! Listing, draft attachment work and activation are separate operations.
 //! Only a matching Accepted response authorizes writing the origin pill.
 
+pub(super) mod menu;
 pub(super) mod pane;
 mod panel;
 mod work;
@@ -340,6 +341,7 @@ impl MainView {
                 });
                 if let Ok(Some(thread)) = result {
                     self.pending_assignment_pills.push(AssignmentPill {
+                        remove: None,
                         workspace: modal.workspace,
                         document: modal.document,
                         node: modal.node,

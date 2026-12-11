@@ -325,8 +325,23 @@ impl MainView {
             None
         }
         .or_else(|| {
-            self.active_editing_leaf()
-                .and_then(Editing::take_wants_artifact_open)
+            let offset = self
+                .tabs()
+                .active_tab()
+                .view
+                .tasks()
+                .and_then(|tasks| tasks.assignment_note())
+                .map(|(_, _, offset, _)| offset);
+            let mut split = self
+                .active_editing_leaf()
+                .and_then(Editing::take_wants_artifact_open)?;
+            if let Some((x, y)) = offset {
+                for rect in [&mut split.bot, &mut split.artifact] {
+                    rect.x += x;
+                    rect.y += y;
+                }
+            }
+            Some(split)
         });
         let Some(split) = split else {
             return false;

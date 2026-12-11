@@ -84,6 +84,38 @@ fn entry(title: &str, due: Option<&str>) -> TaskEntry {
 }
 
 #[test]
+fn assignment_menu_retains_exact_task_occurrence_by_attribute_not_thread() {
+    let thread = uuid::Uuid::new_v4();
+    let ids = [koru_core::AttrId::new(), koru_core::AttrId::new()];
+    let links = ids
+        .iter()
+        .map(|id| {
+            let mut link = attr(
+                koru_core::attributes::ROLE_BOT_ASSIGNMENT,
+                "text",
+                &thread.to_string(),
+            );
+            link.id = id.to_storage();
+            link.label = Some("CFO".into());
+            link
+        })
+        .collect();
+    let row = TaskEntry::of(&wire_row("Brief", links), today(), now_ms()).unwrap();
+    let view = view_on(RailTarget::Bucket(Bucket::Today), vec![row]);
+    for (i, rect) in view
+        .row_chip_rects_for_test(0)
+        .into_iter()
+        .take(2)
+        .enumerate()
+    {
+        let point = (rect.x + rect.w / 2., rect.y + rect.h / 2.);
+        let (row, index, at) = view.assignment_menu_target(Some(point)).unwrap();
+        assert_eq!((index, at), (i, point));
+        assert_eq!(row.assignment_attrs[index], Some(ids[i]));
+    }
+}
+
+#[test]
 fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
     let thread = uuid::Uuid::new_v4();
     let mut link = attr(

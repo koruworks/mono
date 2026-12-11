@@ -15220,7 +15220,7 @@ fn computer_file_picker_returns_to_the_requesting_chat_host() {
     assert!(view.ai_computer_ask.is_none());
 }
 
-/// **The page's `…` replaces the ✦.** It opens a menu whose one row,
+/// **The page's `…` replaces the ✦.** It opens a menu whose first row,
 /// *Open in chat*, puts a new chat in a split beside the document with the
 /// document already a chip in its composer; the side panel is not touched.
 #[test]
@@ -15248,7 +15248,11 @@ fn a_documents_more_menu_opens_it_in_a_chat_beside_it() {
         panic!("the page's menu: {:?}", menu.subject);
     };
     assert_eq!(*subject, document, "about the page it opened over");
-    assert_eq!(menu.items(), &[MenuAction::OpenInChat][..]);
+    let mut expected = vec![MenuAction::OpenInChat];
+    if koru_features::bots() {
+        expected.push(MenuAction::AssignDocument);
+    }
+    assert_eq!(menu.items(), expected);
     let subject = menu.subject.clone();
     v.menu = None;
 

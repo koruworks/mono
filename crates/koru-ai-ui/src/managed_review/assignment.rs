@@ -55,6 +55,13 @@ impl ChatSurface {
         self.review.assignment.is_some() && self.review.open
     }
 
+    /// The explicit follow-up gesture always hands the keys back to the
+    /// composer, including when reusing a pane with keyboard review focus.
+    pub fn focus_assignment_composer(&mut self) {
+        self.dismiss_assignment_attention();
+        self.open_with_keys_in_composer();
+    }
+
     pub fn dismiss_assignment_attention(&mut self) -> bool {
         if !self.assignment_attention_open() {
             return false;

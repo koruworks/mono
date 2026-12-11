@@ -81,6 +81,76 @@ fn paint(v: &mut MainView, popup: bool) {
 }
 
 #[test]
+fn assignment_context_menu_uses_visible_occurrences_before_and_after_artifacts_arrive() {
+    use crate::mainview::{MenuSubject, harness::on_document};
+    use accesskit::Action;
+    if !crate::bots::shown() {
+        return;
+    }
+    let (mut v, mut w) = on_document();
+    let (bot, mut summary) = make(1);
+    let document = DocumentId::new();
+    let tab = v.tabs_mut().active_mut();
+    tab.document = Some(document);
+    tab.home = Some(WorkspaceId::from_uuid(bot.home.as_uuid()));
+    let root = v.assignment_document_root(document).unwrap();
+    let origin = summary.origin.as_mut().unwrap();
+    origin.document_id = Some(document.as_uuid());
+    origin.node_id = None;
+    origin.entity_kind = "document".into();
+    let thread = summary.target.thread().as_uuid();
+    w.ws.insert_pill(
+        root,
+        0,
+        &koru_core::attributes::bot_assignment(thread, "Scout"),
+    )
+    .unwrap();
+    let leaf = v.active_editing_leaf().unwrap();
+    leaf.body_mut().rebuild(&w.ws);
+    leaf.reflow();
+    let cx = Shell {
+        window: WindowSlot::from_raw(7),
+        view: ViewSlot::from_raw(3),
+        lang: Lang::En,
+        viewport: v.viewport,
+    };
+    let before = v.assignment_half_semantics(&cx);
+    assert_eq!(before.len(), 1);
+    let single = before[0].occurrence;
+    assert!(before[0].actions.contains(&Action::ShowContextMenu));
+    assert!(v.artifact_action(single, Action::Focus));
+    assert!(v.artifact_action(single, Action::ShowContextMenu));
+    assert!(matches!(
+        v.menu.take().unwrap().subject,
+        MenuSubject::Assignment(_)
+    ));
+    assert!(v.artifact_half_key(
+        &Input::Named(NamedKey::ContextMenu),
+        ModifiersState::empty()
+    ));
+    v.menu = None;
+    v.set_assignment_summaries(&[summary]);
+    assert!(
+        !v.artifact_action(single, Action::ShowContextMenu),
+        "old single control retired"
+    );
+    let halves = v.assignment_half_semantics(&cx);
+    assert_eq!(halves.len(), 2);
+    let mut subjects = Vec::new();
+    for half in halves {
+        assert!(half.actions.contains(&Action::ShowContextMenu));
+        assert!(v.artifact_action(half.occurrence, Action::Focus));
+        assert!(v.artifact_action(half.occurrence, Action::ShowContextMenu));
+        let MenuSubject::Assignment(target) = v.menu.take().unwrap().subject else {
+            panic!()
+        };
+        subjects.push(target);
+        assert!(!v.assignment_slot.artifact_popup());
+    }
+    assert_eq!(subjects.len(), 2);
+}
+
+#[test]
 fn split_popover_pages_and_focus_are_addressed_to_the_opening() {
     let (mut v, _) = container();
     let (_, summary) = make(34);

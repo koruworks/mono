@@ -56,6 +56,7 @@ pub(crate) use koru_ui::menu::EDGE_MARGIN;
 /// because the list it lives in is a cache of a document two processes write to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MenuSubject {
+    Assignment(super::assignment::menu::Target),
     RailOverflow,
     /// The caption `+` button: create or import rather than acting on a tab.
     NewTab,
@@ -233,6 +234,8 @@ impl Social {
 /// What a menu item does. Resolved by the container, not here.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum MenuAction {
+    AssignDocument,
+    Assignment(super::assignment::menu::Verb),
     RailView {
         mode: crate::panes::explore::NavigatorMode,
         slot: usize,
@@ -1171,6 +1174,7 @@ impl MenuAction {
             }
             // Starting Delegate: with Koru AI *and* the agent views.
             Self::TaskDelegate => f::bots() || f::delegate(),
+            Self::AssignDocument | Self::Assignment(_) => f::bots(),
             Self::Delegate => f::delegate(),
             // Koru AI chat, with the runs and schedules Delegate has made —
             // those keep their menus whether or not a new one can be started.
@@ -1231,6 +1235,7 @@ impl MenuAction {
 
     pub fn label(self) -> Cow<'static, str> {
         match self {
+            MenuAction::Assignment(verb) => return verb.label(),
             MenuAction::RailView { mode, .. } => {
                 return Cow::Borrowed(mode.label_in(crate::format::lang()));
             }
@@ -1334,13 +1339,13 @@ impl MenuAction {
             MenuAction::TerminalProfile(index) => {
                 return Cow::Owned(terminal_profile_label(index));
             }
-            MenuAction::TaskDelegate if koru_features::bots() => {
+            MenuAction::AssignDocument | MenuAction::TaskDelegate if koru_features::bots() => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::AssignToBot,
                 ));
             }
-            MenuAction::Delegate | MenuAction::TaskDelegate => {
+            MenuAction::Delegate | MenuAction::TaskDelegate | MenuAction::AssignDocument => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::DelegateMenuRow,
@@ -1924,7 +1929,10 @@ impl MenuAction {
             MenuAction::ImportAs | MenuAction::ImportFiles => Some(koru_draw::icons::IMPORT),
             // The Agents identity glyph, the same one the slash row and
             // the document's row wear: four gestures, one mark.
-            MenuAction::Delegate | MenuAction::TaskDelegate => Some(koru_draw::icons::ROBOT),
+            MenuAction::Delegate | MenuAction::TaskDelegate | MenuAction::AssignDocument => {
+                Some(koru_draw::icons::ROBOT)
+            }
+            MenuAction::Assignment(verb) => Some(verb.icon()),
             // A result is a document, and it opens as one.
             MenuAction::OpenRunResult(_) => Some(koru_draw::icons::FILE),
             MenuAction::Chats => Some(koru_draw::icons::CHATS_CIRCLE),
@@ -2046,21 +2054,22 @@ impl MenuAction {
     /// does not come back. That the tasks in it do is what its confirmation is
     /// for, not something a quiet row could say.
     pub fn destructive(self) -> bool {
-        matches!(
-            self,
-            MenuAction::Delete
-                | MenuAction::DeleteProject
-                | MenuAction::DeleteRun
-                | MenuAction::DeleteAiChat
-                | MenuAction::TrashBot
-                | MenuAction::TrashBotConversation
-                | MenuAction::RoutineDelete
-                | MenuAction::DeletePermanently
-                | MenuAction::EmptyTrash
-                | MenuAction::SessionTerminate
-                | MenuAction::TaskRemove
-                | MenuAction::ListDelete
-        )
+        matches!(self, Self::Assignment(verb) if verb.destructive())
+            || matches!(
+                self,
+                MenuAction::Delete
+                    | MenuAction::DeleteProject
+                    | MenuAction::DeleteRun
+                    | MenuAction::DeleteAiChat
+                    | MenuAction::TrashBot
+                    | MenuAction::TrashBotConversation
+                    | MenuAction::RoutineDelete
+                    | MenuAction::DeletePermanently
+                    | MenuAction::EmptyTrash
+                    | MenuAction::SessionTerminate
+                    | MenuAction::TaskRemove
+                    | MenuAction::ListDelete
+            )
     }
 }
 
@@ -2901,9 +2910,9 @@ pub fn trash_items() -> Vec<MenuAction> {
     vec![MenuAction::EmptyTrash]
 }
 
-/// A document's `…`, in its title row. One row for now.
+/// A document's `…`, in its title row.
 pub fn document_items() -> Vec<MenuAction> {
-    vec![MenuAction::OpenInChat]
+    shown(vec![MenuAction::OpenInChat, MenuAction::AssignDocument])
 }
 
 /// A rail list's menu: the three things you can do to a list.

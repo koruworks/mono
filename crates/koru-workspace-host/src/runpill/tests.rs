@@ -35,6 +35,7 @@ fn assignment_never_resurrects_an_origin_deleted_in_flight_and_repair_preserves_
     let (mut workspace, document, root) = holding();
     let node = row(&mut workspace, root, "Draft");
     let pill = AssignmentPill {
+        remove: None,
         workspace: WorkspaceId::new(),
         document,
         node,
@@ -93,6 +94,75 @@ fn only_run_attr(doc: &WorkspaceDoc, node: NodeId) -> koru_core::node::Attr {
 }
 
 #[test]
+fn assignment_remove_rechecks_task_and_title_after_edits_preserves_duplicate_and_cannot_resurrect()
+{
+    let (mut workspace, document, root) = holding();
+    let doc = &mut workspace.ws;
+    let task = doc
+        .insert(Parent::Node(root), Node::task("Budget").unwrap())
+        .unwrap();
+    for node in [task, root] {
+        let thread = uuid::Uuid::new_v4();
+        let mut pill = AssignmentPill {
+            workspace: WorkspaceId::new(),
+            document,
+            node,
+            thread,
+            label: "Scout".into(),
+            remove: None,
+        };
+        pill.apply(doc).unwrap();
+        let attr = doc
+            .read(node)
+            .unwrap()
+            .content
+            .attrs()
+            .iter()
+            .find(|a| koru_core::attributes::assignment_thread(a) == Some(thread))
+            .unwrap()
+            .id;
+        let duplicate = doc
+            .insert_pill(
+                node,
+                0,
+                &koru_core::attributes::bot_assignment(thread, "Linked"),
+            )
+            .unwrap();
+        doc.insert_text(node, 0, "Revised ").unwrap();
+        let before = doc.read(node).unwrap();
+        pill.remove = Some(attr);
+        pill.apply(doc).unwrap();
+        let after = doc.read(node).unwrap();
+        assert_eq!(
+            after.content.as_text(),
+            before
+                .content
+                .as_text()
+                .unwrap()
+                .strip_suffix(koru_core::ANCHOR)
+        );
+        assert_eq!(before.meta.done, after.meta.done);
+        assert!(after.content.attrs().iter().any(|a| a.id == duplicate));
+        let version = doc.version();
+        assert!(pill.apply(doc).is_err());
+        assert_eq!(doc.version(), version);
+        pill.remove = Some(duplicate);
+        pill.apply(doc).unwrap();
+        let version = doc.version();
+        assert!(pill.apply(doc).is_err());
+        assert_eq!(doc.version(), version);
+        assert!(
+            doc.read(node)
+                .unwrap()
+                .content
+                .attrs()
+                .iter()
+                .all(|a| koru_core::attributes::assignment_thread(a).is_none())
+        );
+    }
+}
+
+#[test]
 fn assignment_appends_once_to_the_final_task_or_blob_without_changing_task_state() {
     let (mut workspace, document, root) = holding();
     let first = row(&mut workspace, root, "前");
@@ -110,6 +180,7 @@ fn assignment_appends_once_to_the_final_task_or_blob_without_changing_task_state
     for node in [task, blob] {
         let thread = uuid::Uuid::new_v4();
         let pill = AssignmentPill {
+            remove: None,
             workspace: WorkspaceId::new(),
             document,
             node,

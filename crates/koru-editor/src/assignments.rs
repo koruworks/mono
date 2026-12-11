@@ -20,6 +20,58 @@ pub struct Split {
     pub focus: Option<bool>,
 }
 
+/// One visible occurrence, including authored links before the first Bot
+/// response. A split occurrence has two buttons and one shared menu.
+pub struct AssignmentControl {
+    pub attr: AttrId,
+    pub thread: Uuid,
+    pub label: String,
+    pub bot: Rect,
+    pub split: Option<Split>,
+    pub focus: Option<bool>,
+}
+
+pub(crate) fn visible_controls(body: &Body, view: &ViewState) -> Vec<AssignmentControl> {
+    let mut result = Vec::new();
+    for entry in body.assignments.values() {
+        let Some(row) = body.rows.get(entry.index) else {
+            continue;
+        };
+        let y = row.y - view.scroll;
+        if y > view.viewport.1 || y + row.layout.height() < 0. {
+            continue;
+        }
+        crate::rowlayout::visit_pills(
+            row,
+            &view.engine.pills,
+            |attr, info, visual, x, dy, w, h| {
+                let Some(thread) = body.assignment_behind(entry.index, attr) else {
+                    return;
+                };
+                let rect = Rect::new(view.content_x + row.text_x() + x, y + dy, w, h);
+                let focus = (view.selected_pill == Some((entry.index, attr)))
+                    .then_some(view.artifact_selected);
+                let split = Split::measured(thread, rect, visual, focus);
+                result.push(AssignmentControl {
+                    attr,
+                    thread,
+                    label: info.label.clone(),
+                    bot: split.map_or(rect, |s| s.bot),
+                    split,
+                    focus: focus.map(|a| a && split.is_some()),
+                });
+            },
+        );
+    }
+    result.sort_by(|a, b| {
+        a.bot
+            .y
+            .total_cmp(&b.bot.y)
+            .then_with(|| a.bot.x.total_cmp(&b.bot.x))
+    });
+    result
+}
+
 impl Split {
     pub fn measured(
         thread: Uuid,
@@ -58,36 +110,6 @@ pub(crate) fn split(body: &Body, view: &ViewState, row: usize, attr: AttrId) -> 
         }
     });
     split
-}
-
-pub(crate) fn visible_splits(body: &Body, view: &ViewState) -> Vec<Split> {
-    let mut result = Vec::new();
-    for entry in body.assignments.values() {
-        let Some(row) = body.rows.get(entry.index) else {
-            continue;
-        };
-        let y = row.y - view.scroll;
-        if y > view.viewport.1 || y + row.layout.height() < 0. {
-            continue;
-        }
-        for (attr, thread, _) in &entry.anchors {
-            if body
-                .assignment_captions
-                .get(thread)
-                .is_some_and(|c| matches!(c.mark, AssignmentMark::Artifact { .. }))
-                && let Some(s) = split(body, view, entry.index, *attr)
-            {
-                result.push(s);
-            }
-        }
-    }
-    result.sort_by(|a, b| {
-        a.bot
-            .y
-            .total_cmp(&b.bot.y)
-            .then_with(|| a.bot.x.total_cmp(&b.bot.x))
-    });
-    result
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -36,12 +36,16 @@ impl MainView {
                 );
             }
         }
+        let edited = self.tabs().active_tab().edits().map(|id| id.as_uuid()).zip(
+            self.active_editing_leaf_ref()
+                .and_then(|leaf| Editing::body(leaf).root),
+        );
         let captions: HashMap<_, _> = summaries
             .iter()
             .map(|summary| {
                 (
                     summary.target.thread().as_uuid(),
-                    caption(summary, &self.entity_titles),
+                    caption_on(summary, &self.entity_titles, edited),
                 )
             })
             .collect();
@@ -76,16 +80,21 @@ fn compact(title: &str) -> String {
     text
 }
 
-fn caption(summary: &ReferenceSummary, titles: &HashMap<String, String>) -> Caption {
+fn caption_on(
+    summary: &ReferenceSummary,
+    titles: &HashMap<String, String>,
+    edited: Option<(Uuid, koru_core::NodeId)>,
+) -> Caption {
     let lang = crate::format::lang();
     let bot = summary.participants.first();
     let name = compact(bot.map_or("", |b| b.name.as_str()));
     let title = compact(&summary.title);
-    let origin = summary
-        .origin
-        .as_ref()
-        .and_then(|o| o.node_id)
-        .map(koru_core::NodeId::from_uuid);
+    let origin = summary.origin.as_ref().and_then(|o| {
+        o.node_id.map(koru_core::NodeId::from_uuid).or_else(|| {
+            let (doc, root) = edited?;
+            (o.entity_kind == "document" && o.document_id == Some(doc)).then_some(root)
+        })
+    });
     let state = match summary.status {
         ReferenceStatus::Working => Some(Key::AssignmentWorking),
         ReferenceStatus::NeedsYou => Some(Key::AssignmentNeedsYou),

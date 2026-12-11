@@ -250,7 +250,7 @@ batch's counts.
 | domain crate lib.rs public modules | 127 |
 | domain crate modules excluded | 99 |
 | app crates baselined | 5 |
-| app source files | 384 |
+| app source files | 385 |
 | app files baselined | 24 |
 | app modules classified | 304 |
 | app modules excluded | 166 |

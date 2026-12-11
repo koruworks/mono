@@ -7129,11 +7129,13 @@ or deleted; it does not appear in this runtime. Connection screens and remote
 Bot access remain later work. Archive, Trash and Restore are available;
 permanent Bot deletion is not yet implemented.
 
-### Assign a paragraph, selection or task to a Bot
+### Assign a document, paragraph, selection or task to a Bot
 
-On Windows, choose **Assign to @** from the menu for a paragraph,
-selection or task. Pick a Bot or choose **New bot** to create one. You
-can also type `@` in a paragraph and choose a Bot. Review the quoted
+On Windows, open the **…** menu beside the document title and choose
+**Assign to @** to hand over the whole page. For a smaller request,
+right-click a paragraph, selection or task and choose **Assign to @**.
+Pick a Bot or choose **New bot** to create one. You can also type
+`@` in a paragraph and choose a Bot. Review the quoted
 text and add instructions if you want to. Only **Assign** starts work.
 You can also press Ctrl+Enter to submit.
 
@@ -7143,9 +7145,10 @@ other documents, files or images. These choices leave the Bot's existing
 workspace permissions in place. If sending fails, retry from the same
 draft to keep your instructions and files.
 
-Koru adds a link at the end of the last selected paragraph or on the
-task. Your text stays in place and the task keeps its check state. The
-link shows progress and the result. If the Bot is unavailable, you can
+Koru adds a link on the document title, at the end of the last selected
+paragraph or on the task. Your text stays in place and the task keeps
+its check state. The link shows progress and the result.
+If the Bot is unavailable, you can
 still read the saved label. Removing the link keeps the conversation
 and its results.
 
@@ -7156,6 +7159,11 @@ message. Backspace over the `#` returns to the Bot list. Escape cancels.
 Select the link to open the conversation beside your document or task.
 Drag the divider to resize the pane. Use **Open in tab** when you need
 more room. Escape closes the pane and returns focus to the source.
+
+Right-click the link for more actions. **Add follow-up…** puts the
+cursor in the reply field. **Copy thread link** gives you a link to
+the conversation. You can also open the current result or stop active
+work. Removing a link affects only the copy you selected.
 
 When the link says **Needs you**, select it to see the decision.
 The same question or approval appears in the Bot's Main chat. You only

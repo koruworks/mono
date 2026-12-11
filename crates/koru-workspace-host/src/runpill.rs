@@ -60,6 +60,9 @@ impl RunPill {
 /// gesture. Switching tabs while Assign completes cannot retarget the write.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct AssignmentPill {
+    /// Only a projected Tasks row uses this path to remove an existing
+    /// reference. An open editor deletes locally through its undo stack.
+    pub remove: Option<koru_core::AttrId>,
     pub workspace: koru_core::WorkspaceId,
     pub document: DocumentId,
     pub node: NodeId,
@@ -118,13 +121,20 @@ impl AssignmentPill {
             ));
         }
         koru_workspace::edit_foreign_document(factory, self.workspace, self.document, |doc| {
-            self.insert(doc).map_err(|_| {
+            self.apply(doc).map_err(|_| {
                 koru_store_core::Error::new(
                     koru_store_core::Code::CrdtRejected,
                     "assignment origin unavailable",
                 )
             })
         })
+    }
+
+    fn apply(&self, doc: &mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError> {
+        if let Some(attr) = self.remove {
+            return doc.remove_assignment(self.node, attr, self.thread);
+        }
+        self.insert(doc)
     }
 
     fn insert(&self, doc: &mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError> {

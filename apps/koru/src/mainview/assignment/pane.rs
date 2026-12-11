@@ -42,6 +42,7 @@ pub(crate) struct Slot {
 }
 
 struct Pane {
+    follow_up: bool,
     tab: u64,
     workspace: Option<WorkspaceId>,
     nonce: Uuid,
@@ -151,6 +152,20 @@ fn resolve(thread: ChatId) -> Pending<Resolved> {
 }
 
 impl MainView {
+    pub(crate) fn assignment_pane_follow_up(&mut self, thread: ChatId) -> bool {
+        if !self.open_assignment_pane(thread) {
+            return false;
+        }
+        self.show_assignment_thread();
+        if let Some(p) = self.assignment_slot.current.as_mut() {
+            p.follow_up = true;
+            if p.session.is_some() {
+                self.ai_chat.focus_assignment_composer();
+            }
+        }
+        true
+    }
+
     pub(crate) fn open_assignment_pane(&mut self, thread: ChatId) -> bool {
         if !crate::bots::shown() {
             return false;
@@ -168,6 +183,7 @@ impl MainView {
             if pane.list.take().is_some() {
                 pane.header.invalidate();
             }
+            pane.follow_up = false;
             if pane
                 .session
                 .as_ref()
@@ -179,6 +195,7 @@ impl MainView {
         }
         self.close_assignment_pane();
         self.assignment_slot.current = Some(Box::new(Pane {
+            follow_up: false,
             tab,
             workspace,
             nonce: Uuid::new_v4(),
@@ -252,6 +269,7 @@ impl MainView {
             return false;
         }
         let thread = p.thread;
+        let follow_up = p.follow_up;
         let owned = OwnedConversation {
             chat: thread,
             destination: bot.home,
@@ -266,8 +284,12 @@ impl MainView {
         if self.panes.iter_groups().any(|(_,g)|matches!(&g.active_tab().view,TabView::Bot(v) if v.bot()==Some(bot.id) && v.chat_id()==thread)) {
             self.close_assignment_pane();
             self.open_bot_conversation(bot,thread);
-            if summary.status==ReferenceStatus::NeedsYou && let Some(chat)=self.active_view().chat_view_mut() {
-                chat.dictation_surface_mut().show_assignment_attention(thread);
+            if let Some(chat)=self.active_view().chat_view_mut() {
+                if follow_up {
+                    chat.dictation_surface_mut().focus_assignment_composer();
+                } else if summary.status==ReferenceStatus::NeedsYou {
+                    chat.dictation_surface_mut().show_assignment_attention(thread);
+                }
             }
             return true;
         }
@@ -292,8 +314,10 @@ impl MainView {
             .unwrap_or_else(|| AiChatView::owned(owned.clone()).into_surface());
         session.bind_owned(owned);
         session.set_agent_accounts(accounts);
-        let needs_you = summary.status == ReferenceStatus::NeedsYou;
-        if needs_you {
+        let needs_you = !follow_up && summary.status == ReferenceStatus::NeedsYou;
+        if follow_up {
+            session.focus_assignment_composer();
+        } else if needs_you {
             session.show_assignment_attention(thread);
         }
         session.activate();
@@ -346,7 +370,7 @@ impl MainView {
         self.finish_assignment_pane(false)
     }
 
-    fn finish_assignment_pane(&mut self, promote: bool) -> bool {
+    pub(super) fn finish_assignment_pane(&mut self, promote: bool) -> bool {
         let Some(p) = self.assignment_slot.current.take() else {
             return false;
         };

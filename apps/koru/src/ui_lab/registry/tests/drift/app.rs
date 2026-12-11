@@ -194,6 +194,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/assignment.rs"),
     ),
     (
+        "apps/koru/src/mainview/assignment/menu.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/menu.rs"),
+    ),
+    (
         "apps/koru/src/mainview/assignment/pane.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane.rs"),
     ),

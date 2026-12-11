@@ -13,6 +13,7 @@ fn assignment_header_keyboard_pointer_accessibility_and_narrow_bounds_share_one_
     let mut f = listed(&[(thread, koru_ai_core::bots::BotChatPurpose::Additional)]);
     assert!(f.view.show_conversation(thread));
     let source = AssignmentPill {
+        remove: None,
         thread: thread.as_uuid(),
         workspace: koru_core::WorkspaceId::new(),
         document: koru_core::DocumentId::new(),

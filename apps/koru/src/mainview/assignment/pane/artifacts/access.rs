@@ -3,6 +3,7 @@
 use super::*;
 use crate::mainview::accessibility::{Shell, instance_of};
 use accesskit::{Action, Role};
+use koru_editor::assignments::AssignmentControl;
 use koru_workspace_host::{
     accessibility::{ControlPart, Occurrence, Revision, SemanticNode},
     routing::{Blockers, PromptKind},
@@ -58,21 +59,25 @@ impl MainView {
             return false;
         }
         for s in self.assignment_halves() {
-            let artifact = self.half_id(s, true) == id;
-            if !artifact && self.half_id(s, false) != id {
+            let artifact = s.split.filter(|_| self.half_id(&s, true) == id);
+            if artifact.is_none() && self.half_id(&s, false) != id {
                 continue;
             }
             match key {
                 Input::Named(NamedKey::Enter | NamedKey::Space) => {
-                    return if artifact {
-                        self.activate_artifact_half(s)
+                    return if let Some(split) = artifact {
+                        self.activate_artifact_half(split)
                     } else {
                         self.open_assignment_pane(ChatId::from_uuid(s.thread))
                     };
                 }
-                Input::Named(NamedKey::ArrowRight | NamedKey::ArrowLeft) => {
+                Input::Named(NamedKey::ContextMenu) => {
+                    self.assignment_slot.gallery.split_focus = Some(id);
+                    return self.open_assignment_menu(Some(s.bot.centre()));
+                }
+                Input::Named(NamedKey::ArrowRight | NamedKey::ArrowLeft) if s.split.is_some() => {
                     self.assignment_slot.gallery.split_focus =
-                        Some(self.half_id(s, *key == Input::Named(NamedKey::ArrowRight)));
+                        Some(self.half_id(&s, *key == Input::Named(NamedKey::ArrowRight)));
                     return true;
                 }
                 _ => return false,
@@ -147,10 +152,16 @@ impl MainView {
     }
 
     pub(crate) fn artifact_action(&mut self, target: Occurrence, action: Action) -> bool {
-        if !matches!(action, Action::Focus | Action::Click) {
+        if !matches!(
+            action,
+            Action::Focus | Action::Click | Action::ShowContextMenu
+        ) {
             return false;
         }
         if let Some((popup, row)) = self.artifact_target(target) {
+            if action == Action::ShowContextMenu {
+                return false;
+            }
             if !popup {
                 self.ai_focused = true;
                 self.chrome_focus = None;
@@ -166,52 +177,85 @@ impl MainView {
         let Some(id) = instance_of(target, HALF) else {
             return false;
         };
-        let Some((split, artifact)) = self.assignment_halves().into_iter().find_map(|s| {
-            [true, false]
-                .into_iter()
-                .find_map(|a| (self.half_id(s, a) == id).then_some((s, a)))
+        let Some(control) = self.assignment_halves().into_iter().find(|s| {
+            self.half_id(s, false) == id || (s.split.is_some() && self.half_id(s, true) == id)
         }) else {
             return false;
         };
-        if action == Action::Focus {
+        if matches!(action, Action::Focus | Action::ShowContextMenu) {
             self.ai_focused = false;
             self.chrome_focus = None;
             self.explore.clear_focus();
             self.assignment_slot.gallery.split_focus = Some(id);
-            true
-        } else if artifact {
+            action == Action::Focus || self.open_assignment_menu(Some(control.bot.centre()))
+        } else if let Some(split) = control.split
+            && self.half_id(&control, true) == id
+        {
             self.activate_artifact_half(split)
         } else {
-            self.open_assignment_pane(ChatId::from_uuid(split.thread))
+            self.open_assignment_pane(ChatId::from_uuid(control.thread))
         }
     }
 
-    fn assignment_halves(&self) -> Vec<Split> {
-        let g = &self.assignment_slot.gallery;
-        if g.owner != Some(self.artifact_owner())
-            || !g.summaries.values().any(|s| s.primary_artifact.is_some())
-        {
+    fn assignment_halves(&self) -> Vec<AssignmentControl> {
+        if !crate::bots::shown() {
             return vec![];
         }
-        let mut out = self
-            .active_editing_leaf_ref()
-            .map(Editing::assignment_splits)
-            .unwrap_or_default();
-        if let TabView::Tasks(tasks) = &self.tabs().active_tab().view {
-            out.extend(tasks.assignment_splits());
+        // Both controls on a split target the same occurrence. The Tasks
+        // note's leaf is local to its own band, not to the entire tab.
+        let tab = self.tabs().active_tab();
+        let mut out = match &tab.view {
+            TabView::Leaf(leaf) if tab.edits().is_some() => leaf.assignment_controls(),
+            TabView::Tasks(tasks) => {
+                let mut controls = Vec::new();
+                if let Some((leaf, band, offset, focused)) = tasks.assignment_note()
+                    && tab.edits().is_some()
+                {
+                    for mut c in leaf.assignment_controls() {
+                        c.bot.x += offset.0;
+                        c.bot.y += offset.1;
+                        let (x, y) = c.bot.centre();
+                        if !band.contains(x, y) {
+                            continue;
+                        }
+                        if let Some(s) = &mut c.split {
+                            s.bot = c.bot;
+                            s.artifact.x += offset.0;
+                            s.artifact.y += offset.1;
+                        }
+                        if !focused {
+                            c.focus = None;
+                        }
+                        controls.push(c);
+                    }
+                }
+                controls.extend(tasks.assignment_controls());
+                controls
+            }
+            _ => return vec![],
+        };
+        for c in &mut out {
+            // Keep the thread button operable offline; only an authorized,
+            // current primary supports an independent artifact button.
+            if let Some(s) = c.split
+                && self
+                    .assignment_summary(c.thread)
+                    .is_none_or(|s| s.primary_artifact.is_none())
+            {
+                c.bot.w += s.artifact.w;
+                c.split = None;
+                c.focus = c.focus.map(|_| false);
+            }
         }
-        out.retain(|s| {
-            g.summaries
-                .get(&s.thread)
-                .is_some_and(|v| v.primary_artifact.is_some())
-        });
         out
     }
 
-    fn half_id(&self, s: Split, artifact: bool) -> u64 {
+    fn half_id(&self, s: &AssignmentControl, artifact: bool) -> u64 {
         let mut rev = Revision::new();
         rev.u64(self.tabs().active_tab().id)
             .uuid(s.thread)
+            .uuid(s.attr.as_uuid())
+            .bool(s.split.is_some())
             .bool(artifact)
             .f32(s.bot.x)
             .f32(s.bot.y);
@@ -227,19 +271,19 @@ impl MainView {
 
     pub(crate) fn assignment_half_semantics(&self, cx: &Shell) -> Vec<SemanticNode> {
         let mut out = vec![];
+        let v = self.focused_view_rect();
         for s in self.assignment_halves() {
-            let Some(summary) = self.assignment_summary(s.thread) else {
-                continue;
-            };
-            let v = self.focused_view_rect();
+            let summary = self.assignment_summary(s.thread);
             let name = summary
-                .participants
-                .first()
-                .map_or(summary.title.as_str(), |b| b.name.as_str());
-            for (artifact, mut r) in [(false, s.bot), (true, s.artifact)] {
+                .and_then(|s| s.participants.first())
+                .map_or(s.label.as_str(), |b| b.name.as_str());
+            for (artifact, mut r) in
+                std::iter::once((false, s.bot)).chain(s.split.map(|p| (true, p.artifact)))
+            {
                 r.x += v.x;
                 r.y += v.y;
                 let label = if artifact {
+                    let Some(summary) = summary else { continue };
                     if summary.artifact_count > 1 {
                         format!(
                             "{} ({})",
@@ -253,17 +297,25 @@ impl MainView {
                             self.assignment_primary_title(s.thread).unwrap_or_default()
                         )
                     }
+                } else if s.split.is_none() && !s.label.is_empty() {
+                    fill(t(cx.lang, Key::AssignmentArtifactThread), &[&s.label])
+                } else if name.is_empty() {
+                    t(cx.lang, Key::AssignOpenThread).to_owned()
                 } else {
                     fill(t(cx.lang, Key::AssignmentArtifactThread), &[name])
                 };
                 out.push(
                     SemanticNode::new(
-                        cx.instance(HALF, self.half_id(s, artifact), ControlPart::ROOT),
+                        cx.instance(HALF, self.half_id(&s, artifact), ControlPart::ROOT),
                         Role::Button,
                     )
                     .with_bounds(r)
                     .with_label(label)
-                    .with_actions([Action::Click, Action::Focus]),
+                    .with_actions([
+                        Action::Click,
+                        Action::Focus,
+                        Action::ShowContextMenu,
+                    ]),
                 );
             }
         }
@@ -274,7 +326,10 @@ impl MainView {
         let focus = self.assignment_slot.gallery.split_focus;
         for s in self.assignment_halves() {
             for a in [true, false] {
-                let id = self.half_id(s, a);
+                if a && s.split.is_none() {
+                    continue;
+                }
+                let id = self.half_id(&s, a);
                 if focus == Some(id) || (focus.is_none() && s.focus == Some(a)) {
                     return Some(cx.instance(HALF, id, ControlPart::ROOT));
                 }
@@ -307,9 +362,10 @@ impl MainView {
             rev.u64(id);
         }
         for s in self.assignment_halves() {
-            rev.u64(self.half_id(s, true))
+            rev.u64(self.half_id(&s, true))
+                .str(&s.label)
                 .f32(s.bot.w)
-                .f32(s.artifact.w)
+                .f32(s.split.map_or(0., |s| s.artifact.w))
                 .byte(match s.focus {
                     None => 0,
                     Some(false) => 1,
