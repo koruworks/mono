@@ -64,29 +64,53 @@ fn bounded(mut text: String, mut remaining: usize) -> String {
     text
 }
 
+/// The same bounded origin travels with a reference and an attention item.
+/// Only a submitted assignment supplies these columns, never message prose.
+pub(crate) struct OriginColumns {
+    entity_kind: String,
+    workspace: String,
+    document: Option<String>,
+    node: Option<String>,
+    title: String,
+}
+
+impl OriginColumns {
+    pub(crate) fn read(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Option<Self>> {
+        let Some(entity_kind) = row.get(first)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            entity_kind,
+            workspace: row.get(first + 1)?,
+            document: row.get(first + 2)?,
+            node: row.get(first + 3)?,
+            title: row.get(first + 4)?,
+        }))
+    }
+
+    pub(crate) fn resolve(self) -> Result<ReferenceOrigin, Error> {
+        Ok(ReferenceOrigin {
+            entity_kind: bounded(self.entity_kind, 24),
+            workspace_id: uuid(self.workspace)?,
+            document_id: self.document.map(uuid).transpose()?,
+            node_id: self.node.map(uuid).transpose()?,
+            title_snapshot: bounded(self.title, 120),
+        })
+    }
+}
+
 fn summary(c: &Connection, target: ReferenceTarget) -> Result<Option<ReferenceSummary>, Error> {
     let thread = target.thread().to_string();
-    let Some((title,updated_at_ms,kind,workspace,document,node,snapshot,link)) = c.prepare_cached(
+    let Some((title,updated_at_ms,origin,link)) = c.prepare_cached(
         "SELECT substr(t.title,1,160),t.updated_at_ms,a.entity_kind,a.workspace_id,a.document_id,
                 a.node_id,substr(a.title_snapshot,1,120),a.link_state
          FROM threads t LEFT JOIN thread_assignments a ON a.thread=t.id
          WHERE t.id=?1 AND COALESCE(a.draft,0)=0")?.query_row([&thread],|r| Ok((
-            r.get(0)?,r.get(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,
-            r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?,
+            r.get(0)?,r.get(1)?,OriginColumns::read(r, 2)?,
             r.get::<_,Option<String>>(7)?))).optional()? else {
         return Ok(None);
     };
-    let origin = match (kind, workspace, snapshot) {
-        (Some(entity_kind), Some(workspace), Some(title_snapshot)) => Some(ReferenceOrigin {
-            entity_kind: bounded(entity_kind, 24),
-            workspace_id: uuid(workspace)?,
-            document_id: document.map(uuid).transpose()?,
-            node_id: node.map(uuid).transpose()?,
-            title_snapshot: bounded(title_snapshot, 120),
-        }),
-        (None, None, None) => None,
-        _ => return Err(Error::StorageUnavailable),
-    };
+    let origin = origin.map(OriginColumns::resolve).transpose()?;
     let link_state = match link.as_deref() {
         Some("pending") => Some(LinkState::Pending),
         Some("unlinked") => Some(LinkState::Unlinked),

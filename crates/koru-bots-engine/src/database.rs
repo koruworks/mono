@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 
 pub const DATABASE_NAME: &str = "engine.db";
-const SCHEMA: Schema = Schema {
+pub(crate) const SCHEMA: Schema = Schema {
     database: DATABASE_NAME,
     understood: 7,
     migrations: &[

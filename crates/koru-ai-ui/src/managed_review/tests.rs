@@ -17,6 +17,7 @@ fn item() -> wire::ReviewItem {
         shown_card: None,
         question: None,
         failed_start: None,
+        assignment_origin: None,
     }
 }
 
@@ -1457,6 +1458,7 @@ fn between_bots_approval_card_humanizes_koru_tool_and_offers_open_conversation()
             thread_kind: Some("between_bots".into()),
         }),
         failed_start: None,
+        assignment_origin: None,
     };
     view.review.pending = None;
     view.review.items = vec![approval];
@@ -1543,6 +1545,7 @@ fn failed_start_card_offers_retry_open_conversation_and_stop() {
         revision: 0,
         shown_card: None,
         question: None,
+        assignment_origin: None,
         failed_start: Some(wire::FailedStart {
             turn,
             generation: 1,
@@ -1605,6 +1608,7 @@ fn run_ended_review_card_says_stopped_unexpectedly_not_could_not_start() {
         revision: 0,
         shown_card: None,
         question: None,
+        assignment_origin: None,
         failed_start: Some(wire::FailedStart {
             turn,
             generation: 1,

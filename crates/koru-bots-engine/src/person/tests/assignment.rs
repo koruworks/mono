@@ -19,6 +19,8 @@ use koru_session_protocol as protocol;
 use koru_store_core::NativeEffectKind;
 use serde_json::json;
 
+mod review;
+
 struct Job {
     f: Fixture,
     thread: Uuid,
@@ -313,6 +315,16 @@ fn assignment_worker_delivery_native_page_and_main_reference_are_one_chain() {
         .unwrap();
     assert_eq!(pointers, 1);
     assert_eq!(job.snapshot().waiting_messages, 0);
+    let page = job
+        .f
+        .db
+        .routine_reviews(&job.f.who, job.worker.bot, None)
+        .unwrap();
+    assert_eq!(page.count, 0);
+    assert!(
+        page.items.is_empty(),
+        "ordinary completion stays out of review"
+    );
 }
 
 #[test]

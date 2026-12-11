@@ -4,6 +4,8 @@ use super::*;
 use crate::limits::{
     MAX_REVIEW_PAGE_ENTRIES, MAX_ROUTINE_EXCERPT_BYTES, MAX_ROUTINE_RESULT_CHUNK_BYTES,
 };
+use crate::references::OriginColumns;
+pub use koru_ai_core::bots::references::ReferenceOrigin as AssignmentOrigin;
 use serde_json::{Value, json};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,6 +43,9 @@ pub struct Item {
     /// `occurrence` is the turn's id and `review` is `"failed_start"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_start: Option<FailedStart>,
+    /// The submitted assignment behind this conversation question or failed start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_origin: Option<AssignmentOrigin>,
 }
 
 /// An open question or approval waiting on the person.
@@ -135,6 +140,7 @@ fn waiting_questions(c: &Connection, bot: Uuid, routine: Option<Uuid>) -> Result
                 thread_kind: Some("routine".into()),
             }),
             failed_start: None,
+            assignment_origin: None,
         });
     }
     Ok(items)
@@ -145,6 +151,7 @@ fn waiting_questions(c: &Connection, bot: Uuid, routine: Option<Uuid>) -> Result
 const CONVERSATION_QUESTIONS: &str = "FROM questions q JOIN turns t ON t.id=q.turn
      JOIN threads th ON th.id=t.thread
      JOIN participants pb ON pb.thread=th.id AND pb.kind='bot' AND pb.participant=t.bot
+     LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=?3
      WHERE t.bot=?1 AND th.lifecycle='active' AND th.kind NOT IN ('main','routine')
      AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=th.id AND p.kind='person' AND p.participant=?2))
      AND q.state='open' AND t.state='needs_you' AND t.stopped=0
@@ -156,6 +163,7 @@ const CONVERSATION_QUESTIONS: &str = "FROM questions q JOIN turns t ON t.id=q.tu
 const CONVERSATION_FAILED_STARTS: &str = "FROM turns t
      JOIN threads th ON th.id=t.thread
      JOIN participants pb ON pb.thread=th.id AND pb.kind='bot' AND pb.participant=t.bot
+     LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=?3
      WHERE t.bot=?1 AND th.lifecycle='active' AND th.kind<>'main'
      AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=th.id AND p.kind='person' AND p.participant=?2))
      AND t.state='needs_you' AND t.stopped=0
@@ -169,10 +177,11 @@ fn conversation_questions(c: &Connection, who: &Person, bot: Uuid) -> Result<Vec
              (SELECT ob.name FROM participants op JOIN bots ob ON ob.id=op.participant
               WHERE op.thread=th.id AND op.kind='bot' AND op.participant<>?1
               ORDER BY ob.name LIMIT 1),
-             EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0)
+             EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0),
+             ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
              {CONVERSATION_QUESTIONS} ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
         ))?
-        .query_map(params![bot.to_string(), who.sender], |r| {
+        .query_map(params![bot.to_string(), who.sender, who.owner], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -182,6 +191,7 @@ fn conversation_questions(c: &Connection, who: &Person, bot: Uuid) -> Result<Vec
                 r.get::<_, String>(5)?,
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, bool>(7)?,
+                OriginColumns::read(r, 8)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -220,6 +230,7 @@ fn conversation_questions(c: &Connection, who: &Person, bot: Uuid) -> Result<Vec
                 thread_kind: Some(row.4),
             }),
             failed_start: None,
+            assignment_origin: row.8.map(OriginColumns::resolve).transpose()?,
         });
     }
     Ok(items)
@@ -232,10 +243,11 @@ fn conversation_failed_starts(c: &Connection, who: &Person, bot: Uuid) -> Result
              json_extract(CAST(t.details AS TEXT),'$.setup_failure'),t.created_at_ms,th.kind,th.title,
              (SELECT ob.name FROM participants op JOIN bots ob ON ob.id=op.participant
               WHERE op.thread=th.id AND op.kind='bot' AND op.participant<>?1
-              ORDER BY ob.name LIMIT 1)
+              ORDER BY ob.name LIMIT 1),
+             ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
              {CONVERSATION_FAILED_STARTS} ORDER BY t.created_at_ms DESC,t.id LIMIT 16"
         ))?
-        .query_map(params![bot.to_string(), who.sender], |r| {
+        .query_map(params![bot.to_string(), who.sender, who.owner], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, u64>(1)?,
@@ -247,6 +259,7 @@ fn conversation_failed_starts(c: &Connection, who: &Person, bot: Uuid) -> Result
                 r.get::<_, String>(7)?,
                 r.get::<_, String>(8)?,
                 r.get::<_, Option<String>>(9)?,
+                OriginColumns::read(r, 10)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -282,6 +295,7 @@ fn conversation_failed_starts(c: &Connection, who: &Person, bot: Uuid) -> Result
                 peer,
                 thread_kind: Some(row.7),
             }),
+            assignment_origin: row.10.map(OriginColumns::resolve).transpose()?,
         });
     }
     Ok(items)
@@ -443,6 +457,7 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
             preview,
             question: None,
             failed_start: None,
+            assignment_origin: None,
             revision: row.7,
             // A card that no longer reads is left out; the words remain.
             shown_card: row
@@ -485,12 +500,12 @@ impl Database {
         let (other_asked, other_failed): (u64, u64) = if routine.is_none() {
             let other_asked: u64 = self.connection.query_row(
                 &format!("SELECT count(*) {CONVERSATION_QUESTIONS}"),
-                params![bot.to_string(), who.sender],
+                params![bot.to_string(), who.sender, who.owner],
                 |r| r.get(0),
             )?;
             let other_failed: u64 = self.connection.query_row(
                 &format!("SELECT count(*) {CONVERSATION_FAILED_STARTS}"),
-                params![bot.to_string(), who.sender],
+                params![bot.to_string(), who.sender, who.owner],
                 |r| r.get(0),
             )?;
             (other_asked, other_failed)

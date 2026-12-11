@@ -9141,6 +9141,20 @@
       },
       "BotRoutineReviewItem": {
         "properties": {
+          "assignment_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceOrigin"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The same source pointer as the assignment pill, when this conversation\nquestion or failed start belongs to a submitted assignment."
+          },
           "card": {
             "format": "uuid",
             "type": "string"
