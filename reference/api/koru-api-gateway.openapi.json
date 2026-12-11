@@ -7485,6 +7485,20 @@
                 "format": "uuid",
                 "nullable": true,
                 "type": "string"
+              },
+              "thread": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChatId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "Only this assignment's blocked items. Cannot be combined with a\nRoutine filter or a result cursor."
               }
             },
             "required": [
@@ -22723,6 +22737,12 @@
               },
               "routine": {
                 "description": "Only what this Routine left (2026-11-24).",
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
+              "thread": {
+                "description": "Only this assignment's blocked items, before the queue page limit.",
                 "format": "uuid",
                 "nullable": true,
                 "type": "string"

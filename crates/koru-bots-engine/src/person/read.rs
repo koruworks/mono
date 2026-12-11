@@ -118,7 +118,12 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             bot,
             before,
             routine,
-        } => value(db.routine_reviews_of(who, bot, before, routine)?),
+            thread,
+        } => match thread {
+            Some(_) if before.is_some() || routine.is_some() => Err(Error::InvalidRequest),
+            Some(thread) => value(db.assignment_reviews(who, bot, thread)?),
+            None => value(db.routine_reviews_of(who, bot, before, routine)?),
+        },
         Query::RoutineReview {
             bot,
             occurrence,

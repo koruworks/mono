@@ -191,6 +191,9 @@ pub enum Query {
         /// Only what this Routine left (2026-11-24).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
+        /// Only this assignment's blocked items, before the queue page limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<Uuid>,
     },
     RoutineReview {
         bot: Uuid,

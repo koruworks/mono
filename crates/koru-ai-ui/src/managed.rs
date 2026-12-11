@@ -37,6 +37,7 @@ pub(crate) struct Opened {
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) struct Feed {
+    pub summary_rev: u64,
     pub boot: Uuid,
     pub cursor: u64,
     pub gap: bool,

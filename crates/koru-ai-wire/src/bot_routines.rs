@@ -46,6 +46,10 @@ pub enum Command {
         /// Only what this Routine left in the queue (2026-11-24).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
+        /// Only this assignment's blocked items. Cannot be combined with a
+        /// Routine filter or a result cursor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<ChatId>,
     },
     /// **Clear what waits** (2026-11-24): the waiting results of the Bot,
     /// or of one of its Routines, that reached the queue by `through_ms`

@@ -4,6 +4,7 @@
 //! Listing, draft attachment work and activation are separate operations.
 //! Only a matching Accepted response authorizes writing the origin pill.
 
+pub(super) mod pane;
 mod panel;
 mod work;
 

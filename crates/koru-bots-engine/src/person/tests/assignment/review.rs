@@ -1,9 +1,35 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Review reads the same question and turn identities as the assigned thread.
 use super::*;
-use crate::routines::review::Item;
+use crate::routines::review::{Cursor, Item, Page};
 
 impl Job {
+    fn exact_queue(&self, who: &Person, thread: Uuid) -> Result<Page, Error> {
+        let value = read::query(
+            &self.f.db,
+            who,
+            Query::RoutineReviews {
+                bot: self.worker.bot,
+                before: None,
+                routine: None,
+                thread: Some(thread),
+            },
+        )?;
+        Ok(serde_json::from_value(value).unwrap())
+    }
+
+    fn another_thread(&mut self, now: i64) -> Uuid {
+        let mut request = self.request.clone();
+        request.id = Uuid::new_v4();
+        request.thread = None;
+        request.entity.node_id = Some(Uuid::new_v4());
+        request.attachments.clear();
+        assignment::assign(&mut self.f.db, &self.f.who, &request, now)
+            .unwrap()
+            .answer
+            .thread
+    }
+
     fn queue(&self, count: usize) -> Vec<Item> {
         let page = self
             .f
@@ -255,6 +281,16 @@ fn submitted_assignment_is_required_to_enrich_a_visible_conversation() {
         owner: job.f.who.owner.clone(),
         sender: "not a participant".into(),
     };
+    for caller in [&other, &absent] {
+        assert_eq!(
+            job.exact_queue(caller, job.thread).err(),
+            Some(Error::NotAllowed)
+        );
+    }
+    assert_eq!(
+        job.exact_queue(&job.f.who, job.f.bot.main_thread).err(),
+        Some(Error::NotAllowed)
+    );
     assert_eq!(
         job.f
             .db
@@ -270,6 +306,10 @@ fn submitted_assignment_is_required_to_enrich_a_visible_conversation() {
         "DELETE FROM thread_assignments",
     ] {
         job.f.db.connection.execute(sql, []).unwrap();
+        assert_eq!(
+            job.exact_queue(&job.f.who, job.thread).err(),
+            Some(Error::NotAllowed)
+        );
         let page = job
             .f
             .db
@@ -280,4 +320,128 @@ fn submitted_assignment_is_required_to_enrich_a_visible_conversation() {
         assert!(page.items[0].assignment_origin.is_none());
         assert!(json!(&page.items[0]).get("assignment_origin").is_none());
     }
+}
+
+#[test]
+fn assignment_filter_precedes_both_global_limits_and_survives_settlement() {
+    let mut job = Job::new();
+    let (first, _) = job.claim_session();
+    job.f.db.delivery_accepted(first.turn, first.id).unwrap();
+    let original_question = job.ask(&first);
+    let mut failures = Vec::new();
+    for i in 0..=16 {
+        let now = 20 + i;
+        let failed = job.another_thread(now);
+        job.f
+            .db
+            .setup_failure(
+                job.worker,
+                Uuid::new_v4(),
+                failed,
+                None,
+                crate::configuration::SetupFailure::Provider,
+                now,
+            )
+            .unwrap();
+        failures.push(failed);
+        if i != 0 {
+            let thread = job.another_thread(now);
+            let d = job
+                .f
+                .db
+                .claim_messages(
+                    job.worker.bot,
+                    thread,
+                    job.worker.incarnation,
+                    Uuid::new_v4(),
+                    Resume::Rebuilt,
+                    256 * 1024,
+                    now,
+                )
+                .unwrap()
+                .unwrap();
+            job.f.db.delivery_accepted(d.turn, d.id).unwrap();
+            job.ask(&d);
+        }
+    }
+    let global = job
+        .f
+        .db
+        .routine_reviews(&job.f.who, job.worker.bot, None)
+        .unwrap();
+    assert_eq!(global.count, 34);
+    assert_eq!(global.items.len(), 32);
+    assert!(global.items[..16].iter().all(|row| {
+        row.question
+            .as_ref()
+            .is_some_and(|q| q.thread != job.thread)
+    }));
+    assert!(global.items[16..].iter().all(|row| {
+        row.failed_start
+            .as_ref()
+            .is_some_and(|s| s.thread != failures[0])
+    }));
+
+    let questions = job.exact_queue(&job.f.who, job.thread).unwrap();
+    let starts = job.exact_queue(&job.f.who, failures[0]).unwrap();
+    for page in [&questions, &starts] {
+        assert_eq!((page.count, page.items.len()), (1, 1));
+        assert!(page.routines.is_empty() && page.next.is_none());
+        assert!(page.items[0].assignment_origin.is_some());
+    }
+    assert_eq!(questions.items[0].occurrence, original_question);
+    assert_eq!(
+        starts.items[0].failed_start.as_ref().unwrap().thread,
+        failures[0]
+    );
+    assert_eq!(job.answer(Uuid::new_v4(), original_question), Ok(false));
+    let settled = job.exact_queue(&job.f.who, job.thread).unwrap();
+    assert_eq!((settled.count, settled.items.len()), (0, 0));
+    assert_eq!(
+        job.f
+            .db
+            .routine_reviews(&job.f.who, job.worker.bot, None)
+            .unwrap()
+            .count,
+        33
+    );
+}
+
+#[test]
+fn assignment_filter_rejects_combined_filters_and_inactive_threads() {
+    let job = Job::new();
+    for (routine, before) in [
+        (Some(Uuid::new_v4()), None),
+        (
+            None,
+            Some(Cursor {
+                at_ms: 1,
+                id: Uuid::new_v4(),
+            }),
+        ),
+    ] {
+        let result = read::query(
+            &job.f.db,
+            &job.f.who,
+            Query::RoutineReviews {
+                bot: job.worker.bot,
+                before,
+                routine,
+                thread: Some(job.thread),
+            },
+        );
+        assert_eq!(result.err(), Some(Error::InvalidRequest));
+    }
+    job.f
+        .db
+        .connection
+        .execute(
+            "UPDATE threads SET lifecycle='archived' WHERE id=?1",
+            [job.thread.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        job.exact_queue(&job.f.who, job.thread).err(),
+        Some(Error::NotAllowed)
+    );
 }

@@ -3,6 +3,7 @@ use super::*;
 
 fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> Spec<'a> {
     Spec {
+        rtl: false,
         id: Uuid::from_u128(7),
         title: "r/OpenMultiplayerAI post ideas",
         subtitle: Some("Growth · 12 hours ago · Next: in 11h"),

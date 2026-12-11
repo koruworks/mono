@@ -69,6 +69,7 @@ use super::MainView;
 use super::tab::TabView;
 use crate::panes::explore::accessibility::Context as ExploreContext;
 
+mod attention_card;
 mod bot_work;
 mod chrome;
 mod commands;
@@ -277,13 +278,25 @@ impl MainView {
         // anything, and somebody walking the chrome on their way into the
         // document passes both before they arrive. See `reminders.rs`.
         out.extend(self.reminder_semantics(cx));
-        out.push(self.content_semantics(cx, scope));
-        out.extend(self.bot_work_anchor_semantics(cx));
+        let mut content = self.content_semantics(cx, scope);
+        // A full-page card replaces the transcript, including the reply
+        // anchors behind it. The tab header remains a separate focus stop.
+        if let Some(card) = self.main_attention_card_semantics(cx) {
+            content.children.push(card);
+            out.push(content);
+        } else {
+            out.push(content);
+            out.extend(self.bot_work_anchor_semantics(cx));
+        }
         out.extend(commands::semantics(self, cx));
         // Named and empty, so that "the keyboard is in the AI composer" can be
         // published as somewhere that exists. Describing what is in it is
         // `koru-ai-ui`'s surface and another plan's.
-        if self.ai_visible() {
+        if self.ai_visible()
+            && let Some(pane) = self.assignment_pane_semantics(cx)
+        {
+            out.push(pane);
+        } else if self.ai_visible() {
             out.push(
                 SemanticNode::new(cx.surface(SHELL, parts::AI), Role::Group)
                     .with_label(t(cx.lang, Key::A11yAiPane))
@@ -370,6 +383,9 @@ impl MainView {
         // the same place `MainView::key` routes it and the same pair
         // `editable_target` asks.
         if self.ai_visible() && self.ai_focused {
+            if let Some(focus) = self.assignment_pane_focus(&cx) {
+                return Some(focus);
+            }
             return Some(cx.surface(SHELL, parts::AI));
         }
         if (self.sidebar.is_open() || self.explore_preview || self.explore.popover_open())
@@ -481,6 +497,13 @@ impl MainView {
     fn revise_chrome(&self, rev: &mut Revision) {
         if let Some(surface) = self.bot_work_surface() {
             rev.u64(surface.bot_work_revision());
+            // A split can move the pane without changing any local bounds.
+            let card = surface.attention_card_revision();
+            rev.u64(card);
+            if card != 0 {
+                let area = self.focused_view_rect();
+                rev.f32(area.x).f32(area.y);
+            }
         }
         self.revise_bot_context(rev);
         self.revise_pin_menu(rev);
@@ -515,6 +538,7 @@ impl MainView {
         rev.bool(self.sidebar.is_open());
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
+        self.revise_assignment_pane(rev);
         self.explore.revise(rev);
         rev.u64(self.tabs().len() as u64);
         rev.u64(self.tabs().active() as u64);
@@ -625,7 +649,8 @@ impl MainView {
         if blocking && !menus::is_blocker_target(self, target) {
             return false;
         }
-        if self.assignment_accessible_action(target, action, data)
+        if self.assignment_pane_action(target, action)
+            || self.assignment_accessible_action(target, action, data)
             || self.routine_creation_action(target, action, data)
         {
             return true;
@@ -939,7 +964,7 @@ impl MainView {
     // frame — the one its paint and its pointer read — and moved into the
     // window's coordinates. It is words, not controls: a group named by the
     // Bot, its lines as labels. The conversation under it publishes what the
-    // shared chat publishes, which today is nothing of its own.
+    // shared chat publishes, including its full-page attention card.
 
     /// The Bot's header under the content region, when a Bot tab is in front.
     fn bot_semantics(&self, cx: &Shell) -> Option<SemanticNode> {

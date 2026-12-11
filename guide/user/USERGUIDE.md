@@ -7153,7 +7153,16 @@ To link to an existing conversation, type `@`, highlight a Bot, then
 type `#` and choose the thread. This adds a link without sending a
 message. Backspace over the `#` returns to the Bot list. Escape cancels.
 
-Open the link to ask a follow-up, answer a question or stop the Bot.
+Select the link to open the conversation beside your document or task.
+Drag the divider to resize the pane. Use **Open in tab** when you need
+more room. Escape closes the pane and returns focus to the source.
+
+When the link says **Needs you**, select it to see the decision.
+The same question or approval appears in the Bot's Main chat. You only
+need to respond once. To read the conversation first, use **Back to
+thread** in the pane or **Back to chat** in Main chat.
+
+Use the conversation to ask a follow-up or stop the Bot.
 If work stops or fails, review any partial results before choosing
 **Retry**. The conversation keeps the files you sent. You can also
 find the conversation in the Bot's Main chat.

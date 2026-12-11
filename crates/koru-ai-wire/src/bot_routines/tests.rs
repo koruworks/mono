@@ -3,6 +3,18 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn reviews_accepts_older_requests_and_keeps_the_selected_thread() {
+    let mut request = json!({"kind":"reviews","bot":Uuid::new_v4(),"before":null});
+    let old: Command = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap(), request);
+    let chat = ChatId::from_uuid(Uuid::new_v4());
+    request["thread"] = json!(chat);
+    let current: Command = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&current).unwrap(), request);
+    assert!(matches!(current, Command::Reviews {thread: Some(id), ..} if id == chat));
+}
+
+#[test]
 fn review_pages_round_trip_assignment_sources_and_omit_them_on_older_items() {
     let turn = Uuid::new_v4();
     let mut page = json!({

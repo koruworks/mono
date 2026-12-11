@@ -723,6 +723,18 @@ impl BotView {
         view
     }
 
+    pub(crate) fn opened_assignment(
+        bot: &RosterBot,
+        chat: ChatId,
+        surface: Box<koru_ai_ui::ChatSurface>,
+    ) -> Self {
+        let mut view = Self::blank(Some(bot.id), chat);
+        view.conversation = Some(AiChatView::wrapping(surface));
+        view.bind_facts(BotFacts::from(bot), false);
+        view.know_listed_holder(bot);
+        view
+    }
+
     /// **The Archive an Archived-filter row names as holding the Bot**, for
     /// a tab that shows it archived: its Unarchive is offered before the
     /// tab's own read answers. Nothing for an active row.
@@ -1121,6 +1133,10 @@ impl BotView {
     /// Take `facts` as what the tab knows, and bind the conversation to the
     /// Bot's — the main one, unless this tab is on another of its chats.
     fn know(&mut self, facts: BotFacts) {
+        self.bind_facts(facts, true)
+    }
+
+    fn bind_facts(&mut self, facts: BotFacts, refresh_accounts: bool) {
         self.conversations.set_bot(facts.id);
         self.artifacts.set_bot(facts.id);
         self.lifecycle.set_bot(facts.id);
@@ -1150,7 +1166,7 @@ impl BotView {
             offers: BOT_OFFERS,
             refusals: BOT_REFUSALS,
         };
-        let bot_accounts = (!cfg!(test)).then(|| {
+        let bot_accounts = (refresh_accounts && !cfg!(test)).then(|| {
             crate::agent_accounts::bot_chat_views(&facts.id.as_uuid().hyphenated().to_string())
         });
         match &mut self.conversation {

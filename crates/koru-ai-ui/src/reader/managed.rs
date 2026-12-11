@@ -100,6 +100,7 @@ fn refreshed(
     };
     if !poll.full && !needs_full_refresh(gap, &entries) {
         return Ok(PollOutcome::Observed(Feed {
+            summary_rev: assign_summary_rev,
             boot,
             cursor,
             gap,
@@ -146,6 +147,7 @@ fn refreshed(
         after,
         questions,
         feed: Feed {
+            summary_rev: assign_summary_rev,
             boot,
             cursor,
             gap,

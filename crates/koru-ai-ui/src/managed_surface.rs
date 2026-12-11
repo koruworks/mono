@@ -167,6 +167,22 @@ impl ChatSurface {
         })
     }
 
+    /// The side pane may release an idle reader only after the person's
+    /// text, uploads, queued inputs and sends have all left this surface.
+    pub fn has_unsent_draft(&self) -> bool {
+        self.composer_has_content()
+            || !self.composer.text().is_empty()
+            || self.composer.composing()
+            || self.shown_queue().is_some()
+            || self.sent_message.is_some()
+            || self.staged_embedded_send.is_some()
+            || !self.managed_outbox.is_empty()
+            || self
+                .managed
+                .as_ref()
+                .is_some_and(|s| s.pending_send.is_some())
+    }
+
     pub(crate) fn leave_managed(&mut self) {
         self.review = Default::default();
         self.close_bot_work();
@@ -236,6 +252,7 @@ impl ChatSurface {
                         .as_ref()
                         .filter(|sent| sent.chat == thread)
                         .and_then(|sent| sent.routine_context.as_ref())
+                        .filter(|context| !context.detail.item.card.is_nil())
                         .map(|context| context.detail.item.card),
                     attachments: request
                         .attachment_ids
@@ -462,6 +479,8 @@ impl ChatSurface {
             })
             .count() as u32;
         let now = Instant::now();
+        self.review
+            .observe_revision(update.feed.boot, update.feed.summary_rev);
         let changed = state.refresh(update, now);
         // If the outgoing agent was writing a handoff note and its turn has
         // now finished or failed (e.g. hit its usage limit), immediately
@@ -529,21 +548,32 @@ impl ChatSurface {
         if state.thread() != thread {
             return false;
         }
+        let refresh = self.review.observe_revision(feed.boot, feed.summary_rev);
         let changed = state.observe_fast(feed, Instant::now());
         if let Some(notice) = state.notice.take() {
             self.status = Some(notice);
         }
+        if changed && let Some(transcript) = &mut self.transcript {
+            transcript.tool_activities = state.tools.rows();
+        }
+        if refresh {
+            self.refresh_reviews();
+        }
         if !changed {
             return false;
-        }
-        if let Some(transcript) = &mut self.transcript {
-            transcript.tool_activities = state.tools.rows();
         }
         self.messages_dirty = true;
         true
     }
 
     pub(crate) fn managed_reply(&mut self, thread: ChatId, reply: R) -> bool {
+        if let R::Answered {
+            request, question, ..
+        } = &reply
+            && self.assignment_answered(thread, *request, *question)
+        {
+            return true;
+        }
         if matches!(reply, R::Saved { .. }) {
             return self.saved_bot_reply(thread, &reply);
         }
@@ -692,6 +722,11 @@ impl ChatSurface {
         command: C,
         failure: koru_ai_wire::Failure,
     ) -> bool {
+        if let C::Answer { id, question, .. } = &command
+            && self.assignment_answer_failed(thread, *id, *question, &failure)
+        {
+            return true;
+        }
         if self.failed_bot_save(thread, &command, &failure) {
             return true;
         }

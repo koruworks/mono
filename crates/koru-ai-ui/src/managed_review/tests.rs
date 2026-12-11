@@ -2,6 +2,8 @@
 use super::*;
 use crate::managed_surface::tests::surface;
 
+mod assignment;
+
 fn item() -> wire::ReviewItem {
     wire::ReviewItem {
         occurrence: Uuid::new_v4(),

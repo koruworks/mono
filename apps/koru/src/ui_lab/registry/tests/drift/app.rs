@@ -194,6 +194,20 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/assignment.rs"),
     ),
     (
+        "apps/koru/src/mainview/assignment/pane.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/accessibility.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/accessibility.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/header.rs"),
+    ),
+    (
         "apps/koru/src/mainview/assignment/panel.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/assignment/panel.rs"),
     ),
@@ -2126,7 +2140,10 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: observes durable document changes and refreshes visible assignment summaries on the worker",
                 ),
             ),
-            ("assignment", Module::Records(&["C-DELEGATE-FORM"])),
+            (
+                "assignment",
+                Module::Records(&["C-DELEGATE-FORM", "H-APP-TAB-HOSTS"]),
+            ),
             (
                 "assignment_pills",
                 Module::Excluded(

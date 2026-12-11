@@ -57,6 +57,7 @@ fn native_instruction_notice_reaches_the_existing_visible_status_surface() {
         messages: vec![],
         after: state.after,
         feed: managed::Feed {
+            summary_rev: 0,
             boot: uuid::Uuid::new_v4(),
             cursor: 1,
             gap: false,
@@ -896,6 +897,7 @@ fn failed_handoff_note_turn_accelerates_resend_so_switch_completes_automatically
         messages: vec![],
         after: 0,
         feed: crate::managed::Feed {
+            summary_rev: 0,
             boot: uuid::Uuid::nil(),
             cursor: 0,
             gap: false,

@@ -7,6 +7,7 @@ use koru_ai_wire::bot_routines as wire;
 use koru_draw::theme::tokens::{Profile, Space};
 use koru_i18n::{Key as Words, t};
 use uuid::Uuid;
+mod assignment;
 mod card;
 mod controls;
 mod run_details;
@@ -23,6 +24,14 @@ pub(crate) struct Attachment {
 
 #[derive(Default)]
 pub(crate) struct State {
+    /// Present only for a pane opened from a Needs you pill. The first
+    /// page must select this thread before ordinary queue navigation starts.
+    assignment: Option<ChatId>,
+    seek: bool,
+    pub(crate) background: bool,
+    revision: Option<(Uuid, u64)>,
+    dirty: bool,
+    answer: Option<(ChatId, Uuid, Uuid)>,
     pub selected: Option<wire::ReviewDetail>,
     token: Uuid,
     items: Vec<wire::ReviewItem>,
@@ -357,12 +366,19 @@ impl ChatSurface {
         self.review.scroll = 0.0;
     }
     pub(crate) fn review_send_ready(&self) -> bool {
-        !self.review.open || self.review.selected.is_some()
+        !self.review.open || (self.review.selected.is_some() && self.review.answer.is_none())
     }
     pub(crate) fn review_context_changed(&self, old: Option<&Attachment>) -> bool {
         self.review.open && old.is_none_or(|a| a.token != self.review.token)
     }
     pub(crate) fn accepted_review_context(&mut self, attachment: &Attachment) {
+        // An assignment's live composer is ordinary conversation input.
+        // Only the exact Answer receipt can settle its question.
+        if attachment.detail.item.assignment_origin.is_some() {
+            self.review.stamp = None;
+            self.refresh_reviews();
+            return;
+        }
         if self.review.token == attachment.token {
             if self.review.open {
                 self.answered_review(&attachment.detail);
@@ -452,6 +468,15 @@ impl ChatSurface {
     /// longer ends on *All caught up*). What it showed and settled goes with
     /// it; the composer keeps the keys it held.
     fn close_review(&mut self) -> bool {
+        self.review.targets.clear();
+        self.review.answer = None;
+        self.review.seek = false;
+        if self.review.assignment.take().is_some() {
+            self.review.pending = None;
+            self.review.failed = false;
+            self.review.count = 0;
+            self.waiting = self.attempt.is_some();
+        }
         self.forget_review();
         self.review.full = false;
         self.review.open = false;
@@ -483,6 +508,9 @@ impl ChatSurface {
         self.review.done.clear();
     }
     pub(crate) fn suspend_reviews(&mut self) {
+        // Once the carrier is gone the next queue read reconciles a
+        // decision whose receipt was lost. Never replay that decision.
+        self.review.answer = None;
         self.review.stamp = None;
         self.review.failed = self.review.pending.is_some();
     }
@@ -497,7 +525,9 @@ impl ChatSurface {
     }
     fn review_subject(&self) -> Option<(BotId, ChatId, Timestamp)> {
         let s = self.managed.as_ref()?;
-        (s.snapshot.conversation.label.purpose == BotChatPurpose::Main).then_some((
+        (s.snapshot.conversation.label.purpose == BotChatPurpose::Main
+            || self.review.assignment == Some(s.thread()))
+        .then_some((
             s.snapshot.conversation.label.bot_id,
             s.thread(),
             s.snapshot.conversation.chat.updated_at,
@@ -507,11 +537,16 @@ impl ChatSurface {
         let Some((bot, _, stamp)) = self.review_subject() else {
             return;
         };
+        if self.review.background {
+            return;
+        }
         if self.review.pending.is_none() && !self.review.failed && self.review.stamp != Some(stamp)
         {
             self.review.stamp = Some(stamp);
+            self.review.dirty = false;
             self.request_review(wire::Command::Reviews {
                 bot,
+                thread: self.review.assignment,
                 before: None,
                 routine: self.review.filter,
             });
@@ -547,6 +582,7 @@ impl ChatSurface {
         self.review.open = true;
         self.review.token = Uuid::new_v4();
         self.review.scroll = 0.0;
+        self.review.targets.clear();
         if let Some(item) = self
             .review
             .items
@@ -608,7 +644,7 @@ impl ChatSurface {
             Err(failure) => {
                 self.waiting = self.attempt.is_some();
                 self.review.failed = true;
-                self.status = Some(self.failure_words(&failure));
+                self.status = Some(self.review_failure(&failure));
                 return true;
             }
         };
@@ -618,6 +654,10 @@ impl ChatSurface {
         // does not leave `ai:poll` waking the event loop at 62.5 Hz forever; any
         // follow-up review request queued below re-arms `self.waiting`.
         self.waiting = self.attempt.is_some();
+        if self.review.dirty && matches!(command, wire::Command::Reviews { .. }) {
+            self.refresh_reviews();
+            return true;
+        }
         match (command, response) {
             // A page read for another filter than the one shown now: read
             // again for this one.
@@ -665,6 +705,10 @@ impl ChatSurface {
                     }
                 }
                 self.review.next = page.next;
+                if before.is_none() && self.sync_assignment_card(bot) {
+                    self.messages_dirty = true;
+                    return true;
+                }
                 if self.review.open && (self.review.selected.is_none() || self.review.advance) {
                     let resume = self.review.resume_at.take();
                     let index = if self.review.advance {
@@ -824,11 +868,17 @@ impl ChatSurface {
             self.review.save_waiting = false;
             self.request_review(command);
         }
+        if self.review.dirty {
+            self.refresh_reviews();
+        }
         self.messages_dirty = true;
         true
     }
     pub(crate) fn review_label(&self) -> Option<String> {
         self.review_subject()?;
+        if self.review.assignment.is_some() {
+            return None;
+        }
         if self.review.failed {
             return Some(t(self.lang, Words::BotsRetry).into());
         }
@@ -966,6 +1016,30 @@ impl ChatSurface {
     }
     /// The count's menu as it would be drawn now.
     fn review_menu(&self, id: Uuid) -> controls::Menu {
+        if self.assignment_item() {
+            let rows = self
+                .review
+                .items
+                .iter()
+                .take(MENU_ROUTINES + 1)
+                .enumerate()
+                .map(|(i, item)| {
+                    (
+                        Part::Show(i as u8),
+                        review_item_title(self.lang, item),
+                        self.number((i + 1) as u64),
+                        Some(i) == self.review_position(),
+                    )
+                })
+                .collect();
+            return controls::Menu::new(&controls::MenuSpec {
+                id,
+                heading: t(self.lang, Words::BotsReviewCountMenu),
+                rows,
+                clear: None,
+                focused: (self.focus == Focus::RoutineReview).then_some(self.review.cursor),
+            });
+        }
         let all: u64 = self
             .review
             .routines
@@ -1005,6 +1079,11 @@ impl ChatSurface {
     }
     /// The menu's parts, in the keyboard's order.
     fn menu_parts(&self) -> Vec<Part> {
+        if self.assignment_item() {
+            return (0..self.review.items.len().min(MENU_ROUTINES + 1))
+                .map(|i| Part::Show(i as u8))
+                .collect();
+        }
         let mut parts: Vec<Part> = (0..=self.review.routines.len().min(MENU_ROUTINES))
             .map(|i| Part::Show(i as u8))
             .collect();
@@ -1188,10 +1267,11 @@ impl ChatSurface {
                 }
             }
         };
+        let request = Uuid::new_v4();
         let sent = self.queue_command(Command::Engine {
             thread: question.thread,
             command: koru_ai_wire::bot_threads::Command::Answer {
-                id: Uuid::new_v4(),
+                id: request,
                 question: question.id,
                 answer,
             },
@@ -1199,7 +1279,12 @@ impl ChatSurface {
         if !sent {
             return false;
         }
-        self.finish_waiting_item(question.id, "answered");
+        if self.assignment_item() {
+            self.review.answer = Some((question.thread, request, question.id));
+            self.review.targets.clear();
+        } else {
+            self.finish_waiting_item(question.id, "answered");
+        }
         true
     }
     /// Retry or stop a failed start from its review card.
@@ -1260,6 +1345,9 @@ impl ChatSurface {
     /// The footer's labelled actions: *Show more* reads on, *Retry* repeats
     /// a failed request, *Skip* dismisses a waiting result.
     fn review_actions(&self) -> Vec<(Part, String, bool)> {
+        if self.review.failed && (self.assignment_item() || self.review.assignment.is_some()) {
+            return vec![(Part::Retry, t(self.lang, Words::BotsRetry).into(), true)];
+        }
         let mut actions = vec![];
         if let Some(routine) = self.review.confirm {
             let results: u64 = self.clear_shares(routine).map(|s| s.results).sum();
@@ -1302,7 +1390,7 @@ impl ChatSurface {
                             .enumerate()
                             .map(|(i, (label, primary))| (Part::Action(i as u8), label, primary)),
                     );
-                    if is_conversation {
+                    if is_conversation && !self.assignment_item() {
                         actions.push((
                             Part::OpenConversation,
                             t(self.lang, Words::BotsChildOpenConversation).into(),
@@ -1470,6 +1558,9 @@ impl ChatSurface {
     /// The parts the keyboard steps through, in order: the header's
     /// arrows that act now and Close, then the footer.
     fn review_parts(&self) -> Vec<Part> {
+        if self.review.answer.is_some() {
+            return vec![Part::Close];
+        }
         if self.review.menu {
             return self.menu_parts();
         }
@@ -1503,7 +1594,7 @@ impl ChatSurface {
     fn review_count_menu(&self) -> bool {
         self.review_selected_pending()
             && self.review_position().is_some()
-            && !self.review.routines.is_empty()
+            && (!self.review.routines.is_empty() || self.assignment_item())
             && self.review.confirm.is_none()
     }
     /// Whether the review fills the conversation: always as the page, else
@@ -1566,10 +1657,8 @@ impl ChatSurface {
             .working_bot
             .as_ref()
             .map(|bot| (bot.face, bot.name.clone()));
-        // Every card waits on the person, so *Needs you* told nobody
-        // anything (Steven, 2026-11-30: "all cards are need me so we can
-        // remove for now"). The header's seat for it stays.
-        let needs_you = None;
+        let needs_you = (pending && shown && self.assignment_item())
+            .then(|| t(self.lang, Words::AssignmentNeedsYou));
         let total = self.review_total();
         let position = self
             .review_position()
@@ -1629,6 +1718,7 @@ impl ChatSurface {
             .collect();
         let spec = controls::Spec {
             id,
+            rtl: self.lang.is_rtl(),
             title: &title,
             subtitle: subtitle.as_deref(),
             next: next.as_deref(),
@@ -1710,13 +1800,20 @@ impl ChatSurface {
                 .as_ref()
                 .map(|(label, name)| (label.as_str(), name.as_str())),
             focused: (self.focus == Focus::RoutineReview).then_some(self.review.cursor),
-            busy: self.review.pending.is_some() && !self.review.failed,
-            page: PAGE.then(|| t(self.lang, Words::BotsReviewBackToChat)),
+            busy: self.review.answer.is_some()
+                || self.review.pending.is_some() && !self.review.failed,
+            page: PAGE.then(|| self.review_back_label()),
         };
         controls::Chrome::new(&mut self.engine, &spec, width)
     }
     /// The line above the result and the result's words.
     fn review_words(&self) -> (String, String) {
+        if self.review.failed
+            && (self.assignment_item() || self.review.assignment.is_some())
+            && let Some(status) = &self.status
+        {
+            return (String::new(), status.clone());
+        }
         if let Some(routine) = self.review.confirm {
             return (String::new(), self.clear_words(routine));
         }
@@ -1747,10 +1844,23 @@ impl ChatSurface {
         }
         // The header's line: the Bot, when the result came, when it runs
         // next. The Routine's name is the header's title.
-        let meta = match self.working_bot.as_ref() {
+        let mut meta = match self.working_bot.as_ref() {
             Some(bot) => format!("{} · {when}", bot.name),
             None => when,
         };
+        if let Some(origin) = &detail.item.assignment_origin {
+            let title = origin.title_snapshot.trim();
+            let title = if title.is_empty() {
+                t(self.lang, Words::AssignmentUntitledDocument)
+            } else {
+                title
+            };
+            meta.push_str(" · ");
+            meta.push_str(&koru_i18n::fill(
+                t(self.lang, Words::BotsReviewAssignedFrom),
+                &[title],
+            ));
+        }
         (meta, words)
     }
     /// **When the shown result's Routine runs next** (Steven, 2026-11-25:
@@ -1913,6 +2023,20 @@ impl ChatSurface {
     }
 
     pub(crate) fn review_action(&mut self, part: Part) -> bool {
+        if self.review.answer.is_some() && part != Part::Close {
+            return false;
+        }
+        if self.review.failed
+            && (self.assignment_item() || self.review.assignment.is_some())
+            && part != Part::Close
+        {
+            if part == Part::Retry
+                && let Some((_, command)) = self.review.pending.take()
+            {
+                return self.request_review(command);
+            }
+            return false;
+        }
         let Some((bot, _, _)) = self.review_subject() else {
             return false;
         };
@@ -1952,6 +2076,15 @@ impl ChatSurface {
                     self.review.cursor = Part::Show(0);
                 }
                 return true;
+            }
+            Part::Show(i) if self.assignment_item() => {
+                let Some(item) = self.review.items.get(usize::from(i)) else {
+                    return false;
+                };
+                let id = item.occurrence;
+                self.review.menu = false;
+                self.open_with_keys_in_composer();
+                return self.open_routine_result(bot, id);
             }
             Part::Show(0) | Part::ShowEvery => return self.show_only(None),
             Part::Show(i) => {
@@ -1995,11 +2128,15 @@ impl ChatSurface {
             return match part {
                 Part::Action(i) => self.answer_question(Some(usize::from(i))),
                 // Skip declines a Routine question, or steps past a non-routine card.
+                Part::Skip if self.assignment_item() => self.review_action(Part::Next),
                 Part::Skip => self.answer_question(None),
                 Part::OpenConversation => {
                     let Some(thread) = self.review_question().map(|q| q.thread) else {
                         return false;
                     };
+                    if self.review.assignment == Some(thread) {
+                        return self.close_review();
+                    }
                     let name = self
                         .managed
                         .as_ref()
@@ -2024,6 +2161,9 @@ impl ChatSurface {
                     let Some(thread) = self.review_failed_start().map(|f| f.thread) else {
                         return false;
                     };
+                    if self.review.assignment == Some(thread) {
+                        return self.close_review();
+                    }
                     let name = self
                         .managed
                         .as_ref()
@@ -2115,6 +2255,7 @@ impl ChatSurface {
                     self.review.advance = true;
                     return self.request_review(wire::Command::Reviews {
                         bot,
+                        thread: self.review.assignment,
                         before: Some(before),
                         routine: self.review.filter,
                     });
@@ -2663,6 +2804,9 @@ impl ChatSurface {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> Option<bool> {
+        if self.review.seek && matches!(key, Key::Named(NamedKey::Escape)) && mods.is_empty() {
+            return Some(self.dismiss_assignment_attention());
+        }
         if self.review.open && self.review_subject().is_some() {
             let chord = |id| koru_keys::registry::get(id).chord.matches(key, text, mods);
             // Alt+S skips the result on the card wherever the keyboard is.

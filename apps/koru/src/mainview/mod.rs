@@ -795,6 +795,7 @@ pub struct MainView {
     /// section of the context column: chat has independent width, focus and
     /// lifetime.
     ai_panel: Panel,
+    assignment_slot: assignment::pane::Slot,
     /// **Boxed.** Same reason as `AiChatView`: `ChatSurface` is ~41 KB, and
     /// keeping it inline bloated every `MainView` constructor's stack frame.
     ai_chat: Box<ChatSurface>,
@@ -2110,6 +2111,7 @@ impl MainView {
             context_return_tab: None,
             bot_context_release_owed: false,
             ai_panel: Panel::new(480.0, false),
+            assignment_slot: Default::default(),
             ai_chat_folder_ask: None,
             bot_create_folder_ask: None,
             first_bot: Default::default(),
@@ -4490,6 +4492,7 @@ impl MainView {
         if !self.tabs_mut().select(i) {
             return false;
         }
+        self.dismiss_stale_assignment_pane();
         // The recorder's v1 set: a tab switch, kind only — which tab is
         // content, and content stays out.
         self.observe_recording_tab_switch();
@@ -7185,6 +7188,8 @@ impl MainView {
     /// new chat in it, and shows no chat of another; switching profile
     /// switches every list at once.
     fn adopt_chat_profile(&mut self, profile: ProfileId) {
+        self.close_assignment_pane();
+        self.assignment_slot = Default::default();
         let profile = Some(koru_ai_ui::ProfileId::from_uuid(profile.as_uuid()));
         crate::ai_chat_view::set_window_profile(profile);
         self.ai_chat.set_profile(profile);
@@ -12090,7 +12095,7 @@ impl MainView {
         }
         // An open AI picker is not modal, but a click outside the AI surface
         // should still close it before the press reaches the document.
-        if self.ai_visible() && !ai_hit {
+        if self.ai_visible() && !self.assignment_slot.waiting() && !ai_hit {
             let dismissed = self.ai_chat.dismiss_popovers();
             if dismissed {
                 return true;
@@ -12098,6 +12103,9 @@ impl MainView {
         }
         if ai_hit {
             self.ai_focused = true;
+            if self.assignment_pane_press(x, y) {
+                return true;
+            }
             let changed = self.ai_chat.mouse_down(x, y);
             let microphones = self.serve_chat_microphones();
             return self.save_pending_ai_credential() || changed || microphones;
@@ -12409,7 +12417,7 @@ impl MainView {
         if self.explore.rail_dragging() {
             return self.explore.rail_drag_release(self.rail_area());
         }
-        if self.ai_visible() && self.ai_focused {
+        if self.ai_visible() && !self.assignment_slot.waiting() && self.ai_focused {
             return self.ai_chat.mouse_up();
         }
         // A read accessor returns a *copy* of the Option, so `.take()` on it
@@ -13172,6 +13180,9 @@ impl View for MainView {
             return true;
         }
         if self.ai_visible() && self.ai_rect().contains(x, y) {
+            if self.assignment_slot.waiting() {
+                return true;
+            }
             self.ai_focused = true;
             self.menu = None;
             self.submenu = None;
@@ -13567,6 +13578,9 @@ impl View for MainView {
             return true;
         }
         if self.ai_visible() && self.ai_rect().contains(x, y) {
+            if self.assignment_slot.waiting() {
+                return true;
+            }
             self.ai_focused = true;
             return self.ai_chat.mouse_double_click(x, y);
         }
@@ -13780,6 +13794,9 @@ impl View for MainView {
             return;
         }
         if self.ai_visible() && self.ai_rect().contains(px, py) {
+            if self.assignment_slot.waiting() {
+                return;
+            }
             self.ai_chat.scroll_by(delta);
             return;
         }
@@ -14431,7 +14448,7 @@ impl View for MainView {
             || self.explore_preview_open.is_some()
             || self.explore_preview_fade.is_some()
             || self.ai_panel.animating()
-            || (self.ai_visible() && self.ai_chat.animating())
+            || (self.ai_visible() && !self.assignment_slot.waiting() && self.ai_chat.animating())
             || self
                 .file_images
                 .viewer
@@ -17782,7 +17799,12 @@ impl View for MainView {
             .iter_groups()
             .filter_map(|(_, group)| group.tabs().active_tab().view.maintenance_clock())
             .min_by_key(|(at, _)| *at);
-        let ai_chat = if self.ai_visible() {
+        let ai_chat = if self.assignment_slot.pending() {
+            Some((
+                Instant::now() + Duration::from_millis(40),
+                "view:assignment_pane",
+            ))
+        } else if self.ai_visible() && !self.assignment_slot.waiting() {
             self.ai_chat.maintenance_clock()
         } else {
             self.ai_chat
@@ -18289,12 +18311,14 @@ impl View for MainView {
         );
         let chats_before =
             plus_menu_open.then(|| self.ai_chat.recent_chats(context_menu::PLUS_RECENT_MAX));
-        let ai_changed = if self.ai_visible() {
-            let changed = self.ai_chat.maintain(now);
-            self.ai_diagrams.maintain(&mut self.ai_chat) || changed
-        } else {
-            self.ai_chat.drain_updates()
-        };
+        let pane_changed = self.maintain_assignment_pane();
+        let ai_changed = pane_changed
+            | if self.ai_visible() && !self.assignment_slot.waiting() {
+                let changed = self.ai_chat.maintain(now);
+                self.ai_diagrams.maintain(&mut self.ai_chat) || changed
+            } else {
+                self.ai_chat.drain_updates()
+            };
         if ai_changed
             && let Some(before) = chats_before
             && before != self.ai_chat.recent_chats(context_menu::PLUS_RECENT_MAX)
@@ -19049,6 +19073,9 @@ impl MainView {
         // document or Explore last held focus. Route it before Explore's
         // modifier-agnostic arrow handling can claim the key.
         if self.ai_visible() && ChatSurface::is_question_navigation_chord(key, mods) {
+            if self.assignment_slot.waiting() {
+                return true;
+            }
             self.ai_focused = true;
             let _ = self.ai_chat.key(key, text, mods);
             let _ = self.save_pending_ai_credential();
@@ -19176,6 +19203,9 @@ impl MainView {
         }
         if self.ai_visible() && self.ai_focused {
             inputdebug::write(format_args!("[Koru][input] view key claimed=ai"));
+            if self.assignment_pane_key(key, text, mods) {
+                return true;
+            }
             let changed = self.ai_chat.key(key, text, mods);
             let microphones = self.serve_chat_microphones();
             return self.save_pending_ai_credential() || changed || microphones;
@@ -21866,11 +21896,15 @@ impl MainView {
         // A document dragged out of the column gets the pane answers a dragged
         // tab would: the slot marker over a lane, the split preview at an edge.
         self.update_explore_drop(x, y);
-        let ai_moved = if self.ai_visible() && self.ai_rect().contains(x, y) {
-            self.ai_chat.mouse_move(x, y)
-        } else {
-            false
-        };
+        let ai_moved = self.assignment_pane_hover(x, y)
+            | if self.ai_visible()
+                && !self.assignment_slot.waiting()
+                && self.ai_rect().contains(x, y)
+            {
+                self.ai_chat.mouse_move(x, y)
+            } else {
+                false
+            };
         // A live scrollbar drag follows the pointer out of the column, the
         // way every other drag in the app does.
         let context_moved = if self.snapshot_target_agrees()

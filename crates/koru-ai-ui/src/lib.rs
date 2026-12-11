@@ -2014,8 +2014,11 @@ impl ChatSurface {
     /// managed Bot tab polling on a slow background cadence so its ring stops
     /// once its turn finishes.
     pub fn drain_in_background(&mut self, now: Instant) -> bool {
+        self.review.background = true;
         let changed = self.drain_updates();
-        self.maintain_managed_background(now);
+        if !self.assignment_attention_open() {
+            self.maintain_managed_background(now);
+        }
         changed
     }
 
@@ -2025,7 +2028,7 @@ impl ChatSurface {
         let managed = self
             .managed
             .as_ref()
-            .filter(|_| self.reader.is_some())
+            .filter(|_| self.reader.is_some() && !self.assignment_attention_open())
             .and_then(managed::State::background_deadline);
         match (self.listing_deadline(), managed) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -2236,6 +2239,9 @@ impl ChatSurface {
 
     pub fn maintain(&mut self, _now: Instant) -> bool {
         self.last_maintain_at = Some(_now);
+        if std::mem::take(&mut self.review.background) {
+            self.refresh_reviews();
+        }
         // A staged embedded send needs another host frame so the Store has an
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();

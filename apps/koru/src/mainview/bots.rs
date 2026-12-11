@@ -632,7 +632,13 @@ impl MainView {
         });
         self.record_jump();
         let Some((path, index)) = showing else {
-            let tab = self.bot_tab_on(&bot, chat, None);
+            let tab = if let Some(surface) = self.assignment_slot.take_draft(chat) {
+                let mut view = BotView::opened_assignment(&bot, chat, surface);
+                view.set_home_name(self.workspace_name(bot.home));
+                Tab::bot(view)
+            } else {
+                self.bot_tab_on(&bot, chat, None)
+            };
             self.tabs_mut().push(tab);
             self.mark_tab_widths_stale();
             return true;
@@ -872,6 +878,12 @@ impl MainView {
         let Some((thread, where_)) = self.take_wants_assignment_open() else {
             return false;
         };
+        if matches!(
+            where_,
+            koru_editor::OpenWhere::SameTab | koru_editor::OpenWhere::Reuse
+        ) {
+            return self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+        }
         self.open_assignment_thread(thread, where_)
     }
 

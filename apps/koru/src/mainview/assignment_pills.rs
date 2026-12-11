@@ -13,6 +13,7 @@ use uuid::Uuid;
 impl MainView {
     pub(super) fn visible_assignment_threads(&self) -> Vec<Uuid> {
         let mut threads = Vec::new();
+        threads.extend(self.assignment_slot.thread());
         if let Some(leaf) = self.active_editing_leaf_ref() {
             threads.extend(Editing::body(leaf).assignment_threads());
         }
@@ -50,7 +51,7 @@ impl MainView {
         if let TabView::Tasks(tasks) = self.active_view() {
             changed |= tasks.set_assignment_captions(&captions);
         }
-        changed
+        changed | self.refresh_assignment_pane(summaries)
     }
 
     pub(crate) fn take_wants_assignment_open(&mut self) -> Option<(Uuid, OpenWhere)> {
