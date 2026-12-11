@@ -844,6 +844,20 @@ impl ChatSurface {
         false
     }
 
+    pub(crate) fn maintain_managed_background(&mut self, now: Instant) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let Some(state) = &mut self.managed else {
+            return;
+        };
+        if let Some(poll) = state.poll_background(now) {
+            if reader.send(Command::EnginePoll(poll)).is_err() {
+                state.settled(now);
+            }
+        }
+    }
+
     pub(crate) fn stop_managed(&mut self) -> bool {
         let Some(state) = &self.managed else {
             return false;

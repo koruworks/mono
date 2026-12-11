@@ -152,6 +152,19 @@ parley resolves this **per character**, not per string. Trailing Noto Sans KR
 gives Hangul and Cyrillic coverage the Latin faces lack, without affecting a
 single Latin glyph — which is why one stack renders a mixed-script line.
 
+**Symbol and math fallbacks belong in `fontique`'s fallback list, not in
+`FontChoice::stack`.** `parley` assigns `Script::Common` characters
+(Mathematical Alphanumeric Symbols `U+1D400..U+1D7FF`, Braille, musical
+symbols, dingbats, supplemental math/arrows) to the surrounding run's script, so
+`fontique`'s default script lookup never reaches a symbol or math face. Putting
+`Segoe UI Symbol` directly in `FontChoice::stack` would fix those symbols at the
+cost of breaking color emoji: `parley` appends `GenericFamily::Emoji` *after*
+the explicit stack, and `Segoe UI Symbol` ships monochrome outlines for over a
+thousand emoji. `crates/koru-draw/src/text.rs::register_symbol_fallbacks`
+registers the platform symbol, math, historic, and catch-all emoji faces on
+`fontique`'s universal fallback tail instead, where they run *after*
+`GenericFamily::Emoji`.
+
 Registering a font under a stable name:
 
 ```rust

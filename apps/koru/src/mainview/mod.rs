@@ -1349,10 +1349,16 @@ pub struct MainView {
     /// (`chat_status`, koru-ai D83): a look that began is marked seen, and
     /// so is one that ended.
     chats_looking: std::collections::HashSet<koru_ai_ui::ChatId>,
+    /// Whether the hosting window currently has focus. Unfocused visible
+    /// windows pace ambient working animations on `UNFOCUSED_AMBIENT_FRAME`.
+    pub(super) window_focused: bool,
     /// Next paced frame time while a chat or Bot status ring is turning, so
-    /// `maintain_chat_status` redraws at `koru_chats_ui::status::FRAME` instead
+    /// `maintain_chat_status` redraws at `self.ambient_frame()` instead
     /// of triggering an immediate back-to-back redraw spin.
     pub(super) chat_status_frame_at: Option<Instant>,
+    /// True when the most recent `View::maintain` call returned `true` solely
+    /// because an ambient visual clock ticked (sidebar Bot faces / tab spinners).
+    last_maintain_ambient_only: bool,
     /// How many times the window has been re-cut. The fold's contract is one
     /// reflow per toggle, and the layout tests count.
     #[cfg(test)]
@@ -2289,8 +2295,10 @@ impl MainView {
             folded_rail_focus: None,
             fold: None,
             reduced_motion: koru_workspace_host::environment::reduced_motion().unwrap_or(false),
+            window_focused: true,
             chats_looking: std::collections::HashSet::new(),
             chat_status_frame_at: None,
+            last_maintain_ambient_only: false,
             #[cfg(test)]
             relayouts: 0,
             help_headlines: None,
@@ -2468,7 +2476,13 @@ impl MainView {
                 let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
             }
         }));
-        self.schedule_index.set_waker(std::sync::Arc::new(move || {
+        self.schedule_index.set_waker(std::sync::Arc::new({
+            let proxy = proxy.clone();
+            move || {
+                let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
+            }
+        }));
+        koru_ai_ui::set_wake_callback(std::sync::Arc::new(move || {
             let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
         }));
     }
@@ -7087,12 +7101,12 @@ impl MainView {
     /// deleted, re-pointed, answered). Draining them is a flag each, so it
     /// happens whether or not the view is showing, and the view is asked to
     /// refresh only when it is: **told, never polled**.
-    fn maintain_chats(&mut self) -> bool {
+    fn maintain_chats(&mut self) -> (bool, bool) {
         // A completed reply may dispatch queued input during step_chats.
         self.sync_mini_app_refinement_target();
         // Which chats work, wait or hold something unseen (D83), before the
         // Chats view is asked again below.
-        let status_changed = self.maintain_chat_status();
+        let (status_structural, status_frame_tick) = self.maintain_chat_status_detail();
         let step_changed = self.step_chats();
         let elsewhere = self.open_chats_elsewhere();
         let mini_apps_changed = self.open_pending_mini_apps();
@@ -7128,9 +7142,9 @@ impl MainView {
         // A Bot tab wears its Bot's name, and says its home by name.
         relabeled |= self.refresh_bot_tabs();
         let mut changed =
-            relabeled || status_changed || step_changed || elsewhere || mini_apps_changed;
+            relabeled || status_structural || step_changed || elsewhere || mini_apps_changed;
         if !self.explore.showing_chats() {
-            return changed;
+            return (changed, status_frame_tick);
         }
         self.explore.start_chats(crate::search::gateway_root());
         // The open chat wears the card: the AI chat tab in front, if one is.
@@ -7149,7 +7163,7 @@ impl MainView {
             changed |= self.close_ai_chat_tabs(chat);
             chat_status::forget(chat);
         }
-        changed
+        (changed, status_frame_tick)
     }
 
     /// **The window's profile reaches every chat surface it holds** (AI
@@ -14775,12 +14789,18 @@ impl View for MainView {
     }
 
     fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        self.first_bot.faces.set_window_focused(focused);
+        self.ai_chat.set_window_focused(focused);
         if focused {
             self.refresh_mini_app_pins();
         }
         self.each_tab_mut(|tab| {
-            if let TabView::MiniApp(app) = &mut tab.view {
-                View::set_window_focused(app.as_mut(), focused);
+            match &mut tab.view {
+                TabView::MiniApp(app) => View::set_window_focused(app.as_mut(), focused),
+                TabView::AiChat(chat) => chat.set_window_focused(focused),
+                TabView::Bot(bot) => bot.set_window_focused(focused),
+                _ => {}
             }
             false
         });
@@ -17885,6 +17905,7 @@ impl View for MainView {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        self.last_maintain_ambient_only = false;
         let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
         let preview_changed = self.maintain_explore_preview(now);
         let files_reader_changed = self.maintain_files_reader();
@@ -18238,12 +18259,13 @@ impl View for MainView {
         // news it just heard is acted on this pass: told by every chat surface
         // when the list changed, and folding in its reader's answer — never
         // on a timer.
-        let chats_changed = self.maintain_chats();
+        let (chats_changed, chat_status_ambient_tick) = self.maintain_chats();
         let bots_changed = self.maintain_bots();
         // The New bot dialog's pass, then every Bot face's pose: after the
         // chat statuses and the roster's activity, which say who works.
+        let (faces_structural, bot_faces_ambient_tick) = self.sync_bot_faces_detail(now);
         let first_bot_changed = self.maintain_new_bot()
-            | self.sync_bot_faces(now)
+            | faces_structural
             | self.maintain_bot_setup()
             | self.maintain_document_previews();
         let socials_changed = self.maintain_socials_navigation(now);
@@ -18413,7 +18435,7 @@ impl View for MainView {
             self.tabs().active_tab().view,
             TabView::Settings(crate::settings_view::SettingsView { manage: _, .. })
         ) && self.drain_manage_requests();
-        files_reader_changed
+        let structural_changed = files_reader_changed
             || view_changed
             || manage_asked
             || session_changed
@@ -18488,7 +18510,128 @@ impl View for MainView {
             || telemetry_changed
             || refresh_stats
             || root_sync_changed
-            || link_previews_moved
+            || link_previews_moved;
+        let ambient_tick = chat_status_ambient_tick || bot_faces_ambient_tick;
+        self.last_maintain_ambient_only = !structural_changed && ambient_tick;
+        structural_changed || ambient_tick
+    }
+
+    fn last_maintain_was_ambient_only(&self) -> bool {
+        self.last_maintain_ambient_only
+    }
+
+    fn ambient_dirty_patches(
+        &mut self,
+        scale_zoom: f64,
+        viewport_w: u32,
+        viewport_h: u32,
+    ) -> Option<Vec<koru_workspace_host::AmbientPatch>> {
+        if self.fab_only
+            || self.support_only
+            || self.search_only
+            || self.blockers() != Blockers::None
+            || self.explore.popover_visible()
+            || self.explore_preview
+            || self.quick_switch.is_some()
+            || self.tooltip.is_present()
+            || self.toast.is_some()
+            || self.split_intent.is_some()
+            || self.divider_drag.is_some()
+            || self.sidebar_drag.is_some()
+            || self.drop_slot.is_some()
+            || self.drag_tearing()
+            || self.profile_wait_visible()
+            || self.bots_empty_visible()
+            || self.ai_visible()
+            || theme::zoom() != self.last_zoom
+            || self.animating()
+            || (self.sidebar.is_open() && self.fold_content_alpha() < 1.0)
+            || (self.sidebar.is_open()
+                && self.explore.showing_chats()
+                && self.explore.chats_turning())
+        {
+            return None;
+        }
+        let c = self.content();
+        if c.w <= 0.0 || c.h <= 0.0 {
+            return None;
+        }
+        let mut patches = Vec::new();
+        // 1. Working Bot faces in the shown Bots sidebar.
+        let sb = self.sidebar_rect();
+        if sb.w > 0.0 && self.sidebar.is_open() && self.explore.showing_bots() {
+            let pane = Self::pane_of(sb);
+            if pane.w > 0.0 {
+                let face_patches = self.explore.ambient_bots_face_patches(
+                    pane,
+                    &mut self.engine,
+                    scale_zoom,
+                    viewport_w,
+                    viewport_h,
+                )?;
+                patches.extend(face_patches);
+            }
+        }
+        // 2. Spinning tab status rings in visible tab strips.
+        let leaves = self.panes.leaf_rects(c);
+        let multi_pane = leaves.len() > 1;
+        if multi_pane && matches!(self.hover, Some(Hit::Tab(_) | Hit::TabClose(_))) {
+            return None;
+        }
+        let hovered_tab = match self.hover {
+            Some(Hit::Tab(i)) | Some(Hit::TabClose(i)) => Some(i),
+            _ => None,
+        };
+        let strip_base = theme::base_fill();
+        for (path, _) in leaves {
+            let Some(lane) = self.lane_rect_for(&path) else {
+                continue;
+            };
+            if lane.w <= 0.0 {
+                continue;
+            }
+            let Some(group) = self.panes.group(&path) else {
+                continue;
+            };
+            let slots = group.ambient_spinner_slots(lane, hovered_tab)?;
+            for slot in slots {
+                let patch = koru_workspace_host::AmbientPatch::from_logical(
+                    slot.patch_rect,
+                    scale_zoom,
+                    viewport_w,
+                    viewport_h,
+                    strip_base,
+                    |scene, patch_root| {
+                        if let Some(tint) = slot.fill_tint {
+                            koru_draw::scene::fill(
+                                scene,
+                                patch_root,
+                                tint,
+                                &koru_draw::scene::rect(
+                                    slot.patch_rect.x,
+                                    slot.patch_rect.y,
+                                    slot.patch_rect.w,
+                                    slot.patch_rect.h,
+                                ),
+                            );
+                        }
+                        koru_shell_chrome::status_mark::draw(
+                            scene,
+                            patch_root,
+                            &mut self.engine,
+                            slot.slot,
+                            slot.mark,
+                        );
+                    },
+                )?;
+                patches.push(patch);
+            }
+        }
+        if patches.is_empty() {
+            None
+        } else {
+            Some(patches)
+        }
     }
 }
 impl MainView {

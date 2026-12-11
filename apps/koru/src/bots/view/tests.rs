@@ -1867,3 +1867,31 @@ fn conversation_tab_labels_are_short_and_tooltips_carry_full_details() {
         "Mina (Bookkeeper) · November budget review"
     );
 }
+
+#[test]
+fn ambient_face_ticks_reuse_cached_bot_chrome_layout_and_resize_invalidates() {
+    let mut f = Fixture::opened(unpaused());
+    f.view.settings_open = false;
+    View::set_viewport(&mut f.view, 900.0, 600.0);
+    f.view.with_frame(|_, _| {});
+    let after_first = f.view.work().layouts;
+    assert!(after_first >= 1);
+
+    // Ambient face pose changes do not rebuild the outer/header/column layout.
+    f.view.set_face_pose(koru_draw::face::FacePose::at(800, 0));
+    f.view.with_frame(|_, _| {});
+    assert_eq!(
+        f.view.work().layouts,
+        after_first,
+        "face pose tick reuses cached chrome layout"
+    );
+
+    // Resizing invalidates the cache.
+    View::set_viewport(&mut f.view, 960.0, 600.0);
+    f.view.with_frame(|_, _| {});
+    assert_eq!(
+        f.view.work().layouts,
+        after_first + 1,
+        "resize invalidates cached chrome layout"
+    );
+}

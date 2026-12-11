@@ -68,7 +68,7 @@ pub(super) struct FirstBot {
     pub(super) empty: EmptyView,
     /// **The window's one face clock.** Every face in the roster and in a
     /// Bot tab's header is posed from it, so they share one deadline.
-    faces: koru_draw::face::FaceClock,
+    pub(super) faces: koru_draw::face::FaceClock,
     /// The clock's deadline as last handed to the loop: a pass at or after
     /// it owes a repaint, because a step of the motion has passed.
     faces_due: Option<Instant>,
@@ -535,6 +535,13 @@ impl MainView {
     /// started or stopped, a step of the motion passed, or a header's pose
     /// moved.
     pub(super) fn sync_bot_faces(&mut self, now: Instant) -> bool {
+        let (structural, pose_tick) = self.sync_bot_faces_detail(now);
+        structural || pose_tick
+    }
+
+    /// Detailed face pass separating structural clock/active-tab changes from
+    /// an ambient sidebar-face cadence tick (`(structural, pose_tick)`).
+    pub(super) fn sync_bot_faces_detail(&mut self, now: Instant) -> (bool, bool) {
         let roster_shown = self.sidebar.is_open() && self.explore.showing_bots();
         let mut working: Vec<BotId> = if roster_shown {
             self.explore.bots().running_bots().collect()
@@ -566,17 +573,19 @@ impl MainView {
                 .any(|row| working.contains(&row.id));
         // The dialog's picked face is on screen for as long as it stands.
         shown |= self.first_bot.dialog.is_some();
-        let mut changed = self.first_bot.faces.set_working(shown, now);
-        changed |= self.first_bot.faces.set_reduced_motion(self.reduced_motion);
+        let mut structural = self.first_bot.faces.set_working(shown, now);
+        structural |= self.first_bot.faces.set_reduced_motion(self.reduced_motion);
+        structural |= self.first_bot.faces.set_window_focused(self.window_focused);
         // A pass at or after the deadline last handed out: a step passed.
-        if self.first_bot.faces_due.is_some_and(|due| now >= due) {
-            changed = true;
-        }
+        let pose_tick = self.first_bot.faces_due.is_some_and(|due| now >= due);
         self.first_bot.faces_due = self.first_bot.faces.deadline(now);
         let clock = self.first_bot.faces.clone();
         self.explore.bots_mut().set_faces(&clock, &working);
         if let Some(dialog) = self.first_bot.dialog.as_mut() {
             dialog.set_face_clock(&clock);
+            if pose_tick {
+                structural = true;
+            }
         }
         for (_, group) in self.panes.iter_groups_mut() {
             let active = group.active();
@@ -590,10 +599,10 @@ impl MainView {
                     _ => koru_draw::face::FacePose::STILL,
                 };
                 let moved = view.set_face_pose(pose);
-                changed |= moved && index == active;
+                structural |= moved && index == active;
             }
         }
-        changed
+        (structural, pose_tick)
     }
 
     /// **The one deadline every moving face shares**: the start of the

@@ -173,3 +173,37 @@ fn activity_is_owner_scoped_includes_paused_queue_and_ignores_old_attention() {
         1
     );
 }
+
+#[test]
+fn activity_excludes_interrupted_and_parked_turns_without_queued_inbox_work() {
+    let f = Fixture::new();
+    let home = f.bot.definition.access.workspace.as_uuid();
+    for (generation, state, details) in [
+        (
+            1,
+            "interrupted",
+            br#"{"setup_failure":"run_ended"}"#.as_slice(),
+        ),
+        (2, "parked", br#"{}"#.as_slice()),
+    ] {
+        f.db.connection
+            .execute(
+                "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms)
+                 VALUES (?1,?2,?3,x'7b7d',?4,?5,?6,?5)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    f.bot.main_thread.to_string(),
+                    f.bot.id.to_string(),
+                    state,
+                    generation,
+                    details,
+                ],
+            )
+            .unwrap();
+        let activity = lists::activity(&f.db.connection, &f.who, home).unwrap();
+        assert!(
+            activity["items"].as_array().unwrap().is_empty(),
+            "stale {state} turn without inbox work must not report as running activity"
+        );
+    }
+}

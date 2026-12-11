@@ -421,6 +421,104 @@ fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
         }],
     }));
     assert_eq!(state.context_usage, Some((68_500, 200_000)));
+
+    // A periodic full refresh during the running turn still carries the
+    // previous answered turn's snapshot context usage; it must not clobber
+    // the newer live reading back and forth.
+    let stale_refresh = Refreshed {
+        navigation: Default::default(),
+        snapshot: state.snapshot.clone(),
+        messages: vec![],
+        after: 0,
+        feed: Feed {
+            boot,
+            cursor: 1,
+            gap: false,
+            entries: vec![],
+        },
+        questions: vec![],
+        attention: Default::default(),
+    };
+    state.refresh(stale_refresh, Instant::now());
+    assert_eq!(
+        state.context_usage,
+        Some((68_500, 200_000)),
+        "unchanged answered-turn snapshot must not revert live context usage"
+    );
+
+    // Once the running turn finishes and persists a new answered-turn
+    // context usage, the refresh updates to that new value.
+    let mut finished_snapshot = state.snapshot.clone();
+    finished_snapshot.context_usage = Some(koru_ai_wire::ReportedContextUsage {
+        used: 71_000,
+        size: 200_000,
+    });
+    state.refresh(
+        Refreshed {
+            navigation: Default::default(),
+            snapshot: finished_snapshot,
+            messages: vec![],
+            after: 0,
+            feed: Feed {
+                boot,
+                cursor: 1,
+                gap: false,
+                entries: vec![],
+            },
+            questions: vec![],
+            attention: Default::default(),
+        },
+        Instant::now(),
+    );
+    assert_eq!(state.context_usage, Some((71_000, 200_000)));
+
+    // Switching models clears stale context usage and does not immediately
+    // repopulate it from the previous model's answered turn.
+    let mut switched_snapshot = state.snapshot.clone();
+    switched_snapshot
+        .conversation
+        .chat
+        .current_model
+        .requested_model = "claude-opus-4-6[1m]".into();
+    state.refresh(
+        Refreshed {
+            navigation: Default::default(),
+            snapshot: switched_snapshot.clone(),
+            messages: vec![],
+            after: 0,
+            feed: Feed {
+                boot,
+                cursor: 1,
+                gap: false,
+                entries: vec![],
+            },
+            questions: vec![],
+            attention: Default::default(),
+        },
+        Instant::now(),
+    );
+    assert_eq!(state.context_usage, None);
+
+    // Subsequent unchanged refreshes keep it cleared until the new model
+    // emits live context usage or completes a turn.
+    state.refresh(
+        Refreshed {
+            navigation: Default::default(),
+            snapshot: switched_snapshot,
+            messages: vec![],
+            after: 0,
+            feed: Feed {
+                boot,
+                cursor: 1,
+                gap: false,
+                entries: vec![],
+            },
+            questions: vec![],
+            attention: Default::default(),
+        },
+        Instant::now(),
+    );
+    assert_eq!(state.context_usage, None);
 }
 
 #[test]
@@ -581,4 +679,71 @@ fn idle_polling_backs_off_to_two_seconds_and_resets_on_activity() {
     assert!(state.poll(now).is_some());
     state.refresh(empty_refresh(snap), now);
     assert!(state.poll(now + REFRESH_INTERVAL).is_some());
+}
+
+#[test]
+fn background_running_bot_tab_polls_slowly_and_stops_once_settled() {
+    let mut now = Instant::now();
+    let mut initial = opened();
+    let bot = initial.snapshot.conversation.label.bot_id.as_uuid();
+    initial.snapshot.turns.push(wire::ActiveTurn {
+        id: Uuid::new_v4(),
+        bot,
+        state: "running".into(),
+        generation: 1,
+        session: None,
+        worker: None,
+        reply_message: None,
+        created_at_ms: 10,
+        details: serde_json::Value::Null,
+    });
+    let mut state = State::new(&mut initial, now);
+
+    // First background pass schedules a future 2 s check instead of polling immediately.
+    assert!(state.poll_background(now).is_none());
+    assert_eq!(
+        state.background_deadline(),
+        Some(now + BACKGROUND_POLL_INTERVAL)
+    );
+
+    // Before the 2 s deadline expires, nothing polls.
+    assert!(
+        state
+            .poll_background(now + Duration::from_secs(1))
+            .is_none()
+    );
+
+    // At 2 s, a full refresh fires to check whether the turn finished.
+    now += BACKGROUND_POLL_INTERVAL;
+    let poll = state
+        .poll_background(now)
+        .expect("background full refresh poll");
+    assert!(poll.full);
+
+    // Once the refresh reports no running turns, background polling stops completely.
+    let mut finished = state.snapshot.clone();
+    finished.turns.clear();
+    state.refresh(
+        Refreshed {
+            navigation: Default::default(),
+            snapshot: finished,
+            messages: vec![],
+            attention: Default::default(),
+            questions: vec![],
+            after: 0,
+            feed: Feed {
+                boot: Uuid::new_v4(),
+                cursor: 0,
+                gap: false,
+                entries: vec![],
+            },
+        },
+        now,
+    );
+    assert_eq!(state.background_deadline(), None);
+    assert!(
+        state
+            .poll_background(now + BACKGROUND_POLL_INTERVAL)
+            .is_none()
+    );
 }

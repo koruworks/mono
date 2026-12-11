@@ -242,6 +242,31 @@ fn one_clock_gives_every_face_one_deadline_and_only_working_faces_move() {
 }
 
 #[test]
+fn unfocused_window_slows_face_deadline_to_unfocused_cadence() {
+    let t0 = Instant::now();
+    let mut clock = FaceClock::new();
+    clock.set_working(true, t0);
+    let focused_step = crate::anim::AMBIENT_FRAME;
+    let unfocused_step = crate::anim::UNFOCUSED_AMBIENT_FRAME;
+
+    assert_eq!(
+        clock.deadline(t0),
+        Some(crate::anim::next_cadence_step(t0, focused_step))
+    );
+    assert!(clock.set_window_focused(false));
+    assert!(!clock.set_window_focused(false));
+    assert_eq!(
+        clock.deadline(t0),
+        Some(crate::anim::next_cadence_step(t0, unfocused_step))
+    );
+    assert!(clock.set_window_focused(true));
+    assert_eq!(
+        clock.deadline(t0),
+        Some(crate::anim::next_cadence_step(t0, focused_step))
+    );
+}
+
+#[test]
 fn reduced_motion_holds_every_face_still_and_asks_for_no_frames() {
     let t0 = Instant::now();
     let mut clock = FaceClock::new();

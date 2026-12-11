@@ -367,6 +367,53 @@ impl TabGroup {
         );
     }
 
+    /// Collect exact patch slots for every visible spinning tab in this strip
+    /// without re-measuring widths or rebuilding tab labels. Returns `None` if
+    /// widths are stale, a tab drag/slide is active, or a spinning tab is
+    /// partially clipped (caller falls back to full draw).
+    pub fn ambient_spinner_slots(
+        &self,
+        header: Rect,
+        hovered_tab: Option<usize>,
+    ) -> Option<Vec<tabs::SpinnerSlot>> {
+        if self.widths_stale || self.widths.len() != self.tabs.len() {
+            return None;
+        }
+        if self.carry_offset().is_some() {
+            return None;
+        }
+        let pin_count = self.tabs.pinned_count();
+        let items: Vec<tabs::Tab<'_>> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let gap_after = if pin_count > 0 && i + 1 == pin_count {
+                    theme::TAB_PIN_GAP
+                } else {
+                    0.0
+                };
+                tabs::Tab {
+                    label: if t.is_pinned() { "" } else { &t.label },
+                    icon: None,
+                    closable: !t.is_pinned(),
+                    slide: 0.0,
+                    dragging: false,
+                    gap_after,
+                    status: t.view.status_mark(),
+                }
+            })
+            .collect();
+        tabs::spinner_slots(
+            header,
+            &items,
+            &self.widths,
+            self.scroll,
+            self.tabs.active(),
+            hovered_tab,
+        )
+    }
+
     pub fn hit(&self, header: Rect, pointer: (f32, f32)) -> Option<HitKind> {
         let (px, py) = pointer;
         if !header.contains(px, py) {

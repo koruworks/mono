@@ -131,10 +131,86 @@ fn refreshed(
     })))
 }
 
+/// Reusable worker thread for `Command::EnginePoll` jobs so a running or idle
+/// Bot tab never spawns a new OS thread per poll while still keeping catalog
+/// reads off the `Send`/`Stop` command thread.
+#[derive(Default)]
+pub(super) struct PollWorker {
+    tx: Option<SyncSender<Poll>>,
+}
+
+impl PollWorker {
+    pub(super) fn reset(&mut self) {
+        self.tx = None;
+    }
+
+    fn dispatch(
+        &mut self,
+        client: &koru_api_client::Client,
+        updates: &UpdateTx,
+        alive: &std::sync::Arc<()>,
+        poll: Poll,
+    ) -> Result<(), ()> {
+        if let Some(tx) = &self.tx {
+            match tx.try_send(poll) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(_)) => return Err(()),
+                Err(TrySendError::Disconnected(poll)) => {
+                    self.tx = None;
+                    return self.spawn_and_send(client, updates, alive, poll);
+                }
+            }
+        }
+        self.spawn_and_send(client, updates, alive, poll)
+    }
+
+    fn spawn_and_send(
+        &mut self,
+        client: &koru_api_client::Client,
+        updates: &UpdateTx,
+        alive: &std::sync::Arc<()>,
+        poll: Poll,
+    ) -> Result<(), ()> {
+        let (tx, rx) = sync_channel::<Poll>(2);
+        let client = client.clone();
+        let updates = updates.clone();
+        let alive = std::sync::Arc::downgrade(alive);
+        let started = std::thread::Builder::new()
+            .name("koru-owned-conversation-read".into())
+            .spawn(move || {
+                while let Ok(poll) = rx.recv() {
+                    if alive.upgrade().is_none() {
+                        return;
+                    }
+                    let thread = poll.thread;
+                    let result = refreshed(&client, poll);
+                    if alive.upgrade().is_none() {
+                        return;
+                    }
+                    let update = match result {
+                        Ok(PollOutcome::Refreshed(value)) => Update::EngineRefreshed(value),
+                        Ok(PollOutcome::Observed(feed)) => Update::EngineObserved { thread, feed },
+                        Err(failure) => Update::EnginePollFailed { thread, failure },
+                    };
+                    let _ = updates.send(update);
+                }
+            });
+        match started {
+            Ok(_) => {
+                let sent = tx.try_send(poll).is_ok();
+                self.tx = Some(tx);
+                if sent { Ok(()) } else { Err(()) }
+            }
+            Err(_) => Err(()),
+        }
+    }
+}
+
 pub(super) fn handle(
     client: &koru_api_client::Client,
-    updates: &SyncSender<Update>,
+    updates: &UpdateTx,
     alive: &std::sync::Arc<()>,
+    poll_worker: &mut PollWorker,
     command: &Command,
 ) -> bool {
     match command {
@@ -239,33 +315,11 @@ pub(super) fn handle(
                 cursor: poll.cursor,
                 full: poll.full,
             };
-            let client = client.clone();
-            let updates = updates.clone();
-            let alive = std::sync::Arc::downgrade(alive);
             // The surface admits only one observation job. A slow catalog read
             // cannot hold its Send/Stop command thread behind that job.
             let thread = poll.thread;
-            let refused = updates.clone();
-            let started = std::thread::Builder::new()
-                .name("koru-owned-conversation-read".into())
-                .spawn(move || {
-                    if alive.upgrade().is_none() {
-                        return;
-                    }
-                    let thread = poll.thread;
-                    let result = refreshed(&client, poll);
-                    if alive.upgrade().is_none() {
-                        return;
-                    }
-                    let update = match result {
-                        Ok(PollOutcome::Refreshed(value)) => Update::EngineRefreshed(value),
-                        Ok(PollOutcome::Observed(feed)) => Update::EngineObserved { thread, feed },
-                        Err(failure) => Update::EnginePollFailed { thread, failure },
-                    };
-                    let _ = updates.send(update);
-                });
-            if started.is_err() {
-                let _ = refused.send(Update::EnginePollFailed {
+            if poll_worker.dispatch(client, updates, alive, poll).is_err() {
+                let _ = updates.send(Update::EnginePollFailed {
                     thread,
                     failure: unreachable_failure("The conversation could not be refreshed.".into()),
                 });

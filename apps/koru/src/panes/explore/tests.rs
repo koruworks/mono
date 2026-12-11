@@ -7252,6 +7252,42 @@ fn the_bots_roster_asks_only_while_its_view_is_showing() {
     );
 }
 
+#[test]
+fn clear_hover_clears_hovered_bots_roster_row_and_reports_change() {
+    let ws = koru_store_core::ids::WorkspaceId::new();
+    let bot = crate::bots::roster::RosterBot {
+        summary: None,
+        id: koru_ai_core::bots::BotId::from_uuid(uuid::Uuid::new_v4()),
+        name: "Market".into(),
+        paused: false,
+        main_chat: koru_ai_core::ChatId::new(),
+        home: ws,
+        provider: koru_ai_core::AiProviderId::parse("agent-claude").unwrap(),
+        archived: false,
+        held_by: None,
+        avatar: 0,
+    };
+    let mut v = ExploreView::new();
+    v.show_bots();
+    v.bots.set_workspace(Some(ws));
+    v.bots.listed_for_test(vec![bot]);
+    let area = Rect::new(0.0, 0.0, 260.0, 600.0);
+    let mut scene = Scene::new();
+    let mut engine = TextEngine::new();
+    v.draw(&mut scene, Affine::IDENTITY, &mut engine, area);
+    let top = v.rows_top(area);
+    assert!(
+        v.bots
+            .mouse_move(v.above_footer(area), top, 80.0, top + 20.0),
+        "pointer inside Bots row should light its hover"
+    );
+    assert!(
+        v.clear_hover(),
+        "leaving the sidebar fast must clear Bots roster hover and request a repaint"
+    );
+    assert!(!v.clear_hover(), "second clear_hover is a no-op");
+}
+
 // ------------------------------------------------------------ quick filter
 
 fn typed(view: &mut ExploreView, text: &str) -> bool {

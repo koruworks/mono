@@ -450,6 +450,7 @@ impl BotView {
                                 face,
                                 name: name.clone(),
                                 pose: self.face_pose,
+                                live: None,
                                 size: faces::ROW_FACE,
                             },
                         )
@@ -470,7 +471,7 @@ impl BotView {
             let tree = self.setup_tree(engine);
             let frame = tree.layout(
                 engine,
-                &mut self.cache.borrow_mut(),
+                &mut self.cache.borrow_mut().text,
                 area,
                 FrameCx::root().with_interaction(self.interaction()),
             );

@@ -113,9 +113,24 @@ struct Open {
 }
 
 impl MainView {
+    pub(super) fn ambient_frame(&self) -> std::time::Duration {
+        if self.window_focused {
+            koru_chats_ui::status::FRAME
+        } else {
+            koru_draw::anim::UNFOCUSED_AMBIENT_FRAME
+        }
+    }
+
     /// **The status pass** — see the module docs. `true` when a mark moved
     /// or a ring turned, and a repaint is owed.
     pub(super) fn maintain_chat_status(&mut self) -> bool {
+        let (structural, frame_tick) = self.maintain_chat_status_detail();
+        structural || frame_tick
+    }
+
+    /// Detailed status pass separating structural status/unread/order changes
+    /// from an ambient spinner cadence tick (`(structural, frame_tick)`).
+    pub(super) fn maintain_chat_status_detail(&mut self) -> (bool, bool) {
         let now_ms = epoch_millis();
         let reduced = self.reduced_motion;
         let mut changed = false;
@@ -133,6 +148,7 @@ impl MainView {
                 let Some(view) = tab.view.chat_view_mut() else {
                     continue;
                 };
+                view.set_window_focused(self.window_focused);
                 if !(path == focused && index == active) {
                     changed |= view.drain_in_background();
                 }
@@ -294,7 +310,7 @@ impl MainView {
                 // Share the process-wide cadence grid with `FaceClock` and
                 // `ChatSurface::work_tick` so every working animation lands on
                 // one GPU frame.
-                let next = koru_draw::anim::next_cadence_step(now, koru_chats_ui::status::FRAME);
+                let next = koru_draw::anim::next_cadence_step(now, self.ambient_frame());
                 self.chat_status_frame_at = Some(next);
             }
             due
@@ -302,7 +318,7 @@ impl MainView {
             self.chat_status_frame_at = None;
             false
         };
-        changed || frame_due
+        (changed, frame_due)
     }
 
     /// **When the status pass is next owed** — at the status frame while a
@@ -332,12 +348,11 @@ impl MainView {
             && self.explore.bots().animating();
         if turning {
             let now = Instant::now();
+            let step = self.ambient_frame();
             let at = self
                 .chat_status_frame_at
-                .filter(|at| *at > now)
-                .unwrap_or_else(|| {
-                    koru_draw::anim::next_cadence_step(now, koru_chats_ui::status::FRAME)
-                });
+                .filter(|at| *at > now && *at <= now + step)
+                .unwrap_or_else(|| koru_draw::anim::next_cadence_step(now, step));
             deadline = Some(deadline.map_or(at, |was| was.min(at)));
         }
         deadline

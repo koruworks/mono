@@ -2279,3 +2279,109 @@ fn running_activity_schedules_bounded_reread_until_work_stops() {
         "idle roster drops the activity re-read timer"
     );
 }
+
+#[test]
+fn ambient_face_ticks_reuse_cached_roster_layout_and_state_changes_invalidate() {
+    let mut f = fixture();
+    let bot = f.bot("Scout");
+    f.shown_with(vec![bot.clone()]);
+    let mut clock = koru_draw::face::FaceClock::new();
+    let t0 = std::time::Instant::now();
+    clock.set_working(true, t0);
+    f.roster.set_faces(&clock, &[bot.id]);
+
+    let mut scene = vello::Scene::new();
+    crate::input_engine::with(|engine| {
+        f.roster.draw(
+            &mut scene,
+            vello::kurbo::Affine::IDENTITY,
+            engine,
+            area(),
+            top(),
+        );
+    });
+    let after_first = f.roster.work().layouts;
+    assert!(after_first >= 1, "first draw populates cached layout");
+
+    // Repeated face clock updates and draws hit the cached frame without relayout.
+    f.roster.set_faces(&clock, &[bot.id]);
+    crate::input_engine::with(|engine| {
+        f.roster.draw(
+            &mut scene,
+            vello::kurbo::Affine::IDENTITY,
+            engine,
+            area(),
+            top(),
+        );
+    });
+    assert_eq!(
+        f.roster.work().layouts,
+        after_first,
+        "ambient face tick reuses cached layout"
+    );
+
+    // Changing selection invalidates the cached layout cleanly.
+    f.roster.selected = Some(bot.id);
+    crate::input_engine::with(|engine| {
+        f.roster.draw(
+            &mut scene,
+            vello::kurbo::Affine::IDENTITY,
+            engine,
+            area(),
+            top(),
+        );
+    });
+    assert_eq!(
+        f.roster.work().layouts,
+        after_first + 1,
+        "selection change invalidates cached layout"
+    );
+
+    // Cached layout produces a tight partial patch for the working Bot's face.
+    let patches = crate::input_engine::with(|engine| {
+        f.roster.ambient_face_patches(
+            area(),
+            top(),
+            koru_draw::theme::p().pane_bg,
+            engine,
+            1.0,
+            1200,
+            800,
+        )
+    })
+    .expect("warm cached layout produces face patch");
+    assert_eq!(patches.len(), 1);
+    assert!(
+        patches[0].width <= 50 && patches[0].height <= 50,
+        "expected tight ~42x42 face patch, got {}x{}",
+        patches[0].width,
+        patches[0].height
+    );
+
+    // Keyboard focus ring on the working row falls back to full redraw.
+    f.roster.focus = Some(row_key(bot.id));
+    crate::input_engine::with(|engine| {
+        f.roster.draw(
+            &mut scene,
+            vello::kurbo::Affine::IDENTITY,
+            engine,
+            area(),
+            top(),
+        );
+    });
+    let focused_patches = crate::input_engine::with(|engine| {
+        f.roster.ambient_face_patches(
+            area(),
+            top(),
+            koru_draw::theme::p().pane_bg,
+            engine,
+            1.0,
+            1200,
+            800,
+        )
+    });
+    assert!(
+        focused_patches.is_none(),
+        "focus ring on working row falls back to full redraw"
+    );
+}

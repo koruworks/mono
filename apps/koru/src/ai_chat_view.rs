@@ -81,13 +81,13 @@ impl AiChatView {
     /// the service's answers, folded in without drawing — a background tab
     /// has to know its reply ended to stop its ring and mark it unread.
     pub fn drain_in_background(&mut self) -> bool {
-        self.surface.drain_updates()
+        self.surface.drain_in_background(std::time::Instant::now())
     }
 
     /// When a tab behind another should next hear its news: while a reply
     /// it sent is on its way or running, and never otherwise.
     pub fn background_deadline(&self) -> Option<std::time::Instant> {
-        self.surface.listing_deadline()
+        self.surface.background_deadline()
     }
 
     /// A reply ended, or a question came, since the window last asked.
@@ -124,6 +124,11 @@ impl AiChatView {
     #[cfg(test)]
     pub fn pretend_read(&mut self, chat: ChatId) {
         self.surface.pretend_read(chat);
+    }
+
+    /// Inform the underlying chat surface whether the hosting window has focus.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.surface.set_window_focused(focused);
     }
 
     /// Take the status the window's pass decided; `true` when the mark

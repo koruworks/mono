@@ -740,7 +740,7 @@ impl BotView {
     }
 
     /// The buttons the lifecycle's place offers now.
-    fn lifecycle_buttons(&self) -> Vec<(Key, Words)> {
+    pub(super) fn lifecycle_buttons(&self) -> Vec<(Key, Words)> {
         let Some(facts) = &self.facts else {
             return Vec::new();
         };

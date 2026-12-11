@@ -458,7 +458,10 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
             };
             let finished = Instant::now();
             let finished_ms = now_ms();
-            let sessions_dir = service().accounts.as_ref().map(|a| a.sessions_dir().to_path_buf());
+            let sessions_dir = service()
+                .accounts
+                .as_ref()
+                .map(|a| a.sessions_dir().to_path_buf());
             let (usage, failures, retry_at, cooldown_until_ms) = match result {
                 Ok(mut reading) => {
                     if let Some(prev) = &previous {
@@ -479,10 +482,19 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
                     (Usage::Read(reading), 0, None, None)
                 }
                 Err(why) => {
-                    tracing::info!(target: "koru::accounts", kind = %who.0, %why, "no usage reading");
+                    tracing::info!(
+                        target: "koru::accounts",
+                        kind = %who.0,
+                        account = who.1.as_deref().unwrap_or("default"),
+                        %why,
+                        "no usage reading"
+                    );
                     if matches!(why, NoReading::NotSignedIn)
-                        && let (Some(id), Some(home), Some(accounts)) =
-                            (who.1.as_deref(), home.as_deref(), service().accounts.as_ref())
+                        && let (Some(id), Some(home), Some(accounts)) = (
+                            who.1.as_deref(),
+                            home.as_deref(),
+                            service().accounts.as_ref(),
+                        )
                         && koru_agent_accounts::credentials_need_sign_in(&who.0, home)
                     {
                         let _ = accounts.mark_needs_sign_in(id);
@@ -490,7 +502,8 @@ pub(crate) fn want_usage(who: &Who, again: bool) {
                     let next_failures = prior_failures.saturating_add(1);
                     let (retry_at, cooldown_until_ms) = match &why {
                         NoReading::RateLimited { retry_after, .. } => {
-                            let wait = retry_after.unwrap_or_else(|| failure_backoff(next_failures));
+                            let wait =
+                                retry_after.unwrap_or_else(|| failure_backoff(next_failures));
                             let until_ms = finished_ms.saturating_add(wait.as_millis() as i64);
                             if let Some(dir) = &sessions_dir {
                                 koru_agent_accounts::live_usage::record_cooldown(

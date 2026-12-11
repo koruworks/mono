@@ -321,7 +321,7 @@ pub(crate) struct BotView {
     lang: Lang,
     work: Cell<Work>,
     // Boxed: the tab moves by value on the window thread (`tab.rs`).
-    cache: Box<RefCell<TextCache>>,
+    cache: Box<RefCell<ViewLayoutCache>>,
     /// The tab was hidden after it had been shown: the next showing reads
     /// the Bot once.
     stale: bool,
@@ -551,7 +551,7 @@ impl BotView {
             size: (0.0, 0.0),
             lang: crate::format::lang(),
             work: Cell::new(Work::default()),
-            cache: Box::new(RefCell::new(TextCache::default())),
+            cache: Box::new(RefCell::new(ViewLayoutCache::default())),
             stale: false,
             header_bottom: Cell::new(f32::INFINITY),
             settings: Box::default(),
@@ -1365,6 +1365,13 @@ impl BotView {
             })
     }
 
+    /// Inform this Bot tab's conversation whether its hosting window has focus.
+    pub(crate) fn set_window_focused(&mut self, focused: bool) {
+        if let Some(conversation) = self.conversation.as_mut() {
+            conversation.set_window_focused(focused);
+        }
+    }
+
     /// **The faces the window's roster lists**, for the request cards'
     /// leads. `true` when a card's face moved.
     pub(crate) fn know_faces(&mut self, faces: impl IntoIterator<Item = (BotId, u8)>) -> bool {
@@ -1969,11 +1976,125 @@ impl BotView {
         }
     }
 
+    fn chrome_layout_key(&self) -> BotChromeKey {
+        use std::hash::{Hash, Hasher};
+        let area = self.area();
+        let cx = FrameCx::root();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.lang as u8).hash(&mut h);
+        (self.load as u8).hash(&mut h);
+        self.bot.map(|id| id.as_uuid()).hash(&mut h);
+        (self.opening as u8).hash(&mut h);
+        self.chat.as_uuid().hash(&mut h);
+        self.home_name.hash(&mut h);
+        if let Some(facts) = &self.facts {
+            facts.id.as_uuid().hash(&mut h);
+            facts.name.hash(&mut h);
+            facts.paused.hash(&mut h);
+            facts.archived.hash(&mut h);
+            facts.trashed.hash(&mut h);
+            facts.home.as_uuid().hash(&mut h);
+            facts.provider.as_str().hash(&mut h);
+            facts.main_chat.as_uuid().hash(&mut h);
+            facts.avatar.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        self.notice().map(|w| w as usize).hash(&mut h);
+        if let Some(said) = self.lifecycle_said() {
+            (said.words as usize).hash(&mut h);
+            said.refused.hash(&mut h);
+        }
+        self.lifecycle.op().is_some().hash(&mut h);
+        let buttons = self.lifecycle_buttons();
+        buttons.len().hash(&mut h);
+        for (key, words) in buttons {
+            key.part.hash(&mut h);
+            (words as usize).hash(&mut h);
+        }
+        self.list_covers().hash(&mut h);
+        (self.conversations.load() as u8).hash(&mut h);
+        self.conversations.has_more().hash(&mut h);
+        self.conversations.creating().hash(&mut h);
+        self.conversations
+            .create_refused()
+            .map(|w| w as usize)
+            .hash(&mut h);
+        self.list_notice().map(|w| w as usize).hash(&mut h);
+        self.conversations.listed().len().hash(&mut h);
+        for chat in self.conversations.listed() {
+            chat.id.as_uuid().hash(&mut h);
+            chat.title.hash(&mut h);
+            (self.conversations.surface.status(chat.id) as u8).hash(&mut h);
+        }
+        self.conversations
+            .surface
+            .focused_chat()
+            .map(|id| id.as_uuid())
+            .hash(&mut h);
+        BotChromeKey {
+            area: [
+                area.x.to_bits(),
+                area.y.to_bits(),
+                area.w.to_bits(),
+                area.h.to_bits(),
+            ],
+            interaction: self.interaction(),
+            theme: cx.theme.key,
+            contrast: cx.contrast,
+            profile: cx.profile,
+            font: koru_draw::theme::ui_font(),
+            density: koru_draw::theme::density(),
+            palette_ptr: koru_draw::theme::p() as *const _ as usize,
+            content_hash: h.finish(),
+        }
+    }
+
+    fn ensure_chrome_cache(&self, engine: &mut koru_draw::text::TextEngine) {
+        let key = self.chrome_layout_key();
+        let mut cache = self.cache.borrow_mut();
+        if cache.chrome.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let cx = FrameCx::root().with_interaction(key.interaction);
+        let outer_tree = self.tree(engine);
+        let outer_frame = outer_tree.layout(engine, &mut cache.text, self.area(), cx);
+        let header_rect = outer_frame
+            .node(HEADER)
+            .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |node| node.rect);
+        let header_bottom = header_rect.y + header_rect.h;
+        let conversation_area = self.conversation_area(&outer_frame);
+        let column_rect = outer_frame.node(list::CONVERSATIONS).map(|node| node.rect);
+        let column_right = column_rect.map_or(f32::NEG_INFINITY, |rect| rect.x + rect.w);
+        let list_area = Self::list_area(&outer_frame);
+        let header_tree = self.header(engine);
+        let header_frame = header_tree.layout(engine, &mut cache.text, header_rect, cx);
+        let column = column_rect.map(|rect| {
+            let tree = self.conversation_column(engine);
+            let laid = tree.layout(engine, &mut cache.text, rect, cx);
+            (tree, laid, list_area)
+        });
+        let mut work = self.work.get();
+        work.layouts += 1;
+        self.work.set(work);
+        cache.chrome = Some(CachedBotChrome {
+            key,
+            outer_tree,
+            outer_frame,
+            header_tree,
+            header_frame,
+            header_bottom,
+            column_right,
+            conversation_area,
+            column,
+        });
+    }
+
     fn layout_with(&self, engine: &mut koru_draw::text::TextEngine) -> (El, Frame) {
         let tree = self.tree(engine);
         let frame = tree.layout(
             engine,
-            &mut self.cache.borrow_mut(),
+            &mut self.cache.borrow_mut().text,
             self.area(),
             FrameCx::root().with_interaction(self.interaction()),
         );
@@ -1986,6 +2107,12 @@ impl BotView {
     /// The frame as input and accessibility read it, laid out with the
     /// thread's input engine.
     pub(crate) fn with_frame<R>(&self, read: impl FnOnce(&El, &Frame) -> R) -> R {
+        if !self.form_open() {
+            crate::input_engine::with(|engine| self.ensure_chrome_cache(engine));
+            let cache = self.cache.borrow();
+            let chrome = cache.chrome.as_ref().expect("bot chrome cache populated");
+            return read(&chrome.outer_tree, &chrome.outer_frame);
+        }
         let (tree, frame) = crate::input_engine::with(|engine| self.layout_with(engine));
         read(&tree, &frame)
     }
@@ -2466,6 +2593,7 @@ impl View for BotView {
     fn reseat(&mut self, _ws: &WorkspaceDoc) {}
 
     fn invalidate(&mut self) {
+        self.cache.borrow_mut().chrome = None;
         if let Some(conversation) = self.conversation_mut() {
             View::invalidate(conversation);
         }
@@ -2485,49 +2613,69 @@ impl View for BotView {
         let bounds = self.area();
         // **One frame for the tab**: the header's place and the
         // conversation's come from it, as input and accessibility read them.
-        let (header, header_frame, region, column, conversation_area) =
-            crate::input_engine::with(|engine| {
-                let (_, frame) = self.layout_with(engine);
-                let header_rect = frame
-                    .node(HEADER)
-                    .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |node| node.rect);
-                self.header_bottom.set(header_rect.y + header_rect.h);
-                let conversation_area = self.conversation_area(&frame);
-                let column_rect = frame.node(list::CONVERSATIONS).map(|node| node.rect);
-                self.column_right
-                    .set(column_rect.map_or(f32::NEG_INFINITY, |rect| rect.x + rect.w));
-                let list_area = Self::list_area(&frame);
-                let cx = FrameCx::root().with_interaction(self.interaction());
-                // The header painted from a frame of its own at its own rect,
-                // so its inspector record is the header's size, inside the
-                // tab's; the region likewise, at the conversation's place.
-                let header = self.header(engine);
-                let header_frame =
-                    header.layout(engine, &mut self.cache.borrow_mut(), header_rect, cx);
-                let region = self.form_open().then(|| {
-                    let area = frame
-                        .node(region::SETTINGS)
-                        .map_or(conversation_area, |node| node.rect);
-                    let tree = if self.create.is_some() {
-                        self.create_region(engine)
-                    } else {
-                        self.region(engine)
-                    };
-                    let laid = tree.layout(engine, &mut self.cache.borrow_mut(), area, cx);
-                    (tree, laid)
+        let (uncached_draw, conversation_area) = if !self.form_open() {
+            crate::input_engine::with(|engine| self.ensure_chrome_cache(engine));
+            let (header_bottom, column_right, conversation_area) = {
+                let cache = self.cache.borrow();
+                let chrome = cache.chrome.as_ref().expect("bot chrome cache populated");
+                (
+                    chrome.header_bottom,
+                    chrome.column_right,
+                    chrome.conversation_area,
+                )
+            };
+            self.header_bottom.set(header_bottom);
+            self.column_right.set(column_right);
+            (None, conversation_area)
+        } else {
+            let (header, header_frame, region, column, conversation_area) =
+                crate::input_engine::with(|engine| {
+                    let (_, frame) = self.layout_with(engine);
+                    let header_rect = frame
+                        .node(HEADER)
+                        .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |node| node.rect);
+                    self.header_bottom.set(header_rect.y + header_rect.h);
+                    let conversation_area = self.conversation_area(&frame);
+                    let column_rect = frame.node(list::CONVERSATIONS).map(|node| node.rect);
+                    self.column_right
+                        .set(column_rect.map_or(f32::NEG_INFINITY, |rect| rect.x + rect.w));
+                    let list_area = Self::list_area(&frame);
+                    let cx = FrameCx::root().with_interaction(self.interaction());
+                    // The header painted from a frame of its own at its own rect,
+                    // so its inspector record is the header's size, inside the
+                    // tab's; the region likewise, at the conversation's place.
+                    let header = self.header(engine);
+                    let header_frame =
+                        header.layout(engine, &mut self.cache.borrow_mut().text, header_rect, cx);
+                    let region = self.form_open().then(|| {
+                        let area = frame
+                            .node(region::SETTINGS)
+                            .map_or(conversation_area, |node| node.rect);
+                        let tree = if self.create.is_some() {
+                            self.create_region(engine)
+                        } else {
+                            self.region(engine)
+                        };
+                        let laid = tree.layout(engine, &mut self.cache.borrow_mut().text, area, cx);
+                        (tree, laid)
+                    });
+                    // The column likewise, at its own rect, and the list's rows
+                    // at the place the tab's frame gives them.
+                    let column = column_rect.map(|rect| {
+                        let tree = self.conversation_column(engine);
+                        let laid = tree.layout(engine, &mut self.cache.borrow_mut().text, rect, cx);
+                        (tree, laid, list_area)
+                    });
+                    let mut work = self.work.get();
+                    work.layouts += 1;
+                    self.work.set(work);
+                    (header, header_frame, region, column, conversation_area)
                 });
-                // The column likewise, at its own rect, and the list's rows
-                // at the place the tab's frame gives them.
-                let column = column_rect.map(|rect| {
-                    let tree = self.conversation_column(engine);
-                    let laid = tree.layout(engine, &mut self.cache.borrow_mut(), rect, cx);
-                    (tree, laid, list_area)
-                });
-                let mut work = self.work.get();
-                work.layouts += 1;
-                self.work.set(work);
-                (header, header_frame, region, column, conversation_area)
-            });
+            (
+                Some((header, header_frame, region, column)),
+                conversation_area,
+            )
+        };
         self.place_conversation(conversation_area);
         // The room the chat gives the quick setup, now the chat is placed.
         self.place_setup();
@@ -2556,19 +2704,39 @@ impl View for BotView {
                 );
             },
         );
-        crate::input_engine::with(|engine| header_frame.paint(&header, scene_out, root, engine));
-        if let Some((tree, frame, list_area)) = &column {
-            crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
-            if let Some(area) = list_area {
-                self.paint_list(scene_out, root, *area);
+        if let Some((header, header_frame, region, column)) = uncached_draw {
+            crate::input_engine::with(|engine| {
+                header_frame.paint(&header, scene_out, root, engine)
+            });
+            if let Some((tree, frame, list_area)) = &column {
+                crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
+                if let Some(area) = list_area {
+                    self.paint_list(scene_out, root, *area);
+                }
             }
-        }
-
-        if let Some((tree, frame)) = &region {
-            crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
-            self.paint_picker(scene_out, root);
-            self.paint_agent_popover(scene_out, root);
-            return;
+            if let Some((tree, frame)) = &region {
+                crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
+                self.paint_picker(scene_out, root);
+                self.paint_agent_popover(scene_out, root);
+                return;
+            }
+        } else {
+            let list_area = {
+                let cache = self.cache.borrow();
+                let chrome = cache.chrome.as_ref().expect("bot chrome cache populated");
+                crate::input_engine::with(|engine| {
+                    chrome
+                        .header_frame
+                        .paint(&chrome.header_tree, scene_out, root, engine);
+                    if let Some((tree, frame, _)) = &chrome.column {
+                        frame.paint(tree, scene_out, root, engine);
+                    }
+                });
+                chrome.column.as_ref().and_then(|(_, _, area)| *area)
+            };
+            if let Some(area) = list_area {
+                self.paint_list(scene_out, root, area);
+            }
         }
         // Nothing of a conversation the tab cannot show: a trashed Bot's, or
         // one that went to Trash with nothing to take its place (S14) — nor
@@ -2988,6 +3156,37 @@ fn full_conversation_tab_tooltip(
     } else {
         format!("{bot}, {you}")
     }
+}
+
+#[derive(Default)]
+struct ViewLayoutCache {
+    text: TextCache,
+    chrome: Option<CachedBotChrome>,
+}
+
+#[derive(Clone, PartialEq)]
+struct BotChromeKey {
+    area: [u32; 4],
+    interaction: koru_draw::el::Interaction,
+    theme: &'static str,
+    contrast: koru_draw::theme::Contrast,
+    profile: koru_draw::theme::tokens::Profile,
+    font: koru_draw::theme::FontChoice,
+    density: koru_draw::theme::Density,
+    palette_ptr: usize,
+    content_hash: u64,
+}
+
+struct CachedBotChrome {
+    key: BotChromeKey,
+    outer_tree: El,
+    outer_frame: Frame,
+    header_tree: El,
+    header_frame: Frame,
+    header_bottom: f32,
+    column_right: f32,
+    conversation_area: Rect,
+    column: Option<(El, Frame, Option<Rect>)>,
 }
 
 #[cfg(test)]

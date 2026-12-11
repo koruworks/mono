@@ -1,10 +1,72 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 mod managed;
 mod observation;
+
+type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
+static HAS_WAKE_CALLBACK: AtomicBool = AtomicBool::new(false);
+static WAKE_CALLBACK: RwLock<Option<WakeCallback>> = RwLock::new(None);
+
+/// Register a host wakeup callback (e.g. winit `EventLoopProxy`) invoked
+/// whenever any AI reader thread delivers an `Update` to the UI thread.
+pub(crate) fn set_wake_callback(callback: WakeCallback) {
+    if let Ok(mut slot) = WAKE_CALLBACK.write() {
+        *slot = Some(callback);
+        HAS_WAKE_CALLBACK.store(true, Ordering::Release);
+    }
+}
+
+pub(crate) fn has_wake_callback() -> bool {
+    HAS_WAKE_CALLBACK.load(Ordering::Acquire)
+}
+
+fn notify_wake() {
+    if !HAS_WAKE_CALLBACK.load(Ordering::Acquire) {
+        return;
+    }
+    let callback = WAKE_CALLBACK
+        .read()
+        .ok()
+        .and_then(|slot| slot.as_ref().cloned());
+    if let Some(callback) = callback {
+        callback();
+    }
+}
+
+/// Sender wrapper that wakes the host event loop whenever an `Update` lands.
+#[derive(Clone)]
+pub(super) struct UpdateTx {
+    inner: SyncSender<Update>,
+    #[cfg(test)]
+    local_wake: Option<WakeCallback>,
+}
+
+impl UpdateTx {
+    pub(super) fn new(inner: SyncSender<Update>) -> Self {
+        Self {
+            inner,
+            #[cfg(test)]
+            local_wake: None,
+        }
+    }
+
+    pub(super) fn send(&self, update: Update) -> Result<(), std::sync::mpsc::SendError<Update>> {
+        self.inner.send(update)?;
+        #[cfg(test)]
+        if let Some(callback) = &self.local_wake {
+            callback();
+            return Ok(());
+        }
+        notify_wake();
+        Ok(())
+    }
+}
 
 use koru_ai_core::{
     AiProviderId, AttemptStatus, ChatId, InferenceAttemptId, ProfileId, ToolActivity,
@@ -409,6 +471,7 @@ impl Reader {
         }
         let (commands, command_rx) = sync_channel(COMMAND_CAPACITY);
         let (update_tx, updates) = sync_channel(UPDATE_CAPACITY);
+        let update_tx = UpdateTx::new(update_tx);
         std::thread::Builder::new()
             .name("koru-ai-ui-client".into())
             .spawn(move || run(root, scopes, command_rx, update_tx))
@@ -484,12 +547,7 @@ pub(crate) fn connect_client(root: Option<&Path>) -> Result<koru_api_client::Cli
     .map_err(|_| "Koru AI could not connect to the local Koru service.".to_string())
 }
 
-fn run(
-    root: Option<PathBuf>,
-    scopes: Scopes,
-    commands: Receiver<Command>,
-    updates: SyncSender<Update>,
-) {
+fn run(root: Option<PathBuf>, scopes: Scopes, commands: Receiver<Command>, updates: UpdateTx) {
     tracing::info!(target: "koru_ai::ui", "AI UI client thread started");
     let owned = scopes == Scopes::Owned;
     let mut client = scopes.connect(root.as_deref());
@@ -512,6 +570,7 @@ fn run(
     // stream's recovery thread holds it weakly and stops then.
     let alive = std::sync::Arc::new(());
     let mut observation = observation::Observation::default();
+    let mut poll_worker = managed::PollWorker::default();
     while let Ok(command) = commands.recv() {
         observation.select(&command);
         if matches!(command, Command::StopObserving(..)) {
@@ -529,6 +588,7 @@ fn run(
                 client = scopes.connect(root.as_deref());
                 match &client {
                     Ok(client) => {
+                        poll_worker.reset();
                         tracing::info!(
                             target: "koru_ai::ui",
                             "AI UI reconnected to the local Koru service"
@@ -579,7 +639,7 @@ fn run(
             }
         };
 
-        if owned && managed::handle(client, &updates, &alive, &command) {
+        if owned && managed::handle(client, &updates, &alive, &mut poll_worker, &command) {
             continue;
         }
         match command {
@@ -1211,7 +1271,7 @@ fn stream_attempt(
     client: koru_api_client::Client,
     chat_id: ChatId,
     stream: koru_api_client::AiResponseStream,
-    updates: &SyncSender<Update>,
+    updates: &UpdateTx,
     alive: std::sync::Weak<()>,
     mini_app_host: Option<koru_ai_core::mini_apps::HostContext>,
 ) {
@@ -1302,7 +1362,7 @@ fn recover_attempt(
     client: &koru_api_client::Client,
     chat_id: ChatId,
     attempt_id: InferenceAttemptId,
-    updates: &SyncSender<Update>,
+    updates: &UpdateTx,
     alive: &std::sync::Weak<()>,
 ) {
     let outcome = recover(
@@ -1619,7 +1679,7 @@ fn unreachable_failure(message: String) -> koru_ai_wire::Failure {
     }
 }
 
-fn send_result<T>(updates: &SyncSender<Update>, result: Result<Update, T>)
+fn send_result<T>(updates: &UpdateTx, result: Result<Update, T>)
 where
     T: IntoFailure,
 {
@@ -1638,6 +1698,21 @@ impl IntoFailure for koru_ai_wire::Failure {
 }
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(16);
+/// Safety backstop while a host wake callback is registered: responses wake the
+/// event loop immediately on arrival, so the UI does not need 16 ms polling.
+pub(crate) const WAKE_BACKSTOP: Duration = Duration::from_millis(500);
+
+pub(crate) fn in_flight_poll_interval() -> Duration {
+    in_flight_poll_interval_for(has_wake_callback())
+}
+
+fn in_flight_poll_interval_for(has_wake: bool) -> Duration {
+    if has_wake {
+        WAKE_BACKSTOP
+    } else {
+        POLL_INTERVAL
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1902,5 +1977,37 @@ mod tests {
         );
         assert!(said.is_none(), "nothing to say to nobody");
         assert_eq!(reads.get(), 3, "no read after the reader went");
+    }
+
+    #[test]
+    fn update_tx_wakes_callback_and_slows_in_flight_poll_when_registered() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc::sync_channel;
+
+        assert_eq!(
+            super::in_flight_poll_interval_for(false),
+            super::POLL_INTERVAL
+        );
+        assert_eq!(
+            super::in_flight_poll_interval_for(true),
+            super::WAKE_BACKSTOP
+        );
+        assert!(super::WAKE_BACKSTOP > super::POLL_INTERVAL);
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = sync_channel(2);
+        let update_tx = super::UpdateTx {
+            inner: tx,
+            local_wake: Some(Arc::new({
+                let wakes = wakes.clone();
+                move || {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
+        };
+        update_tx.send(Update::Failure("boom".into())).unwrap();
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert!(matches!(rx.try_recv(), Ok(Update::Failure(_))));
     }
 }

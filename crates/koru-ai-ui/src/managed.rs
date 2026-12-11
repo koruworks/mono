@@ -15,8 +15,12 @@ pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 /// no changes, keeping idle Bot tabs light on `koru-bots` and thread spawns.
 pub(crate) const IDLE_REFRESH_MAX: Duration = Duration::from_secs(2);
 /// Fast `Observe`-only poll cadence while a Bot turn is actively running so
-/// streaming tokens arrive continuously instead of in 500ms bursts.
-pub(crate) const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(65);
+/// streaming tokens arrive continuously on the same 80 ms cadence as ambient
+/// working indicators instead of interleaving extra redraws between frames.
+pub(crate) const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(80);
+/// Slow background refresh cadence while a working Bot tab sits behind another
+/// tab so its spinner clears once its turn ends instead of animating forever.
+pub(crate) const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_LIVE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct Opened {
@@ -94,6 +98,7 @@ pub(crate) struct State {
     pub gap: bool,
     pub poll_at: Instant,
     pub full_refresh_at: Instant,
+    pub background_poll_at: Option<Instant>,
     pub polling: bool,
     /// Consecutive idle full refreshes that observed no change; backs off the
     /// idle poll cadence up to [`IDLE_REFRESH_MAX`] and resets to 0 on any
@@ -196,6 +201,7 @@ impl State {
             gap: false,
             poll_at: now,
             full_refresh_at: now,
+            background_poll_at: None,
             polling: false,
             idle_unchanged: 0,
             history_changed: true,
@@ -208,6 +214,7 @@ impl State {
         self.snapshot.conversation.chat.id
     }
     pub fn poll(&mut self, now: Instant) -> Option<Poll> {
+        self.background_poll_at = None;
         if self.polling || now < self.poll_at {
             return None;
         }
@@ -223,6 +230,45 @@ impl State {
             full,
         })
     }
+    /// Slow full-refresh poll for a working Bot tab behind another tab so a
+    /// finished turn clears `running()` and stops the tab strip spinner.
+    pub fn poll_background(&mut self, now: Instant) -> Option<Poll> {
+        if !self.running() && self.pending_send.is_none() {
+            self.background_poll_at = None;
+            return None;
+        }
+        if self.polling {
+            return None;
+        }
+        let Some(due) = self.background_poll_at else {
+            self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+            return None;
+        };
+        if now < due {
+            return None;
+        }
+        self.polling = true;
+        self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+        Some(Poll {
+            navigation_after: self.navigation.next,
+            thread: self.thread(),
+            after: self.after,
+            boot: self.boot,
+            cursor: self.cursor,
+            attention_after: self.attention.next.clone(),
+            full: true,
+        })
+    }
+    pub fn background_deadline(&self) -> Option<Instant> {
+        if !self.running() && self.pending_send.is_none() {
+            return None;
+        }
+        if self.polling {
+            Some(Instant::now() + crate::reader::in_flight_poll_interval())
+        } else {
+            self.background_poll_at
+        }
+    }
     pub fn request_full_refresh(&mut self, now: Instant) {
         self.idle_unchanged = 0;
         self.poll_at = now;
@@ -233,7 +279,17 @@ impl State {
         if self.running() {
             self.idle_unchanged = 0;
             self.poll_at = now + STREAM_POLL_INTERVAL;
+            if self.background_poll_at.is_some() {
+                self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+            }
         } else {
+            if self.pending_send.is_some() {
+                if self.background_poll_at.is_some() {
+                    self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+                }
+            } else {
+                self.background_poll_at = None;
+            }
             let interval = match self.idle_unchanged {
                 0..=1 => REFRESH_INTERVAL,
                 2 => Duration::from_secs(1),
@@ -305,12 +361,13 @@ impl State {
                 .apply(&update.feed, &self.snapshot, &update.snapshot, &published);
         let old = &self.snapshot;
         let new = &update.snapshot;
+        let snapshot_context_changed = old.context_usage != new.context_usage;
         let mut changed = tools_changed
             || old.conversation.chat != new.conversation.chat
             || old.joined != new.joined
             || old.participants != new.participants
             || old.origin != new.origin
-            || old.context_usage != new.context_usage
+            || snapshot_context_changed
             || old.waiting_messages != new.waiting_messages
             || old.paused != new.paused
             || old.team_paused != new.team_paused
@@ -330,19 +387,17 @@ impl State {
                 != new.conversation.chat.current_model.requested_model;
         if model_changed {
             self.context_usage = None;
-        }
-        if let Some(usage) = update
-            .snapshot
-            .context_usage
-            .as_ref()
-            .filter(|usage| usage.size > 0)
+        } else if snapshot_context_changed
+            && let Some(usage) = update
+                .snapshot
+                .context_usage
+                .as_ref()
+                .filter(|usage| usage.size > 0)
         {
-            if !model_changed || self.context_usage.is_none() {
-                let next = Some((usage.used, usage.size));
-                if self.context_usage != next {
-                    self.context_usage = next;
-                    changed = true;
-                }
+            let next = Some((usage.used, usage.size));
+            if self.context_usage != next {
+                self.context_usage = next;
+                changed = true;
             }
         }
         self.snapshot = update.snapshot;

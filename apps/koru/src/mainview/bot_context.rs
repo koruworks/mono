@@ -491,8 +491,7 @@ impl MainView {
         if !self.bot_context.area.contains(x, y) {
             return None;
         }
-        self.explore.clear_hover();
-        self.context_view.clear_hover();
+        let cleared = self.explore.clear_hover() | self.context_view.clear_hover();
         // A run's row says what it took and spent instead of its own words,
         // which it shows already (2026-11-26).
         let run = hot.and_then(|key| match self.active_view() {
@@ -526,7 +525,7 @@ impl MainView {
         });
         // The ordinary tooltip owner still schedules and draws this content.
         let tip_changed = self.tooltip.set_hover(tooltip, std::time::Instant::now());
-        Some(changed || tip_changed)
+        Some(changed || cleared || tip_changed)
     }
 
     fn context_occurrence(

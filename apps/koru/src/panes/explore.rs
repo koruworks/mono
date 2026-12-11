@@ -1254,6 +1254,33 @@ impl ExploreView {
         self.bots.awaiting()
     }
 
+    /// Build dirty-region GPU patches for working Bot faces in the shown Bots
+    /// sidebar, or `None` to fall back to a full frame redraw.
+    pub fn ambient_bots_face_patches(
+        &mut self,
+        area: Rect,
+        engine: &mut TextEngine,
+        scale_zoom: f64,
+        viewport_w: u32,
+        viewport_h: u32,
+    ) -> Option<Vec<koru_workspace_host::AmbientPatch>> {
+        if self.mode != NavigatorMode::Bots || self.current.is_none() || self.floating {
+            return Some(Vec::new());
+        }
+        self.bots.set_lang(crate::format::lang());
+        let band = self.above_footer(area);
+        let top = self.rows_top(area);
+        self.bots.ambient_face_patches(
+            band,
+            top,
+            pane_fill(),
+            engine,
+            scale_zoom,
+            viewport_w,
+            viewport_h,
+        )
+    }
+
     pub fn showing_socials(&self) -> bool {
         self.mode == NavigatorMode::Socials
     }
@@ -1569,7 +1596,7 @@ impl ExploreView {
         // being typed in. The container drops its field on the same press.
         self.rail.end_new_list();
         self.rail.clear_queue_focus();
-        self.rail.clear_hover();
+        self.clear_hover();
         self.rebuild_manifest_rows();
     }
 
@@ -7372,7 +7399,17 @@ impl ExploreView {
     pub fn clear_hover(&mut self) -> bool {
         self.help_aim = None;
         let restored_parent = self.restore_help_parent();
-        let had = self.rail.clear_hover()
+        let socials_cleared = self
+            .socials
+            .as_ref()
+            .is_some_and(|surface| surface.borrow_mut().navigation_mouse_move(-1., -1.));
+        let subview_cleared = self.rail.clear_hover()
+            | self.bots.clear_hover()
+            | self.chats.clear_hover()
+            | self.artifacts.clear_hover()
+            | self.home_nav.clear_hover()
+            | socials_cleared;
+        let had = subview_cleared
             || restored_parent
             || self.hover.is_some()
             || self.rail_hover.is_some()

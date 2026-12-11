@@ -1036,6 +1036,7 @@ impl NewBotDialog {
                                 face,
                                 name: initial,
                                 pose: self.pose_of(face, now),
+                                live: None,
                                 size: faces::PREVIEW_FACE,
                             }
                         })

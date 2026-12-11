@@ -221,7 +221,10 @@ fn eye(index: u8) -> &'static Eye {
 /// How often a moving face is repainted. Every face reads its pose from the
 /// same whole step of this, so one deadline serves all of them and a repaint
 /// between two steps (the pointer moved, a row lit) draws the same face.
-pub const FACE_FRAME_MS: u64 = 50;
+/// How often a moving face's pose advances, in milliseconds (~12.5 FPS):
+/// matches `koru_draw::anim::AMBIENT_FRAME` and `koru_shell_chrome::status_mark::FRAME`
+/// so all subtle working indicators land on one GPU frame.
+pub const FACE_FRAME_MS: u64 = 80;
 /// One full sway of the head, left to right and back.
 const SWAY_MS: u64 = 3200;
 /// How far the head sways to each side of its resting tilt, in degrees.
@@ -313,6 +316,7 @@ impl Default for FacePose {
 pub struct FaceClock {
     started: Option<Instant>,
     reduced_motion: bool,
+    unfocused: bool,
 }
 
 impl FaceClock {
@@ -349,6 +353,16 @@ impl FaceClock {
         changed
     }
 
+    /// Whether the host window currently has focus. An unfocused visible window
+    /// paces swaying faces on [`crate::anim::UNFOCUSED_AMBIENT_FRAME`] instead
+    /// of [`FACE_FRAME_MS`].
+    pub fn set_window_focused(&mut self, focused: bool) -> bool {
+        let unfocused = !focused;
+        let changed = self.unfocused != unfocused;
+        self.unfocused = unfocused;
+        changed
+    }
+
     /// Whether any face is moving: the host's `animating()` for its faces.
     pub fn animating(&self) -> bool {
         self.started.is_some() && !self.reduced_motion
@@ -367,15 +381,18 @@ impl FaceClock {
     }
 
     /// **When the faces next change**: the start of the next
-    /// [`FACE_FRAME_MS`] step on the process-wide cadence grid, the same
-    /// instant for every face and every other working animation. `None` while
-    /// nothing moves, so the window loop sleeps.
+    /// [`FACE_FRAME_MS`] (or [`crate::anim::UNFOCUSED_AMBIENT_FRAME`] when
+    /// unfocused) step on the process-wide cadence grid, the same instant for
+    /// every face and every other working animation. `None` while nothing
+    /// moves, so the window loop sleeps.
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         let _started = self.started.filter(|_| !self.reduced_motion)?;
-        Some(crate::anim::next_cadence_step(
-            now,
-            Duration::from_millis(FACE_FRAME_MS),
-        ))
+        let step = if self.unfocused {
+            crate::anim::UNFOCUSED_AMBIENT_FRAME
+        } else {
+            Duration::from_millis(FACE_FRAME_MS)
+        };
+        Some(crate::anim::next_cadence_step(now, step))
     }
 }
 

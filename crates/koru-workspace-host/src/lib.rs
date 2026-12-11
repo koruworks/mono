@@ -187,6 +187,7 @@ use winit::window::CursorIcon;
 
 use koru_workspace::Workspace;
 
+pub use app::partial_render::AmbientPatch;
 pub use app::{run, run_with_args};
 /// Markdown into [`RichBlock`]s — the same reader a Markdown paste goes through.
 ///
@@ -2437,6 +2438,27 @@ pub trait View {
     /// changed and therefore needs a redraw.
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, _now: std::time::Instant) -> bool {
         false
+    }
+
+    /// True when the most recent [`View::maintain`] call returned `true`
+    /// solely because an ambient visual clock ticked (swaying Bot faces,
+    /// turning tab spinners) with no layout, content, focus, or overlay
+    /// change.
+    fn last_maintain_was_ambient_only(&self) -> bool {
+        false
+    }
+
+    /// Build self-contained dirty patches to re-rasterize onto the retained
+    /// window frame when [`View::last_maintain_was_ambient_only`] was true and
+    /// nothing else dirtied the window. Returning `None` falls back seamlessly
+    /// to a full [`View::draw`].
+    fn ambient_dirty_patches(
+        &mut self,
+        _scale_zoom: f64,
+        _viewport_w: u32,
+        _viewport_h: u32,
+    ) -> Option<Vec<AmbientPatch>> {
+        None
     }
 
     /// Move `delta` tabs from the active one, wrapping. Returns whether anything

@@ -441,14 +441,13 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
     assert!(v.sync_bot_faces(now), "work began: repaint");
     let clock = v.bot_faces().clone();
     assert!(clock.animating());
+    let step = Duration::from_millis(koru_draw::face::FACE_FRAME_MS);
+    let expected = koru_draw::anim::next_cadence_step(now, step);
     let due = clock.deadline(now).expect("a deadline while faces move");
+    assert_eq!(due, expected, "the start of the next shared cadence step");
+    let before_due = due.checked_sub(Duration::from_millis(1)).unwrap_or(now);
     assert_eq!(
-        due,
-        now + Duration::from_millis(koru_draw::face::FACE_FRAME_MS),
-        "the start of the next step"
-    );
-    assert_eq!(
-        clock.deadline(now + Duration::from_millis(20)),
+        clock.deadline(before_due),
         Some(due),
         "one deadline for the step, whenever it is asked"
     );
@@ -468,7 +467,7 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
     }
     assert_eq!(clock.pose(rows[2].avatar, false, later), FacePose::STILL);
     // A pass at the deadline owes a repaint; one before it does not.
-    assert!(!v.sync_bot_faces(now + Duration::from_millis(10)));
+    assert!(!v.sync_bot_faces(before_due));
     assert!(v.sync_bot_faces(due));
 
     // A Bot tab in front wears the same clock's pose: moving for Ada.

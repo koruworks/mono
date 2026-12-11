@@ -196,7 +196,14 @@ use agents::{AgentStatus, agent_chip_label, agent_row_body, agent_row_title, is_
 use koru_ai_core::AGENT_DEFAULT_MODEL;
 use layout_cache::{BlockLayout, MessageInput, MessageLayout, RebuildStats};
 use quote_pills::{AddPill, ResponseMenuItem};
-use reader::{Command, DestinationOption, POLL_INTERVAL, Reader, SendError, Update};
+use reader::{Command, DestinationOption, Reader, SendError, Update};
+
+/// Register a host wakeup callback invoked whenever an AI reader thread posts
+/// an `Update`, allowing in-flight polls to wait on event-driven wakeups
+/// instead of 16 ms polling.
+pub fn set_wake_callback(callback: std::sync::Arc<dyn Fn() + Send + Sync>) {
+    reader::set_wake_callback(callback);
+}
 use usage::{format_usage_report, message_content_height, message_height, usage_line};
 
 const PAD: f32 = 14.0;
@@ -782,6 +789,9 @@ pub struct ChatSurface {
     mention_names: HashMap<uuid::Uuid, String>,
     bot_faces: HashMap<uuid::Uuid, u8>,
     working_bot: Option<work_view::WorkingBot>,
+    /// Whether the hosting window currently has focus. Unfocused visible
+    /// windows slow the *Working for …* sweep to `UNFOCUSED_AMBIENT_FRAME`.
+    window_focused: bool,
     /// Documents whose title has been asked of the reader once already.
     titles_requested: HashSet<DocumentId>,
     /// A chip or a titled link was clicked: the document the host should open.
@@ -1468,6 +1478,7 @@ impl ChatSurface {
             mention_names: HashMap::new(),
             bot_faces: HashMap::new(),
             working_bot: None,
+            window_focused: true,
             titles_requested: HashSet::new(),
             open_document_request: None,
             place_document_request: None,
@@ -1999,11 +2010,34 @@ impl ChatSurface {
         changed
     }
 
+    /// Hear updates for a tab sitting behind another tab, and keep a working
+    /// managed Bot tab polling on a slow background cadence so its ring stops
+    /// once its turn finishes.
+    pub fn drain_in_background(&mut self, now: Instant) -> bool {
+        let changed = self.drain_updates();
+        self.maintain_managed_background(now);
+        changed
+    }
+
+    /// When a background tab next needs to wake: while waiting on an ordinary
+    /// chat command/stream, or while a managed Bot tab is still working.
+    pub fn background_deadline(&self) -> Option<Instant> {
+        let managed = self
+            .managed
+            .as_ref()
+            .filter(|_| self.reader.is_some())
+            .and_then(managed::State::background_deadline);
+        match (self.listing_deadline(), managed) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// When the next poll for a pending Boot (or other command) is due.
     pub fn listing_deadline(&self) -> Option<Instant> {
         self.waiting.then(|| {
             Instant::now()
-                .checked_add(POLL_INTERVAL)
+                .checked_add(reader::in_flight_poll_interval())
                 .unwrap_or_else(Instant::now)
         })
     }
@@ -2101,7 +2135,7 @@ impl ChatSurface {
     pub fn maintenance_clock(&self) -> Option<(Instant, &'static str)> {
         let poll = self.waiting.then(|| {
             Instant::now()
-                .checked_add(POLL_INTERVAL)
+                .checked_add(reader::in_flight_poll_interval())
                 .unwrap_or_else(Instant::now)
         });
         let highlight = self
@@ -2138,7 +2172,7 @@ impl ChatSurface {
                     .filter(|_| self.reader.is_some())
                     .map(|state| {
                         if state.polling {
-                            Instant::now() + POLL_INTERVAL
+                            Instant::now() + reader::in_flight_poll_interval()
                         } else {
                             state.poll_at
                         }
@@ -2227,10 +2261,10 @@ impl ChatSurface {
         changed |= self.maintain_new_divider(_now);
         // A running reply's *Working for 6s* moves on once a second, and
         // its light sweeps at the status frame (D83). Pass `_now` rather than
-        // calling `Instant::now()` inside `work_tick_deadline()`: when
+        // calling `Instant::now()` inside `work_tick_due()`: when
         // `work_ticked_at` is `None`, comparing `_now >= Instant::now()` was
         // always false and left the event loop spinning at `no_sleep`.
-        match self.work_tick_deadline_at(_now) {
+        match self.work_tick_due_at(_now) {
             Some(deadline) if _now >= deadline => {
                 self.work_ticked_at = Some(_now);
                 changed = true;
@@ -11070,19 +11104,23 @@ impl ChatSurface {
         true
     }
 
-    /// When a running reply's *Working for …* moves on next: once a second
-    /// for its count, or at the status frame while its light sweeps
-    /// (koru-ai D83) — never while no reply runs.
-    fn work_tick_deadline(&self) -> Option<Instant> {
-        self.work_tick_deadline_at(Instant::now())
+    /// Inform this surface whether its hosting window currently has focus so
+    /// ambient animations throttle when unfocused.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
     }
 
-    fn work_tick_deadline_at(&self, now: Instant) -> Option<Instant> {
-        let step = if self.reduced_motion {
+    fn work_tick_step(&self) -> Duration {
+        if self.reduced_motion {
             Duration::from_secs(1)
+        } else if !self.window_focused {
+            koru_draw::anim::UNFOCUSED_AMBIENT_FRAME
         } else {
             koru_chats_ui::status::FRAME
-        };
+        }
+    }
+
+    fn work_tick_active(&self) -> bool {
         let live_work = self
             .work_layouts
             .iter()
@@ -11094,18 +11132,42 @@ impl ChatSurface {
                     && message.blocks.is_empty()
                     && message.display.is_empty()
             });
-        (live_work || pending_bot_thinking).then(|| {
+        live_work || pending_bot_thinking
+    }
+
+    /// Raw due instant for `maintain(_now)` so `_now >= due` fires when a step
+    /// has elapsed.
+    fn work_tick_due_at(&self, now: Instant) -> Option<Instant> {
+        let step = self.work_tick_step();
+        self.work_tick_active().then(|| {
             self.work_ticked_at.map_or(now, |at| {
                 if self.reduced_motion {
                     at + step
                 } else {
-                    // Align the sweep onto the same process-wide cadence grid as
-                    // `FaceClock` and `status_mark` so all working animations share
-                    // one GPU frame instead of interleaving into 30-40 FPS redraws.
                     koru_draw::anim::next_cadence_step(at, step)
                 }
             })
         })
+    }
+
+    /// When a running reply's *Working for …* moves on next: once a second
+    /// for its count, or at the status frame while its light sweeps
+    /// (koru-ai D83) — never while no reply runs. Always returns a deadline
+    /// strictly after `now` so a slow frame or stale `work_ticked_at` cannot
+    /// spin the event loop with `no_sleep`.
+    fn work_tick_deadline(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let step = self.work_tick_step();
+        let due = self.work_tick_due_at(now)?;
+        if due <= now {
+            Some(if self.reduced_motion {
+                now + step
+            } else {
+                koru_draw::anim::next_cadence_step(now, step)
+            })
+        } else {
+            Some(due)
+        }
     }
 
     /// Part 0 is the card, 1 is Approve, 2 is Deny, and an agent's choices
@@ -20681,6 +20743,50 @@ mod tests {
             surface.work_tick_deadline(),
             Some(now + Duration::from_secs(1))
         );
+    }
+
+    #[test]
+    fn unfocused_and_stale_work_tick_deadline_stays_paced_and_in_the_future() {
+        let mut surface = ChatSurface::new();
+        surface.work_layouts.push(work_view::build(
+            &mut surface.engine,
+            koru_i18n::Lang::En,
+            300.0,
+            work_view::WorkInput {
+                message: MessageId::new(),
+                live: true,
+                bot: false,
+                progress: Default::default(),
+                started_ms: 0,
+                worked_ms: 0,
+                items: Vec::new(),
+                groups: Vec::new(),
+                names: bot_presentation::ActivityNames::default(),
+                activity: None,
+            },
+            &work_view::Opened {
+                replies: &HashSet::new(),
+                groups: &HashSet::new(),
+                calls: &HashSet::new(),
+            },
+            &mut |_, _, _| Rc::new(Vec::new()),
+        ));
+        // Unfocused window slows ambient work-header ticks to 250 ms.
+        surface.set_window_focused(false);
+        let now = Instant::now();
+        surface.work_ticked_at = Some(now);
+        assert_eq!(
+            surface.work_tick_deadline(),
+            Some(koru_draw::anim::next_cadence_step(
+                now,
+                koru_draw::anim::UNFOCUSED_AMBIENT_FRAME
+            ))
+        );
+        // Even if `work_ticked_at` is stale in the past, the deadline returned
+        // to the event loop is strictly in the future so it never busy-spins.
+        surface.work_ticked_at = Some(now - Duration::from_secs(5));
+        let stale_deadline = surface.work_tick_deadline().expect("live work deadline");
+        assert!(stale_deadline > now);
     }
 
     /// Messages an outside MCP client sends to a Bot keep their external sender

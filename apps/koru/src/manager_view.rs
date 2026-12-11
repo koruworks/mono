@@ -2624,6 +2624,25 @@ impl View for ManagerView {
         }
     }
 
+    fn last_maintain_was_ambient_only(&self) -> bool {
+        match self {
+            Self::Container(v) => v.last_maintain_was_ambient_only(),
+            Self::Document(v) => v.last_maintain_was_ambient_only(),
+        }
+    }
+
+    fn ambient_dirty_patches(
+        &mut self,
+        scale_zoom: f64,
+        viewport_w: u32,
+        viewport_h: u32,
+    ) -> Option<Vec<koru_workspace_host::AmbientPatch>> {
+        match self {
+            Self::Container(v) => v.ambient_dirty_patches(scale_zoom, viewport_w, viewport_h),
+            Self::Document(v) => v.ambient_dirty_patches(scale_zoom, viewport_w, viewport_h),
+        }
+    }
+
     fn cycle_tab(&mut self, delta: i32) -> bool {
         match self {
             Self::Container(v) => v.cycle_tab(delta),

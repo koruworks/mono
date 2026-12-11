@@ -17,14 +17,44 @@
 //! name, so it is decorative there, and the *New bot* dialog names its
 //! tiles and its preview on the element that hosts them.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use koru_ai_core::bots::BotId;
 use koru_draw::el::{ElState, FrameCx, Leaf};
-use koru_draw::face::{Face, FacePose};
+use koru_draw::face::{Face, FaceClock, FacePose};
 use koru_draw::geometry::Rect;
 use koru_draw::scene;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::Metric;
 use vello::Scene;
 use vello::kurbo::Affine;
+
+/// Shared window face clock + working Bot list read by cached roster face
+/// leaves at paint time so ambient ticks do not invalidate element layouts.
+#[derive(Clone, Default)]
+pub(crate) struct FaceClockState {
+    pub(crate) clock: FaceClock,
+    pub(crate) working: Vec<BotId>,
+}
+
+/// Live pose lookup attached to a cached face leaf.
+#[derive(Clone)]
+pub(crate) struct LiveFacePose {
+    pub(crate) bot: BotId,
+    pub(crate) state: Rc<RefCell<FaceClockState>>,
+}
+
+impl LiveFacePose {
+    pub(crate) fn pose(&self, face: u8) -> FacePose {
+        let state = self.state.borrow();
+        state.clock.pose(
+            face,
+            state.working.contains(&self.bot),
+            std::time::Instant::now(),
+        )
+    }
+}
 
 /// A face in a row of controls: the setup's greeting, Settings' face
 /// choices.
@@ -61,6 +91,7 @@ pub(crate) struct FaceLeaf {
     /// The name whose initial the face wears; empty draws no initial.
     pub(crate) name: String,
     pub(crate) pose: FacePose,
+    pub(crate) live: Option<LiveFacePose>,
     pub(crate) size: Metric,
 }
 
@@ -71,6 +102,7 @@ impl FaceLeaf {
             face,
             name: name.to_owned(),
             pose: FacePose::STILL,
+            live: None,
             size,
         }
     }
@@ -101,7 +133,11 @@ impl Leaf for FaceLeaf {
         cx: &FrameCx,
         _state: ElState,
     ) {
-        Face::new(self.face, &self.name).posed(self.pose).draw_in(
+        let pose = self
+            .live
+            .as_ref()
+            .map_or(self.pose, |live| live.pose(self.face));
+        Face::new(self.face, &self.name).posed(pose).draw_in(
             scene,
             root,
             engine,
@@ -118,6 +154,7 @@ pub(crate) struct RailFaceLeaf {
     pub(crate) face: u8,
     pub(crate) name: String,
     pub(crate) pose: FacePose,
+    pub(crate) live: Option<LiveFacePose>,
     pub(crate) size: Metric,
     pub(crate) badge: bool,
 }
@@ -138,8 +175,12 @@ impl Leaf for RailFaceLeaf {
     ) {
         let palette = cx.palette();
         let rect = centred(at, self.size.value);
+        let pose = self
+            .live
+            .as_ref()
+            .map_or(self.pose, |live| live.pose(self.face));
         Face::new(self.face, &self.name)
-            .posed(self.pose)
+            .posed(pose)
             .draw_in(scene, root, engine, rect, palette);
         if self.badge {
             let cx_dot = rect.x + rect.w - 3.0;

@@ -5,6 +5,17 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+/// Shared ambient cadence for subtle working indicators (Bot face sway,
+/// status rings, and *Working for …* sweep) while the window is focused:
+/// 80 ms (~12.5 FPS) cuts active GPU frame rate by ~37% relative to 50 ms
+/// while keeping small 12–20 px indicators smooth.
+pub const AMBIENT_FRAME: Duration = Duration::from_millis(80);
+
+/// Slower ambient cadence while the window is visible on screen (e.g. on a
+/// second monitor) but not focused: 250 ms (4 FPS) keeps working state
+/// visibly alive at a fraction of the GPU cost.
+pub const UNFOCUSED_AMBIENT_FRAME: Duration = Duration::from_millis(250);
+
 /// Ease-out cubic: the app's one easing curve for motion that settles into
 /// place (`docs/features/koruui/ANIMATION.md`).
 pub fn ease_out_cubic(t: f32) -> f32 {

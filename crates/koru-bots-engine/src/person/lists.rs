@@ -93,7 +93,7 @@ pub(super) const ELIGIBLE: &str = "WITH eligible AS (
    AND json_extract(CAST(x.details AS TEXT),'$.setup_failure') IS NOT NULL
    AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=x.thread AND newer.bot=x.bot AND newer.generation>x.generation)) AS failed_start,
  (EXISTS(SELECT 1 FROM inbox i WHERE i.thread=t.id AND i.bot=b.id) OR
-  EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot=b.id AND x.state IN ('queued','running','needs_you','parked','interrupted')
+  EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot=b.id AND x.state IN ('queued','running','needs_you')
    AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=x.thread AND newer.bot=x.bot AND newer.generation>x.generation))) AS working
  FROM threads t JOIN participants pb ON pb.thread=t.id AND pb.kind='bot'
  JOIN bots b ON b.id=pb.participant WHERE b.owner=?1

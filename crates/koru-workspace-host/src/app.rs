@@ -15,6 +15,7 @@ mod inspector_window;
 mod key_release;
 mod modifiers;
 mod native_input;
+pub(crate) mod partial_render;
 mod profile_creation;
 mod profile_delivery;
 mod profile_removal;
@@ -996,6 +997,9 @@ const PERSIST_EVERY: Duration = Duration::from_secs(1);
 /// this feature schedules anything; `ContentBursts::quiet` is handed the time
 /// this loop already had.
 const BURST_TICK_EVERY: Duration = Duration::from_secs(1);
+/// How often to check Windows z-order occlusion and away-session state so
+/// covered or locked-desktop windows pause GPU rendering.
+const OCCLUSION_CHECK_EVERY: Duration = Duration::from_secs(1);
 /// A stream of `Moved` events is a live native drag. Expensive window-system
 /// queries wait until the stream has gone quiet instead of running per pixel.
 const WINDOW_MOVE_SETTLE: Duration = Duration::from_millis(75);
@@ -1024,13 +1028,12 @@ pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 // literals here and three more in `koru_app_shell::state`; the window menu's
 // zoom row would have been a fourth copy, which is what finally moved them.
 
-/// How often to wake while a view reports itself animating.
-///
-/// Faster than any display refresh on purpose: the loop is unsynced
-/// ([`PRESENT_MODE`]), so this is a *floor* on latency rather than a frame
-/// rate. It applies only to panes that are actually animating, and only until
-/// they stop.
-const ANIMATION_FRAME: Duration = Duration::from_millis(8);
+/// How often to wake and pace frames while a focused view reports itself
+/// animating (60 FPS cap instead of an uncapped back-to-back redraw loop).
+const ANIMATION_FRAME: Duration = Duration::from_millis(16);
+
+/// Slower animation pacing while a visible window is not focused (~15 FPS).
+const UNFOCUSED_ANIMATION_FRAME: Duration = Duration::from_millis(66);
 
 /// How often a hidden Koru process drains agent requests.
 ///
@@ -2323,6 +2326,15 @@ struct Pane<V> {
     /// invalidation — is enforced here instead. A `Cell` because
     /// `request_redraw` takes `&self`.
     needs_frame: std::cell::Cell<bool>,
+    /// Opt-in flag set only when an ambient-only maintain tick asked for a
+    /// redraw with no other events, content changes, or pending full redraws.
+    ambient_redraw_only: std::cell::Cell<bool>,
+    /// Retained full-frame texture with `COPY_DST` for ambient partial patching.
+    retained: Option<partial_render::RetainedFrame>,
+    /// Start instant of the most recent presented frame for this pane, used to
+    /// pace continuous animations (`ANIMATION_FRAME` / `UNFOCUSED_ANIMATION_FRAME`)
+    /// so `request_redraw` never spins back-to-back faster than the target cadence.
+    last_frame_began: Option<Instant>,
     /// Whether this window still owes itself a `set_maximized(true)` when it
     /// is first revealed.
     ///
@@ -2715,6 +2727,8 @@ struct App<H: Host> {
     /// each window opened — measured at 7.6 s for a search window in a debug
     /// build. Nothing in a `Renderer` belongs to a surface.
     renderers: HashMap<usize, Renderer>,
+    /// Reusable per-device scratch textures for ambient dirty-region patches.
+    patch_scratch: HashMap<usize, Option<partial_render::PatchScratch>>,
     /// Every open window. Keyed by id because that is what winit hands back
     /// with each event.
     ///
@@ -2738,6 +2752,13 @@ struct App<H: Host> {
     last_persist: Option<Instant>,
     /// When the idle content-burst boundary last ran. See [`BURST_TICK_EVERY`].
     last_burst_tick: Option<Instant>,
+    /// When Windows occlusion / away-session state was last checked.
+    last_occlusion_check: Option<Instant>,
+    /// Coalesce duplicate `about_to_wait` passes fired immediately after
+    /// `RedrawRequested` with no intervening events before the next deadline.
+    events_since_maintain: bool,
+    redrew_since_maintain: bool,
+    last_maintain_deadline: Option<Instant>,
     /// Whether the application has been observed actually hidden since the last
     /// hide was asked for. Arms the unhide check — see its use in
     /// `about_to_wait`.
@@ -6749,6 +6770,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             menubar: None,
             last_persist: None,
             last_burst_tick: None,
+            last_occlusion_check: None,
+            events_since_maintain: true,
+            redrew_since_maintain: false,
+            last_maintain_deadline: None,
             seen_hidden: false,
             host,
             name: name.to_string(),
@@ -6843,6 +6868,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             zoom: theme::zoom(),
             context: warmed.context,
             renderers: warmed.renderer.into_iter().collect(),
+            patch_scratch: HashMap::new(),
             panes: HashMap::new(),
             foreign_hover: None,
             primary: None,
@@ -7107,6 +7133,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn request_redraw_all(&self) {
         for pane in self.panes.values() {
             pane.needs_frame.set(true);
+            pane.ambient_redraw_only.set(false);
             if !self.pane_unshown(pane) {
                 pane.window.request_redraw();
             }
@@ -8760,6 +8787,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 press_origin: None,
                 // The first frame is always owed.
                 needs_frame: std::cell::Cell::new(true),
+                ambient_redraw_only: std::cell::Cell::new(false),
+                retained: None,
+                last_frame_began: None,
                 maximize_on_reveal: std::cell::Cell::new(maximize_on_reveal),
                 last_size_recovery: None,
                 focused_once: false,
@@ -16559,6 +16589,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for pane in self.panes.values_mut() {
             pane.view.invalidate();
             pane.needs_frame.set(true);
+            pane.ambient_redraw_only.set(false);
+            if let Some(retained) = pane.retained.as_mut() {
+                retained.invalidate();
+            }
             pane.window.request_redraw();
         }
     }
@@ -17528,9 +17562,57 @@ Nothing was written. The store starts on demand, so this usually means it could 
             || (self.in_tray && pane.window.is_visible() == Some(false))
     }
 
+    #[cfg(windows)]
+    fn poll_windows_occlusion(&mut self) {
+        let away = koru_window::is_session_away();
+        let mut uncovered = Vec::new();
+        for (&id, pane) in &mut self.panes {
+            if pane.recording.is_some() {
+                if pane.occluded {
+                    pane.occluded = false;
+                    uncovered.push(id);
+                }
+                continue;
+            }
+            let now_occluded = if away {
+                true
+            } else if pane.focused {
+                false
+            } else {
+                koru_window::is_window_occluded(&pane.window)
+            };
+            if pane.occluded && !now_occluded {
+                uncovered.push(id);
+            }
+            pane.occluded = now_occluded;
+        }
+        for id in uncovered {
+            self.request_redraw(id);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn poll_windows_occlusion(&mut self) {}
+
     fn request_redraw(&self, id: WindowId) {
         if let Some(pane) = self.panes.get(&id) {
             pane.needs_frame.set(true);
+            pane.ambient_redraw_only.set(false);
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
+        }
+    }
+
+    /// Ask for an ambient-only redraw (swaying Bot faces, turning tab spinners).
+    /// If a full redraw is already owed on this pane, leaves `ambient_redraw_only`
+    /// false so the full redraw wins.
+    fn request_ambient_redraw(&self, id: WindowId) {
+        if let Some(pane) = self.panes.get(&id) {
+            let already_owed = pane.needs_frame.replace(true);
+            if !already_owed {
+                pane.ambient_redraw_only.set(true);
+            }
             if !self.pane_unshown(pane) {
                 pane.window.request_redraw();
             }
@@ -18500,6 +18582,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         {
             return;
         }
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.last_frame_began = Some(Instant::now());
+        }
         let lost_epoch = GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire);
         if lost_epoch != self.gpu_recovery.lost_epoch_seen {
             self.gpu_recovery.lost_epoch_seen = lost_epoch;
@@ -18509,6 +18594,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         let _stall = timing::Watch::start("redraw");
         let caret_on = self.caret_on();
+        let caret_unchanged = self.caret_phase == Some(caret_on);
         let mut timing = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         // Recorded here rather than where the timer runs, so it is always what
         // was last *drawn* — which is what makes "has anything changed" answerable.
@@ -18516,7 +18602,107 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
+        let ambient_only = pane.ambient_redraw_only.replace(false);
         let scale = pane.scale();
+        let scale_zoom = scale * self.zoom as f64;
+        let theme_ptr = theme::p() as *const _ as usize;
+        let (width, height) = (pane.surface.config.width, pane.surface.config.height);
+        if width == 0 || height == 0 {
+            return;
+        }
+        // Fast path: when only ambient visual clocks ticked, no overlays or
+        // inspector are active, caret phase did not flip, and the retained
+        // full-frame texture matches current dimensions/DPI/theme, rasterize
+        // only the small dirty patches and copy them onto the retained frame.
+        if ambient_only
+            && caret_unchanged
+            && pane.inspector.is_none()
+            && pane
+                .retained
+                .as_ref()
+                .is_some_and(|r| r.matches(width, height, scale_zoom, theme_ptr))
+        {
+            let t = framestats::Phase::start();
+            let patches = pane.view.ambient_dirty_patches(scale_zoom, width, height);
+            timing.0 = t.stop();
+            if let Some(mut patches) = patches
+                && partial_render::should_use_partial(&patches, width, height)
+            {
+                let t = framestats::Phase::start();
+                let acquired = {
+                    let _phase = timing::Watch::start("redraw.acquire");
+                    pane.surface.surface.get_current_texture()
+                };
+                timing.2 = t.stop();
+                let frame = match acquired {
+                    Ok(f) => {
+                        self.gpu_recovery.consecutive_surface_errors = 0;
+                        f
+                    }
+                    Err(e) => {
+                        let _ = pane;
+                        self.handle_surface_error(id, width, height, e);
+                        return;
+                    }
+                };
+                let dev_id = pane.surface.dev_id;
+                let device = &self.context.devices[dev_id];
+                let Some(renderer) = self.renderers.get_mut(&dev_id) else {
+                    return;
+                };
+                let max_w = patches.iter().map(|p| p.width).max().unwrap_or(64);
+                let max_h = patches.iter().map(|p| p.height).max().unwrap_or(64);
+                let scratch_slot = self.patch_scratch.entry(dev_id).or_default();
+                let scratch = partial_render::PatchScratch::ensure(
+                    scratch_slot,
+                    &device.device,
+                    max_w,
+                    max_h,
+                );
+                let retained = pane
+                    .retained
+                    .as_mut()
+                    .expect("retained frame matched above");
+                let t = framestats::Phase::start();
+                let rendered = {
+                    let _phase = timing::Watch::start("redraw.render_partial");
+                    partial_render::apply_patches(
+                        renderer,
+                        &device.device,
+                        &device.queue,
+                        scratch,
+                        retained,
+                        &mut patches,
+                    )
+                };
+                timing.1 = t.stop();
+                if let Err(e) = rendered {
+                    retained.invalidate();
+                    eprintln!("vello partial render failed: {e:?}");
+                    return;
+                }
+                let _present_phase = timing::Watch::start("redraw.present");
+                let mut encoder =
+                    device
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("blit"),
+                        });
+                pane.surface.blitter.copy(
+                    &device.device,
+                    &mut encoder,
+                    &retained.view,
+                    &frame
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default()),
+                );
+                device.queue.submit([encoder.finish()]);
+                let t = framestats::Phase::start();
+                frame.present();
+                self.frames.record(timing.0, timing.1, timing.2, t.stop());
+                return;
+            }
+        }
         let cursor = pane.cursor;
         let t = framestats::Phase::start();
         // Clearing the scene is the frame's business, not a view's. A view may
@@ -18641,6 +18827,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(renderer) = self.renderers.get_mut(&pane.surface.dev_id) else {
             return;
         };
+        let retained = partial_render::RetainedFrame::ensure(
+            &mut pane.retained,
+            &device.device,
+            width,
+            height,
+        );
 
         let t = framestats::Phase::start();
         let rendered = {
@@ -18650,7 +18842,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 &device.device,
                 &device.queue,
                 &self.scene,
-                &pane.surface.target_view,
+                &retained.view,
                 &vello::RenderParams {
                     base_color: theme::p().bg,
                     width,
@@ -18661,9 +18853,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         timing.1 = t.stop();
         if let Err(e) = rendered {
+            retained.invalidate();
             eprintln!("vello render failed: {e:?}");
             return;
         }
+        retained.mark_valid(scale_zoom, theme_ptr);
         let _present_phase = timing::Watch::start("redraw.present");
         let mut encoder = device
             .device
@@ -18676,7 +18870,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         pane.surface.blitter.copy(
             &device.device,
             &mut encoder,
-            &pane.surface.target_view,
+            &retained.view,
             &frame
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default()),
@@ -18839,9 +19033,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
                 self.context = context;
                 self.renderers = renderers;
+                self.patch_scratch.clear();
                 for (pane_id, surface) in surfaces {
                     if let Some(pane) = self.panes.get_mut(&pane_id) {
                         pane.surface = surface;
+                        pane.retained = None;
                     }
                     self.request_redraw(pane_id);
                 }
@@ -19892,6 +20088,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
     /// included, and that is where the drain has always been. Doing the work
     /// here as well would give it two entry points and one of them would drift.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
+        self.events_since_maintain = true;
         // Do not ask the accessibility revision to walk document rows on every
         // inspector redraw. An asynchronous app change instead retires the pin;
         // AT revisions are reused only when the normal AT pass computes them.
@@ -19907,6 +20104,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.events_since_maintain = true;
         if !self.panes.is_empty() {
             return;
         }
@@ -19981,6 +20179,26 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // Before the match, deliberately: a `MouseButton` no arm below names
         // falls into the catch-all and vanishes, and that is the case worth
         // seeing. Inert unless `KORU_INPUT_DEBUG` is set.
+        if matches!(&event, WindowEvent::RedrawRequested) {
+            self.redrew_since_maintain = true;
+        } else {
+            self.events_since_maintain = true;
+            if let Some(pane) = self.panes.get(&id) {
+                pane.ambient_redraw_only.set(false);
+            }
+            if matches!(
+                &event,
+                WindowEvent::CursorMoved { .. }
+                    | WindowEvent::CursorEntered { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+            ) && let Some(pane) = self.panes.get_mut(&id)
+                && pane.occluded
+            {
+                pane.occluded = false;
+                self.request_redraw(id);
+            }
+        }
         inputdebug::observe(&event, self.mods);
         // **Where a freeze is actually felt.** `about_to_wait` was watched from
         // the beginning and this was not, so a stall in the idle loop was
@@ -21292,6 +21510,27 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now)));
             return;
         }
+        // When a `WaitUntil` wake requested a frame, Windows delivers
+        // `RedrawRequested` right away and winit invokes `about_to_wait` a
+        // second time milliseconds later with no intervening events. Re-arm
+        // the already-computed deadline instead of running full maintenance
+        // twice per frame.
+        if !self.events_since_maintain
+            && self.redrew_since_maintain
+            && !self
+                .panes
+                .values()
+                .any(|p| p.drag.is_some() || p.needs_frame.get())
+            && let Some(deadline) = self.last_maintain_deadline
+            && now < deadline
+        {
+            self.redrew_since_maintain = false;
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            return;
+        }
+        let had_events_since_maintain = self.events_since_maintain;
+        self.events_since_maintain = false;
+        self.redrew_since_maintain = false;
         self.service_child_documents();
         for id in self.panes.keys().copied().collect::<Vec<_>>() {
             self.sync_native_input(id);
@@ -21830,6 +22069,13 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 tasks_debug_log(format_args!("{}", crate::tasks::counters().describe()));
             }
         }
+        if self
+            .last_occlusion_check
+            .is_none_or(|t| t.elapsed() >= OCCLUSION_CHECK_EVERY)
+        {
+            self.last_occlusion_check = Some(Instant::now());
+            self.poll_windows_occlusion();
+        }
         // **Unthrottled, because it is a `try_recv` and nothing else.** The
         // startup wait resolving and another window's change both arrive here,
         // and a settings correction a second late is a settings correction the
@@ -21935,19 +22181,32 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // The slow timer stays the rule; this is the exception, and it ends by
         // itself when `animating` goes false.
         let now = Instant::now();
-        let maintained: Vec<WindowId> = {
+        let maintained: Vec<(WindowId, bool)> = {
             let _phase = timing::Watch::start("maintenance.views");
             let workspace = &mut self.runtime.workspace.ws;
             self.panes
                 .iter_mut()
-                .filter_map(|(id, pane)| pane.view.maintain(workspace, now).then_some(*id))
+                .filter_map(|(id, pane)| {
+                    pane.view
+                        .maintain(workspace, now)
+                        .then_some((*id, pane.view.last_maintain_was_ambient_only()))
+                })
                 .collect()
         };
         for id in self.panes.keys().copied().collect::<Vec<_>>() {
             self.reconcile_surface(id);
         }
-        for id in maintained {
-            self.request_redraw(id);
+        let allow_ambient = !had_events_since_maintain
+            && !changed
+            && !entries_changed
+            && !images_decoded
+            && !dragging;
+        for (id, ambient_only) in maintained {
+            if allow_ambient && ambient_only {
+                self.request_ambient_redraw(id);
+            } else {
+                self.request_redraw(id);
+            }
         }
         self.service_profile_opening();
         self.service_profile_waits(event_loop);
@@ -21966,25 +22225,45 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             }
         }
         let any_visible = self.panes.values().any(|p| !self.pane_unshown(p));
+        let any_focused = self
+            .panes
+            .values()
+            .any(|p| p.focused && !self.pane_unshown(p));
         // A scrollbar fading in or out (koru_draw::scrollbar::reveal) is an
         // animation of its window's.
         let fading = |id: &WindowId| {
             koru_draw::scrollbar::due(u64::from(*id))
                 .is_some_and(|due| due <= now + ANIMATION_FRAME)
         };
-        let animating: Vec<WindowId> = self
+        let animating: Vec<(WindowId, Duration, Instant)> = self
             .panes
             .iter()
             .filter(|(id, p)| !self.pane_unshown(p) && (p.view.animating() || fading(id)))
-            .map(|(id, _)| *id)
+            .map(|(id, p)| {
+                let step = if p.focused {
+                    ANIMATION_FRAME
+                } else {
+                    UNFOCUSED_ANIMATION_FRAME
+                };
+                let due = p.last_frame_began.map(|began| began + step).unwrap_or(now);
+                (*id, step, due)
+            })
             .collect();
         // Each clock is offered by name, so a loop that does not rest can
         // say which one kept it awake (`loop_watch`).
-        let mut earliest = if !animating.is_empty() {
-            crate::loop_watch::Earliest::new(now + ANIMATION_FRAME, "animation")
-        } else if any_visible {
+        let mut earliest = if let Some(next_anim) = animating
+            .iter()
+            .map(|(_, step, due)| if *due <= now { now + *step } else { *due })
+            .min()
+        {
+            crate::loop_watch::Earliest::new(next_anim, "animation")
+        } else if any_focused {
             // Wake on a slow timer so the caret can blink, instead of spinning.
             crate::loop_watch::Earliest::new(now + CARET_BLINK / 3, "caret")
+        } else if any_visible {
+            // Visible but unfocused: no caret blink needed; wake every 1 s to
+            // refresh Windows occlusion state and handle slow clocks.
+            crate::loop_watch::Earliest::new(now + OCCLUSION_CHECK_EVERY, "unfocused")
         } else {
             // Every window is minimized, occluded, or in the tray: no caret
             // blink needed; wake only for non-visual clocks or a slow fallback.
@@ -22041,9 +22320,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // the gesture: it ends when the button does, so it cannot swallow the
         // maintenance deadline above for longer than a press.
         if dragging {
+            self.last_maintain_deadline = None;
             event_loop.set_control_flow(ControlFlow::Poll);
         } else {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now)));
+            let wake_at = deadline.max(now);
+            self.last_maintain_deadline = Some(wake_at);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
         }
         {
             let ended = Instant::now();
@@ -22059,8 +22341,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             );
         }
         if !animating.is_empty() {
-            for id in animating {
-                self.request_redraw(id);
+            for (id, _, due) in animating {
+                if now >= due {
+                    self.request_redraw(id);
+                }
             }
             return;
         }
@@ -22069,8 +22353,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // one in the queue three times a second with nothing new in it, and a
         // keystroke arriving behind one waits for it to go out first. Every
         // *other* source of change asks for its own redraw, so the only ones
-        // left here are the caret changing phase and an image just decoded.
-        if !any_visible || (!images_decoded && self.caret_phase == Some(self.caret_on())) {
+        // left here are the caret changing phase (while focused) and an image
+        // just decoded.
+        if !any_visible
+            || (!images_decoded && (!any_focused || self.caret_phase == Some(self.caret_on())))
+        {
             return;
         }
         let ids: Vec<WindowId> = self.panes.keys().copied().collect();

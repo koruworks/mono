@@ -59,7 +59,7 @@ impl Observation {
     pub(super) fn start(
         &mut self,
         client: &koru_api_client::Client,
-        updates: &SyncSender<Update>,
+        updates: &UpdateTx,
         chat: ChatId,
         attempt: InferenceAttemptId,
         generation: u64,

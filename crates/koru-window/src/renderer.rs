@@ -229,7 +229,11 @@ pub fn context_with(backends: wgpu::Backends) -> vello::util::RenderContext {
     vello::util::RenderContext {
         instance: wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends,
-            flags: wgpu::InstanceFlags::from_build_config().with_env(),
+            // Do not turn on `D3D12SDKLayers` / validation unconditionally in
+            // debug builds: Vello submits ~15 compute passes per frame, and
+            // DX12 debug validation adds heavy CPU/GPU overhead during normal
+            // dev sessions. Opt back in with `WGPU_VALIDATION=1` / `WGPU_DEBUG=1`.
+            flags: wgpu::InstanceFlags::empty().with_env(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options: wgpu::BackendOptions::from_env_or_default(),
         }),
