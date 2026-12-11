@@ -321,6 +321,22 @@ pub struct WorkspaceUsage {
     pub stored_bytes: u64,
 }
 
+/// `GET /v1/workspaces/{id}/file-locality`.
+///
+/// Which of a workspace's listed files this device does not hold the bytes
+/// for, answered from the Store's own index and blob list in one request. A
+/// client used to read every file's document to learn this, one request a
+/// file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileLocality {
+    /// Listed files whose bytes are not on this device.
+    pub remote: Vec<DocumentId>,
+    /// Listed files the index does not describe yet, so the Store cannot say.
+    /// Not an answer either way: a client that must know reads that file's
+    /// document, and the next request usually has it.
+    pub unindexed: Vec<DocumentId>,
+}
+
 /// `GET /v1/documents/{id}/location`.
 ///
 /// A document id is globally unique, but opening it still needs the profile and

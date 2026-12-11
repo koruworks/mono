@@ -35,7 +35,7 @@ use koru_store_core::personal_attributes::EntityRef;
 use koru_store_wire::internal::{CloudChangeOrigin, CloudLocalChange, CloudSyncStatus};
 use koru_store_wire::{
     AssociateBlob, BindProfileAccount, CaptureHistory, ClearProfileAccount, Created,
-    DeleteWorkspaceQuery, DocumentLocation, DocumentOutline, EnsuredFileNote,
+    DeleteWorkspaceQuery, DocumentLocation, DocumentOutline, EnsuredFileNote, FileLocality,
     HistoryEntry as WireHistoryEntry, HistoryPage, HistoryQuery, ImportDocuments, ImportedDocument,
     ImportedDocuments, LocalProfileRemoval, LocalProfileRestoration, ManifestRef, MoveWorkspace,
     NewDocument, NewProfile, NewWorkspace, OutlineHeading, PauseBlobTransfer,
@@ -66,6 +66,11 @@ pub use replacement::{archive_replacing, delete_replacing, move_replacing};
 /// `koru-projection` or the application's node model.
 pub trait WorkspaceUsageService: Send + Sync + 'static {
     fn live_file_blob_hashes(&self, workspace: WorkspaceId) -> Result<Vec<String>, String>;
+
+    /// The content hash each listed file points at, for the files the
+    /// projection describes. A file it has not reached yet is absent.
+    fn file_blob_hashes(&self, workspace: WorkspaceId)
+    -> Result<Vec<(DocumentId, String)>, String>;
 }
 
 /// What the API needs from the derived node projection to answer an outline.
@@ -2017,6 +2022,69 @@ pub async fn list_blobs(
     Ok(Json(lock(&state)?.blobs(workspace)?))
 }
 
+/// The application's kind token for a first-class file entry. The Store does
+/// not own the token; it is named here only to pick those entries out.
+const FILE_KIND: &str = "file";
+
+/// Which of a workspace's listed files this device does not hold.
+///
+/// One request, where a window used to send one a file: a workspace with ten
+/// thousand files answered twenty thousand in three seconds, and the window
+/// waited nine seconds behind them.
+///
+/// The listing and the blob list are the Store's own. Only the pairing of a
+/// file with its content hash comes from the projection, and a file it has
+/// not reached is reported as `unindexed`, never guessed.
+pub async fn file_locality(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<String>,
+) -> ApiResult<Json<FileLocality>> {
+    caller.require(Scope::ReadDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let (files, local) = {
+        let mut store = lock(&state)?;
+        let files: Vec<DocumentId> = store
+            .documents(workspace)?
+            .into_iter()
+            .filter(|entry| entry.kind == FILE_KIND && entry.trashed_at.is_none())
+            .map(|entry| entry.id)
+            .collect();
+        let local: std::collections::HashSet<String> = store
+            .blobs(workspace)?
+            .into_iter()
+            .map(|blob| blob.hash.to_string())
+            .collect();
+        (files, local)
+    };
+    // The projection has its own connection; the Store's lock is not held
+    // while it answers.
+    let hashes: std::collections::HashMap<DocumentId, String> = match state
+        .workspace_usage_service()
+        .map(|service| service.file_blob_hashes(workspace))
+    {
+        Some(Ok(rows)) => rows.into_iter().collect(),
+        Some(Err(error)) => {
+            tracing::warn!(
+                workspace = %workspace,
+                error,
+                "the file projection could not be read; every file is reported unindexed"
+            );
+            Default::default()
+        }
+        None => Default::default(),
+    };
+    let mut answer = FileLocality::default();
+    for file in files {
+        match hashes.get(&file) {
+            Some(hash) if local.contains(hash) => {}
+            Some(_) => answer.remote.push(file),
+            None => answer.unindexed.push(file),
+        }
+    }
+    Ok(Json(answer))
+}
+
 /// Percent-encode everything that is not unreserved ASCII.
 ///
 /// A filename is arbitrary Unicode — it can hold a newline, a colon, or a
@@ -2097,6 +2165,8 @@ mod cloud_status;
 mod cloud_waiting_tests;
 #[cfg(test)]
 mod creation_tests;
+#[cfg(test)]
+mod file_locality_tests;
 #[cfg(test)]
 mod transport_mode_tests;
 

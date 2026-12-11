@@ -105,6 +105,7 @@ Generated from the route catalog. Do not edit.
 - POST `/v1/workspaces/{id}/history/{entry}/snapshot` — The checksum-verified CRDT snapshot named by a history marker (Public)
 - GET `/v1/workspaces/{id}/versions/{version}/snapshot` — The checksum-verified CRDT snapshot a document version id names (Public)
 - GET `/v1/workspaces/{id}/blobs` — Every blob this workspace holds (Public)
+- GET `/v1/workspaces/{id}/file-locality` — Which of this workspace's listed files this device does not hold (Public)
 - PUT `/v1/workspaces/{id}/blobs` — Store bytes and get back the address they are filed under (Public)
 - GET `/v1/workspaces/{id}/blobs/{hash}` — The local or on-demand hydrated bytes behind a hash (Public)
 - POST `/v1/workspaces/{id}/blobs/{hash}` — Associate another workspace of the same Profile with one blob (Public)

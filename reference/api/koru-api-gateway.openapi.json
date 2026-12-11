@@ -16704,6 +16704,30 @@
         ],
         "type": "string"
       },
+      "FileLocality": {
+        "description": "`GET /v1/workspaces/{id}/file-locality`.\n\nWhich of a workspace's listed files this device does not hold the bytes\nfor, answered from the Store's own index and blob list in one request. A\nclient used to read every file's document to learn this, one request a\nfile.",
+        "properties": {
+          "remote": {
+            "description": "Listed files whose bytes are not on this device.",
+            "items": {
+              "$ref": "#/components/schemas/DocumentId"
+            },
+            "type": "array"
+          },
+          "unindexed": {
+            "description": "Listed files the index does not describe yet, so the Store cannot say.\nNot an answer either way: a client that must know reads that file's\ndocument, and the next request usually has it.",
+            "items": {
+              "$ref": "#/components/schemas/DocumentId"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "remote",
+          "unindexed"
+        ],
+        "type": "object"
+      },
       "Filename": {
         "description": "The name the bytes had where the agent wrote them (D6). Redacted in\n`Debug`; shown only by the surface that lists the version.",
         "type": "string"
@@ -51600,6 +51624,61 @@
           }
         ],
         "summary": "A whole workspace as one .koru bundle"
+      }
+    },
+    "/v1/workspaces/{id}/file-locality": {
+      "get": {
+        "description": "the files whose bytes are elsewhere, and the files the index does not describe yet, for which there is no answer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileLocality"
+                }
+              }
+            },
+            "description": "the files whose bytes are elsewhere, and the files the index does not describe yet, for which there is no answer"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "Which of this workspace's listed files this device does not hold"
       }
     },
     "/v1/workspaces/{id}/history/{entry}/label": {

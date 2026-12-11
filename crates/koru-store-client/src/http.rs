@@ -34,15 +34,15 @@ pub use koru_store_wire::search::{
 pub use koru_store_wire::tasks::{TaskQuery, TaskQueryResponse, TaskRow};
 pub use koru_store_wire::{
     AssociateBlob, BeginProfileRemoval, BindProfileAccount, CaptureHistory, ClearProfileAccount,
-    Created, DocumentLocation, DocumentOutline, EnsuredFileNote, Failure, HistoryEntry,
-    HistoryPage, HistoryQuery, ImportQuery, LocalProfileRemoval, LocalProfileRestoration,
-    ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading, PersonalAttributeValue,
-    PersonalAttributesResponse, PersonalDictionaryResponse, ProfileAccountBindingOutcome,
-    ProfileAccountClearOutcome, ProfileAppearance, ProfileLifecycleInventory,
-    ProfileRemovalAttempt, RelabelHistory, RemovalKind, RemovalMark, RenameProfile,
-    RenameWorkspace, SeedDocumentRequest, SeedDocumentWithCandidateRequest, SetDictionaryWord,
-    SetPersonalAttribute, Status, Stopping, StoreBackup, StoreBackupResult, WorkspaceAppearance,
-    WorkspaceOrder, WorkspaceUsage,
+    Created, DocumentLocation, DocumentOutline, EnsuredFileNote, Failure, FileLocality,
+    HistoryEntry, HistoryPage, HistoryQuery, ImportQuery, LocalProfileRemoval,
+    LocalProfileRestoration, ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading,
+    PersonalAttributeValue, PersonalAttributesResponse, PersonalDictionaryResponse,
+    ProfileAccountBindingOutcome, ProfileAccountClearOutcome, ProfileAppearance,
+    ProfileLifecycleInventory, ProfileRemovalAttempt, RelabelHistory, RemovalKind, RemovalMark,
+    RenameProfile, RenameWorkspace, SeedDocumentRequest, SeedDocumentWithCandidateRequest,
+    SetDictionaryWord, SetPersonalAttribute, Status, Stopping, StoreBackup, StoreBackupResult,
+    WorkspaceAppearance, WorkspaceOrder, WorkspaceUsage,
 };
 
 /// The Store's durable answer to content-first document creation.
@@ -2146,6 +2146,15 @@ impl Client {
     /// wondering where the disk went, would ask.
     pub fn blobs(&self, workspace: WorkspaceId) -> Result<Vec<Blob>> {
         self.get(&format!("/v1/workspaces/{}/blobs", workspace.to_storage()))
+    }
+
+    /// Which of a workspace's listed files this device does not hold, in one
+    /// request.
+    pub fn file_locality(&self, workspace: WorkspaceId) -> Result<FileLocality> {
+        self.get(&format!(
+            "/v1/workspaces/{}/file-locality",
+            workspace.to_storage()
+        ))
     }
 
     /// A document's whole state, as bytes ready to `import`.

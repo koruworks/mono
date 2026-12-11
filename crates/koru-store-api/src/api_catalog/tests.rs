@@ -360,9 +360,10 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // rows over two more paths. Final document removal adds two internal
     // adapter paths for freezing and releasing the local source. Importing
     // many documents in one call (`…/documents/import`) is one more public
-    // row over one more path.
-    assert_eq!(ROUTES.len(), 137, "a row was added or removed");
-    assert_eq!(paths.len(), 113, "a path was added or removed");
+    // row over one more path. Which files this device holds
+    // (`…/file-locality`) is one more public row over one more path.
+    assert_eq!(ROUTES.len(), 138, "a row was added or removed");
+    assert_eq!(paths.len(), 114, "a path was added or removed");
 }
 
 #[test]

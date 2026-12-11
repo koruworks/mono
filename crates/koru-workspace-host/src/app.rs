@@ -2104,10 +2104,10 @@ fn blob_is_waiting_for_a_device(error: &str) -> bool {
 
 /// Which of these files this device does not hold the bytes for.
 ///
-/// One `snapshot` per file whose blob hash is not yet in `known`, then one
-/// listing of the local blob store — never `get_blob`, which would *fetch* the
-/// very thing being asked about and turn a sweep into a download of the whole
-/// workspace.
+/// One request to the Store, which pairs each file with its content hash from
+/// its index and compares it with the blobs held here. A file the index does
+/// not describe yet is read by `snapshot`, once, and its hash kept in `known`
+/// — never `get_blob`, which would *fetch* the very thing being asked about.
 ///
 /// A file whose snapshot cannot be read is reported as present. Being wrong that
 /// way costs one honest error if it is clicked; being wrong the other way paints
@@ -2122,33 +2122,59 @@ fn workspace_remote_files(
     let began = Instant::now();
     let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid());
     let client = client_at_segment(segment, root).map_err(|e| e.to_string())?;
-    let local: std::collections::HashSet<String> = client
-        .blobs(store_ws)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|blob| blob.hash.as_str().to_owned())
+    // The Store answers from its own index in one request. Only the files it
+    // cannot describe yet are read one by one, and those are the few that
+    // arrived since the index last caught up.
+    let answer = client.file_locality(store_ws).map_err(|e| e.to_string())?;
+    let core =
+        |id: &koru_store_core::ids::DocumentId| koru_core::DocumentId::from_uuid(id.as_uuid());
+    let remote: std::collections::HashSet<koru_core::DocumentId> =
+        answer.remote.iter().map(core).collect();
+    let unindexed: std::collections::HashSet<koru_core::DocumentId> =
+        answer.unindexed.iter().map(core).collect();
+    let mut remote: Vec<koru_core::DocumentId> = files
+        .iter()
+        .copied()
+        .filter(|file| remote.contains(file))
         .collect();
-    let sweep = known
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .sweep(workspace, files, &local, |file| {
-            let store_id = koru_store_core::ids::DocumentId::from_uuid(file.as_uuid());
-            let snapshot = client.snapshot(store_ws, store_id).ok()?;
-            snapshot_blob_hash(&snapshot)
-        });
-    // Written when the sweep read many documents or took long: it is one
-    // Store call a file, and nothing used to say the window was the caller.
-    if sweep.read >= 100 || began.elapsed() >= Duration::from_secs(1) {
+    let unanswered: Vec<koru_core::DocumentId> = files
+        .iter()
+        .copied()
+        .filter(|file| unindexed.contains(file))
+        .collect();
+    let mut read = 0;
+    if !unanswered.is_empty() {
+        let local: std::collections::HashSet<String> = client
+            .blobs(store_ws)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|blob| blob.hash.as_str().to_owned())
+            .collect();
+        let sweep = known
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .sweep(workspace, &unanswered, &local, |file| {
+                let store_id = koru_store_core::ids::DocumentId::from_uuid(file.as_uuid());
+                let snapshot = client.snapshot(store_ws, store_id).ok()?;
+                snapshot_blob_hash(&snapshot)
+            });
+        read = sweep.read;
+        remote.extend(sweep.remote);
+    }
+    // Written when many documents were read or the answer took long: reading
+    // is one Store call a file, and nothing used to say the window was the
+    // caller.
+    if read >= 100 || began.elapsed() >= Duration::from_secs(1) {
         tracing::info!(
             files = files.len(),
-            read = sweep.read,
-            remembered = sweep.remembered,
-            remote = sweep.remote.len(),
+            unindexed = unanswered.len(),
+            read,
+            remote = remote.len(),
             took_ms = began.elapsed().as_millis() as u64,
             "the window asked the Store which files this device holds"
         );
     }
-    Ok(sweep.remote)
+    Ok(remote)
 }
 
 /// The content hash a file document's root node points at.

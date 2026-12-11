@@ -530,6 +530,12 @@ Every blob this workspace holds
 
 Returns: an array of blobs — hash, size, mime, filename, created_at
 
+## GET `/v1/workspaces/{id}/file-locality`
+
+Which of this workspace's listed files this device does not hold
+
+Returns: the files whose bytes are elsewhere, and the files the index does not describe yet, for which there is no answer
+
 ## PUT `/v1/workspaces/{id}/blobs`
 
 Store bytes and get back the address they are filed under

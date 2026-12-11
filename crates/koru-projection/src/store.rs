@@ -924,6 +924,45 @@ impl Projections {
             .collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// The content hash each listed file entry points at, one row a file.
+    ///
+    /// For the question *which of these files does this device hold*: the
+    /// caller compares each hash with the blobs it has. A file whose own entry
+    /// is binned is left out, and one under a binned parent is kept, because
+    /// that is the list a window draws its files from. A file not projected
+    /// yet has no row, and the caller must not read that as an answer.
+    ///
+    /// A file document holds one blob node. Should one hold more, the first
+    /// in reading order is the file.
+    pub fn file_blob_hashes(&self, workspace: WorkspaceId) -> Result<Vec<(DocumentId, String)>> {
+        let mut query = self.db.prepare(
+            "SELECT nodes.document_id, nodes.blob
+               FROM nodes
+               JOIN listing ON listing.document_id = nodes.document_id
+              WHERE listing.workspace_id = ?1
+                AND listing.kind = 'file'
+                AND listing.trashed_at IS NULL
+                AND nodes.blob IS NOT NULL
+              ORDER BY nodes.document_id, nodes.seq",
+        )?;
+        let rows = query
+            .query_map(params![workspace.to_storage()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut files: Vec<(DocumentId, String)> = Vec::with_capacity(rows.len());
+        for (document, hash) in rows {
+            let Some(document) = DocumentId::parse(&document) else {
+                continue;
+            };
+            if files.last().is_some_and(|(last, _)| *last == document) {
+                continue;
+            }
+            files.push((document, hash));
+        }
+        Ok(files)
+    }
+
     /// Every blob reference a Workspace's **listed** documents hold, with the
     /// two facts about each document the canonical referenced-blob walk needs.
     ///

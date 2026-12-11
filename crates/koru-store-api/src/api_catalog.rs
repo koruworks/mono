@@ -72,7 +72,7 @@ use koru_store_wire::search::{Navigation, SearchRequest, SearchResponse};
 use koru_store_wire::tasks::{TaskQuery, TaskQueryResponse};
 use koru_store_wire::{
     AssociateBlob, BindProfileAccount, CaptureHistory, ClearProfileAccount, Created,
-    DocumentLocation, DocumentOutline, EnsuredFileNote, HistoryEntry, HistoryPage,
+    DocumentLocation, DocumentOutline, EnsuredFileNote, FileLocality, HistoryEntry, HistoryPage,
     LocalProfileRemoval, LocalProfileRestoration, ManifestRef, MoveWorkspace, NewDocument,
     NewProfile, NewWorkspace, PauseBlobTransfer, PersonalAttributesResponse,
     PersonalDictionaryResponse, ProfileAccountBindingOutcome, ProfileAccountClearOutcome,
@@ -1349,6 +1349,18 @@ pub const ROUTES: &[Route] = &[
         scope: Some(Scope::ReadDocuments),
         summary: "Every blob this workspace holds",
         returns: "an array of blobs — hash, size, mime, filename, created_at",
+    },
+    Route {
+        method: "GET",
+        audience: Audience::Public,
+        path: "/v1/workspaces/{id}/file-locality",
+        handler: || get(routes::workspaces::file_locality),
+        request: None,
+        response: Some(|g| g.subschema_for::<FileLocality>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "Which of this workspace's listed files this device does not hold",
+        returns: "the files whose bytes are elsewhere, and the files the index does not \
+                  describe yet, for which there is no answer",
     },
     Route {
         method: "PUT",
