@@ -212,7 +212,11 @@ fn only_rows_with_an_action_tick_and_only_checklist_rows_count() {
             "computer",
             "ai",
             "mcp",
-            "terminal-agent"
+            "terminal-agent",
+            "cloud",
+            "runtimes",
+            "first-bot",
+            "assistants",
         ]
     );
 }
@@ -257,7 +261,11 @@ fn the_header_counts_and_a_finished_card_stays_open() {
     );
 
     view.set_done(["mcp", "terminal-agent"]);
-    let further = &laid(&mut view).sections[2];
+    let further = laid(&mut view)
+        .sections
+        .iter()
+        .find(|section| section.section == Section::Further)
+        .expect("Further is present");
     assert_eq!(
         further.progress.as_ref().map(|(text, _)| text.as_str()),
         Some("2 of 2 done")
@@ -908,15 +916,25 @@ fn capture(view: &mut WelcomeView) -> inspect::Snapshot {
 fn what_is_drawn_is_exactly_what_can_be_pressed() {
     let mut view = page();
     view.set_done(["first-document"]);
-    let _ = capture(&mut view);
-    let hits = laid(&mut view).hits.clone();
-    assert_eq!(view.drawn, hits);
+    let check = |view: &mut WelcomeView| {
+        let _ = capture(view);
+        let mut hits = laid(view).hits.clone();
+        // Paint order can differ from keyboard order. Match every target and
+        // rectangle exactly once, including repeated links on separate lines.
+        for drawn in &view.drawn {
+            let at = hits
+                .iter()
+                .position(|hit| hit == drawn)
+                .unwrap_or_else(|| panic!("drawn control has no matching hit: {drawn:?}"));
+            hits.remove(at);
+        }
+        assert!(hits.is_empty(), "undrawn hit regions: {hits:?}");
+    };
+    check(&mut view);
     // And again while scrolled, where a drift would show first.
     view.set_viewport(760.0, 500.0);
     View::scroll_by(&mut view, MouseScrollDelta::LineDelta(0.0, -5.0));
-    let _ = capture(&mut view);
-    let hits = laid(&mut view).hits.clone();
-    assert_eq!(view.drawn, hits);
+    check(&mut view);
 }
 
 #[test]
@@ -948,15 +966,15 @@ fn the_inspector_shows_one_named_tree_with_no_loose_primitives() {
     );
     let count = |name: &str| snapshot.records.iter().filter(|r| r.name == name).count();
     assert_eq!(count("Welcome header"), 0, "the page has no header for now");
-    assert_eq!(count("Welcome section"), 3);
+    assert_eq!(count("Welcome section"), 5);
     assert_eq!(count("Welcome footer"), 0, "the page has no footer");
     assert_eq!(count("Welcome pair QR"), 1);
     assert_eq!(count("KoruLogo"), 0, "no header, so no mark");
     assert_eq!(count("KoruTextTitle"), 0, "no header, so no greeting");
     assert_eq!(
         count("Welcome row"),
-        8,
-        "every row of all three sections but the six hidden for now"
+        10,
+        "every visible row across all five sections"
     );
     assert_eq!(count("Welcome command"), 1, "the MCP command");
     assert_eq!(count("Welcome agents"), 1, "the MCP row's line of agents");

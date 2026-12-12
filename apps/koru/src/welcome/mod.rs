@@ -575,6 +575,11 @@ impl WelcomeView {
         &self.identity
     }
 
+    #[cfg(test)]
+    pub(crate) fn focused_target(&self) -> Option<Target> {
+        self.focus
+    }
+
     /// Who the page greets — pushed by the container, which owns the answer.
     pub fn set_identity(&mut self, identity: WelcomeIdentity) {
         if identity != self.identity {

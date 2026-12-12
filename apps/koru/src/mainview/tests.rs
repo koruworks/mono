@@ -7984,20 +7984,21 @@ fn a_welcome_tick_reaches_the_container_and_runs_the_existing_command() {
     let TabView::Welcome(welcome) = &mut v.tabs_mut().active_mut().view else {
         panic!("a fresh container opens Welcome")
     };
-    // Tab past Customize to the first row, and press Enter.
+    // Tab through Customize and its quick choices to the first document.
     let ws = &mut workspace.ws;
-    assert!(welcome.key(
-        ws,
-        &Key::Named(winit::keyboard::NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
-    assert!(welcome.key(
-        ws,
-        &Key::Named(winit::keyboard::NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
+    let target = crate::welcome::Target::Row(crate::welcome::RowId::FirstDocument);
+    for _ in 0..64 {
+        if welcome.focused_target() == Some(target) {
+            break;
+        }
+        assert!(welcome.key(
+            ws,
+            &Key::Named(winit::keyboard::NamedKey::Tab),
+            None,
+            ModifiersState::empty()
+        ));
+    }
+    assert_eq!(welcome.focused_target(), Some(target));
     assert!(welcome.key(
         ws,
         &Key::Named(winit::keyboard::NamedKey::Enter),
