@@ -396,7 +396,9 @@ fn the_hidden_rows_and_chat_are_not_on_the_page() {
             RowId::Feedback
         ]
     );
-    assert_eq!(Section::Devices.rows(), [RowId::Computer]);
+    // The Cloud row is in the section; whether it is on the page is the
+    // view's Cloud state (`WelcomeView::rows_of`).
+    assert_eq!(Section::Devices.rows(), [RowId::Cloud, RowId::Computer]);
     assert_eq!(
         Section::Further.rows(),
         [RowId::TerminalAgent, RowId::Mcp],
@@ -746,6 +748,20 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
     );
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
     assert_eq!(view.focus, Some(Target::Customize));
+    // The quick choices follow, line by line, before the first section.
+    let quick = 3 + super::quick::ACCENTS + super::quick::FONTS.len() + super::quick::SIZES.len();
+    for _ in 0..quick {
+        assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
+        assert!(matches!(
+            view.focus,
+            Some(
+                Target::QuickTheme(_)
+                    | Target::QuickAccent(_)
+                    | Target::QuickFont(_)
+                    | Target::QuickSize(_)
+            )
+        ));
+    }
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
     assert_eq!(view.focus, Some(Target::Row(RowId::FirstDocument)));
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
@@ -755,8 +771,9 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
 
     let order = view.focus_order();
     assert!(order.contains(&Target::Email) && order.contains(&Target::PairQr));
-    assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
-    assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
+    for _ in 0..quick + 2 {
+        assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
+    }
     assert_eq!(view.focus, Some(Target::Customize));
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
     assert_eq!(

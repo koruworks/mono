@@ -4229,6 +4229,20 @@ impl<H: Host> OnboardingApp<H> {
             // keep its 16 px modal gutter reachable without clipping.
             .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 640.0))
             .with_theme(window_theme_for_pref());
+        // **The workspace window's titlebar, not AppKit's own.** The setup
+        // card sits over a drawing of the workspace (`draw_profile_setup_
+        // background`), caption and all; a standard titled window put AppKit's
+        // 28 px strip, titled "Koru", above that caption — two headers. The
+        // same three attributes as `open_window`'s give one: the scene runs to
+        // the top edge and the traffic lights sit in the lane, placed below.
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes = attributes
+                .with_title_hidden(true)
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true);
+        }
         if let Some(icon) = self.host.window_icon().or_else(app_icon) {
             attributes = attributes.with_window_icon(Some(icon));
         }
@@ -4248,6 +4262,7 @@ impl<H: Host> OnboardingApp<H> {
         self.view.set_maximized(window.is_maximized());
         if cfg!(target_os = "macos") {
             frame::apply_caption(&window, theme::p().bg, theme::p().text);
+            koru_window::traffic_lights::place(&window, f64::from(theme::CAPTION_H));
         } else {
             frame::apply(&window, theme::p().panel_border, window.is_maximized());
         }
@@ -5654,6 +5669,9 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
                     if self.view.set_maximized(maximized) {
                         frame::apply(&live.window, theme::p().panel_border, maximized);
                     }
+                    // AppKit lays its titlebar out again on every resize; seat
+                    // the lights in the lane again, as the workspace window does.
+                    koru_window::traffic_lights::place(&live.window, f64::from(theme::CAPTION_H));
                     live.window.request_redraw();
                 }
             }
@@ -5749,6 +5767,10 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 self.view.set_window_focused(focused);
+                // A change of key window is another titlebar layout.
+                if let Some(live) = &self.live {
+                    koru_window::traffic_lights::place(&live.window, f64::from(theme::CAPTION_H));
+                }
                 self.request_redraw();
                 if !focused {
                     self.mods = ModifiersState::empty();
@@ -19848,7 +19870,7 @@ impl<H: Host> App<H> {
             VoiceMessage::Offered(chosen) => match *chosen {
                 Ok(entries) if entries.is_empty() => {
                     self.voice.settle();
-                    self.voice_notice(koru_i18n::Key::VoiceDownloadReady);
+                    self.voice_ready_notice();
                 }
                 Ok(entries) => {
                     let offer = crate::voice_install::VoiceOffer {
@@ -19969,7 +19991,7 @@ impl<H: Host> App<H> {
                 match *done {
                     Ok(()) => {
                         tracing::info!(target: "koru::voice", "a voice model was installed");
-                        self.voice_notice(koru_i18n::Key::VoiceDownloadReady);
+                        self.voice_ready_notice();
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -20133,10 +20155,17 @@ impl<H: Host> App<H> {
         }
     }
 
-    /// One translated sentence, in whichever window will take it.
-    fn voice_notice(&mut self, key: koru_i18n::Key) {
-        let message = koru_i18n::t(crate::voice_install::lang(), key).to_owned();
-        self.notice(message);
+    /// **Ready, and how to use it.** Said when a download finishes and when
+    /// set-up finds every model already installed — both are the moment
+    /// somebody wants the next step, which is the shortcut, in this
+    /// platform's spelling (`⌘⇧D` on a Mac, `Ctrl+Shift+D` elsewhere).
+    fn voice_ready_notice(&mut self) {
+        let template = koru_i18n::t(
+            crate::voice_install::lang(),
+            koru_i18n::Key::VoiceDownloadReady,
+        );
+        let chord = koru_keys::label_of(koru_keys::ShortcutId::Dictate);
+        self.notice(koru_i18n::fill(template, &[&chord]));
     }
 }
 
