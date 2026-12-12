@@ -85,6 +85,51 @@ const CLOUD_HINT: &str =
     "Create a free account \u{2014} 1 GB of storage, and your workspaces on every device.";
 const CLOUD_BUTTON: &str = "Create free account";
 
+const ASSISTANTS_TITLE: &str = "Access your workspace from Claude, ChatGPT, Grok and others";
+const ASSISTANTS_BEFORE: &str = "Add Koru as a custom MCP connector, or ";
+const ASSISTANTS_PLUGIN: &str = "download the plugin";
+const ASSISTANTS_AFTER: &str =
+    ". Needs Koru Cloud: an assistant reaches only the Cloud workspaces you approve.";
+/// Koru's hosted MCP server: what a custom connector is pointed at.
+pub(crate) const CLOUD_MCP_SERVER: &str = "https://mcp.koru.do/mcp";
+/// The plugin's releases: the packaged plugin, and how each assistant installs it.
+const PLUGIN_RELEASES_URL: &str = "https://github.com/koruworks/koru-plugin/releases/latest";
+
+/// An assistant with a connectors page of its own to open. Any other client
+/// takes [`CLOUD_MCP_SERVER`] by hand, or the plugin.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Assistant {
+    Claude,
+    ChatGpt,
+    Grok,
+}
+
+impl Assistant {
+    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::ChatGpt, Self::Grok];
+
+    /// The product's own name, which is not translated.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::ChatGpt => "ChatGPT",
+            Self::Grok => "Grok",
+        }
+    }
+
+    /// Where a connector is added — the addresses koru.do/connect opens.
+    /// Claude's takes the name and the server with it; the other two open
+    /// their connectors page, where the copied address is pasted.
+    pub(crate) const fn url(self) -> &'static str {
+        match self {
+            Self::Claude => {
+                "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Koru&connectorUrl=https%3A%2F%2Fmcp.koru.do%2Fmcp"
+            }
+            Self::ChatGpt => "https://chatgpt.com/#settings/Connectors",
+            Self::Grok => "https://grok.com/connectors",
+        }
+    }
+}
+
 const RUNTIMES_TITLE: &str = "Set up your agent runtimes";
 const RUNTIMES_BEFORE: &str =
     "Koru runs coding agents such as Claude Code and Codex on this computer. ";
@@ -146,6 +191,9 @@ const CLOUD_MCP_URL: &str = "https://mcp.koru.do/mcp";
 const CLOUD_PRICING_URL: &str = "https://koru.do/pricing";
 pub(crate) fn cloud_pricing_url() -> &'static str {
     CLOUD_PRICING_URL
+}
+pub(crate) fn plugin_releases_url() -> &'static str {
+    PLUGIN_RELEASES_URL
 }
 const MCP_HINT: &str = "Let your coding agent read and write this workspace. Pick it, then run the command in a terminal.";
 const MCP_COPY: &str = "Copy";
@@ -222,6 +270,12 @@ pub enum WelcomeWant {
     AgentRuntimes,
     /// *Create your first bot* — the New bot dialog.
     FirstBot,
+    /// An assistant's chip — its connectors page, in the browser.
+    OpenAssistant(Assistant),
+    /// *Copy* beside the hosted server's address.
+    CopyCloudMcpUrl,
+    /// *download the plugin* — the plugin's releases page.
+    DownloadPlugin,
 }
 
 /// Whether this computer syncs through Koru Cloud — which decides whether
@@ -379,6 +433,12 @@ pub(crate) enum Target {
     RuntimesLink,
     /// *New bot…* on the first-bot row.
     NewBot,
+    /// One assistant's chip on the assistants row.
+    Assistant(Assistant),
+    /// The hosted server's address and the *Copy* beside it.
+    CopyCloudUrl,
+    /// *download the plugin*, in the assistants row.
+    PluginLink,
     /// A row whose whole surface is the action.
     Row(RowId),
     MicLink,
@@ -483,6 +543,9 @@ impl WelcomeView {
         }
         match (row, self.cloud) {
             (RowId::Cloud, cloud) => cloud == WelcomeCloud::Offline,
+            // The hosted server is Koru Cloud's: a build with none has
+            // nothing for an assistant to connect to.
+            (RowId::Assistants, cloud) => cloud != WelcomeCloud::NotConfigured,
             (RowId::Phone | RowId::Computer | RowId::Watch, WelcomeCloud::Connected) => false,
             _ => true,
         }
@@ -647,6 +710,18 @@ impl WelcomeView {
                 self.wants.push(WelcomeWant::FirstBot);
                 self.tick(RowId::FirstBot);
             }
+            Target::Assistant(assistant) => {
+                self.wants.push(WelcomeWant::OpenAssistant(assistant));
+                self.tick(RowId::Assistants);
+            }
+            Target::CopyCloudUrl => {
+                self.wants.push(WelcomeWant::CopyCloudMcpUrl);
+                self.tick(RowId::Assistants);
+            }
+            Target::PluginLink => {
+                self.wants.push(WelcomeWant::DownloadPlugin);
+                self.tick(RowId::Assistants);
+            }
             Target::MicLink => self.wants.push(WelcomeWant::VoiceSettings),
             Target::ReaderLink => self.wants.push(WelcomeWant::ReaderSettings),
             Target::TerminalSettings => self.wants.push(WelcomeWant::TerminalSettings),
@@ -728,6 +803,7 @@ impl WelcomeView {
                 | RowId::Watch
                 | RowId::Mcp
                 | RowId::Runtimes
+                | RowId::Assistants
                 | RowId::OwnApps => {}
             },
         }

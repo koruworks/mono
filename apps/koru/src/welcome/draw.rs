@@ -423,8 +423,8 @@ impl WelcomeView {
                 }
             }
         }
-        for (format, label, rect) in &row.chips {
-            let target = Target::Import(format);
+        for (target, label, rect) in &row.chips {
+            let target = *target;
             Chip::new(label, false).draw(
                 canvas,
                 root,
@@ -475,8 +475,9 @@ impl WelcomeView {
             canvas.pop_layer();
         }
         if let Some((text, rect)) = &row.code {
-            self.draw_code(canvas, root, text, *rect, ui, Target::CopyMcp);
-            drawn.push((Target::CopyMcp, *rect));
+            let target = layout::code_target(row.id);
+            self.draw_code(canvas, root, text, *rect, ui, target);
+            drawn.push((target, *rect));
         }
         if !row.hints.is_empty() {
             let first = row.hints[0].y;

@@ -40,10 +40,13 @@ pub enum RowId {
     Runtimes,
     /// *Create your first bot* — the New bot dialog.
     FirstBot,
+    /// *Access your workspace from Claude, ChatGPT, Grok and others* — the
+    /// hosted MCP server, as a custom connector or through the plugin.
+    Assistants,
 }
 
 impl RowId {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::FirstDocument,
         Self::Documents,
         Self::Files,
@@ -62,6 +65,7 @@ impl RowId {
         Self::Cloud,
         Self::Runtimes,
         Self::FirstBot,
+        Self::Assistants,
     ];
 
     /// The stable storage key. **Never change one.**
@@ -85,6 +89,7 @@ impl RowId {
             Self::Cloud => "cloud",
             Self::Runtimes => "runtimes",
             Self::FirstBot => "first-bot",
+            Self::Assistants => "assistants",
         }
     }
 
@@ -183,6 +188,7 @@ impl Section {
                 RowId::FirstDocument,
                 RowId::Documents,
                 RowId::Files,
+                RowId::Assistants,
                 RowId::Learn,
                 RowId::AppMenu,
                 RowId::TaskList,

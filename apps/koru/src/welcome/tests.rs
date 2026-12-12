@@ -62,6 +62,59 @@ fn terminal_customization_and_cloud_subscription_have_their_own_links() {
     assert_eq!(cloud_pricing_url(), "https://koru.do/pricing");
 }
 
+/// **Assistants reach Koru through Koru Cloud**, so the row is on the page
+/// only where there is one: each chip opens that assistant's connectors page,
+/// the address is copied for any other client, and the link is the plugin's
+/// releases page.
+#[test]
+fn the_assistants_row_offers_connectors_the_address_and_the_plugin() {
+    let mut view = page();
+    assert!(
+        !view
+            .rows_of(Section::FirstMinutes)
+            .contains(&RowId::Assistants),
+        "a build with no Koru Cloud has nothing to connect to"
+    );
+    view.set_cloud(WelcomeCloud::Offline);
+    assert!(
+        view.rows_of(Section::FirstMinutes)
+            .contains(&RowId::Assistants)
+    );
+    for (target, want) in [
+        (
+            Target::Assistant(Assistant::Claude),
+            WelcomeWant::OpenAssistant(Assistant::Claude),
+        ),
+        (
+            Target::Assistant(Assistant::ChatGpt),
+            WelcomeWant::OpenAssistant(Assistant::ChatGpt),
+        ),
+        (
+            Target::Assistant(Assistant::Grok),
+            WelcomeWant::OpenAssistant(Assistant::Grok),
+        ),
+        (Target::CopyCloudUrl, WelcomeWant::CopyCloudMcpUrl),
+        (Target::PluginLink, WelcomeWant::DownloadPlugin),
+    ] {
+        let rect = rect_of(&mut view, target);
+        assert!(press(&mut view, rect));
+        assert_eq!(view.take_wants(), [want]);
+    }
+    assert!(view.is_done(RowId::Assistants));
+    let row = laid(&mut view)
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .find(|row| row.id == RowId::Assistants)
+        .unwrap();
+    assert_eq!(
+        row.code.as_ref().map(|(text, _)| text.as_str()),
+        Some(CLOUD_MCP_SERVER)
+    );
+    assert!(Assistant::Claude.url().contains("mcp.koru.do%2Fmcp"));
+    assert!(plugin_releases_url().ends_with("koruworks/koru-plugin/releases/latest"));
+}
+
 fn laid(view: &mut WelcomeView) -> &Layout {
     view.ensure_laid()
 }
@@ -312,7 +365,10 @@ fn every_import_chip_names_its_registered_format() {
         .iter()
         .flat_map(|s| s.rows.iter())
         .flat_map(|r| r.chips.iter())
-        .map(|(id, label, _)| (*id, label.clone()))
+        .filter_map(|(target, label, _)| match target {
+            Target::Import(id) => Some((*id, label.clone())),
+            _ => None,
+        })
         .collect();
     let labels: Vec<&str> = chips.iter().map(|(_, label)| label.as_str()).collect();
     assert_eq!(
@@ -392,6 +448,7 @@ fn the_hidden_rows_and_chat_are_not_on_the_page() {
             RowId::FirstDocument,
             RowId::Documents,
             RowId::Files,
+            RowId::Assistants,
             RowId::Reminder,
             RowId::Feedback
         ]

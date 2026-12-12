@@ -141,7 +141,8 @@ pub(super) struct RowLayout {
     pub title_rect: Rect,
     pub sentence: Vec<Run>,
     pub trailing: Trailing,
-    pub chips: Vec<(&'static str, String, Rect)>,
+    /// A line of chips under the sentence: import formats, or assistants.
+    pub chips: Vec<(Target, String, Rect)>,
     pub hints: Vec<HintLine>,
     /// A command to copy, in a code chip under the sentence: what is drawn,
     /// shortened in the middle when it does not fit.
@@ -250,8 +251,24 @@ fn copy(row: RowId, workspace: &str) -> RowCopy {
             ],
         ),
         RowId::FirstBot => (FIRST_BOT_TITLE, plain(FIRST_BOT_HINT)),
+        RowId::Assistants => (
+            ASSISTANTS_TITLE,
+            vec![
+                (ASSISTANTS_BEFORE.to_owned(), None),
+                (ASSISTANTS_PLUGIN.to_owned(), Some(Target::PluginLink)),
+                (ASSISTANTS_AFTER.to_owned(), None),
+            ],
+        ),
     };
     RowCopy { title, sentence }
+}
+
+/// What a row's copyable field, and the *Copy* beside it, copies.
+pub(super) fn code_target(row: RowId) -> Target {
+    match row {
+        RowId::Assistants => Target::CopyCloudUrl,
+        _ => Target::CopyMcp,
+    }
 }
 
 /// Whether the whole row is the row's action.
@@ -466,8 +483,8 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
                     hits.push((link, run.rect()));
                 }
             }
-            for (format, _, rect) in &laid.chips {
-                hits.push((Target::Import(format), *rect));
+            for (target, _, rect) in &laid.chips {
+                hits.push((*target, *rect));
             }
             if let Some(strip) = laid.agents_strip {
                 for (agent, rect, _) in &laid.agents {
@@ -475,7 +492,7 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
                 }
             }
             if let Some((_, rect)) = &laid.code {
-                hits.push((Target::CopyMcp, *rect));
+                hits.push((code_target(id), *rect));
             }
             if let Trailing::Button(_, target, rect) = &laid.trailing {
                 hits.push((*target, *rect));
@@ -589,13 +606,39 @@ fn measure_row(
         chips = formats
             .into_iter()
             .zip(rects)
-            .map(|((format, label), rect)| (format, label, rect))
+            .map(|((format, label), rect)| (Target::Import(format), label, rect))
             .collect();
+    }
+    let mut copy_button = None;
+    let mut code = None;
+    if id == RowId::Assistants {
+        // The assistants with a connectors page of their own, then the
+        // server's address for every other client: one line of two controls,
+        // as the MCP row's command is.
+        let rects = koru_ui::chip::wrap(
+            engine,
+            text_x,
+            bottom + CHIPS_GAP,
+            text_x + text_w,
+            super::Assistant::ALL.iter().map(|a| a.label()),
+        );
+        bottom = koru_ui::chip::bottom(&rects, bottom);
+        chips = super::Assistant::ALL
+            .into_iter()
+            .zip(rects)
+            .map(|(a, rect)| (Target::Assistant(a), a.label().to_owned(), rect))
+            .collect();
+        let copy_w = koru_ui::button::button_width(engine, super::MCP_COPY);
+        let line_h = koru_ui::button::H;
+        let y = bottom + CODE_GAP;
+        let field_w = (text_w - copy_w - CODE_GAP).max(40.0);
+        let shown = elide_middle(engine, super::CLOUD_MCP_SERVER, field_w);
+        code = Some((shown, Rect::new(text_x, y, field_w, line_h)));
+        copy_button = Some(Rect::new(text_x + field_w + CODE_GAP, y, copy_w, line_h));
+        bottom = y + line_h;
     }
     let mut agents = Vec::new();
     let mut agents_strip = None;
-    let mut copy_button = None;
-    let mut code = None;
     if id == RowId::Mcp {
         // **Every agent on one line**, never wrapped: a line wider than the
         // row scrolls sideways inside it (the wheel, and Tab to a chip).
@@ -709,8 +752,8 @@ fn measure_row(
         ),
         (RowId::TerminalAgent, Some(tw)) => Trailing::Code(super::AGENT_COMMAND, slot(tw, KEY_H)),
         // Not in the row's right-hand slot but beside the command it copies.
-        (RowId::Mcp, _) => copy_button.map_or(Trailing::None, |rect| {
-            Trailing::Button(super::MCP_COPY, Target::CopyMcp, rect)
+        (RowId::Mcp | RowId::Assistants, _) => copy_button.map_or(Trailing::None, |rect| {
+            Trailing::Button(super::MCP_COPY, code_target(id), rect)
         }),
         _ => Trailing::None,
     };

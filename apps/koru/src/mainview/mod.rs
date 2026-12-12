@@ -10895,6 +10895,15 @@ impl MainView {
                 WelcomeWant::FirstBot => {
                     self.open_new_bot_dialog(new_bot::Opener::Elsewhere);
                 }
+                WelcomeWant::OpenAssistant(assistant) => {
+                    self.ask_pane(PaneRequest::OpenUri(assistant.url()));
+                }
+                WelcomeWant::CopyCloudMcpUrl => {
+                    koru_editor::clipboard::put_system_text(crate::welcome::CLOUD_MCP_SERVER);
+                }
+                WelcomeWant::DownloadPlugin => {
+                    self.ask_pane(PaneRequest::OpenUri(crate::welcome::plugin_releases_url()));
+                }
                 WelcomeWant::Import(format) => {
                     self.ask_pane(PaneRequest::ImportContent {
                         format,
