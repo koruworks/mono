@@ -25,6 +25,7 @@ pub(super) fn fixture() -> (RosterBot, ReferenceSummary) {
             name: bot.name.clone(),
             avatar: Some(bot.avatar),
             active: true,
+            deleted: false,
         }],
         status: ReferenceStatus::Working,
         title: "Proposal".into(),
@@ -49,7 +50,11 @@ fn resolve_with(v: &mut MainView, reply: Result<(RosterBot, ReferenceSummary), K
     let (send, recv) = std::sync::mpsc::channel();
     assert!(
         send.send(reply.map(|(bot, summary)| Resolved {
-            bot,
+            names: Default::default(),
+            bot: Some(bot),
+            room: None,
+            held: None,
+            revision: 1,
             summary,
             accounts: vec![]
         }))
@@ -253,7 +258,7 @@ fn measured_controls_share_pointer_keyboard_and_accessible_bounds_at_narrow_and_
             let area = Rect::new(12., 32., width, 610.);
             p.measure(&mut v.engine, lang, area, true, true);
             let controls: Vec<_> = p.header.controls().collect();
-            assert_eq!(controls.len(), 3);
+            assert_eq!(controls.len(), 4);
             for &(c, r) in &controls {
                 assert!(
                     r.x >= area.x - 0.1 && r.x + r.w <= area.x + width + 0.1,

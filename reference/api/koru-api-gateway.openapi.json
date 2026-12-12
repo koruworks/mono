@@ -10206,6 +10206,16 @@
                 ],
                 "type": "string"
               },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Exact Trash operation shown in the deletion confirmation.",
+                "format": "uuid",
+                "type": "string"
+              },
               "thread": {
                 "$ref": "#/components/schemas/ChatId"
               }
@@ -10213,7 +10223,9 @@
             "required": [
               "kind",
               "id",
-              "thread"
+              "thread",
+              "revision",
+              "source"
             ],
             "type": "object"
           },
@@ -14784,6 +14796,19 @@
                   "purge_thread"
                 ],
                 "type": "string"
+              },
+              "room": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RoomConfirmation"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
               },
               "thread": {
                 "format": "uuid",
@@ -24903,6 +24928,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "deleted": {
+            "description": "Only permanent deletion removes membership. A temporarily archived\nor trashed Bot is inactive and retains its identity.",
+            "type": "boolean"
+          },
           "name": {
             "type": "string"
           }
@@ -26316,6 +26345,26 @@
         "required": [
           "thread",
           "title"
+        ],
+        "type": "object"
+      },
+      "RoomConfirmation": {
+        "additionalProperties": false,
+        "description": "The exact state the person confirmed. Restoring and trashing the\nsame Room again always invalidates the previous confirmation.",
+        "properties": {
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "source"
         ],
         "type": "object"
       },

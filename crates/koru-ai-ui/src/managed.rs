@@ -82,6 +82,7 @@ pub(crate) struct Live {
 pub(crate) struct State {
     pub navigation: crate::managed_navigation::State,
     pub snapshot: wire::Snapshot,
+    pub room_changed: bool,
     pub attention: crate::managed_attention::State,
     pub questions: Vec<wire::Question>,
     pub requests_dirty: bool,
@@ -184,6 +185,7 @@ impl State {
                 &mut opened.navigation,
             )),
             snapshot: opened.snapshot.clone(),
+            room_changed: opened.snapshot.room.is_some(),
             attention: crate::managed_attention::State::new(std::mem::take(&mut opened.attention)),
             questions: std::mem::take(&mut opened.questions),
             requests_dirty: true,
@@ -311,6 +313,30 @@ impl State {
             .apply(&feed, &self.snapshot, &self.snapshot, &published);
         self.observe_live(feed) || tools_changed
     }
+    pub(crate) fn can_stop(&self) -> bool {
+        if self.snapshot.room.is_some() {
+            self.room_stop_target().is_some()
+        } else {
+            self.primary_turn().is_some()
+        }
+    }
+
+    /// Room Stop fences the floor, even while a speaker is parked without
+    /// an attached provider session. Pauses have their own card actions.
+    pub(crate) fn room_stop_target(&self) -> Option<Uuid> {
+        let room = self.snapshot.room.as_ref()?;
+        let turns = &self.snapshot.turns;
+        turns
+            .iter()
+            .find(|t| matches!(t.state.as_str(), "running" | "needs_you" | "parked"))
+            .map(|t| t.id)
+            .or_else(|| {
+                room.queue_target.filter(|_| {
+                    room.pause_target.is_none() && turns.iter().any(|t| t.state == "interrupted")
+                })
+            })
+    }
+
     pub fn primary_turn(&self) -> Option<wire::Turn> {
         let bot = self.snapshot.conversation.label.bot_id.as_uuid();
         self.snapshot
@@ -366,7 +392,9 @@ impl State {
         let old = &self.snapshot;
         let new = &update.snapshot;
         let snapshot_context_changed = old.context_usage != new.context_usage;
+        self.room_changed |= old.room != new.room;
         let mut changed = tools_changed
+            || old.room != new.room
             || old.conversation.chat != new.conversation.chat
             || old.joined != new.joined
             || old.participants != new.participants
@@ -666,6 +694,7 @@ impl State {
     pub fn ingest(&mut self, message: wire::Message) -> bool {
         if self.messages.get(&message.sequence).is_some_and(|old| {
             old.id == message.id
+                && old.sender_info == message.sender_info
                 && old.content.body == message.content.body
                 && old.content.references == message.content.references
         }) {

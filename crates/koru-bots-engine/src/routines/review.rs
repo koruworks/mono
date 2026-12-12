@@ -593,7 +593,9 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
 }
 
 impl Database {
-    /// Only the current questions, failed starts and Room pauses for this assignment.
+    /// Current questions, failed starts and Room pauses for this assignment.
+    /// A conversation upgraded through AddParticipant without an assignment
+    /// exposes only its own pause to participating Bots of the same owner.
     /// Check the target separately: a settled thread is an authorized empty
     /// queue, whereas a draft or an inaccessible conversation is refused.
     pub(crate) fn assignment_reviews(
@@ -615,7 +617,26 @@ impl Database {
             |r| r.get(0),
         )?;
         if !submitted {
-            return Err(Error::NotAllowed);
+            let upgraded: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads t JOIN room_floor rf ON rf.thread=t.id
+                    JOIN participants p ON p.thread=t.id AND p.kind='bot'
+                    WHERE t.id=?1 AND t.kind='conversation' AND t.lifecycle='active'
+                      AND p.participant=?2 AND rf.owner=?3
+                      AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id))",
+                params![thread.to_string(), bot.to_string(), who.owner],
+                |r| r.get(0),
+            )?;
+            if !upgraded {
+                return Err(Error::NotAllowed);
+            }
+            let items = room_hop_pauses(c, who, bot, Some(thread))?;
+            return Ok(Page {
+                bot,
+                count: items.len() as u64,
+                items,
+                next: None,
+                routines: Vec::new(),
+            });
         }
         let mut items = conversation_questions(c, who, bot, Some(thread))?;
         items.extend(conversation_failed_starts(c, who, bot, Some(thread))?);

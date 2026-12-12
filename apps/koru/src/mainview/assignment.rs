@@ -28,6 +28,10 @@ use panel::{Action, Page};
 use uuid::Uuid;
 use work::{Bot, Draft, Job};
 
+pub(super) fn room_bot_count(count: usize, lang: koru_i18n::Lang) -> String {
+    koru_i18n::fill(t(lang, Key::AssignRoomBots), &[&count.to_string()])
+}
+
 type Pending<T> = Option<Receiver<Result<T, Key>>>;
 
 fn background<T: Send + 'static>(
@@ -203,7 +207,9 @@ impl MainView {
             pages,
             draft: Draft {
                 id: Uuid::new_v4(),
-                bot,
+                preparation: Uuid::new_v4(),
+                bots: bot.into_iter().collect(),
+                mentions: Vec::new(),
                 thread: None,
                 files: Vec::new(),
                 entity: EntityOrigin {
@@ -318,6 +324,11 @@ impl MainView {
                 Ok(bots) => self.assignments.bots = bots,
                 Err(error) => self.assignments.error = Some(error),
             }
+            if let Some(m) = &mut self.assignments.modal
+                && m.page == Page::Bots
+            {
+                m.show_bots(&self.assignments.bots);
+            }
             changed = true;
             if self.assignments.picker_open {
                 self.sync_assignment_picker();
@@ -334,6 +345,7 @@ impl MainView {
         }
         if let Some(modal) = self.assignments.modal.as_mut() {
             if let Some(result) = poll(&mut modal.job) {
+                modal.hits.clear();
                 modal.submitting = false;
                 let result = result.and_then(|(draft, result)| {
                     modal.draft = draft;
@@ -346,16 +358,18 @@ impl MainView {
                         document: modal.document,
                         node: modal.node,
                         thread,
-                        label: modal
-                            .draft
-                            .bot
-                            .as_ref()
-                            .map(|b| format!("@{}", b.name))
-                            .unwrap_or_default(),
+                        label: match modal.draft.bots.as_slice() {
+                            [] => String::new(),
+                            [bot] => format!("@{}", bot.name),
+                            members => room_bot_count(members.len(), crate::format::lang()),
+                        },
                     });
                     self.assignments.modal = None;
                 } else {
-                    modal.error = result.err()
+                    modal.error = result.err();
+                    if modal.draft.bots.is_empty() {
+                        modal.show_bots(&self.assignments.bots);
+                    }
                 }
                 changed = true;
             }
@@ -404,17 +418,37 @@ impl MainView {
                 self.assignments.load(workspace);
                 return;
             }
-            Action::Choose(index) => {
-                let Some(bot) = self.assignments.bots.get(index).cloned() else {
-                    return;
-                };
-                modal.page(Page::Compose);
-                if modal.draft.bot.as_ref().is_some_and(|b| b.id != bot.id)
-                    && modal.draft.thread.is_some()
-                {
-                    Job::Switch(bot)
+            Action::Address(index) => {
+                modal.draft.address(index);
+                modal.focus = action;
+                return;
+            }
+            Action::Choose(index) | Action::RemoveBot(index) => {
+                let mut members = modal.draft.bots.clone();
+                if matches!(action, Action::Choose(_)) {
+                    let Some(bot) = self.assignments.bots.get(index) else {
+                        return;
+                    };
+                    if members.len() >= work::MAX_BOTS || modal.draft.includes(bot.id) {
+                        return;
+                    }
+                    members.push(bot.clone());
+                } else if index < members.len() {
+                    members.remove(index);
                 } else {
-                    modal.draft.bot = Some(bot);
+                    return;
+                }
+                modal.page(Page::Compose);
+                if modal.draft.thread.is_some() && modal.draft.files.is_empty() {
+                    Job::Switch(members)
+                } else {
+                    modal.error = modal
+                        .draft
+                        .switch_with(members, |_| Err(Key::AssignUnavailable))
+                        .err();
+                    if modal.draft.bots.is_empty() {
+                        modal.show_bots(&self.assignments.bots);
+                    }
                     return;
                 }
             }
@@ -426,10 +460,15 @@ impl MainView {
                 return;
             }
             Action::Remove(index) => {
+                modal.hits.clear();
                 if index < modal.draft.context.len() {
                     modal.draft.context.remove(index);
                 }
                 modal.focus = Action::Input;
+                return;
+            }
+            Action::Go(Page::Bots) => {
+                modal.show_bots(&self.assignments.bots);
                 return;
             }
             Action::Go(page) => {

@@ -114,7 +114,11 @@ pub fn build_row(engine: &mut TextEngine, row: &mut Paragraph, viewport_w: f32) 
         row.lang_chip_w = engine.simple_layout(label, theme::role::hint()).width() + 6.0;
     }
     let line_box = step.size * step.line_height;
-    let pill_style = PillTextStyle::new(step.size, line_box).with_stack(row.font_choice().stack());
+    let avail = text_available_width(row, viewport_w);
+    row.assignment_width = avail;
+    let pill_style = PillTextStyle::new(step.size, line_box)
+        .with_stack(row.font_choice().stack())
+        .with_assignment_width(avail);
     let tab_width = row
         .text
         .contains('\t')
@@ -138,7 +142,6 @@ pub fn build_row(engine: &mut TextEngine, row: &mut Paragraph, viewport_w: f32) 
     // left edge and nothing widened the right.
     // A code block keeps a right gutter for the copy icon and language chip
     // so the first line wraps before them instead of running under them.
-    let avail = text_available_width(row, viewport_w);
     let font_cx = &mut engine.font_cx;
     let layout_cx = &mut engine.layout_cx;
 
@@ -1415,7 +1418,8 @@ pub fn visit_pills(
 ) {
     let step = row.type_step();
     let style = PillTextStyle::new(step.size, step.size * step.line_height)
-        .with_stack(row.font_choice().stack());
+        .with_stack(row.font_choice().stack())
+        .with_assignment_width(row.assignment_width);
     for line in row.layout.lines() {
         let baseline = line.metrics().baseline;
         for item in line.items() {

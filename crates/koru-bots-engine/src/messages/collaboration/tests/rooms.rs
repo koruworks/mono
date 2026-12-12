@@ -164,6 +164,19 @@ fn reservation_freezes_membership_and_explicit_initial_mentions_are_ordered() {
         })
         .unwrap();
     let thread: Uuid = serde_json::from_value(draft).unwrap();
+    assert_eq!(
+        f.db.assignment_reviews(&f.person, a, thread).err(),
+        Some(Error::NotAllowed)
+    );
+    assert_eq!(
+        f.action(Command::AddParticipant {
+            id: Uuid::new_v4(),
+            thread,
+            bot: c
+        })
+        .err(),
+        Some(Error::NotAllowed)
+    );
     let file = crate::attachments::tests::record(thread, 13);
     f.db.stage_attachment(&f.person, &file).unwrap();
     request.attachments.push(file.attachment.id.as_uuid());
@@ -337,6 +350,117 @@ fn deleted_lead_refuses_unaddressed_followup_even_when_another_member_spoke_last
     })
     .unwrap();
     assert!(f.follow(thread, b, vec![]).is_ok());
+}
+
+#[test]
+fn an_upgraded_conversation_exposes_only_its_exact_pause_to_authorized_members() {
+    let mut f = Fixture::new(3);
+    let (a, b, other) = (f.bots[0].0, f.bots[1].0, f.bots[2].0);
+    let thread =
+        f.db.accept_message(
+            &f.person,
+            &Envelope {
+                id: Uuid::new_v4(),
+                to: a,
+                thread: None,
+                body: "Initial message".into(),
+                mentions: vec![],
+                attachments: vec![],
+                references: vec![],
+                in_reply_to: None,
+                deadline_ms: None,
+                reply_to: ReplyTo::Thread,
+            },
+            2,
+        )
+        .unwrap()
+        .answer
+        .thread;
+    assert_eq!(
+        f.db.assignment_reviews(&f.person, a, thread).err(),
+        Some(Error::NotAllowed)
+    );
+    f.action(Command::AddParticipant {
+        id: Uuid::new_v4(),
+        thread,
+        bot: b,
+    })
+    .unwrap();
+    let (worker, secret) = f.session(thread, a);
+    let session = f.db.session_head(worker, thread).unwrap().unwrap();
+    let d =
+        f.db.claim_session_messages(worker, session, Resume::Rebuilt, 65536, 3)
+            .unwrap()
+            .unwrap();
+    f.db.delivery_accepted(d.turn, d.id).unwrap();
+    let mut messages = vec![];
+    for _ in 0..5 {
+        let result = f
+            .invoke(
+                worker,
+                &secret,
+                "handoff_in_room",
+                &json!({"request_id":Uuid::new_v4(),"to":b,"body":"Review"}),
+            )
+            .unwrap();
+        messages.push(serde_json::from_value::<Uuid>(result["message"].clone()).unwrap());
+    }
+    f.publish(&d);
+    f.settle_four(thread, b, &messages[..4], true);
+    let page = f.db.assignment_reviews(&f.person, b, thread).unwrap();
+    assert_eq!((page.count, page.items.len()), (1, 1));
+    let item = &page.items[0];
+    assert!(
+        item.assignment_origin.is_none() && item.question.is_none() && item.failed_start.is_none()
+    );
+    let pause = item.room_hop_pause.unwrap();
+    assert_eq!(pause.thread, thread);
+    assert_eq!(
+        f.db.assignment_reviews(&f.person, other, thread).err(),
+        Some(Error::NotAllowed)
+    );
+    for who in [
+        Person {
+            owner: f.person.owner.clone(),
+            sender: "other sender".into(),
+        },
+        Person {
+            owner: "other owner".into(),
+            sender: f.person.sender.clone(),
+        },
+    ] {
+        assert_eq!(
+            f.db.assignment_reviews(&who, a, thread).err(),
+            Some(Error::NotAllowed)
+        );
+    }
+    f.action(Command::StopRoom {
+        id: Uuid::new_v4(),
+        thread,
+        target: pause.target,
+    })
+    .unwrap();
+    assert_eq!(
+        f.db.assignment_reviews(&f.person, a, thread).unwrap().count,
+        0
+    );
+    // A non-assignment failure remains in the existing Main queue only.
+    f.follow(thread, b, vec![b]).unwrap();
+    let turn = f.claim(b, thread).turn;
+    f.db.connection.execute(
+        "UPDATE turns SET state='needs_you',details=CAST(json_set(CAST(details AS TEXT),'$.setup_failure','provider') AS BLOB) WHERE id=?1",
+        [turn.id.to_string()]
+    ).unwrap();
+    assert!(
+        f.db.routine_reviews(&f.person, b, None)
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.failed_start.is_some())
+    );
+    let only_pause = f.db.assignment_reviews(&f.person, b, thread).unwrap();
+    assert!(only_pause.items.is_empty());
+    assert_eq!(only_pause.count, 0);
 }
 
 #[test]

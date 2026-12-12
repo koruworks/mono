@@ -115,7 +115,7 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
     }
     if let Some(thread) = koru_core::attributes::assignment_thread(attr) {
         return PillInfo {
-            kind: PillKind::Assignment(0, koru_draw::pill::AssignmentMark::None),
+            kind: PillKind::Assignment(0.into(), koru_draw::pill::AssignmentMark::None),
             label: attr
                 .label
                 .clone()

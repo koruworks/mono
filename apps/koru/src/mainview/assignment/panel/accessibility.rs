@@ -19,13 +19,18 @@ impl Composer {
     // attachments can shift into a removed chip's position.
     fn instance(&self, owner: &Assignments, action: Option<Action>, index: usize) -> u64 {
         let mut rev = Revision::new();
-        rev.uuid(self.draft.id).str(&format!("{:?}", self.page));
+        rev.uuid(self.draft.id)
+            .uuid(self.draft.preparation)
+            .str(&format!("{:?}", self.page));
         match action {
             Some(action) => {
                 rev.str(&format!("{action:?}"));
                 match action {
                     Action::Choose(i) => {
                         rev.uuid(owner.bots[i].id.as_uuid());
+                    }
+                    Action::Address(i) | Action::RemoveBot(i) => {
+                        rev.uuid(self.draft.bots[i].id.as_uuid());
                     }
                     Action::Remove(i) => {
                         rev.uuid(self.draft.context[i].document_id);
@@ -54,7 +59,10 @@ impl MainView {
         let rows = modal.rows(owner, cx.lang);
         let layout = Layout::new(modal, cx.viewport, cx.lang.is_rtl(), rows.len());
         let mut title = t(cx.lang, Key::AssignToBot).to_owned();
-        if let Some(bot) = modal.draft.bot.as_ref() {
+        for (i, bot) in modal.draft.bots.iter().enumerate() {
+            if i > 0 {
+                title.push_str(", @");
+            }
             title.push_str(&bot.name);
         }
         if let Some(key) = modal
@@ -94,6 +102,11 @@ impl MainView {
                     }
                     if field {
                         node = node.with_value(modal.input.value());
+                    }
+                    if let Action::Address(index) = action {
+                        node = node.with_selected(
+                            modal.draft.mentions.contains(&modal.draft.bots[index].id),
+                        );
                     }
                     if let Action::Context(index) = action {
                         node = node.with_selected(
@@ -180,6 +193,20 @@ impl MainView {
         let Some((index, action)) = self.assignment_target(target) else {
             return false;
         };
+        let offset = self
+            .assignments
+            .modal
+            .as_ref()
+            .map(|m| {
+                Layout::new(
+                    m,
+                    self.viewport,
+                    crate::format::lang().is_rtl(),
+                    m.rows(&self.assignments, crate::format::lang()).len(),
+                )
+                .reveal(index)
+            })
+            .unwrap_or_default();
         let Some(m) = self.assignments.modal.as_mut() else {
             return false;
         };
@@ -195,10 +222,7 @@ impl MainView {
             _ => return false,
         }
         m.focus = action;
-        let view = Rect::new(0., 0., self.viewport.0, self.viewport.1);
-        m.offset = m
-            .offset
-            .clamp((index + 1).saturating_sub(visible(view)), index);
+        m.offset = offset;
         true
     }
 

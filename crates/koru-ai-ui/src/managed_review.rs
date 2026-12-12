@@ -374,7 +374,9 @@ impl ChatSurface {
     pub(crate) fn accepted_review_context(&mut self, attachment: &Attachment) {
         // An assignment's live composer is ordinary conversation input.
         // Only the exact Answer receipt can settle its question.
-        if attachment.detail.item.assignment_origin.is_some() {
+        if attachment.detail.item.assignment_origin.is_some()
+            || attachment.detail.item.room_hop_pause.is_some()
+        {
             self.review.stamp = None;
             self.refresh_reviews();
             return;
@@ -436,6 +438,7 @@ impl ChatSurface {
         detail.item.review = Some(how.to_owned());
         // An answered question is read again, not answered again.
         detail.item.question = None;
+        detail.item.room_hop_pause = None;
         self.review
             .done
             .retain(|d| d.item.occurrence != detail.item.occurrence);
@@ -469,7 +472,9 @@ impl ChatSurface {
     /// it; the composer keeps the keys it held.
     fn close_review(&mut self) -> bool {
         self.review.targets.clear();
-        self.review.answer = None;
+        if self.review.answer.take().is_some() {
+            self.waiting = self.attempt.is_some();
+        }
         self.review.seek = false;
         if self.review.assignment.take().is_some() {
             self.review.pending = None;
@@ -589,7 +594,9 @@ impl ChatSurface {
             .iter()
             .find(|item| {
                 item.occurrence == occurrence
-                    && (item.question.is_some() || item.failed_start.is_some())
+                    && (item.question.is_some()
+                        || item.failed_start.is_some()
+                        || item.room_hop_pause.is_some())
             })
             .cloned()
         {
@@ -597,6 +604,8 @@ impl ChatSurface {
                 review_question_markdown(self.lang, &item, question)
             } else if let Some(failed) = item.failed_start.as_ref() {
                 review_failed_start_markdown(self.lang, &item, failed)
+            } else if let Some(pause) = item.room_hop_pause.as_ref() {
+                t(self.lang, Words::RoomChatPause).replace("{count}", &self.number(pause.hop_count))
             } else {
                 String::new()
             };
@@ -1104,7 +1113,7 @@ impl ChatSurface {
         self.review_displayed().is_some_and(|d| {
             matches!(
                 d.item.review.as_deref(),
-                Some("pending" | "question" | "failed_start")
+                Some("pending" | "question" | "failed_start" | "room_hop_pause")
             )
         })
     }
@@ -1115,6 +1124,49 @@ impl ChatSurface {
     /// The displayed item's failed start, when it is one.
     fn review_failed_start(&self) -> Option<&wire::FailedStart> {
         self.review_displayed()?.item.failed_start.as_ref()
+    }
+
+    fn room_pause(&self) -> Option<&koru_ai_core::bots::references::RoomHopPause> {
+        self.review_displayed()?.item.room_hop_pause.as_ref()
+    }
+
+    /// The obligation identity is the pause's fence, shared by every
+    /// participant's Main and the thread pane. Wait for the exact receipt.
+    fn decide_room_pause(&mut self, stop: bool) -> bool {
+        use koru_ai_wire::bot_threads::Command as C;
+        let Some(pause) = self.room_pause() else {
+            return false;
+        };
+        let thread = ChatId::from_uuid(pause.thread);
+        let target = pause.target;
+        if self.review.assignment.is_some()
+            && self
+                .room_info()
+                .is_none_or(|r| r.pause_target != Some(target))
+        {
+            self.refresh_room();
+            self.review.stamp = None;
+            self.refresh_reviews();
+            return false;
+        }
+        let id = Uuid::new_v4();
+        let command = if stop {
+            C::StopRoom { id, thread, target }
+        } else {
+            C::ContinueRoom { id, thread, target }
+        };
+        if !self.queue_command(Command::Engine { thread, command }) {
+            return false;
+        }
+        self.review.answer = Some((thread, id, target));
+        true
+    }
+
+    pub(crate) fn room_pause_receipt(&mut self, thread: ChatId, request: Uuid) -> bool {
+        let Some(target) = self.room_pause().map(|p| p.target) else {
+            return false;
+        };
+        self.assignment_answered(thread, request, target)
     }
     /// **The question's or approval's answers as buttons**: approval choices,
     /// or one question with options (not secret), while its Bot still listens.
@@ -1377,6 +1429,21 @@ impl ChatSurface {
                 ));
             }
             return actions;
+        }
+        if let Some(pause) = self.room_pause() {
+            return vec![
+                (
+                    Part::Action(0),
+                    t(self.lang, Words::RoomChatContinue)
+                        .replace("{count}", &self.number(pause.hop_limit)),
+                    true,
+                ),
+                (
+                    Part::StopWaiting,
+                    t(self.lang, Words::RoomChatStop).into(),
+                    false,
+                ),
+            ];
         }
         if self.review_question().is_some() {
             let is_conversation = self
@@ -1954,7 +2021,7 @@ impl ChatSurface {
     }
     /// The composer's hint while a result card is attached.
     pub(crate) fn review_placeholder(&self) -> Option<String> {
-        if !self.review.open {
+        if !self.review.open || self.room_info().is_some() {
             return None;
         }
         let state = self.managed.as_ref()?;
@@ -2121,6 +2188,13 @@ impl ChatSurface {
                 return self.clear_reviews(bot, part == Part::ConfirmPause);
             }
             _ => {}
+        }
+        if self.room_pause().is_some() && matches!(part, Part::Action(_) | Part::StopWaiting) {
+            return match part {
+                Part::Action(0) => self.decide_room_pause(false),
+                Part::StopWaiting => self.decide_room_pause(true),
+                _ => false,
+            };
         }
         if self.review_question().is_some()
             && matches!(part, Part::Action(_) | Part::Skip | Part::OpenConversation)

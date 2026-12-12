@@ -7,6 +7,7 @@
 mod accessibility;
 mod artifacts;
 mod header;
+mod rooms;
 
 use super::{MainView, Pending, background, poll, work};
 use crate::{
@@ -46,7 +47,8 @@ struct Pane {
     tab: u64,
     workspace: Option<WorkspaceId>,
     nonce: Uuid,
-    thread: ChatId,
+    thread: Option<ChatId>,
+    rooms: rooms::State,
     job: Pending<Resolved>,
     error: Option<Key>,
     session: Option<Session>,
@@ -59,7 +61,11 @@ struct Pane {
 }
 
 struct Resolved {
-    bot: RosterBot,
+    names: HashMap<Uuid, String>,
+    bot: Option<RosterBot>,
+    room: Option<koru_ai_core::bots::references::RoomInfo>,
+    held: Option<koru_ai_core::bots::references::RoomThread>,
+    revision: u64,
     summary: ReferenceSummary,
     accounts: Vec<koru_ai_ui::AgentAccountsView>,
 }
@@ -84,21 +90,27 @@ impl Slot {
             .is_some_and(|pane| pane.session.is_some())
     }
     pub(crate) fn pending(&self) -> bool {
-        self.current.as_ref().is_some_and(|pane| pane.job.is_some()) || self.artifact_pending()
-    }
-    pub(crate) fn waiting(&self) -> bool {
-        self.open() && (!self.mounted() || self.showing_artifacts())
-    }
-    pub(crate) fn blocks_composer(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|p| p.session.is_none() || p.header.focus.is_some() || p.list.is_some())
+            .is_some_and(|pane| pane.job.is_some() || pane.rooms.pending())
+            || self.artifact_pending()
+    }
+    pub(crate) fn waiting(&self) -> bool {
+        self.open()
+            && (!self.mounted()
+                || self.showing_artifacts()
+                || self.current.as_ref().is_some_and(|p| p.rooms.overlay()))
+    }
+    pub(crate) fn blocks_composer(&self) -> bool {
+        self.current.as_ref().is_some_and(|p| {
+            p.session.is_none() || p.header.focus.is_some() || p.list.is_some() || p.rooms.overlay()
+        })
     }
     pub(crate) fn thread(&self) -> Option<Uuid> {
         self.current
             .as_ref()
-            .filter(|pane| pane.session.is_some())
-            .map(|p| p.thread.as_uuid())
+            .filter(|pane| pane.summary().is_some())
+            .and_then(|p| p.thread.map(|t| t.as_uuid()))
     }
     pub(crate) fn resized(&mut self) {
         if let Some(pane) = self.current.as_mut() {
@@ -123,13 +135,26 @@ fn resolve(thread: ChatId) -> Pending<Resolved> {
             .into_iter()
             .find(|s| s.target == target)
             .ok_or(Key::AssignUnavailable)?;
-        let bot_id = BotId::from_uuid(
-            summary
-                .participants
-                .first()
-                .ok_or(Key::AssignUnavailable)?
-                .bot_id,
-        );
+        let snapshot = match client
+            .ai()
+            .bot_thread(&Command::Read { thread })
+            .map_err(|e| work::failure(&e.code))?
+        {
+            Response::Read { snapshot } if snapshot.conversation.chat.id == thread => snapshot,
+            Response::Room { room } if room.thread == thread.as_uuid() => {
+                return Ok(Resolved {
+                    bot: None,
+                    names: Default::default(),
+                    accounts: vec![],
+                    revision: room.revision,
+                    room: Some(room.room.clone()),
+                    held: Some(room),
+                    summary,
+                });
+            }
+            _ => return Err(Key::AssignUnavailable),
+        };
+        let bot_id = snapshot.conversation.label.bot_id;
         let BotResponse::Bot { bot } = client
             .ai()
             .bots(&BotCommand::Read { bot_id })
@@ -144,7 +169,15 @@ fn resolve(thread: ChatId) -> Pending<Resolved> {
         let accounts =
             crate::agent_accounts::bot_chat_views(&bot_id.as_uuid().hyphenated().to_string());
         Ok(Resolved {
-            bot: bot.into(),
+            names: work::bots(client, bot.home_workspace.as_uuid())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|b| (b.id.as_uuid(), b.name))
+                .collect(),
+            bot: Some(bot.into()),
+            room: snapshot.room,
+            held: None,
+            revision: snapshot.revision,
             summary,
             accounts,
         })
@@ -173,7 +206,7 @@ impl MainView {
         let tab = self.tabs().active_tab().id;
         let workspace = self.current_workspace();
         if let Some(pane) = self.assignment_slot.current.as_mut()
-            && pane.thread == thread
+            && pane.thread == Some(thread)
             && pane.tab == tab
             && pane.workspace == workspace
         {
@@ -193,6 +226,15 @@ impl MainView {
             }
             return true;
         }
+        self.start_assignment_pane(Some(thread), tab, workspace)
+    }
+
+    fn start_assignment_pane(
+        &mut self,
+        thread: Option<ChatId>,
+        tab: u64,
+        workspace: Option<WorkspaceId>,
+    ) -> bool {
         self.close_assignment_pane();
         self.assignment_slot.current = Some(Box::new(Pane {
             follow_up: false,
@@ -200,7 +242,8 @@ impl MainView {
             workspace,
             nonce: Uuid::new_v4(),
             thread,
-            job: resolve(thread),
+            rooms: Default::default(),
+            job: thread.and_then(resolve),
             error: None,
             session: None,
             list: None,
@@ -231,7 +274,7 @@ impl MainView {
         if self.dismiss_stale_assignment_pane() {
             return true;
         }
-        let artifacts_changed = self.maintain_assignment_artifacts();
+        let artifacts_changed = self.maintain_assignment_artifacts() | self.maintain_room();
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return artifacts_changed;
         };
@@ -252,23 +295,30 @@ impl MainView {
 
     fn install_assignment_pane(&mut self, data: Resolved) -> bool {
         let Resolved {
+            names,
             bot,
+            room,
+            held,
+            revision,
             summary,
             accounts,
         } = data;
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
         };
-        if summary.target != (ReferenceTarget::Conversation { thread: p.thread })
-            || p.session.is_some()
-            || !summary
-                .participants
-                .first()
-                .is_some_and(|b| b.bot_id == bot.id.as_uuid())
-        {
+        let Some(thread) = p.thread else { return false };
+        if summary.target != (ReferenceTarget::Conversation { thread }) || p.session.is_some() {
             return false;
         }
-        let thread = p.thread;
+        p.rooms.room = room;
+        p.rooms.revision = revision;
+        let Some(bot) = bot else {
+            p.rooms.held = held;
+            p.rooms.summary = Some(summary);
+            p.rooms.fetch_history(thread);
+            p.header.invalidate();
+            return true;
+        };
         let follow_up = p.follow_up;
         let owned = OwnedConversation {
             chat: thread,
@@ -313,6 +363,7 @@ impl MainView {
             .or_else(|| self.assignment_slot.drafts.remove(&thread))
             .unwrap_or_else(|| AiChatView::owned(owned.clone()).into_surface());
         session.bind_owned(owned);
+        session.set_mention_names(&names);
         session.set_agent_accounts(accounts);
         let needs_you = !follow_up && summary.status == ReferenceStatus::NeedsYou;
         if follow_up {
@@ -340,17 +391,31 @@ impl MainView {
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
         };
-        let Some(session) = &mut p.session else {
+        let Some(prior) = p.summary() else {
             return false;
         };
-        let Some(summary) = summaries
-            .iter()
-            .find(|s| s.target == session.summary.target)
-        else {
+        let Some(summary) = summaries.iter().find(|s| s.target == prior.target) else {
             return false;
         };
-        if summary == &session.summary {
+        if summary == prior {
             return false;
+        }
+        // A different window can remove or restore the Bot supplying the
+        // model/settings. Resolve the new entry point on that transition only.
+        if p.rooms.active() && !p.rooms.overlay() && prior.participants != summary.participants {
+            let lost_entry = p.session.as_ref().is_some_and(|s| {
+                let entry = |participant: &koru_ai_core::bots::references::ReferenceParticipant| {
+                    participant.bot_id == s.bot.id.as_uuid() && participant.active
+                };
+                prior.participants.iter().any(entry) && !summary.participants.iter().any(entry)
+            });
+            let resumed = p.rooms.held.is_some()
+                && !prior.participants.iter().any(|p| p.active)
+                && summary.participants.iter().any(|p| p.active);
+            if lost_entry || resumed {
+                self.close_assignment_pane();
+                return self.open_assignment_pane(summary.target.thread());
+            }
         }
         if summary.artifact_count == 0 {
             p.list = None;
@@ -361,7 +426,11 @@ impl MainView {
                 p.header.focus = None;
             }
         }
-        session.summary = summary.clone();
+        if let Some(session) = &mut p.session {
+            session.summary = summary.clone();
+        } else {
+            p.rooms.summary = Some(summary.clone());
+        }
         p.header.invalidate();
         true
     }
@@ -384,6 +453,7 @@ impl MainView {
             bot,
             ..
         }) = p.session
+            && let Some(thread) = p.thread
         {
             let mut session = std::mem::replace(&mut self.ai_chat, ordinary);
             let mut returned = false;
@@ -392,7 +462,7 @@ impl MainView {
                     if let Some(tab) = group.tabs_mut().iter_mut().find(|t| t.id == id)
                         && let TabView::Bot(view) = &mut tab.view
                         && view.bot() == Some(bot.id)
-                        && view.chat_id() == p.thread
+                        && view.chat_id() == thread
                         && let Some(chat) = view.conversation_mut()
                     {
                         chat.swap_surface(&mut session);
@@ -407,14 +477,14 @@ impl MainView {
                     session.deactivate();
                 }
                 if promote || session.has_unsent_draft() {
-                    self.assignment_slot.drafts.insert(p.thread, session);
+                    self.assignment_slot.drafts.insert(thread, session);
                 }
             }
             if promote {
-                self.open_bot_conversation(bot, p.thread);
+                self.open_bot_conversation(bot, thread);
                 // If a second door opened the tab during resolution, keep
                 // its own draft intact and stop the parked session's reader.
-                if let Some(unclaimed) = self.assignment_slot.drafts.get_mut(&p.thread) {
+                if let Some(unclaimed) = self.assignment_slot.drafts.get_mut(&thread) {
                     unclaimed.deactivate();
                 }
             }
@@ -428,9 +498,8 @@ impl MainView {
         // A pinned document can live outside the workspace showing in
         // Explore. Only the authorized thread summary names the source.
         // The window workspace guards session changes, not navigation.
-        let session = p.session.as_ref()?;
-        let origin = session.summary.origin.as_ref()?;
-        if session.bot.home.as_uuid() != origin.workspace_id {
+        let origin = p.summary()?.origin.as_ref()?;
+        if p.home()? != origin.workspace_id {
             return None;
         }
         Some(DocumentTarget {

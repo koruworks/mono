@@ -186,6 +186,7 @@ impl Gateway {
                 id,
                 bot: Some(bot),
                 thread: chat.as_uuid(),
+                room: None,
             },
         };
         let result: koru_bots_engine::messages::Receipt<person::Purged> =

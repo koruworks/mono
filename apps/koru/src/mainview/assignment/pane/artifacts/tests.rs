@@ -235,7 +235,7 @@ fn split_popover_pages_and_focus_are_addressed_to_the_opening() {
     assert!(!v.assignment_slot.artifact_popup());
     assert_eq!(
         v.assignment_slot.current.as_ref().unwrap().thread,
-        summary.target.thread()
+        Some(summary.target.thread())
     );
 }
 
@@ -282,11 +282,19 @@ fn only_selecting_artifacts_loads_a_page_and_leaving_drops_the_receiver() {
     assert!(v.assignment_slot.showing_artifacts());
     let l = v.assignment_slot.list_mut(false).unwrap();
     assert!(l.page.is_some());
-    l.page = channel(Ok(page(2, false)));
+    let mut records = page(2, false);
+    records.items[0].bot_name_snapshot = "Former author".into();
+    records.items[1].bot = Some(bot.id.as_uuid());
+    records.items[1].bot_name_snapshot = "Current author".into();
+    l.page = channel(Ok(records));
     assert!(v.maintain_assignment_pane());
     paint(&mut v, false);
     let l = v.assignment_slot.list(false).unwrap();
     assert_eq!(l.hits.len(), 2);
+    assert!(l.hits[0].2.contains(
+        &t(crate::format::lang(), Key::RoomChatRemoved).replace("{name}", "Former author")
+    ));
+    assert!(l.hits[1].2.contains("Current author"));
     assert!(
         l.hits[0]
             .2

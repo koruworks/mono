@@ -6,7 +6,7 @@ use super::{MainView, Pending, background, poll, work};
 use crate::mainview::{MenuAction, MenuAnchor, MenuSubject, OpenWhere, TabView, ToastPayload};
 use koru_ai_core::{
     ChatId,
-    bots::references::{ReferenceStatus, ReferenceSummary},
+    bots::references::{ReferenceStatus, ReferenceSummary, RoomInfo},
 };
 use koru_api_client::bot_threads::{ActiveTurn, Command, Response, Turn};
 use koru_core::{AttrId, DocumentId, NodeId, WorkspaceDoc, WorkspaceId};
@@ -155,6 +155,34 @@ fn stop_target(turns: &[ActiveTurn], waiting: u64, opened_at_ms: i64) -> Result<
         worker: turn.worker.ok_or(Key::AssignUnavailable)?,
         session: turn.session.ok_or(Key::AssignUnavailable)?,
     })
+}
+
+/// A Room owns the whole chain. A waiting person message is not a Room
+/// stop target, and a new speaker must never inherit a stale menu gesture.
+fn room_stop(
+    id: Uuid,
+    thread: ChatId,
+    room: &RoomInfo,
+    turns: &[ActiveTurn],
+    opened_at_ms: i64,
+    updated_at_ms: i64,
+) -> Result<Command, Key> {
+    if updated_at_ms > opened_at_ms {
+        return Err(Key::AssignUnavailable);
+    }
+    let target = match turns
+        .iter()
+        .filter(|t| matches!(t.state.as_str(), "running" | "needs_you" | "parked"))
+        .max_by_key(|t| t.created_at_ms)
+    {
+        Some(turn) if turn.created_at_ms > opened_at_ms => return Err(Key::AssignUnavailable),
+        Some(turn) => turn.id,
+        None => room
+            .pause_target
+            .or(room.queue_target)
+            .ok_or(Key::AssignStopWaiting)?,
+    };
+    Ok(Command::StopRoom { id, thread, target })
 }
 
 impl MainView {
@@ -327,6 +355,16 @@ impl MainView {
         let thread = ChatId::from_uuid(target.thread);
         match verb {
             Verb::Open => self.open_assignment_pane(thread),
+            // Retained Rooms have no Bot tab to promote. The pane resolves
+            // the authorized Room history without inventing a Bot identity.
+            Verb::Tab
+                if self.assignment_summary(target.thread).is_some_and(|s| {
+                    !s.participants.is_empty()
+                        && !s.participants.iter().any(|b| b.active && !b.deleted)
+                }) =>
+            {
+                self.open_assignment_pane(thread)
+            }
             Verb::Tab
                 if self.assignment_slot.mounted()
                     && self.assignment_slot.thread() == Some(target.thread) =>
@@ -350,13 +388,27 @@ impl MainView {
                     if snapshot.conversation.chat.id != thread {
                         return Err(Key::AssignUnavailable);
                     }
-                    let turn = stop_target(
-                        &snapshot.turns,
-                        snapshot.waiting_messages,
-                        target.opened_at_ms,
-                    )?;
                     let id = Uuid::new_v4();
-                    match call(Command::Stop { id, turn })? {
+                    let command = if let Some(room) = &snapshot.room {
+                        room_stop(
+                            id,
+                            thread,
+                            room,
+                            &snapshot.turns,
+                            target.opened_at_ms,
+                            snapshot.conversation.chat.updated_at.millis(),
+                        )?
+                    } else {
+                        Command::Stop {
+                            id,
+                            turn: stop_target(
+                                &snapshot.turns,
+                                snapshot.waiting_messages,
+                                target.opened_at_ms,
+                            )?,
+                        }
+                    };
+                    match call(command)? {
                         Response::Stopped { request, .. } if request == id => Ok(()),
                         _ => Err(Key::AssignUnavailable),
                     }

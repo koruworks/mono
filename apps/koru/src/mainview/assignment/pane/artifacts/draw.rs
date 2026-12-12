@@ -169,6 +169,16 @@ impl List {
                 .h(Length::Runtime(ROW, "compact button row"));
             let primary = matches!(action, Some(Row::Item(0))) && !popup;
             let show_open = matches!(action, Some(Row::Item(_))) && !popup;
+            let author = match action {
+                Some(Row::Item(i)) => self.authors.get(&self.items[i].id).map(|(name, deleted)| {
+                    if *deleted {
+                        t(lang, Key::RoomChatRemoved).replace("{name}", name)
+                    } else {
+                        name.clone()
+                    }
+                }),
+                _ => None,
+            };
             if let Some(a) = action {
                 let spoken = if show_open {
                     format!("{} {label}", t(lang, Key::ArtifactsOpen))
@@ -180,6 +190,9 @@ impl List {
                 } else {
                     spoken
                 };
+                let spoken = author
+                    .as_ref()
+                    .map_or_else(|| spoken.clone(), |name| format!("{spoken} · {name}"));
                 rows.push((a, id, spoken.clone()));
                 line = line
                     .id(id)
@@ -201,8 +214,18 @@ impl List {
                 .named("Artifact title")
                 .role(roles::META)
                 .truncate()
-                .fill()
                 .emphasis(action == Some(Row::Thread));
+            let name = if let Some(author) = author {
+                col("Artifact and author").fill().child(name).child(
+                    text(author)
+                        .named("Author")
+                        .role(roles::META)
+                        .ink(Ink::Secondary)
+                        .truncate(),
+                )
+            } else {
+                name.fill()
+            };
             let badge = text(t(lang, Key::AssignmentArtifactPrimary))
                 .named("Primary")
                 .role(roles::META)

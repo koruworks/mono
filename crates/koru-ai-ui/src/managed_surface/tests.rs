@@ -4,6 +4,156 @@ use crate::managed::tests::opened;
 use crate::reader::Reader;
 use std::sync::mpsc::{Receiver, SyncSender};
 
+pub(crate) fn fixture_room(ids: &[uuid::Uuid]) -> koru_ai_core::bots::references::RoomInfo {
+    use koru_ai_core::bots::references::{ReferenceParticipant, RoomInfo};
+    RoomInfo {
+        workspace_id: uuid::Uuid::new_v4(),
+        lead_bot: ids.first().copied(),
+        last_active_bot: None,
+        hop_count: 0,
+        hop_limit: 4,
+        paused_reason: None,
+        pause_target: None,
+        queue_target: None,
+        participants: ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| ReferenceParticipant {
+                bot_id: *id,
+                name: format!("Specialist {i}"),
+                avatar: Some(i as u8),
+                active: true,
+                deleted: false,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn room_addresses_are_ordered_chips_not_prose_and_inactive_recipients_keep_the_draft() {
+    let (mut surface, commands, _) = surface();
+    let a = uuid::Uuid::new_v4();
+    let b = uuid::Uuid::new_v4();
+    let c = uuid::Uuid::new_v4();
+    let mut room = fixture_room(&[a, b, c]);
+    room.participants[2].active = false;
+    let state = surface.managed.as_mut().unwrap();
+    state.snapshot.turns.clear();
+    state.snapshot.room = Some(room);
+    state.snapshot.conversation.label.bot_id = koru_ai_core::bots::BotId::from_uuid(a);
+    surface.sync_room_choices();
+    surface.set_mention_choices(&crate::ExtraSection::default());
+    assert_eq!(
+        surface
+            .mention_choices()
+            .choices
+            .iter()
+            .map(|choice| choice.id.clone())
+            .collect::<Vec<_>>(),
+        [a.to_string(), b.to_string()]
+    );
+    assert_eq!(
+        surface.composer_placeholder_key(),
+        koru_i18n::Key::RoomChatPlaceholder
+    );
+    let draft =
+        format!("@Specialist 2 [[koru://bot/{b}#B]] [[koru://bot/{a}#A]] [[koru://bot/{b}#B]]");
+    surface.composer.set_message(&draft, |_| String::new());
+    assert!(surface.send_composer());
+    let (thread, command) = commands
+        .try_iter()
+        .find_map(|c| match c {
+            Command::Engine {
+                thread,
+                command: command @ C::Send { .. },
+            } => Some((thread, command)),
+            _ => None,
+        })
+        .expect("one native send");
+    let C::Send { mentions, .. } = &command else {
+        panic!()
+    };
+    assert_eq!(
+        mentions.iter().map(|b| b.as_uuid()).collect::<Vec<_>>(),
+        [b, a]
+    );
+    assert!(surface.managed_failed(
+        thread,
+        command,
+        koru_ai_wire::Failure {
+            code: "needs_lead".into(),
+            message: "developer".into(),
+            retryable: false,
+            details: Default::default()
+        }
+    ));
+    assert_eq!(
+        surface.status.as_deref(),
+        Some(koru_i18n::t(
+            surface.lang,
+            koru_i18n::Key::RoomChatNeedsLead
+        ))
+    );
+    surface
+        .managed
+        .as_mut()
+        .unwrap()
+        .snapshot
+        .room
+        .as_mut()
+        .unwrap()
+        .participants[1]
+        .active = false;
+    assert!(surface.send_composer());
+    assert!(commands.try_recv().is_err());
+    assert_eq!(surface.composer.message().markdown, draft);
+    assert_eq!(
+        surface.status.as_deref(),
+        Some(koru_i18n::t(surface.lang, koru_i18n::Key::RoomChatStale))
+    );
+    surface.leave_managed();
+    assert!(surface.mention_choices().choices.is_empty());
+}
+
+#[test]
+fn room_stop_fences_the_actual_floor_even_while_parked() {
+    let (mut view, jobs, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let other = uuid::Uuid::new_v4();
+    state.snapshot.room = Some(fixture_room(&[host, other]));
+    let turn = &mut state.snapshot.turns[0];
+    turn.bot = other;
+    turn.state = "parked".into();
+    turn.session = None;
+    let active = turn.id;
+    assert!(view.activate_send_button());
+    let Command::Engine {
+        thread,
+        command: command @ C::StopRoom { .. },
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&command,C::StopRoom{thread:room,target,..} if *target==active && *room==thread)
+    );
+    assert!(view.managed_failed(
+        thread,
+        command,
+        koru_ai_wire::Failure {
+            code: "queue_full".into(),
+            message: "developer".into(),
+            retryable: false,
+            details: Default::default()
+        }
+    ));
+    assert_eq!(
+        view.status.as_deref(),
+        Some(koru_i18n::t(view.lang, koru_i18n::Key::RoomChatQueueFull))
+    );
+}
+
 #[test]
 fn a_new_native_question_stays_after_the_previous_answer_while_waiting() {
     let (mut surface, _, _) = surface();

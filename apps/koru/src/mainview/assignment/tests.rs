@@ -9,14 +9,16 @@ fn draft() -> Draft {
     let document_id = Uuid::new_v4();
     Draft {
         id: Uuid::new_v4(),
+        preparation: Uuid::new_v4(),
         thread: None,
         files: Vec::new(),
-        bot: Some(Bot {
+        mentions: vec![],
+        bots: vec![Bot {
             id: BotId::mint(),
             name: "Research".into(),
             avatar: 1,
             role: Uuid::new_v4(),
-        }),
+        }],
         entity: EntityOrigin {
             workspace_id,
             document_id,
@@ -31,6 +33,244 @@ fn draft() -> Draft {
             title: "Seed investors".into(),
         }],
     }
+}
+
+#[test]
+fn room_reserves_the_same_ordered_members_and_requires_cancel_before_reselection() {
+    use koru_api_client::bot_threads::Response;
+    let mut room = draft();
+    room.bots.extend(draft().bots);
+    room.bots.extend(draft().bots);
+    let members: Vec<_> = room.bots.iter().map(|b| b.id).collect();
+    let request = room.id;
+    let preparation = room.preparation;
+    let thread = ChatId::new();
+    let id = koru_ai_core::ChatAttachmentId::new();
+    room.files.push(work::File {
+        id,
+        name: "brief".into(),
+        pending: Some("brief".into()),
+    });
+    let failed = room.stage_with(
+        |command| {
+            assert!(matches!(command, Command::PrepareAssignment{id,assignees,..} if id == preparation && assignees==members));
+            Ok(thread)
+        },
+        |_,_,_|Err(Key::AssignOffline)
+    );
+    assert_eq!(failed, Err(Key::AssignOffline));
+    let replacement = room.bots[1..].to_vec();
+    assert_eq!(
+        room.switch_with(replacement.clone(), |_| panic!("pending upload")),
+        Err(Key::AssignRoomFiles)
+    );
+    room.stage_with(
+        |_| panic!("retry must reuse the reservation"),
+        |held, file, _| {
+            assert_eq!((held, file.id), (thread, id));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        room.switch_with(replacement.clone(), |_| panic!("staged upload")),
+        Err(Key::AssignRoomFiles)
+    );
+    room.address(2);
+    room.address(0);
+    let Command::Assign {
+        id: sent,
+        thread: held,
+        assignees,
+        mentions,
+        attachments,
+        ..
+    } = room.submit("Ask @somebody".into()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((sent, held), (request, Some(thread)));
+    assert_eq!(assignees, members);
+    assert_eq!(mentions, [members[2], members[0]]);
+    assert_eq!(attachments, [id.as_uuid()]);
+    room.files.clear();
+    assert_eq!(
+        room.switch_with(replacement.clone(), |_| Err(Key::AssignDenied)),
+        Err(Key::AssignDenied)
+    );
+    assert_eq!(
+        room.switch_with(replacement.clone(), |_| Ok(
+            Response::CancelledPreparedAssignment {
+                thread: ChatId::new()
+            }
+        )),
+        Err(Key::AssignUnavailable)
+    );
+    assert_eq!((room.id, room.thread), (request, Some(thread)));
+    room.switch_with(replacement, |command|{
+        assert!(matches!(command,Command::CancelPreparedAssignment{thread:cancelled} if cancelled==thread));
+        Ok(Response::CancelledPreparedAssignment{thread})
+    }).unwrap();
+    assert_eq!(
+        room.id, request,
+        "an unknown Assign receipt must remain deduplicated"
+    );
+    assert_ne!(room.preparation, preparation);
+    assert_eq!(room.thread, None);
+    assert_eq!(room.bots[0].id, members[1]);
+    assert_eq!(room.mentions, [members[2]]);
+    let mut duplicates = room.bots.clone();
+    duplicates.push(duplicates[0].clone());
+    assert_eq!(
+        room.switch_with(duplicates, |_| panic!()),
+        Err(Key::AssignUnavailable)
+    );
+}
+
+#[test]
+fn room_chips_route_only_explicit_choices_in_order_and_reflow_for_rtl() {
+    use crate::mainview::accessibility::Shell;
+    use accesskit::Action as Request;
+    use koru_workspace_host::accessibility::{ViewSlot, WindowSlot};
+    use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
+    let (mut view, mut workspace) = super::super::harness::container();
+    view.viewport = (840., 640.);
+    let cx = Shell {
+        window: WindowSlot::from_raw(9),
+        view: ViewSlot::from_raw(3),
+        viewport: view.viewport,
+        lang: koru_i18n::Lang::En,
+    };
+    view.seat_accessibility(cx.window);
+    assert!(view.begin_assignment(DocumentId::new(), NodeId::new(), "Plan".into(), None, false));
+    view.assignments.listing = None;
+    view.assignments.bots = (0..9)
+        .map(|i| Bot {
+            id: BotId::mint(),
+            name: format!("Bot{i}"),
+            avatar: i,
+            role: Uuid::new_v4(),
+        })
+        .collect();
+    let ids: Vec<_> = view.assignments.bots.iter().map(|b| b.id).collect();
+    view.assignment_action(Action::Choose(0));
+    view.assignment_action(Action::Go(Page::Bots));
+    assert_eq!(
+        view.assignments.modal.as_ref().unwrap().focus,
+        Action::Choose(1)
+    );
+    view.assignment_key(
+        &Input::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty(),
+    );
+    let m = view.assignments.modal.as_ref().unwrap();
+    let Command::Assign {
+        assignees,
+        mentions,
+        ..
+    } = m.draft.submit("@Bot1 @Bot8".into()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(assignees, ids[..2]);
+    assert!(mentions.is_empty());
+    let dialog = view.assignment_semantics(&cx).unwrap();
+    assert_eq!(dialog.bounds.unwrap().w, 580.);
+    let mut chips = dialog.children.iter().filter(|n| n.selected == Some(false));
+    let lead = chips.next().unwrap();
+    let other = chips.next().unwrap();
+    assert!(
+        lead.label
+            .as_ref()
+            .unwrap()
+            .contains(t(cx.lang, Key::RoomPaneLead))
+    );
+    assert!(lead.bounds.unwrap().x < other.bounds.unwrap().x);
+    assert_eq!(lead.bounds.unwrap().y, other.bounds.unwrap().y);
+    assert!(view.accessibility_action(&mut workspace.ws, other.occurrence, Request::Click, None));
+    assert!(view.accessibility_action(&mut workspace.ws, lead.occurrence, Request::Click, None));
+    let m = view.assignments.modal.as_ref().unwrap();
+    assert_eq!(m.draft.mentions, [ids[1], ids[0]]);
+    view.assignment_key(
+        &Input::Named(NamedKey::Space),
+        None,
+        ModifiersState::empty(),
+    );
+    assert_eq!(
+        view.assignments.modal.as_ref().unwrap().draft.mentions,
+        [ids[1]]
+    );
+    let rtl = view
+        .assignment_semantics(&Shell {
+            lang: koru_i18n::Lang::Ar,
+            ..cx
+        })
+        .unwrap();
+    let mut chips = rtl.children.iter().filter(|n| n.selected.is_some());
+    assert!(chips.next().unwrap().bounds.unwrap().x > chips.next().unwrap().bounds.unwrap().x);
+    view.draw_assignment(&mut vello::Scene::new(), vello::kurbo::Affine::IDENTITY);
+    let m = view.assignments.modal.as_ref().unwrap();
+    let (x, y) = m
+        .hits
+        .iter()
+        .find(|(a, _)| *a == Action::Go(Page::Bots))
+        .unwrap()
+        .1
+        .centre();
+    view.assignment_click(x, y);
+    assert_eq!(view.assignments.modal.as_ref().unwrap().page, Page::Bots);
+    for i in 2..9 {
+        view.assignment_action(Action::Choose(i));
+        if i < 7 {
+            view.assignment_action(Action::Go(Page::Bots));
+        }
+    }
+    let m = view.assignments.modal.as_ref().unwrap();
+    assert_eq!(m.draft.bots.len(), work::MAX_BOTS);
+    let Command::Assign {
+        assignees,
+        mentions,
+        ..
+    } = m.draft.submit("@Bot8".into()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(assignees, ids[..8]);
+    assert_eq!(mentions, [ids[1]]);
+    for lang in koru_i18n::Lang::ALL {
+        let node = view
+            .assignment_semantics(&Shell {
+                lang,
+                viewport: (278., 280.),
+                ..cx
+            })
+            .unwrap();
+        assert!(
+            node.children
+                .iter()
+                .any(|c| c.label.as_deref() == Some(t(lang, Key::AssignRoomStart)))
+        );
+        for rect in node.children.iter().filter_map(|n| n.bounds) {
+            assert!(
+                rect.x >= 0. && rect.x + rect.w <= 278. && rect.y >= 0. && rect.y + rect.h <= 280.
+            );
+        }
+    }
+    view.assignment_action(Action::RemoveBot(0));
+    let m = view.assignments.modal.as_ref().unwrap();
+    assert_eq!(m.draft.bots[0].id, ids[1]);
+    assert!(!view.accessibility_action(&mut workspace.ws, lead.occurrence, Request::Click, None));
+    view.assignment_action(Action::RemoveBot(0));
+    assert!(
+        view.assignments
+            .modal
+            .as_ref()
+            .unwrap()
+            .draft
+            .mentions
+            .is_empty()
+    );
 }
 
 #[test]
@@ -65,7 +305,7 @@ fn assignment_chips_are_removable_and_blank_instructions_keep_the_origin() {
 fn assignment_forbidden_and_offline_keep_staged_ids_for_retry_or_cancel() {
     let mut draft = draft();
     let thread = ChatId::new();
-    let request = draft.id;
+    let request = draft.preparation;
     let mut uploads = Vec::new();
     for name in ["brief.png", "budget.pdf"] {
         draft.files.push(work::File {
@@ -196,7 +436,7 @@ fn assignment_box_keeps_instructions_on_refusal_and_escape_does_not_write() {
         None,
         true
     ));
-    view.assignments.bots = vec![draft().bot.unwrap()];
+    view.assignments.bots = draft().bots;
     view.assignment_action(Action::Choose(0));
     assert!(view.delegation_open());
     let id = view.assignments.modal.as_ref().unwrap().draft.id;
@@ -254,7 +494,7 @@ fn assignment_modal_publishes_controls_focus_and_errors_and_rejects_stale_action
             None,
             false
         ));
-        view.assignments.bots = vec![draft().bot.unwrap()];
+        view.assignments.bots = draft().bots;
         view.assignments.listing = None;
     };
     open(&mut view);

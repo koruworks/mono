@@ -83,6 +83,112 @@ fn tick(view: &mut ChatSurface, boot: Uuid, summary_rev: u64) {
     );
 }
 
+#[test]
+fn a_lone_hop_pause_is_actionable_in_the_room_and_main_until_the_exact_receipt() {
+    for stop in [false, true] {
+        let (mut side, side_jobs, thread) = pane();
+        let (mut main, main_jobs, _) = surface();
+        idle(&mut main);
+        main.review = Default::default();
+        let bot = side.review_subject().unwrap().0;
+        main.managed
+            .as_mut()
+            .unwrap()
+            .snapshot
+            .conversation
+            .label
+            .bot_id = bot;
+        let mut item = assignment(thread);
+        item.question = None;
+        if stop {
+            // An additional conversation upgraded via AddParticipant.
+            item.assignment_origin = None;
+        }
+        item.review = Some("room_hop_pause".into());
+        let target = item.occurrence;
+        item.room_hop_pause = Some(koru_ai_core::bots::references::RoomHopPause {
+            thread: thread.as_uuid(),
+            target,
+            hop_limit: 4,
+            hop_count: 4,
+        });
+        let mut room =
+            crate::managed_surface::tests::fixture_room(&[bot.as_uuid(), Uuid::new_v4()]);
+        room.pause_target = Some(target);
+        room.paused_reason = Some("hop_limit".into());
+        side.managed.as_mut().unwrap().snapshot.room = Some(room);
+        main.refresh_reviews();
+        deliver(&mut main, &main_jobs, vec![item.clone()]);
+        assert!(main.review_label().is_some());
+        assert!(main.open_routine_result(bot, target));
+        deliver(&mut side, &side_jobs, vec![item]);
+        draw(&mut side, 440.);
+        draw(&mut main, 820.);
+        assert_eq!(side.review_actions(), main.review_actions());
+        assert!(side.review_words().1.contains("4"));
+        assert!(
+            side.review_parts().contains(&Part::Action(0))
+                && side.review_parts().contains(&Part::StopWaiting)
+        );
+        let (here, jobs, there, other) = if stop {
+            (&mut main, &main_jobs, &mut side, &side_jobs)
+        } else {
+            (&mut side, &side_jobs, &mut main, &main_jobs)
+        };
+        let label = if stop {
+            "Stop here"
+        } else {
+            "Continue 4 more rounds"
+        };
+        let key = here
+            .attention_card_semantics()
+            .unwrap()
+            .controls
+            .into_iter()
+            .find(|c| c.name == label)
+            .unwrap()
+            .key;
+        assert!(here.attention_card_activate(key));
+        assert!(!here.attention_card_activate(key));
+        let Command::Engine {
+            thread: called,
+            command,
+        } = jobs.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(called, thread);
+        let (id, room, head) = match command {
+            C::ContinueRoom { id, thread, target } if !stop => (id, thread, target),
+            C::StopRoom { id, thread, target } if stop => (id, thread, target),
+            _ => panic!("wrong Room command"),
+        };
+        assert_eq!((room, head), (thread, target));
+        let receipt = |request| {
+            if stop {
+                R::Stopped {
+                    request,
+                    cancelled: 1,
+                    replayed: false,
+                }
+            } else {
+                R::Changed {
+                    request,
+                    replayed: false,
+                }
+            }
+        };
+        here.managed_reply(thread, receipt(Uuid::new_v4()));
+        assert!(here.review.open);
+        assert!(here.managed_reply(thread, receipt(id)));
+        assert!(!here.review.open);
+        assert!(!here.attention_card_activate(key));
+        tick(there, Uuid::new_v4(), 17);
+        deliver(there, other, vec![]);
+        assert!(!there.review.open);
+    }
+}
+
 fn draw(view: &mut ChatSurface, width: f32) {
     view.viewport = Rect::new(0., 0., width, 760.);
     view.composer_hit_rect = Rect::new(16., 690., width - 32., 54.);

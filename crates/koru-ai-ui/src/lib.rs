@@ -2902,10 +2902,7 @@ impl ChatSurface {
             return self.leave_input_walk();
         }
         if matches!(key, Key::Named(NamedKey::Escape))
-            && self
-                .managed
-                .as_ref()
-                .is_some_and(|s| s.primary_turn().is_some())
+            && self.managed.as_ref().is_some_and(|s| s.can_stop())
         {
             if self.tool_mode_open
                 || self.tool_access_open
@@ -3027,11 +3024,7 @@ impl ChatSurface {
 
     /// Whether a first Escape is still waiting for its second at `now`.
     fn stop_armed(&self, now: Instant) -> bool {
-        (self.attempt.is_some()
-            || self
-                .managed
-                .as_ref()
-                .is_some_and(|s| s.primary_turn().is_some()))
+        (self.attempt.is_some() || self.managed.as_ref().is_some_and(|s| s.can_stop()))
             && self
                 .stop_armed_at
                 .is_some_and(|at| now.saturating_duration_since(at) < STOP_ESCAPE_WINDOW)
@@ -4622,6 +4615,9 @@ impl ChatSurface {
                     | Command::AnswerQuestions(..)
                     | Command::Engine {
                         command: koru_ai_wire::bot_threads::Command::Send { .. }
+                            | koru_ai_wire::bot_threads::Command::AddParticipant { .. }
+                            | koru_ai_wire::bot_threads::Command::ContinueRoom { .. }
+                            | koru_ai_wire::bot_threads::Command::StopRoom { .. }
                             | koru_ai_wire::bot_threads::Command::Join { .. },
                         ..
                     }
@@ -8642,7 +8638,9 @@ impl ChatSurface {
     }
 
     fn composer_placeholder_key(&self) -> koru_i18n::Key {
-        if !self.chat_is_empty() {
+        if self.room_info().is_some() {
+            koru_i18n::Key::RoomChatPlaceholder
+        } else if !self.chat_is_empty() {
             koru_i18n::Key::AiComposerContinuePlaceholder
         } else if self
             .transcript

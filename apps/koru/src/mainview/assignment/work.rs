@@ -99,9 +99,16 @@ pub(super) struct File {
 
 #[derive(Clone)]
 pub(super) struct Draft {
+    /// The final Assign receipt stays stable for the life of the composer,
+    /// even after a lost reply followed by a change of audience.
     pub id: Uuid,
+    /// Staging has a separate receipt per selection.
+    pub preparation: Uuid,
     pub entity: EntityOrigin,
-    pub bot: Option<Bot>,
+    /// Stable selection order. The first member is the lead.
+    pub bots: Vec<Bot>,
+    /// Only explicit member selections route work. Prose never grants access.
+    pub mentions: Vec<BotId>,
     pub context: Vec<SuppliedContextRef>,
     pub files: Vec<File>,
     pub thread: Option<ChatId>,
@@ -111,10 +118,69 @@ pub(super) enum Job {
     Attach(String),
     Remove(usize),
     Submit(String),
-    Switch(Bot),
+    Switch(Vec<Bot>),
 }
 
+pub(super) const MAX_BOTS: usize = 8;
+
 impl Draft {
+    pub fn includes(&self, bot: BotId) -> bool {
+        self.bots.iter().any(|b| b.id == bot)
+    }
+
+    pub fn address(&mut self, index: usize) {
+        let Some(bot) = self.bots.get(index) else {
+            return;
+        };
+        if let Some(i) = self.mentions.iter().position(|id| *id == bot.id) {
+            self.mentions.remove(i);
+        } else if self.bots.len() > 1 {
+            self.mentions.push(bot.id);
+        }
+    }
+
+    fn valid_members(bots: &[Bot]) -> bool {
+        bots.len() <= MAX_BOTS
+            && bots
+                .iter()
+                .enumerate()
+                .all(|(i, bot)| !bots[..i].iter().any(|other| other.id == bot.id))
+    }
+
+    fn assignees(&self) -> Result<Vec<BotId>, Key> {
+        if self.bots.is_empty() || !Self::valid_members(&self.bots) {
+            return Err(Key::AssignUnavailable);
+        }
+        Ok(self.bots.iter().map(|bot| bot.id).collect())
+    }
+
+    pub fn switch_with(
+        &mut self,
+        bots: Vec<Bot>,
+        cancel: impl FnOnce(Command) -> Result<Response, Key>,
+    ) -> Result<(), Key> {
+        // Uploads are scoped to the exact ordered membership reserved by
+        // PrepareAssignment. Never copy staged bytes to another audience.
+        if !self.files.is_empty() {
+            return Err(Key::AssignRoomFiles);
+        }
+        if !Self::valid_members(&bots) {
+            return Err(Key::AssignUnavailable);
+        }
+        if let Some(request) = self.cancel() {
+            if !matches!(cancel(request)?, Response::CancelledPreparedAssignment { thread } if Some(thread) == self.thread)
+            {
+                return Err(Key::AssignUnavailable);
+            }
+            self.thread = None;
+        }
+        self.preparation = Uuid::new_v4();
+        self.mentions
+            .retain(|id| bots.len() > 1 && bots.iter().any(|bot| bot.id == *id));
+        self.bots = bots;
+        Ok(())
+    }
+
     pub fn toggle(&mut self, page: SuppliedContextRef) {
         if let Some(index) = self
             .context
@@ -132,14 +198,16 @@ impl Draft {
     }
 
     pub fn submit(&self, instructions: String) -> Result<Command, Key> {
-        if self.files.iter().any(|f| f.pending.is_some()) {
+        if self.files.iter().any(|f| f.pending.is_some())
+            || self.mentions.iter().any(|id| !self.includes(*id))
+        {
             return Err(Key::AssignUnavailable);
         }
         Ok(Command::Assign {
             id: self.id,
             thread: self.thread,
-            assignees: vec![self.bot.as_ref().ok_or(Key::AssignUnavailable)?.id],
-            mentions: Vec::new(),
+            assignees: self.assignees()?,
+            mentions: self.mentions.clone(),
             entity: self.entity.clone(),
             instructions,
             supplied_context: self.context.clone(),
@@ -191,8 +259,8 @@ impl Draft {
             Some(thread) => thread,
             None => {
                 let request = Command::PrepareAssignment {
-                    id: self.id,
-                    assignees: vec![self.bot.as_ref().ok_or(Key::AssignUnavailable)?.id],
+                    id: self.preparation,
+                    assignees: self.assignees()?,
                     entity: self.entity.clone(),
                 };
                 let thread = reserve(request)?;
@@ -246,21 +314,13 @@ impl Draft {
                 }
                 self.files.remove(index);
             }
-            Job::Switch(bot) => {
-                // A prepared thread belongs to its lead. Changing the lead is
-                // allowed after removing its files, never by losing a file.
-                if !self.files.is_empty() {
-                    return Err(Key::AssignUnavailable);
-                }
-                if let Some(cancel) = self.cancel() {
+            Job::Switch(bots) => {
+                self.switch_with(bots, |cancel| {
                     client
                         .ai()
                         .bot_thread(&cancel)
-                        .map_err(|e| failure(&e.code))?;
-                }
-                self.thread = None;
-                self.id = Uuid::new_v4();
-                self.bot = Some(bot);
+                        .map_err(|e| failure(&e.code))
+                })?;
             }
             Job::Submit(instructions) => {
                 self.stage(client)?;
@@ -272,6 +332,7 @@ impl Draft {
                     thread, request, ..
                 } = result
                     && request == self.id
+                    && self.thread.is_none_or(|held| held.as_uuid() == thread)
                 {
                     return Ok(Some(thread));
                 }

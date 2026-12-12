@@ -245,6 +245,7 @@ fn tied_artifacts_page_once_and_only_whole_thread_purge_removes_their_bindings()
             request,
             Some(job.worker.bot),
             thread,
+            None,
             20,
         )
     };

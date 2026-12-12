@@ -135,6 +135,9 @@ pub enum Command {
     PurgeRoom {
         id: Uuid,
         thread: ChatId,
+        revision: u64,
+        /// Exact Trash operation shown in the deletion confirmation.
+        source: Uuid,
     },
     ThreadArtifacts {
         thread: ChatId,

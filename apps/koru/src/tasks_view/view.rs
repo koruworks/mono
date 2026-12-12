@@ -1230,7 +1230,7 @@ impl TasksView {
             use koru_draw::pill::{AssignmentMark, PillKind};
             let live = self.assignment_captions.get(thread);
             let label = live.map_or(fallback.as_str(), |caption| caption.on(row.node));
-            let kind = live.map_or(PillKind::Assignment(0, AssignmentMark::None), |c| {
+            let kind = live.map_or(PillKind::Assignment(0.into(), AssignmentMark::None), |c| {
                 PillKind::Assignment(c.avatar, c.mark)
             });
             let focused = self.assignment_focus == Some((row.node, index, *thread));

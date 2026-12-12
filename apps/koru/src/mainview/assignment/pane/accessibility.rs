@@ -12,14 +12,19 @@ use koru_workspace_host::accessibility::{ControlPart, Occurrence, Revision, Sema
 impl Pane {
     fn instance(&self, control: Option<Control>) -> u64 {
         let mut rev = Revision::new();
-        rev.uuid(self.nonce).uuid(self.thread.as_uuid());
+        rev.uuid(self.nonce).uuid(self.rooms.generation);
+        if let Some(thread) = self.thread {
+            rev.uuid(thread.as_uuid());
+        }
         if let Some(control) = control {
-            rev.byte(control as u8 + 1);
+            rev.str(&format!("{control:?}"));
+            if let Control::Pick(i) = control
+                && let Some(entry) = self.rooms.entry(i)
+            {
+                rev.uuid(entry.id);
+            }
             if control == Control::Origin
-                && let Some(source) = self
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.summary.origin.as_ref())
+                && let Some(source) = self.summary().and_then(|s| s.origin.as_ref())
             {
                 rev.uuid(source.workspace_id);
                 if let Some(document) = source.document_id {
@@ -38,11 +43,22 @@ impl Pane {
     }
 
     fn label(&self, lang: Lang) -> String {
-        let name = self
-            .session
-            .as_ref()
-            .map_or(t(lang, Key::AssignmentPaneThread), |s| s.bot.name.as_str());
-        format!("{name}. {}", self.status(lang))
+        let mut name = if self.rooms.overlay() {
+            t(lang, self.rooms.heading()).to_owned()
+        } else {
+            format!("{}. {}", self.names(lang), self.status(lang))
+        };
+        if let Some(key) = self.rooms.notice {
+            name.push_str(&format!(". {}", t(lang, key)))
+        }
+        if self.rooms.held.is_some()
+            && !self.rooms.overlay()
+            && self.list.is_none()
+            && let Some((speaker, body)) = self.rooms.message(lang)
+        {
+            name.push_str(&format!(". {speaker}. {body}"));
+        }
+        name
     }
 }
 
@@ -57,10 +73,10 @@ impl MainView {
                     format!(
                         "{} ({})",
                         c.label(cx.lang),
-                        p.session.as_ref().map_or(0, |s| s.summary.artifact_count)
+                        p.summary().map_or(0, |s| s.artifact_count)
                     )
                 } else {
-                    c.label(cx.lang).to_owned()
+                    p.room_label(c, cx.lang)
                 };
                 let mut node = SemanticNode::new(p.occurrence(cx, Some(c)), Role::Button)
                     .with_label(label)
@@ -74,7 +90,7 @@ impl MainView {
             .collect();
         if p.list.is_some() {
             children.extend(self.artifact_semantics(cx, false));
-        } else if p.session.is_some() {
+        } else if p.session.is_some() && !p.rooms.overlay() {
             children.extend(self.assignment_pane_card_semantics(cx));
         }
         Some(
@@ -95,6 +111,7 @@ impl MainView {
             return self.artifact_focus(cx, false);
         }
         if p.session.is_some()
+            && !p.rooms.overlay()
             && let Some(focus) = self.assignment_pane_card_focus(cx)
         {
             return Some(focus);
@@ -132,6 +149,7 @@ impl MainView {
                 _ => return false,
             }
         } else if p.session.is_some()
+            && !p.rooms.overlay()
             && p.list.is_none()
             && self.assignment_pane_card_action(target, action)
         {
@@ -152,7 +170,8 @@ impl MainView {
         };
         rev.uuid(p.nonce)
             .u64(p.instance(p.header.focus))
-            .str(p.status(crate::format::lang()));
+            .str(p.status(crate::format::lang()))
+            .uuid(p.rooms.generation);
         if let Some(s) = &p.session {
             rev.str(&s.bot.name)
                 .u64(s.summary.artifact_count)

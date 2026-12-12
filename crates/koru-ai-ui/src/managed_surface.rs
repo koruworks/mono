@@ -10,6 +10,50 @@ pub(crate) mod tests;
 const HANDOFF_RESEND: Duration = Duration::from_secs(3);
 
 impl ChatSurface {
+    /// The same authorized projection that drives the transcript and inline
+    /// picker also drives the containing pane's membership and lead controls.
+    pub fn room_info(&self) -> Option<&koru_ai_core::bots::references::RoomInfo> {
+        self.managed.as_ref()?.snapshot.room.as_ref()
+    }
+
+    pub fn room_revision(&self) -> Option<u64> {
+        Some(self.managed.as_ref()?.snapshot.revision)
+    }
+
+    pub fn take_room_changed(&mut self) -> bool {
+        self.managed
+            .as_mut()
+            .is_some_and(|s| std::mem::take(&mut s.room_changed))
+    }
+
+    /// Invalidate the existing reader after a pane mutation. No additional
+    /// polling job or gateway read on the UI thread.
+    pub fn refresh_room(&mut self) {
+        if let Some(state) = &mut self.managed {
+            state.request_full_refresh(Instant::now());
+        }
+    }
+
+    fn sync_room_choices(&mut self) {
+        let Some(room) = self.room_info() else { return };
+        let choices = room
+            .participants
+            .iter()
+            .filter(|member| member.active && !member.deleted)
+            .map(|member| ExtraChoice {
+                id: member.bot_id.to_string(),
+                title: member.name.clone(),
+                note: None,
+            })
+            .collect();
+        self.composer.set_extras(&ExtraSection {
+            label: koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind).into(),
+            role: koru_core::attributes::ROLE_BOT.into(),
+            icon: Some(koru_draw::icons::ROBOT),
+            choices,
+        });
+    }
+
     /// **A refused switch to another agent**: while the conversation works
     /// it is sent again shortly; any other refusal ends it, said as the
     /// chat says refusals.
@@ -104,9 +148,15 @@ impl ChatSurface {
 
     /// Whether the Bot has words of the person's it has not started on.
     fn managed_waiting(&self) -> bool {
-        self.managed
-            .as_ref()
-            .is_some_and(|state| state.snapshot.waiting_messages > 0 && !state.running())
+        self.managed.as_ref().is_some_and(|state| {
+            state.snapshot.waiting_messages > 0
+                && !state.running()
+                && !state
+                    .snapshot
+                    .room
+                    .as_ref()
+                    .is_some_and(|r| r.pause_target.is_some())
+        })
     }
 
     /// Whether *Waiting to start…* is still news: it has not been up for
@@ -189,6 +239,9 @@ impl ChatSurface {
         self.close_bot_work();
         self.managed_cards.clear();
         if let Some(mut state) = self.managed.take() {
+            if state.snapshot.room.is_some() {
+                self.composer.set_extras(&ExtraSection::default());
+            }
             let thread = state.thread();
             if let Some(command) = state.pending_send.take() {
                 self.managed_outbox
@@ -243,8 +296,24 @@ impl ChatSurface {
                         .into_iter()
                         .map(|name| serde_json::json!({"kind": "skill", "name": name})),
                 );
+                let mentions = match self
+                    .sent_message
+                    .as_ref()
+                    .filter(|sent| sent.chat == thread)
+                    .zip(state.snapshot.room.as_ref())
+                {
+                    Some((sent, room)) => {
+                        let Some(ids) = sent.composer.room_mentions(room) else {
+                            self.status =
+                                Some(koru_i18n::t(self.lang, koru_i18n::Key::RoomChatStale).into());
+                            return None;
+                        };
+                        ids
+                    }
+                    None => Vec::new(),
+                };
                 C::Send {
-                    mentions: Vec::new(),
+                    mentions,
                     id: request.operation_id,
                     bot,
                     thread,
@@ -403,6 +472,9 @@ impl ChatSurface {
         }
         let now = Instant::now();
         let mut state = managed::State::new(&mut opened, now);
+        if self.room_info().is_some() && state.snapshot.room.is_none() {
+            self.composer.set_extras(&ExtraSection::default());
+        }
         if let Some(old) = self
             .managed
             .take()
@@ -436,6 +508,7 @@ impl ChatSurface {
         }
         let transcript = state.transcript();
         self.managed = Some(state);
+        self.sync_room_choices();
         self.refresh_handoff_line();
         self.unavailable = None;
         let pending_user = self.pending_user.take();
@@ -483,6 +556,8 @@ impl ChatSurface {
         let now = Instant::now();
         self.review
             .observe_revision(update.feed.boot, update.feed.summary_rev);
+        let membership_changed = state.snapshot.room.as_ref().map(|r| &r.participants)
+            != update.snapshot.room.as_ref().map(|r| &r.participants);
         let changed = state.refresh(update, now);
         // If the outgoing agent was writing a handoff note and its turn has
         // now finished or failed (e.g. hit its usage limit), immediately
@@ -533,6 +608,13 @@ impl ChatSurface {
             transcript.chat = state.snapshot.conversation.chat.clone();
         }
         self.replies_finished = self.replies_finished.saturating_add(arrivals);
+        if membership_changed {
+            if self.room_info().is_some() {
+                self.sync_room_choices();
+            } else {
+                self.composer.set_extras(&ExtraSection::default());
+            }
+        }
         // The host refreshes the roster on activity, including a fast reply
         // whose start and finish both happened between two observations.
         if history_changed || previous_status != self.chat_status(false) {
@@ -569,6 +651,11 @@ impl ChatSurface {
     }
 
     pub(crate) fn managed_reply(&mut self, thread: ChatId, reply: R) -> bool {
+        if let R::Changed { request, .. } | R::Stopped { request, .. } = &reply
+            && self.room_pause_receipt(thread, *request)
+        {
+            return true;
+        }
         if let R::Answered {
             request, question, ..
         } = &reply
@@ -596,13 +683,21 @@ impl ChatSurface {
             _ => None,
         };
         let pending = match &state.navigation.pending {
-            Some(C::Join { id, .. } | C::Branch { id, .. } | C::Stop { id, .. }) => Some(*id),
+            Some(
+                C::Join { id, .. }
+                | C::Branch { id, .. }
+                | C::Stop { id, .. }
+                | C::AddParticipant { id, .. },
+            ) => Some(*id),
             _ => None,
         };
         if matches!(&reply, R::Branched { .. }) && receipt != pending {
             return false;
         }
         if receipt.is_some() && receipt == pending {
+            if let Some(C::AddParticipant { bot, .. }) = &state.navigation.pending {
+                state.navigation.accepted_member = Some(*bot);
+            }
             state.navigation.pending = None;
             state.navigation.retry = None;
         }
@@ -724,6 +819,11 @@ impl ChatSurface {
         command: C,
         failure: koru_ai_wire::Failure,
     ) -> bool {
+        if let C::ContinueRoom { id, target, .. } | C::StopRoom { id, target, .. } = &command
+            && self.assignment_answer_failed(thread, *id, *target, &failure)
+        {
+            return true;
+        }
         if let C::Answer { id, question, .. } = &command
             && self.assignment_answer_failed(thread, *id, *question, &failure)
         {
@@ -748,7 +848,10 @@ impl ChatSurface {
             return false;
         }
         let navigation_id = |c: &C| match c {
-            C::Join { id, .. } | C::Branch { id, .. } | C::Stop { id, .. } => Some(*id),
+            C::Join { id, .. }
+            | C::Branch { id, .. }
+            | C::Stop { id, .. }
+            | C::AddParticipant { id, .. } => Some(*id),
             _ => None,
         };
         if navigation_id(&command).is_some()
@@ -768,6 +871,7 @@ impl ChatSurface {
             } else {
                 state.navigation.pending = None;
                 state.navigation.retry = None;
+                self.messages_dirty = true;
             }
         }
         if matches!(command, C::History { .. }) {
@@ -798,7 +902,11 @@ impl ChatSurface {
             }
         }
         self.waiting = false;
-        self.status = Some(self.failure_words(&failure));
+        self.status = Some(match failure.code.as_str() {
+            "needs_lead" => koru_i18n::t(self.lang, koru_i18n::Key::RoomChatNeedsLead).into(),
+            "queue_full" => koru_i18n::t(self.lang, koru_i18n::Key::RoomChatQueueFull).into(),
+            _ => self.failure_words(&failure),
+        });
         true
     }
 
@@ -899,6 +1007,20 @@ impl ChatSurface {
         let Some(state) = &self.managed else {
             return false;
         };
+        if state.snapshot.room.is_some() {
+            let Some(target) = state.room_stop_target() else {
+                return false;
+            };
+            let thread = state.thread();
+            return self.queue_command(Command::Engine {
+                thread,
+                command: C::StopRoom {
+                    id: uuid::Uuid::new_v4(),
+                    thread,
+                    target,
+                },
+            });
+        }
         let Some(turn) = state.primary_turn() else {
             return false;
         };

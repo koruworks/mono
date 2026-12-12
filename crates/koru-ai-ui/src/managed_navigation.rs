@@ -11,6 +11,8 @@ mod exchange;
 mod handoff;
 mod reply;
 mod reply_context;
+mod room;
+use room::{speaker, suggestion};
 mod routine;
 mod tile;
 pub(crate) mod timeline;
@@ -43,6 +45,14 @@ pub(crate) struct State {
     scan: Vec<wire::Card>,
     pub next: Option<Uuid>,
     rows: Vec<Row>,
+    // Scope native actions to this reader, including in a split view
+    // showing the same Room twice.
+    room_token: Uuid,
+    room_actions: Vec<usize>,
+    room_speakers: Vec<(usize, u64)>,
+    // Suppress a second invitation between the acknowledgement and the
+    // next authoritative membership read.
+    pub(crate) accepted_member: Option<koru_ai_core::bots::BotId>,
     cursor: usize,
     target_cursor: usize,
     pub open: Option<(koru_ai_core::bots::BotId, String, ChatId)>,
@@ -55,6 +65,13 @@ pub(crate) struct State {
 }
 #[derive(Clone)]
 enum Action {
+    AddParticipant {
+        bot: koru_ai_core::bots::BotId,
+        rtl: bool,
+    },
+    RoomPause {
+        rtl: bool,
+    },
     Timeline(koru_ai_core::bots::BotId, String, ChatId),
     Thread(koru_ai_core::bots::BotId, String, ChatId),
     Document(DocumentId),
@@ -122,7 +139,13 @@ impl Row {
             || self.handoff.is_some()
             || matches!(
                 self.action,
-                Some(Action::Timeline(..) | Action::Thread(..) | Action::Review(..)) | None
+                Some(
+                    Action::Timeline(..)
+                        | Action::Thread(..)
+                        | Action::Review(..)
+                        | Action::RoomPause { .. }
+                        | Action::AddParticipant { .. }
+                ) | None
             )
     }
     fn compact_tree(
@@ -165,7 +188,23 @@ impl Row {
             .radius(koru_draw::theme::Radius::M)
             .items_center()
             .states(&THREAD_STATES);
-        if let Some(Action::Thread(bot, name, _)) = &self.action {
+        if let Some(Action::RoomPause { rtl } | Action::AddParticipant { rtl, .. }) = self.action {
+            let heading = text(&self.heading)
+                .role(roles::META)
+                .ink(Ink::Secondary)
+                .fill()
+                .wrap();
+            let label = text(&self.label)
+                .role(roles::META)
+                .ink(Ink::Accent)
+                .fill()
+                .wrap();
+            tree = if rtl {
+                tree.child(label).child(heading)
+            } else {
+                tree.child(heading).child(label)
+            };
+        } else if let Some(Action::Thread(bot, name, _)) = &self.action {
             tree = tree
                 .child(
                     koru_draw::el::leaf(
@@ -199,7 +238,16 @@ impl Row {
                 .focusable()
                 .action(koru_draw::el::Action::Click)
                 .semantics(Role::Button)
-                .name_text(words)
+                .name_text(
+                    if matches!(
+                        self.action,
+                        Some(Action::RoomPause { .. } | Action::AddParticipant { .. })
+                    ) {
+                        format!("{words} · {}", self.label)
+                    } else {
+                        words
+                    },
+                )
         } else {
             tree
         }
@@ -217,7 +265,10 @@ impl State {
     }
 
     pub fn new(page: Page) -> Self {
-        let mut s = Self::default();
+        let mut s = Self {
+            room_token: Uuid::new_v4(),
+            ..Self::default()
+        };
         s.ingest(page);
         s
     }
@@ -502,8 +553,9 @@ impl ChatSurface {
             );
         }
         // Names are display data, never provider identities or copied prose.
-        // In a Bot's own conversation its words need no name: the tab says
-        // whose chat it is (2026-11-23). Another Bot that joined is named.
+        // A Room identifies every speaker, including the Bot owning this
+        // tab. Older messages can predate another participant's deletion.
+        let now = koru_ai_core::Timestamp::now().millis();
         let host = state
             .snapshot
             .conversation
@@ -511,21 +563,19 @@ impl ChatSurface {
             .bot_id
             .as_uuid()
             .to_string();
-        for message in state
-            .messages
-            .values()
-            .filter(|m| crate::managed::is_visible_message(m) && m.sender != host)
-        {
-            if let Some(bot) = state
-                .snapshot
-                .participants
-                .iter()
-                .find(|p| p.bot.to_string() == message.sender)
-            {
+        for message in state.messages.values().filter(|m| {
+            crate::managed::is_visible_message(m)
+                && (m.sender != host || state.snapshot.room.is_some())
+        }) {
+            if let Some((name, _)) = speaker(&state.snapshot, message, lang) {
                 push(
                     message.id,
-                    crate::bot_presentation::participant_name(bot, self.lang).to_owned(),
-                    String::new(),
+                    name,
+                    if state.snapshot.room.is_some() {
+                        koru_i18n::time::relative_narrow(lang, message.created_at_ms, now)
+                    } else {
+                        String::new()
+                    },
                     String::new(),
                     None,
                     Some(MessageId::from_uuid(message.id)),
@@ -633,6 +683,49 @@ impl ChatSurface {
             .find(|m| m.role == ChatRole::Assistant && m.state == MessageState::Pending)
             .and_then(|m| m.id);
         let mut tiles = Vec::new();
+        if !observer && state.navigation.pending.is_none() {
+            let mut shown = std::collections::HashSet::new();
+            for note in state
+                .messages
+                .values()
+                .rev()
+                .filter(|m| m.kind == "setup_note")
+            {
+                if let Some((bot, sender, name)) =
+                    suggestion(&state.snapshot, note, &self.mention_names, lang)
+                    && state.navigation.accepted_member != Some(bot)
+                    && shown.insert(bot)
+                {
+                    push(
+                        note.id,
+                        t(lang, Words::RoomChatSuggest).replace("{name}", &sender),
+                        String::new(),
+                        t(lang, Words::RoomChatAdd).replace("{name}", name),
+                        Some(Action::AddParticipant {
+                            bot,
+                            rtl: lang.is_rtl(),
+                        }),
+                        next_visible_after(note.sequence),
+                    );
+                }
+            }
+            if let Some(room) = &state.snapshot.room
+                && let Some(target) = room.pause_target
+            {
+                push(
+                    target,
+                    t(lang, Words::RoomChatPause).replace(
+                        "{count}",
+                        &koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None)
+                            .whole_number_input(room.hop_count),
+                    ),
+                    String::new(),
+                    t(lang, Words::AssignmentNeedsYou).into(),
+                    Some(Action::RoomPause { rtl: lang.is_rtl() }),
+                    None,
+                );
+            }
+        }
         for card in &state.navigation.items {
             if state.snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main
                 && card.dispatches.is_empty()
@@ -826,24 +919,23 @@ impl ChatSurface {
         }
         // An observed exchange identifies the author of each actual message.
         // These are labels, not controls that send or join the conversation.
+        let messages: HashMap<_, _> = state.messages.values().map(|m| (m.id, m)).collect();
         for row in rows
             .iter_mut()
             .filter(|row| row.action.is_none() && row.handoff.is_none())
         {
-            if let Some(message) = state.messages.values().find(|m| m.id == row.id)
-                && let Some(speaker) = state
-                    .snapshot
-                    .participants
-                    .iter()
-                    .find(|p| p.bot.to_string() == message.sender)
+            if let Some(message) = messages.get(&row.id)
+                && let Ok(sender) = message.sender.parse::<Uuid>()
+                && let Some((name, avatar)) = speaker(&state.snapshot, message, lang)
             {
-                let bot = koru_ai_core::bots::BotId::from_uuid(speaker.bot);
+                let bot = koru_ai_core::bots::BotId::from_uuid(sender);
                 row.targets.push(exchange::Target {
                     bot,
-                    name: crate::bot_presentation::participant_name(speaker, self.lang).to_owned(),
+                    avatar,
+                    rtl: lang.is_rtl(),
+                    name: name.clone(),
                     owner: bot,
-                    owner_name: crate::bot_presentation::participant_name(speaker, self.lang)
-                        .to_owned(),
+                    owner_name: name,
                     chat: state.thread(),
                 });
             }
@@ -885,6 +977,8 @@ impl ChatSurface {
                     Some(Action::Join) => 0,
                     Some(
                         Action::Thread(..)
+                        | Action::AddParticipant { .. }
+                        | Action::RoomPause { .. }
                         | Action::Timeline(..)
                         | Action::Document(..)
                         | Action::File(..)
@@ -976,6 +1070,29 @@ impl ChatSurface {
                 self.composer.set_focused(true);
             }
         }
+        state.navigation.room_speakers.clear();
+        if state.snapshot.room.is_some() {
+            state
+                .navigation
+                .room_speakers
+                .extend(rows.iter().enumerate().filter_map(|(index, row)| {
+                    if row.action.is_some() || row.targets.is_empty() {
+                        return None;
+                    }
+                    Some((index, messages.get(&row.id)?.sequence))
+                }));
+        }
+        state.navigation.room_actions = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                matches!(
+                    r.action,
+                    Some(Action::RoomPause { .. } | Action::AddParticipant { .. })
+                )
+            })
+            .map(|(i, _)| i)
+            .collect();
         state.navigation.rows = rows;
         state.navigation.cursor = state
             .navigation
@@ -1399,6 +1516,35 @@ impl ChatSurface {
         };
         let thread = state.thread();
         let command = match action {
+            Action::RoomPause { .. } => {
+                if state.snapshot.room.as_ref().and_then(|r| r.pause_target)
+                    != Some(state.navigation.rows[index].id)
+                {
+                    return false;
+                }
+                self.show_assignment_attention(thread);
+                return true;
+            }
+            Action::AddParticipant { bot, .. } => {
+                let id = state.navigation.rows[index].id;
+                if state.navigation.accepted_member == Some(bot)
+                    || !state
+                        .messages
+                        .values()
+                        .find(|m| m.id == id)
+                        .and_then(|m| {
+                            suggestion(&state.snapshot, m, &self.mention_names, self.lang)
+                        })
+                        .is_some_and(|(current, _, _)| current == bot)
+                {
+                    return false;
+                }
+                wire::Command::AddParticipant {
+                    id: Uuid::new_v4(),
+                    thread,
+                    bot,
+                }
+            }
             Action::Review(bot, occurrence) => return self.open_routine_result(bot, occurrence),
             Action::Thread(bot, name, chat) | Action::Timeline(bot, name, chat) => {
                 state.navigation.open = Some((bot, name, chat));

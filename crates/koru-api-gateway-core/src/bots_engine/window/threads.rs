@@ -107,11 +107,17 @@ impl Gateway {
                 person::Lifecycle::Active,
                 Some(source),
             )?,
-            wire::Command::PurgeRoom { id, thread } => {
+            wire::Command::PurgeRoom {
+                id,
+                thread,
+                revision,
+                source,
+            } => {
                 let receipt: Receipt<person::Purged> = convert(execute(Command::PurgeThread {
                     id,
                     bot: None,
                     thread: thread.as_uuid(),
+                    room: Some(person::RoomConfirmation { revision, source }),
                 })?)?;
                 self.remove_purged_folders(&receipt.answer)?;
                 wire::Response::RoomPurged {
@@ -366,7 +372,11 @@ impl Gateway {
                 let view: person::ThreadView = convert(read(Query::Thread {
                     thread: thread.as_uuid(),
                 })?)?;
-                let Some(bot) = view.thread.bot else {
+                // A held Room needs the same inspectable read-only surface
+                // as one without a remaining Bot, including the exact holder.
+                let Some(bot) = view.thread.bot.filter(|_| {
+                    view.thread.room.is_none() || view.thread.lifecycle == person::Lifecycle::Active
+                }) else {
                     let room = Self::room_view(view.thread)?;
                     self.window_workspace(owner, WorkspaceId::from_uuid(room.room.workspace_id))?;
                     return Ok(wire::Response::Room { room });

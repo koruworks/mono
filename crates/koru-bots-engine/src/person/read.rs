@@ -54,10 +54,19 @@ fn room(c: &Connection, key: Uuid) -> Result<Option<crate::references::RoomInfo>
                 name,
                 avatar,
                 active,
+                deleted:false,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    participants.extend(decode::<Vec<ReferenceParticipant>>(&removed)?);
+    participants.extend(
+        decode::<Vec<ReferenceParticipant>>(&removed)?
+            .into_iter()
+            .map(|mut p| {
+                p.deleted = true;
+                p.active = false;
+                p
+            }),
+    );
     let queue_target = messages::room::queue_target(c, key)?;
     let pause_target = queue_target.filter(|_| paused_reason.as_deref() == Some("hop_limit"));
     Ok(Some(RoomInfo {
@@ -321,14 +330,8 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                 // stay here (2026-11-24): a sender that is a Bot's id and no
                 // Bot now. A person's or the engine's sender is no Bot id.
                 participants: if let Some(room)=&thread.room {
-                    // Archived or trashed Bots cannot be addressed, but their
-                    // membership still exists and can be restored.
-                    let held = c.prepare_cached("SELECT b.id FROM participants p JOIN bots b ON b.id=p.participant
-                        WHERE p.thread=?1 AND p.kind='bot' AND b.lifecycle<>'active' LIMIT 8")?
-                        .query_map([key.to_string()], |r| r.get::<_,String>(0))?
-                        .map(|row|id(row?)).collect::<Result<Vec<_>,Error>>()?;
                     room.participants.iter().map(|p|Participant{bot:p.bot_id,name:p.name.clone(),
-                        deleted:!p.active && !held.contains(&p.bot_id)}).collect()
+                        deleted:p.deleted}).collect()
                 } else {c.prepare("SELECT b.id,b.name,0 FROM participants p JOIN bots b ON b.id=p.participant WHERE p.thread=?1 AND p.kind='bot'
                     UNION SELECT DISTINCT m.sender,'',1 FROM messages m WHERE m.thread=?1 AND m.kind='words'
                         AND m.sender NOT IN (SELECT id FROM bots) AND m.sender NOT IN (SELECT participant FROM participants WHERE thread=?1)

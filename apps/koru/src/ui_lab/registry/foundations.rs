@@ -1478,6 +1478,7 @@ const DRAWING_RECORDS: [Entry; 19] = [
                 )],
                 Story::NoStoryYet,
             ),
+            plain("koru_draw::pill::AssignmentFaces", Story::Nonvisual),
             plain("koru_draw::pill::PillVisual", Story::NoStoryYet),
             plain("koru_draw::pill::draw", Story::NoStoryYet),
             plain("koru_draw::pill::draw_icon", Story::NoStoryYet),

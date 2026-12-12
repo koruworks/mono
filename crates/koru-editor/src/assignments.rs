@@ -115,7 +115,7 @@ pub(crate) fn split(body: &Body, view: &ViewState, row: usize, attr: AttrId) -> 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Caption {
     pub mark: AssignmentMark,
-    pub avatar: u8,
+    pub avatar: koru_draw::pill::AssignmentFaces,
     pub origin: Option<NodeId>,
     pub label: String,
     pub linked: String,
@@ -219,7 +219,8 @@ pub(crate) fn project(
         };
         let step = row.type_step();
         let style = PillTextStyle::new(step.size, step.size * step.line_height)
-            .with_stack(row.font_choice().stack());
+            .with_stack(row.font_choice().stack())
+            .with_assignment_width(row.assignment_width);
         let mut resized = false;
         for (id, thread, fallback) in &entry.anchors {
             let Some(info) = row.pills.get_mut(id) else {
@@ -227,7 +228,7 @@ pub(crate) fn project(
             };
             let (avatar, label) = captions
                 .get(thread)
-                .map_or((0, fallback.as_str()), |caption| {
+                .map_or((0.into(), fallback.as_str()), |caption| {
                     (caption.avatar, caption.on(node))
                 });
             let kind = PillKind::Assignment(

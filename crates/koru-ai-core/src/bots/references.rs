@@ -104,6 +104,10 @@ pub struct ReferenceParticipant {
     pub avatar: Option<u8>,
     #[serde(default)]
     pub active: bool,
+    /// Only permanent deletion removes membership. A temporarily archived
+    /// or trashed Bot is inactive and retains its identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 /// A Room remains workspace-owned even when no Bot remains to run it.

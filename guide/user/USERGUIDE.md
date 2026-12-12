@@ -7007,13 +7007,13 @@ fixed after creation.
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 
-A Bot can ask other Bots in side
-conversations. A small grouped receipt shows who was messaged and how many have
+In ordinary chats a Bot can ask other Bots in side conversations.
+A small grouped receipt shows who was messaged and how many have
 replied. Returned answers appear beneath it, named by their sender. Click a Bot
 in the receipt or reply heading to observe that exchange. Conversations between
 Bots are read-only; continue your own discussion in the originating chat.
-Use `@` in your composer to address particular Bots. Without a mention, the
-conversation's starting Bot receives your message.
+Assigned work stays with the Bots you choose. In a shared Room, you
+can address a participant with `@`. See [Working with several Bots](#working-with-several-bots).
 
 Bot chats follow new replies at the bottom. Scroll up to read earlier messages
 without being pulled away; return to the bottom to follow again. Sending does
@@ -7101,8 +7101,8 @@ not run later to catch up.
 
 Bots use the native engine in ordinary builds. Old Bot data is not converted
 or deleted; it does not appear in this runtime. Connection screens and remote
-Bot access remain later work. Archive, Trash and Restore are available;
-permanent Bot deletion is not yet implemented.
+Bot access remain later work. You can archive a Bot or move it to
+Trash. In Trash, you can restore it or delete it permanently.
 
 ### Assign a document, paragraph, selection or task to a Bot
 
@@ -7111,8 +7111,8 @@ On Windows, open the **…** menu beside the document title and choose
 right-click a paragraph, selection or task and choose **Assign to @**.
 Pick a Bot or choose **New bot** to create one. You can also type
 `@` in a paragraph and choose a Bot. Review the quoted
-text and add instructions if you want to. Only **Assign** starts work.
-You can also press Ctrl+Enter to submit.
+text and add instructions if you want to. Work starts when you
+submit the dialog. You can also press Ctrl+Enter to submit.
 
 The containing document or task list appears under **Context**. Remove
 its chip to leave it out of the prompt. Use **Add context** to supply
@@ -7165,6 +7165,37 @@ Select the Bot's name to read the conversation. Select the result title
 to open a single result or choose from a list when there are several.
 You can also switch between **Thread** and **Artifacts** in the pane.
 Stopping a reply keeps results that the Bot has already published.
+
+### Working with several Bots
+
+Choose **Assign to @**, select a Bot, then choose **Add bot** to bring
+in another specialist. You can select up to eight Bots. They share the
+conversation and its context. The first Bot is the lead and answers
+first unless you select a different reply order. Choose the members
+before attaching files. To change the list, remove the files first
+and attach them again after your changes. Choose **Start Room**.
+You can also use **+** in the conversation pane to add another Bot later.
+
+Select a participant with `@` to direct your reply. When you address
+several participants, they take turns in the order you chose. Without
+an address, the last Bot to speak answers, or the lead if nobody has
+spoken yet. Typing a name in ordinary text adds nobody. When a Bot
+suggests another specialist, you decide whether to add them.
+
+After four handoffs between Bots, the Room waits for you before the
+next one. Choose **Continue 4 more rounds** to let them carry on or
+**Stop here** to clear the pending handoffs. Sending your own reply
+also starts a new allowance. Work you send takes priority over Bot
+handoffs waiting in the queue.
+
+Permanently deleting a Bot leaves the shared history and results in
+the Room. If the lead is gone, pick a replacement or address a
+remaining participant. If no Bots remain, you can still read the
+conversation and open its results. Choose **… → Rooms** in the Bots
+heading to find it even if the original link is gone. Add a Bot to
+resume work. Move a Room to Trash to set it aside. From the Rooms
+list, open **Trash** to restore it or confirm **Delete room**. Permanent
+deletion removes the conversation and its shared files.
 
 ## A Bot's Library
 

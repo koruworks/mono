@@ -28,7 +28,7 @@ impl MainView {
         // Only the authorized, target-addressed read may tell us who owns a
         // thread. A pasted pill's label can be stale or user-authored.
         for summary in summaries {
-            if let Some(bot) = summary.participants.first() {
+            if let Some(bot) = summary.participants.iter().find(|b| !b.deleted && b.active) {
                 self.bot_labels.learn_bot(
                     summary.target.thread(),
                     koru_ai_core::bots::BotId::from_uuid(bot.bot_id),
@@ -86,8 +86,15 @@ fn caption_on(
     edited: Option<(Uuid, koru_core::NodeId)>,
 ) -> Caption {
     let lang = crate::format::lang();
-    let bot = summary.participants.first();
-    let name = compact(bot.map_or("", |b| b.name.as_str()));
+    let members = summary.participants.iter().filter(|b| !b.deleted);
+    let count = members.clone().count();
+    let name = if count == 0 && !summary.participants.is_empty() {
+        t(lang, Key::RoomPaneHistory).to_owned()
+    } else if count > 1 {
+        super::assignment::room_bot_count(count, lang)
+    } else {
+        compact(members.clone().next().map_or("", |b| b.name.as_str()))
+    };
     let title = compact(&summary.title);
     let origin = summary.origin.as_ref().and_then(|o| {
         o.node_id.map(koru_core::NodeId::from_uuid).or_else(|| {
@@ -161,7 +168,14 @@ fn caption_on(
     };
     Caption {
         mark,
-        avatar: bot.and_then(|b| b.avatar).unwrap_or_default(),
+        avatar: members
+            .map(|b| {
+                (
+                    b.avatar.unwrap_or_default(),
+                    b.name.trim_start().chars().next().unwrap_or_default(),
+                )
+            })
+            .collect(),
         origin,
         label: format!("{base}{tail}"),
         linked: format!("{linked}{tail}"),

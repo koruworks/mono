@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! One measured frame for draw, hit testing, keyboard and AccessKit.
+use super::rooms::Screen;
 use super::*;
 use crate::bots::{
     faces,
@@ -32,9 +33,24 @@ pub(super) enum Control {
     Retry,
     Thread,
     Artifacts,
+    Add,
+    Lead,
+    Directory,
+    TrashDirectory,
+    Trash,
+    Restore,
+    Delete,
+    Confirm,
+    Back,
+    Previous,
+    Next,
+    Pick(usize),
 }
 impl Control {
     fn id(self) -> Id {
+        if let Self::Pick(index) = self {
+            return Id::model(index as u128, "room-choice");
+        }
         Id::surface(
             SURFACE,
             match self {
@@ -44,6 +60,18 @@ impl Control {
                 Self::Retry => "retry",
                 Self::Thread => "thread",
                 Self::Artifacts => "artifacts",
+                Self::Add => "add",
+                Self::Lead => "lead",
+                Self::Directory => "rooms",
+                Self::TrashDirectory => "trashed-rooms",
+                Self::Trash => "trash",
+                Self::Restore => "restore",
+                Self::Delete => "delete",
+                Self::Confirm => "confirm",
+                Self::Back => "back",
+                Self::Previous => "previous",
+                Self::Next => "next",
+                Self::Pick(_) => unreachable!(),
             },
         )
     }
@@ -57,8 +85,242 @@ impl Control {
                 Self::Retry => Key::BotsRetry,
                 Self::Thread => Key::AssignmentPaneThread,
                 Self::Artifacts => Key::ArtifactsTitle,
+                Self::Add => Key::RoomPaneAdd,
+                Self::Lead => Key::RoomPaneChoose,
+                Self::Directory => Key::RoomPaneRooms,
+                Self::TrashDirectory => Key::WorkspacesTrash,
+                Self::Trash => Key::RoomPaneTrash,
+                Self::Restore => Key::TrashRestore,
+                Self::Delete | Self::Confirm => Key::RoomPaneDelete,
+                Self::Back => Key::Back,
+                Self::Previous => Key::CloudInventoryPrevious,
+                Self::Next => Key::CloudInventoryNext,
+                Self::Pick(_) => Key::RoomPaneRooms,
             },
         )
+    }
+}
+
+/// Compact stack built from the same face primitive and contrasting outline
+/// as the empty Bots panel. The adjacent names provide the spoken identity.
+struct RoomFaces {
+    faces: Vec<(u8, String)>,
+    rtl: bool,
+}
+const FACE: koru_draw::theme::Metric = koru_draw::theme::Metric::new("ROOM_FACE", 24.);
+const OVERLAP: koru_draw::theme::Metric = koru_draw::theme::Metric::new("ROOM_OVERLAP", 8.);
+impl koru_draw::el::Leaf for RoomFaces {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (
+            FACE.value + (FACE.value - OVERLAP.value) * self.faces.len().saturating_sub(1) as f32,
+            FACE.value,
+        )
+    }
+    fn paint(
+        &self,
+        out: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        use koru_draw::face::{Face, FacePose, geometry};
+        let size = FACE.value.min(at.h).min(at.w);
+        let step = (size - OVERLAP.value).max(0.);
+        let rim = Space::S1.px(cx.profile) * 0.5;
+        for (i, (avatar, name)) in self.faces.iter().enumerate() {
+            let x = if self.rtl {
+                at.x + at.w - size - step * i as f32
+            } else {
+                at.x + step * i as f32
+            };
+            let y = at.y + (at.h - size) * 0.5;
+            if i > 0 {
+                let outline = geometry(*avatar, size + 2. * rim, FacePose::STILL);
+                scene::fill(
+                    out,
+                    root * Affine::translate(((x - rim) as f64, (y - rim) as f64)),
+                    cx.surface(Surface::Ground),
+                    &outline.tile,
+                );
+            }
+            Face::new(*avatar, name).draw_in(
+                out,
+                root,
+                engine,
+                Rect::new(x, y, size, size),
+                cx.palette(),
+            );
+        }
+    }
+}
+
+impl Pane {
+    pub(super) fn room_label(&self, c: Control, lang: Lang) -> String {
+        match c {
+            Control::Pick(index) => self
+                .rooms
+                .entry(index)
+                .map(|e| e.label.clone())
+                .unwrap_or_default(),
+            Control::Confirm if !self.rooms.trashed() => t(lang, Key::RoomPaneTrash).to_owned(),
+            _ => c.label(lang).to_owned(),
+        }
+    }
+    fn line(&self, lang: Lang, c: Control, interaction: Interaction) -> El {
+        let label = self.room_label(c, lang);
+        let mut line = row("Room choice")
+            .pad(Space::S2)
+            .items_center()
+            .gap(Space::S2)
+            .id(c.id())
+            .hit()
+            .focusable()
+            .semantics(Role::Button)
+            .name_text(label.clone());
+        if interaction.focused == Some(c.id()) {
+            line = line.bg(Surface::Selected)
+        } else if interaction.hot == Some(c.id()) {
+            line = line.bg(Surface::Hover)
+        }
+        let name = text(label)
+            .role(roles::POPOVER_HEADING)
+            .ink(Ink::Accent)
+            .fill()
+            .truncate();
+        if let Control::Pick(i) = c
+            && let Some(entry) = self.rooms.entry(i)
+            && let Some(avatar) = entry.avatar
+        {
+            let face = leaf(
+                "Participant",
+                faces::FaceLeaf::still(avatar, &entry.label, FACE),
+            )
+            .decorative();
+            if lang.is_rtl() {
+                line.child(name).child(face)
+            } else {
+                line.child(face).child(name)
+            }
+        } else {
+            line.child(name)
+        }
+    }
+    fn pager(&self, mut tree: El, lang: Lang, interaction: Interaction) -> El {
+        let (prev, next) = self.rooms.pagination();
+        let mut controls = vec![];
+        if prev {
+            controls.push(Control::Previous)
+        }
+        if next {
+            controls.push(Control::Next)
+        }
+        if !controls.is_empty() {
+            if lang.is_rtl() {
+                controls.reverse()
+            }
+            let mut pages = row("Pages").items_center().gap(Space::S2);
+            for c in controls {
+                let btn = self.line(lang, c, interaction).fill();
+                pages = pages.child(btn);
+            }
+            tree = tree.child(pages);
+        }
+        tree
+    }
+    fn room_tree(
+        &self,
+        _engine: &mut TextEngine,
+        lang: Lang,
+        interaction: Interaction,
+        close: El,
+    ) -> El {
+        let mut body = col("Room controls")
+            .bg(Surface::Ground)
+            .pad(alias::NAV_PAD)
+            .gap(Space::S2);
+        let label = text(t(lang, self.rooms.heading()))
+            .role(roles::POPOVER_HEADING)
+            .fill()
+            .wrap();
+        let bar = row("Room actions").items_center().gap(Space::S2);
+        let bar = if lang.is_rtl() {
+            bar.child(close).child(label)
+        } else {
+            bar.child(label).child(close)
+        };
+        body = body.child(bar).child(divider(Line::Divider));
+        if let Some(key) = self.rooms.notice {
+            body = body.child(text(t(lang, key)).role(roles::META).wrap())
+        }
+        if self.rooms.busy() {
+            return body.child(text(t(lang, Key::AssignLoading)).role(roles::META));
+        }
+        let button = |c| self.line(lang, c, interaction);
+        if let Some(Screen::Directory(trash)) = self.rooms.screen {
+            body = body.child(button(if trash {
+                Control::Directory
+            } else {
+                Control::TrashDirectory
+            }));
+        } else {
+            body = body.child(button(Control::Back));
+        }
+        if matches!(self.rooms.screen, Some(Screen::Confirm(_))) {
+            if let Some(s) = self.summary() {
+                body = body.child(text(s.title.clone()).role(roles::META).truncate())
+            }
+            return body.child(button(Control::Confirm));
+        }
+        for i in 0..rooms::PAGE {
+            if self.rooms.entry(i).is_some() {
+                body = body.child(button(Control::Pick(i)));
+            }
+        }
+        if self.rooms.entry(0).is_none() && self.rooms.notice.is_none() {
+            let key = if self.thread.is_some() {
+                Key::RoomPaneNoBots
+            } else {
+                Key::RoomPaneNone
+            };
+            body = body.child(text(t(lang, key)).role(roles::META).wrap());
+        }
+        self.pager(body, lang, interaction)
+    }
+    fn history_tree(&self, tree: El, lang: Lang, interaction: Interaction) -> El {
+        let mut body = col("Room history")
+            .pad_x(alias::NAV_PAD)
+            .pad_y(Space::S2)
+            .gap(Space::S2);
+        body = body.child(
+            text(t(lang, Key::RoomPaneHistory))
+                .role(roles::POPOVER_HEADING)
+                .truncate(),
+        );
+        if let Some(key) = self.rooms.notice {
+            body = body.child(text(t(lang, key)).role(roles::META).wrap());
+        } else if self.rooms.pending() {
+            body = body.child(text(t(lang, Key::AssignLoading)).role(roles::META));
+        } else {
+            body = self.pager(body, lang, interaction);
+            if let Some((name, part)) = self.rooms.message(lang) {
+                body = body
+                    .child(
+                        text(name)
+                            .named("Speaker")
+                            .role(roles::POPOVER_HEADING)
+                            .truncate(),
+                    )
+                    .child(
+                        text(part.to_owned())
+                            .named("Message")
+                            .role(roles::META)
+                            .wrap(),
+                    );
+            }
+        }
+        tree.child(body)
     }
 }
 
@@ -89,8 +351,19 @@ impl Header {
             Control::Close,
             Control::Origin,
             Control::Retry,
+            Control::Add,
+            Control::Lead,
+            Control::Directory,
+            Control::TrashDirectory,
+            Control::Trash,
+            Control::Restore,
+            Control::Delete,
+            Control::Back,
+            Control::Confirm,
         ]
         .into_iter()
+        .chain((0..rooms::PAGE).map(Control::Pick))
+        .chain([Control::Previous, Control::Next])
         .filter_map(|c| {
             let r = self.layout.as_ref()?.frame.node(c.id())?.rect;
             (r.w > 0. && r.h > 0.).then_some((c, r))
@@ -109,7 +382,7 @@ impl Header {
 
 impl Pane {
     fn switch_labels(&self, lang: Lang) -> Option<[String; 2]> {
-        let count = self.session.as_ref()?.summary.artifact_count;
+        let count = self.summary()?.artifact_count;
         if count == 0 {
             return None;
         }
@@ -123,6 +396,16 @@ impl Pane {
         Some(labels)
     }
     pub(super) fn status(&self, lang: Lang) -> &'static str {
+        if let Some(held) = &self.rooms.held {
+            return t(
+                lang,
+                match held.lifecycle.as_str() {
+                    "active" => Key::RoomPaneReadOnly,
+                    "trashed" => Key::WorkspacesTrash,
+                    _ => Key::BotsArchived,
+                },
+            );
+        }
         let key = match self.session.as_ref().map(|s| s.summary.status) {
             Some(ReferenceStatus::NeedsYou) => Key::AssignmentNeedsYou,
             Some(ReferenceStatus::Working) => Key::AssignmentWorking,
@@ -144,11 +427,28 @@ impl Pane {
         let rtl = lang.is_rtl();
         let action = |engine: &mut TextEngine, c: Control| {
             let label = c.label(lang);
-            let el = if c == Control::Close {
+            let glyph = match c {
+                Control::Close => Some(icons::WINDOW_CLOSE),
+                Control::Add => Some(icons::PLUS),
+                Control::Open => Some(icons::POP_OUT),
+                Control::Trash => Some(icons::TRASH),
+                Control::Previous => Some(if rtl {
+                    icons::CARET_RIGHT
+                } else {
+                    icons::CARET_LEFT
+                }),
+                Control::Next => Some(if rtl {
+                    icons::CARET_LEFT
+                } else {
+                    icons::CARET_RIGHT
+                }),
+                _ => None,
+            };
+            let el = if let Some(glyph) = glyph {
                 leaf(
-                    "Close thread",
+                    "Thread action",
                     IconLeaf {
-                        glyph: icons::WINDOW_CLOSE,
+                        glyph,
                         disabled: false,
                     },
                 )
@@ -178,17 +478,29 @@ impl Pane {
             .gap(Space::S2);
         let close = action(engine, Control::Close);
         let mut column = col("Assignment thread").bg(Surface::Ground);
-        if let Some(s) = &self.session {
+        if self.rooms.overlay() {
+            return self.room_tree(engine, lang, interaction, close);
+        }
+        if let Some(s) = self.summary() {
+            let mut people = self.people().iter().collect::<Vec<_>>();
+            people.sort_by_key(|p| !p.active);
             let face = leaf(
-                "Bot face",
-                faces::FaceLeaf::still(s.bot.avatar, &s.bot.name, faces::HEADER_FACE),
+                "Room participants",
+                RoomFaces {
+                    rtl,
+                    faces: people
+                        .into_iter()
+                        .take(3)
+                        .map(|p| (p.avatar.unwrap_or_default(), p.name.clone()))
+                        .collect(),
+                },
             )
             .decorative();
             let label = col("Bot identity")
                 .fill()
                 .gap(Space::S1)
                 .child(
-                    text(s.bot.name.clone())
+                    text(self.names(lang))
                         .named("Bot name")
                         .role(roles::POPOVER_HEADING)
                         .emphasis(true)
@@ -201,25 +513,55 @@ impl Pane {
                         .ink(Ink::Secondary)
                         .truncate(),
                 );
-            let open = action(engine, Control::Open);
-            title = if rtl {
-                title.child(close).child(open).child(label).child(face)
-            } else {
-                title.child(face).child(label).child(open).child(close)
-            };
+            let mut top = vec![face, label];
+            if self.rooms.active() && self.rooms.members() < 8 {
+                top.push(action(engine, Control::Add))
+            }
+            if self.session.is_some() {
+                top.push(action(engine, Control::Open));
+            }
+            top.push(close);
+            if rtl {
+                top.reverse()
+            }
+            for item in top {
+                title = title.child(item)
+            }
             column = column.child(title).child(divider(Line::Divider));
+            if self.rooms.room.is_some() {
+                let mut tools = row("Manage Room")
+                    .items_center()
+                    .pad_x(alias::NAV_PAD)
+                    .pad_y(Space::S1)
+                    .gap(Space::S1);
+                let mut buttons = if self.rooms.trashed() {
+                    vec![Control::Restore, Control::Delete]
+                } else if !self.rooms.active() {
+                    vec![Control::Restore, Control::Trash]
+                } else if self.session.is_some() {
+                    vec![Control::Lead, Control::Trash]
+                } else {
+                    vec![Control::Directory, Control::Trash]
+                };
+                if rtl {
+                    buttons.reverse()
+                }
+                for c in buttons {
+                    tools = tools.child(action(engine, c))
+                }
+                column = column.child(tools);
+            }
             let mut context = row("Thread context")
                 .items_center()
                 .pad_x(alias::NAV_PAD)
                 .pad_y(Space::S2)
                 .gap(Space::S2);
             let caption = s
-                .summary
                 .origin
                 .as_ref()
                 .map(|o| o.title_snapshot.as_str())
                 .filter(|label| !label.is_empty())
-                .unwrap_or(&s.summary.title);
+                .unwrap_or(&s.title);
             let caption = text(caption.to_owned())
                 .named("Source title")
                 .role(roles::META)
@@ -288,6 +630,9 @@ impl Pane {
                         .child(action(engine, Control::Retry)),
                 );
             }
+        }
+        if self.rooms.held.is_some() && self.list.is_none() {
+            column = self.history_tree(column, lang, interaction);
         }
         column.child(boxed("Conversation").id(BODY).fill())
     }
@@ -381,6 +726,7 @@ impl MainView {
         {
             list.draw(&mut self.engine, scene, root, body, &self.entity_titles);
         } else if p.session.is_some()
+            && !p.rooms.overlay()
             && let Some(body) = p.header.body()
             && body.w > 0.
             && body.h > 0.
@@ -421,11 +767,12 @@ impl MainView {
                 if p.error.take().is_none() {
                     return false;
                 }
-                p.job = resolve(p.thread);
+                p.job = p.thread.and_then(resolve);
                 p.header.focus = None;
                 p.header.invalidate();
                 true
             }
+            other => self.run_room_control(other),
         }
     }
 
@@ -441,7 +788,9 @@ impl MainView {
         if p.list.is_some() {
             return self.artifact_press(false, x, y);
         }
-        p.session.is_none() || !p.header.body().is_some_and(|r| r.contains(x, y))
+        p.rooms.overlay()
+            || p.session.is_none()
+            || !p.header.body().is_some_and(|r| r.contains(x, y))
     }
 
     pub(crate) fn assignment_pane_hover(&mut self, x: f32, y: f32) -> bool {
@@ -463,6 +812,9 @@ impl MainView {
             return false;
         };
         if *key == Input::Named(NamedKey::Escape) {
+            if p.rooms.overlay() && p.thread.is_some() {
+                return self.run_room_control(Control::Back);
+            }
             if p.list.is_some() {
                 return self.show_assignment_thread();
             }
@@ -476,12 +828,13 @@ impl MainView {
         if *key == Input::Named(NamedKey::Tab)
             && (mods == ModifiersState::empty() || mods == ModifiersState::SHIFT)
             && (p.header.focus.is_some()
+                || p.rooms.overlay()
                 || p.session.is_none()
                 || p.list.is_some()
                 || !self.ai_chat.assignment_attention_open())
         {
             let mut controls: Vec<_> = p.header.controls().map(|(c, _)| Some(c)).collect();
-            if p.session.is_some() {
+            if p.session.is_some() && !p.rooms.overlay() {
                 controls.push(None);
             }
             if mods.shift_key() {
@@ -518,6 +871,6 @@ impl MainView {
         if p.list.is_some() {
             return self.artifact_key(false, key, mods);
         }
-        p.session.is_none()
+        p.session.is_none() || p.rooms.overlay()
     }
 }

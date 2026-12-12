@@ -234,6 +234,11 @@ impl ChatSurface {
                 turn: turn.id,
                 fresh: false,
             },
+            FailureAction::Stop if self.room_info().is_some() => C::StopRoom {
+                id,
+                thread,
+                target: turn.id,
+            },
             FailureAction::Stop => C::Stop { id, turn },
             FailureAction::SignIn | FailureAction::RestoreMemory | FailureAction::ChooseMemory => {
                 unreachable!()

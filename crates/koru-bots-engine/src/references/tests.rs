@@ -28,7 +28,8 @@ fn max_escaped_summary_and_framed_batch_fit() {
                 bot_id: id,
                 name: cap(48),
                 avatar: None,
-                active: false
+                active: false,
+                deleted: true,
             };
             8
         ],

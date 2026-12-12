@@ -5142,7 +5142,10 @@ impl MainView {
                     .team()
                     .control()
                     .is_some_and(|control| control.enabled),
-                (None, MenuAction::BotArchived(_) | MenuAction::OpenTrash) => true,
+                (
+                    None,
+                    MenuAction::BotArchived(_) | MenuAction::OpenTrash | MenuAction::BotRooms,
+                ) => true,
                 (
                     Some(bot),
                     MenuAction::ArchiveBot
@@ -5386,8 +5389,11 @@ impl MainView {
             // Bot rows count here too: emptying a Trash that holds only
             // them says they cannot be deleted for good yet (S14).
             MenuSubject::Trash => {
-                matches!(action, MenuAction::EmptyTrash)
-                    && (self.explore.trash_count() > 0 || self.trashed_bot_rows() > 0)
+                (matches!(action, MenuAction::BotRooms)
+                    && crate::bots::shown()
+                    && self.current_workspace().is_some())
+                    || (matches!(action, MenuAction::EmptyTrash)
+                        && (self.explore.trash_count() > 0 || self.trashed_bot_rows() > 0))
             }
             // *Invite people* waits for an invite flow (E60); the rest act.
             // The help popover's rows are always there. The card's Download
@@ -6116,6 +6122,7 @@ impl MainView {
                 _ => false,
             },
             MenuSubject::Trash => match action {
+                MenuAction::BotRooms => self.open_workspace_rooms(true),
                 MenuAction::EmptyTrash => {
                     self.pending_empty_trash = Some(false);
                     true
@@ -7937,7 +7944,10 @@ impl MainView {
                 self.open_subject_menu(subject, items, to_window(at));
             }
             crate::trash::Request::HeaderMenu { at } => {
-                let (subject, items) = crate::trash::header_menu_at();
+                let (subject, mut items) = crate::trash::header_menu_at();
+                if crate::bots::shown() && self.current_workspace().is_some() {
+                    items.insert(0, MenuAction::BotRooms);
+                }
                 self.open_subject_menu(subject, items, to_window(at));
             }
         }

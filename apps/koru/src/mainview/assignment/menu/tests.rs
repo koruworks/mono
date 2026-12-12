@@ -134,6 +134,24 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
     );
     assert!(A(Artifact).label().contains("Proposal"));
     let (mut v, _, _, _) = page();
+    if crate::bots::shown() {
+        summary
+            .participants
+            .push(koru_ai_core::bots::references::ReferenceParticipant {
+                bot_id: Uuid::new_v4(),
+                name: "Former lead".into(),
+                avatar: Some(7),
+                active: false,
+                deleted: true,
+            });
+        v.remember_assignment_summaries(&[summary]);
+        assert!(v.run_assignment_menu(target, A(Tab)));
+        assert!(
+            v.assignment_slot.open(),
+            "retained Room resolves in the history pane"
+        );
+        v.close_assignment_pane();
+    }
     target.projected = true;
     // Wrong-surface or stale actions must not reach either writer.
     assert!(!v.run_assignment_menu(target, A(RemoveParagraph)));
@@ -258,6 +276,60 @@ fn assignment_menu_on_a_task_page_note_uses_editor_coordinates_and_undo() {
     assert!(doc.read(node).unwrap().content.attrs().is_empty());
     assert!(doc.undo().unwrap());
     assert_eq!(doc.read(node).unwrap().content.attrs()[0].id, attr);
+}
+
+#[test]
+fn room_stop_uses_the_active_speaker_or_head_without_cancelling_an_unclaimed_person() {
+    let thread = ChatId::new();
+    let request = Uuid::new_v4();
+    let mut room = RoomInfo {
+        workspace_id: Uuid::new_v4(),
+        lead_bot: None,
+        last_active_bot: None,
+        hop_limit: 4,
+        hop_count: 4,
+        paused_reason: Some("hop_limit".into()),
+        pause_target: Some(Uuid::new_v4()),
+        queue_target: None,
+        participants: vec![],
+    };
+    let mut speaker = ActiveTurn {
+        id: Uuid::new_v4(),
+        bot: Uuid::new_v4(),
+        state: "needs_you".into(),
+        generation: 1,
+        session: None,
+        worker: None,
+        reply_message: None,
+        created_at_ms: 11,
+        details: Default::default(),
+    };
+    let check = |room: &RoomInfo, turns: &[ActiveTurn], expected| {
+        assert!(matches!(room_stop(request, thread, room, turns, 11, 9),
+            Ok(Command::StopRoom{id,thread:chat,target}) if id==request && chat==thread && target==expected));
+    };
+    check(&room, &[], room.pause_target.unwrap());
+    assert!(matches!(
+        room_stop(request, thread, &room, &[], 11, 12),
+        Err(Key::AssignUnavailable)
+    ));
+    room.paused_reason = None;
+    room.pause_target = None;
+    assert!(matches!(
+        room_stop(request, thread, &room, &[], 11, 9),
+        Err(Key::AssignStopWaiting)
+    ));
+    room.queue_target = Some(Uuid::new_v4());
+    check(&room, &[], room.queue_target.unwrap());
+    for state in ["running", "needs_you", "parked"] {
+        speaker.state = state.into();
+        check(&room, std::slice::from_ref(&speaker), speaker.id);
+    }
+    speaker.created_at_ms = 12;
+    assert!(matches!(
+        room_stop(request, thread, &room, &[speaker], 11, 9),
+        Err(Key::AssignUnavailable)
+    ));
 }
 
 #[test]

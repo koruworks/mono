@@ -124,14 +124,33 @@ fn botless_room_open_activity_trash_and_exact_restoration_use_workspace_authorit
         panic!("restore")
     };
     assert_eq!(back.lifecycle, "active");
-    call(C::TrashRoom {
-        id: Uuid::new_v4(),
+    let source = Uuid::new_v4();
+    let R::RoomChanged { room: current, .. } = call(C::TrashRoom {
+        id: source,
         thread,
         revision: back.revision,
-    });
+    }) else {
+        panic!("trashed again")
+    };
+    assert!(
+        f.gateway
+            .thread_command(
+                &principal(),
+                C::PurgeRoom {
+                    id: Uuid::new_v4(),
+                    thread,
+                    revision: held.revision,
+                    source: trash
+                },
+                |_| Ok(())
+            )
+            .is_err()
+    );
     let purge = C::PurgeRoom {
         id: Uuid::new_v4(),
         thread,
+        source,
+        revision: current.revision,
     };
     assert!(matches!(
         call(purge.clone()),

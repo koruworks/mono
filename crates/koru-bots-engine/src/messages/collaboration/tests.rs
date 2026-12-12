@@ -546,9 +546,25 @@ fn delete_forever_of_one_conversation_leaves_the_bot() {
     let (_, sent) = f.ask(&first, a, b.0);
     let side: Uuid = serde_json::from_value(sent["thread"].clone()).unwrap();
     f.publish(&first);
-    let main = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), Some(a.0), a.1, 7);
+    let main = person::purge::thread(
+        &mut f.db,
+        &f.person,
+        Uuid::new_v4(),
+        Some(a.0),
+        a.1,
+        None,
+        7,
+    );
     assert_eq!(main.err(), Some(Error::NotAllowed), "never the main one");
-    let active = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), Some(a.0), side, 7);
+    let active = person::purge::thread(
+        &mut f.db,
+        &f.person,
+        Uuid::new_v4(),
+        Some(a.0),
+        side,
+        None,
+        7,
+    );
     assert_eq!(active.err(), Some(Error::NotAllowed), "only from Trash");
     f.db.connection
         .execute(
@@ -556,9 +572,17 @@ fn delete_forever_of_one_conversation_leaves_the_bot() {
             [side.to_string()],
         )
         .unwrap();
-    let purged = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), Some(a.0), side, 7)
-        .unwrap()
-        .answer;
+    let purged = person::purge::thread(
+        &mut f.db,
+        &f.person,
+        Uuid::new_v4(),
+        Some(a.0),
+        side,
+        None,
+        7,
+    )
+    .unwrap()
+    .answer;
     assert!(!purged.whole);
     assert_eq!(purged.threads, vec![side]);
     assert_eq!(

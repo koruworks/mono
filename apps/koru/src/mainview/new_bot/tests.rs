@@ -611,6 +611,11 @@ fn the_bots_menu_opens_the_trash_from_the_bots_column() {
         v.explore.bots_mut().request_menu(anchor);
         v.maintain_bot_roster_actions();
         let menu = v.menu.as_ref().expect("the Bots header menu is open");
+        assert!(menu.items().contains(&MenuAction::BotRooms));
+        assert!(
+            v.item_is_enabled(menu, MenuAction::BotRooms),
+            "Rooms are reachable with an empty roster too"
+        );
         assert!(
             menu.items().contains(&MenuAction::OpenTrash),
             "Trash is offered in the Bots menu (empty roster: {empty})"

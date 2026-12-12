@@ -133,7 +133,7 @@ fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
         thread,
         koru_editor::assignments::Caption {
             mark: koru_draw::pill::AssignmentMark::Working,
-            avatar: 1,
+            avatar: 1.into(),
             origin: Some(node),
             label: "CFO · Working…".into(),
             linked: "CFO · Brief".into(),
@@ -143,7 +143,8 @@ fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
     assert_eq!(view.row_chips_for_test(0)[0].label, "CFO · Working…");
     let rect = view.row_chip_rects_for_test(0)[0];
     assert!(rect.w > 0.0 && rect.h > 0.0);
-    let kind = koru_draw::pill::PillKind::Assignment(1, koru_draw::pill::AssignmentMark::Working);
+    let kind =
+        koru_draw::pill::PillKind::Assignment(1.into(), koru_draw::pill::AssignmentMark::Working);
     let style = super::row::assignment_style();
     let chip = &view.row_chips_for_test(0)[0];
     assert_eq!(chip.assignment, Some((kind, false, false)));
@@ -207,7 +208,14 @@ fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
     };
     c.label = "CFO | brief.pdf +1".into();
     assert!(view.set_assignment_captions(&split));
+    let single = view.assignment_splits()[0];
+    split.get_mut(&thread).unwrap().avatar = [(1, 'C'), (2, 'E'), (3, 'D')].into_iter().collect();
+    assert!(view.set_assignment_captions(&split));
+    assert!(!view.set_assignment_captions(&split));
     let parts = view.assignment_splits()[0];
+    assert!(parts.bot.w > single.bot.w);
+    assert_eq!(parts.bot.h, single.bot.h);
+    assert!((parts.artifact.w - single.artifact.w).abs() < 0.02);
     assert!(parts.bot.w > 0. && parts.artifact.w > 0.);
     assert_eq!(parts.bot.x + parts.bot.w, parts.artifact.x);
     let (x, y) = parts.artifact.centre();

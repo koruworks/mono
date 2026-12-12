@@ -18,6 +18,7 @@ fn assignment_caption_distinguishes_origin_from_thread_link_and_resolves_artifac
             name: "CFO".into(),
             avatar: Some(1),
             active: true,
+            deleted: false,
         }],
         status: ReferenceStatus::Working,
         title: "Capital plan".into(),
@@ -88,4 +89,50 @@ fn assignment_caption_distinguishes_origin_from_thread_link_and_resolves_artifac
         None,
     );
     assert_eq!(live.label, "CFO | Investors +2");
+    for (avatar, name) in [(2, "Engineer"), (3, "Designer"), (4, "Writer")] {
+        summary.participants.push(ReferenceParticipant {
+            bot_id: Uuid::new_v4(),
+            name: name.into(),
+            avatar: Some(avatar),
+            active: true,
+            deleted: false,
+        });
+    }
+    let room = caption_on(&summary, &HashMap::new(), None);
+    assert!(
+        room.label
+            .starts_with(&super::super::assignment::room_bot_count(
+                4,
+                crate::format::lang()
+            ))
+    );
+    assert!(room.label.ends_with(" +2"));
+    assert_eq!(
+        room.avatar,
+        [(1, 'C'), (2, 'E'), (3, 'D')].into_iter().collect()
+    );
+    summary.participants[0].deleted = true;
+    summary.participants[0].active = false;
+    let room = caption_on(&summary, &HashMap::new(), None);
+    assert_eq!(
+        room.avatar,
+        [(2, 'E'), (3, 'D'), (4, 'W')].into_iter().collect()
+    );
+    assert!(
+        room.label
+            .starts_with(&super::super::assignment::room_bot_count(
+                3,
+                crate::format::lang()
+            ))
+    );
+    for bot in &mut summary.participants {
+        bot.deleted = true;
+        bot.active = false;
+    }
+    let retained = caption_on(&summary, &HashMap::new(), None);
+    assert!(
+        retained
+            .label
+            .starts_with(t(crate::format::lang(), Key::RoomPaneHistory))
+    );
 }

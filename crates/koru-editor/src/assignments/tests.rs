@@ -29,7 +29,7 @@ fn assignment_copy_reuses_live_projection_and_keeps_its_own_offline_label() {
     let captions = HashMap::from([(
         thread,
         Caption {
-            avatar: 2,
+            avatar: 2.into(),
             mark: AssignmentMark::Glyph(koru_draw::icons::DOCUMENT),
             origin: Some(node),
             label: "CFO | Investors".into(),
@@ -160,22 +160,57 @@ fn assignment_inline_geometry_and_click_and_keyboard_activation() {
         Some((thread, OpenWhere::SameTab))
     );
     let title = "ملف | Seed +2";
-    let captions = HashMap::from([(
+    let mut captions = HashMap::from([(
         thread,
         Caption {
             mark: AssignmentMark::Artifact {
                 glyph: koru_draw::icons::FILE,
                 title_bytes: title.len(),
             },
-            avatar: 1,
+            avatar: 1.into(),
             origin: None,
             label: format!("CFO | {title}"),
             linked: format!("CFO | {title}"),
         },
     )]);
+    // With enough room, adding two faces moves only the divider.
+    editor.set_viewport(600., 500.);
+    assert!(editor.set_assignment_captions(&captions, true));
+    let single = editor.assignment_splits()[0];
+    captions.get_mut(&thread).unwrap().avatar =
+        [(1, 'C'), (2, 'E'), (3, 'D')].into_iter().collect();
     assert!(editor.set_assignment_captions(&captions, true));
     let parts = editor.assignment_splits();
     assert_eq!(parts.len(), 3);
+    assert!(parts[0].bot.w > single.bot.w);
+    assert!((parts[0].artifact.w - single.artifact.w).abs() < 0.02);
+    let full_width = parts[0].bot.w + parts[0].artifact.w;
+    // Even the narrowest column must keep a leading assignment on the
+    // first line. The strut cannot occupy a line by itself.
+    for width in [188., 300.] {
+        editor.set_viewport(width, 500.);
+        let row = &editor.body.rows[2];
+        let available = rowlayout::text_available_width(row, width);
+        let (_, _, w, _) = pill_bounds(&editor, 2);
+        assert!(
+            w <= available + 0.01 && w < full_width,
+            "{w} in {available} of {full_width}"
+        );
+        assert_eq!(row.layout.len(), 1, "no empty first line");
+        assert!((row.layout.get(0).unwrap().metrics().baseline - plain).abs() < 0.01);
+        assert_eq!(row.pills[&attr].label, format!("CFO | {title}"));
+        let split = editor.assignment_splits()[0];
+        assert!(split.bot.w > 0. && split.artifact.w > 0.);
+        assert!((split.bot.w + split.artifact.w - w).abs() < 0.02);
+        assert!(editor.body.rows[4].layout.len() > 1);
+    }
+    let parts = editor.assignment_splits();
+    let row = &editor.body.rows[2];
+    let caret = rowlayout::caret_geometry_at(row, &editor.view.engine.pills, 0, 1.);
+    let (x, y, _, h) = pill_bounds(&editor, 2);
+    assert!((x - caret.x0 as f32).abs() < 1.);
+    assert!(caret.y0 as f32 <= y + h && caret.y1 as f32 >= y);
+    assert!((row.layout.get(0).unwrap().metrics().baseline - plain).abs() < 0.01);
     for (i, split) in parts.iter().enumerate() {
         let (_, _, w, h) = pill_bounds(&editor, i + 2);
         assert!(split.bot.w > 0. && split.artifact.w > 0.);
@@ -257,13 +292,13 @@ fn assignment_updates_only_one_of_500_rows_and_preserves_scroll_anchor() {
         )])
     };
     work();
-    assert!(editor.set_assignment_captions(&labels("CFO", 1), true));
+    assert!(editor.set_assignment_captions(&labels("CFO", 1.into()), true));
     assert_eq!(work(), (0, 0), "avatar-only repaint");
     assert_eq!(
         editor.body.rows[i].pills[&attr.id].kind,
-        PillKind::Assignment(1, AssignmentMark::Working)
+        PillKind::Assignment(1.into(), AssignmentMark::Working)
     );
-    let wider = labels("CFO | Seed Investors Brief +2", 1);
+    let wider = labels("CFO | Seed Investors Brief +2", 1.into());
     assert!(!editor.set_assignment_captions(&wider, false));
     assert_eq!(work(), (0, 0), "hidden");
     assert!(editor.set_assignment_captions(&wider, true));
@@ -288,4 +323,24 @@ fn assignment_updates_only_one_of_500_rows_and_preserves_scroll_anchor() {
     assert!(editor.set_assignment_captions(&HashMap::new(), true));
     assert_eq!(&editor.body.rows[i].pills[&attr.id].label, "CFO");
     assert_eq!(editor.view.scroll, old_scroll);
+    work();
+    let room = labels(
+        "3 bots · Working",
+        [(1, 'C'), (2, 'E'), (3, 'D')].into_iter().collect(),
+    );
+    assert!(editor.set_assignment_captions(&room, true));
+    assert_eq!(work().0, 1, "one room in 500 rows");
+    let changed = labels(
+        "3 bots · Working",
+        [(1, 'C'), (4, 'S'), (3, 'D')].into_iter().collect(),
+    );
+    assert!(editor.set_assignment_captions(&changed, true));
+    assert_eq!(
+        work(),
+        (0, 0),
+        "a same-width face replacement only repaints"
+    );
+    assert!(!editor.set_assignment_captions(&changed, true));
+    assert_eq!(work(), (0, 0), "unchanged summary");
+    assert_eq!(ws.version(), version);
 }

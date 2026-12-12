@@ -21,6 +21,11 @@ fn thread_of(item: &wire::ReviewItem) -> Option<ChatId> {
         .as_ref()
         .map(|q| q.thread)
         .or_else(|| item.failed_start.as_ref().map(|f| f.thread))
+        .or_else(|| {
+            item.room_hop_pause
+                .as_ref()
+                .map(|pause| ChatId::from_uuid(pause.thread))
+        })
 }
 
 impl ChatSurface {
@@ -83,7 +88,7 @@ impl ChatSurface {
 
     pub(super) fn assignment_item(&self) -> bool {
         self.review_displayed()
-            .is_some_and(|d| d.item.assignment_origin.is_some())
+            .is_some_and(|d| d.item.assignment_origin.is_some() || d.item.room_hop_pause.is_some())
     }
 
     pub(super) fn sync_assignment_card(&mut self, bot: BotId) -> bool {
@@ -94,7 +99,8 @@ impl ChatSurface {
                 .items
                 .iter()
                 .find(|item| {
-                    item.assignment_origin.is_some() && thread_of(item) == self.review.assignment
+                    (item.assignment_origin.is_some() || item.room_hop_pause.is_some())
+                        && thread_of(item) == self.review.assignment
                 })
                 .map(|item| item.occurrence);
             return match occurrence {
@@ -119,6 +125,7 @@ impl ChatSurface {
         };
         if item.question != selected.item.question
             || item.failed_start != selected.item.failed_start
+            || item.room_hop_pause != selected.item.room_hop_pause
         {
             self.open_routine_result(bot, item.occurrence);
         }
@@ -139,7 +146,11 @@ impl ChatSurface {
         self.review.answer = None;
         self.waiting = self.attempt.is_some();
         let pane = self.assignment_attention_open();
-        if self.review_question().is_some_and(|q| q.id == question) {
+        if self.review_question().is_some_and(|q| q.id == question)
+            || self
+                .room_pause()
+                .is_some_and(|pause| pause.target == question)
+        {
             if pane {
                 self.dismiss_assignment_attention();
             } else {

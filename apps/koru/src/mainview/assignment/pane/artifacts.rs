@@ -59,6 +59,7 @@ pub(super) struct List {
     nonce: Uuid,
     bot: Option<String>,
     items: Vec<Artifact>,
+    authors: HashMap<Uuid, (String, bool)>,
     next: Option<ArtifactCursor>,
     page: Pending<Page>,
     open: Pending<Download>,
@@ -89,6 +90,7 @@ impl List {
             bot,
             nonce: Uuid::new_v4(),
             items: vec![],
+            authors: HashMap::new(),
             next: None,
             page: None,
             open: None,
@@ -161,6 +163,10 @@ impl List {
                 Ok(Page { items, next }) => {
                     self.next = next;
                     for item in items {
+                        if !item.bot_name_snapshot.is_empty() {
+                            self.authors
+                                .insert(item.id, (item.bot_name_snapshot, item.bot.is_none()));
+                        }
                         let resolved = Artifact {
                             id: item.id,
                             kind: item.kind,
@@ -419,14 +425,12 @@ impl MainView {
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
         };
-        if p.session
-            .as_ref()
-            .is_none_or(|s| s.summary.artifact_count == 0)
-        {
+        if p.summary().is_none_or(|s| s.artifact_count == 0) {
             return false;
         }
         if p.list.is_none() {
-            let mut list = List::new(p.thread, None);
+            let Some(thread) = p.thread else { return false };
+            let mut list = List::new(thread, None);
             list.fetch();
             p.list = Some(Box::new(list));
             p.header.invalidate();

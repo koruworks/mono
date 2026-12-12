@@ -365,12 +365,49 @@ fn removed_speakers_and_bound_file_stay_discoverable_until_explicit_room_purge()
     assert_eq!(resumed.thread.bot, Some(replacement));
     assert!(resumed.thread.settings.is_some());
     assert_eq!(resumed.thread.room.unwrap().lead_bot, Some(replacement));
+    let prior = lifecycle(&mut job, Lifecycle::Trashed, None);
+    assert!(matches!(
+        try_request(
+            &mut job,
+            Command::PurgeThread {
+                id: Uuid::new_v4(),
+                bot: Some(replacement),
+                thread,
+                room: None
+            }
+        ),
+        Err(Error::NotAllowed)
+    ));
+    lifecycle(&mut job, Lifecycle::Active, Some(prior));
     delete(&mut job, replacement);
-    lifecycle(&mut job, Lifecycle::Trashed, None);
-    let purge = Command::PurgeThread {
-        id: Uuid::new_v4(),
+    let first = lifecycle(&mut job, Lifecycle::Trashed, None);
+    let before = job.snapshot().thread.revision;
+    lifecycle(&mut job, Lifecycle::Active, Some(first));
+    let source = lifecycle(&mut job, Lifecycle::Trashed, None);
+    let revision = job.snapshot().thread.revision;
+    let command = Uuid::new_v4();
+    let confirm = |revision, source| Command::PurgeThread {
+        id: command,
         bot: None,
         thread,
+        room: Some(person::RoomConfirmation { revision, source }),
+    };
+    for stale in [
+        confirm(before, first),
+        confirm(revision, first),
+        confirm(before, source),
+    ] {
+        assert!(matches!(try_request(&mut job, stale), Err(Error::Conflict)));
+        assert!(matches!(
+            control(&mut job, Control::ReadArtifact { thread, id }),
+            Ok(Reply::Record(Some(_)))
+        ));
+    }
+    let purge = Command::PurgeThread {
+        id: command,
+        bot: None,
+        thread,
+        room: Some(person::RoomConfirmation { revision, source }),
     };
     let wrong = person::Request {
         owner: "another".into(),
@@ -393,6 +430,7 @@ fn removed_speakers_and_bound_file_stay_discoverable_until_explicit_room_purge()
         json!([thread])
     );
     assert_eq!(request(&mut job, purge)["replayed"], true);
+    assert!(try_request(&mut job, confirm(before, first)).is_err());
     assert!(control(&mut job, Control::ReadArtifact { thread, id }).is_err());
     assert_eq!(query(&mut job, rooms(workspace))["items"], json!([]));
     for table in [

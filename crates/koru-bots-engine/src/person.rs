@@ -10,6 +10,16 @@ mod lists;
 pub use lists::{Artifact, ArtifactCursor, ArtifactPage};
 pub(crate) mod purge;
 pub use purge::Purged;
+
+/// The exact state the person confirmed. Restoring and trashing the
+/// same Room again always invalidates the previous confirmation.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RoomConfirmation {
+    pub revision: u64,
+    pub source: Uuid,
+}
 mod read;
 mod summary;
 
@@ -123,6 +133,8 @@ pub enum Command {
         id: Uuid,
         bot: Option<Uuid>,
         thread: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<RoomConfirmation>,
     },
     ClaimRoutineStartup {
         id: Uuid,
@@ -777,9 +789,12 @@ pub fn handle(
             add,
             remove,
         } => value(db.edit_seen(&who, id, bot, &list, &add, &remove, now)?),
-        Command::PurgeThread { id, bot, thread } => {
-            value(purge::thread(db, &who, id, bot, thread, now)?)
-        }
+        Command::PurgeThread {
+            id,
+            bot,
+            thread,
+            room,
+        } => value(purge::thread(db, &who, id, bot, thread, room, now)?),
         Command::Routine { id, action } => {
             value(crate::routines::change(db, &who, id, &action, now)?)
         }

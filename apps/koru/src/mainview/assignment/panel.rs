@@ -22,6 +22,8 @@ pub(super) enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Choose(usize),
+    Address(usize),
+    RemoveBot(usize),
     Go(Page),
     New,
     Input,
@@ -62,6 +64,19 @@ impl Row {
 }
 
 impl Composer {
+    pub(super) fn show_bots(&mut self, bots: &[Bot]) {
+        self.page(Page::Bots);
+        self.focus = bots
+            .iter()
+            .position(|bot| !self.draft.includes(bot.id))
+            .map(Action::Choose)
+            .unwrap_or(if self.draft.bots.is_empty() {
+                Action::Cancel
+            } else {
+                Action::Go(Page::Compose)
+            });
+    }
+
     pub(super) fn page(&mut self, page: Page) {
         self.page = page;
         self.focus = match page {
@@ -76,22 +91,31 @@ impl Composer {
     fn rows(&self, owner: &Assignments, lang: koru_i18n::Lang) -> Vec<Row> {
         let label = |key| t(lang, key);
         let mut rows = Vec::new();
-        let back = if self.draft.bot.is_some() {
+        let back = if !self.draft.bots.is_empty() {
             Action::Go(Page::Compose)
         } else {
             Action::Cancel
         };
         match self.page {
             Page::Bots => {
-                rows.push(Row::hint(label(Key::AssignToBot)));
+                rows.push(Row::hint(label(if self.draft.bots.is_empty() {
+                    Key::AssignToBot
+                } else {
+                    Key::RoomPaneAdd
+                })));
                 if owner.listing.is_some() {
                     rows.push(Row::hint(label(Key::AssignLoading)))
                 } else if let Some(error) = owner.error {
                     rows.push(Row::button(label(error), Action::Retry));
                 } else if owner.bots.is_empty() {
                     rows.push(Row::hint(label(Key::AssignCreateHint)));
+                } else if owner.bots.iter().all(|bot| self.draft.includes(bot.id)) {
+                    rows.push(Row::hint(label(Key::RoomPaneNoBots)));
                 }
                 for (i, b) in owner.bots.iter().enumerate() {
+                    if self.draft.includes(b.id) {
+                        continue;
+                    }
                     let role = self
                         .pages
                         .iter()
@@ -132,13 +156,44 @@ impl Composer {
                 }
             }
             Page::Compose => {
-                if let Some(bot) = &self.draft.bot {
-                    let mut row = Row::button(
-                        format!("{}{} ▾", label(Key::AssignToBot), bot.name),
-                        Action::Go(Page::Bots),
-                    );
+                let count = self.draft.bots.len();
+                let shared = count > 1;
+                for (index, bot) in self.draft.bots.iter().enumerate() {
+                    let mut row = if shared {
+                        let order = self
+                            .draft
+                            .mentions
+                            .iter()
+                            .position(|id| *id == bot.id)
+                            .map(|i| format!("{} · ", i + 1))
+                            .unwrap_or_default();
+                        let lead = if index == 0 {
+                            format!("{} · ", label(Key::RoomPaneLead))
+                        } else {
+                            String::new()
+                        };
+                        Row::button(
+                            format!("{order}{lead}@{}", bot.name),
+                            Action::Address(index),
+                        )
+                    } else {
+                        Row::hint(format!("{}{}", label(Key::AssignToBot), bot.name))
+                    };
                     row.face = Some(bot.avatar);
                     rows.push(row);
+                    rows.push(Row::button(
+                        koru_i18n::fill(label(Key::AssignRoomRemove), &[&bot.name]),
+                        Action::RemoveBot(index),
+                    ));
+                }
+                if count < work::MAX_BOTS {
+                    rows.push(Row::button(
+                        format!("+ {}", label(Key::RoomPaneAdd)),
+                        Action::Go(Page::Bots),
+                    ));
+                }
+                if shared {
+                    rows.push(Row::hint(label(Key::AssignRoomRouting)));
                 }
                 rows.push(Row::hint(format!(
                     "“{}”",
@@ -169,6 +224,11 @@ impl Composer {
                         error: true,
                         ..Row::hint(label(error))
                     });
+                } else if shared {
+                    rows.push(Row::hint(koru_i18n::fill(
+                        label(Key::AssignRoomShared),
+                        &[&count.to_string()],
+                    )));
                 } else {
                     rows.push(Row::hint(label(Key::AssignFootnote)));
                 }
@@ -176,6 +236,8 @@ impl Composer {
                 rows.push(Row::button(
                     label(if self.job.is_some() {
                         Key::AssignLoading
+                    } else if shared {
+                        Key::AssignRoomStart
                     } else {
                         Key::AssignAction
                     }),
@@ -200,32 +262,102 @@ struct Layout {
     bounds: Rect,
     first: usize,
     count: usize,
+    rtl: bool,
+    columns: usize,
+    members: usize,
+    header: usize,
+    paired_footer: Option<usize>,
 }
 
 impl Layout {
     fn new(m: &Composer, viewport: (f32, f32), rtl: bool, len: usize) -> Self {
         let view = Rect::new(0., 0., viewport.0, viewport.1);
-        let width = (view.w - 2. * PAD).clamp(1., 440.);
-        let count = len.min(visible(view));
+        let composing = m.page == Page::Compose;
+        let width = (view.w - 2. * PAD).clamp(1., if composing { 580. } else { 440. });
+        let columns = if width >= 560. {
+            3
+        } else if width >= 390. {
+            2
+        } else {
+            1
+        };
+        let members = if composing { m.draft.bots.len() } else { 0 };
+        let header = if composing {
+            members * 2 + usize::from(members < work::MAX_BOTS)
+        } else {
+            0
+        };
+        let paired_footer = (composing && width >= 300.).then(|| len - 2);
+        let lines = len - header + (header - members).div_ceil(columns)
+            - usize::from(paired_footer.is_some());
+        let count = lines.min(visible(view));
         let height = count as f32 * ROW + 2. * PAD;
         let x = (if rtl { m.anchor.0 - width } else { m.anchor.0 })
             .min(view.w - width - PAD)
             .max(PAD);
         let y = (m.anchor.1 + PAD).min(view.h - height - PAD).max(PAD);
-        Self {
+        let mut layout = Self {
             bounds: Rect::new(x, y, width, height),
             count,
-            first: m.offset.min(len - count),
+            first: m.offset.min(lines - count),
+            rtl,
+            columns,
+            members,
+            header,
+            paired_footer,
+        };
+        if composing && m.focus == Action::Input && m.hits.is_empty() && m.offset == 0 {
+            let input = header + usize::from(members > 1) + 1;
+            layout.first = layout.reveal(input);
+        }
+        layout
+    }
+
+    fn line(&self, index: usize) -> usize {
+        if index < self.header {
+            (index / 2) / self.columns
+        } else {
+            index - self.header + (self.header - self.members).div_ceil(self.columns)
+                - usize::from(self.paired_footer.is_some_and(|i| index > i))
         }
     }
 
+    fn reveal(&self, index: usize) -> usize {
+        let line = self.line(index);
+        self.first
+            .clamp((line + 1).saturating_sub(self.count), line)
+    }
+
     fn row(&self, index: usize) -> Option<Rect> {
-        let i = index.checked_sub(self.first)?;
+        let i = self.line(index).checked_sub(self.first)?;
         (i < self.count).then(|| {
+            let available = (self.bounds.w - 2. * PAD).max(1.);
+            let (columns, column) = if index < self.header {
+                (self.columns, index / 2 % self.columns)
+            } else if let Some(first) = self.paired_footer.filter(|first| index >= *first) {
+                (2, index - first)
+            } else {
+                (1, 0)
+            };
+            let stride = (available + GAP) / columns as f32;
+            let mut start = column as f32 * stride;
+            let mut width = stride - GAP;
+            if index < self.members * 2 {
+                let remove = (ROW - GAP).min(width * 0.25);
+                if index % 2 == 1 {
+                    start += width - remove;
+                    width = remove;
+                } else {
+                    width -= remove;
+                }
+            }
+            if self.rtl {
+                start = available - start - width;
+            }
             Rect::new(
-                self.bounds.x + PAD,
+                self.bounds.x + PAD + start,
                 self.bounds.y + PAD + i as f32 * ROW,
-                (self.bounds.w - 2. * PAD).max(1.),
+                width,
                 ROW - GAP,
             )
         })
@@ -253,7 +385,7 @@ impl Assignments {
             let i = (start + if backward { rows.len() - n } else { n }) % rows.len();
             if let Some(action) = rows[i].action {
                 m.focus = action;
-                m.offset = m.offset.clamp((i + 1).saturating_sub(visible(view)), i);
+                m.offset = Layout::new(m, (view.w, view.h), false, rows.len()).reveal(i);
                 break;
             }
         }
@@ -330,7 +462,9 @@ impl MainView {
             return true;
         }
         let action = match key {
-            Input::Named(NamedKey::Escape) if m.draft.bot.is_some() && m.page != Page::Compose => {
+            Input::Named(NamedKey::Escape)
+                if !m.draft.bots.is_empty() && m.page != Page::Compose =>
+            {
                 Action::Go(Page::Compose)
             }
             Input::Named(NamedKey::Escape) => Action::Cancel,
@@ -339,7 +473,7 @@ impl MainView {
             {
                 Action::Submit
             }
-            Input::Named(NamedKey::Enter) if m.focus != Action::Input => m.focus,
+            Input::Named(NamedKey::Enter | NamedKey::Space) if m.focus != Action::Input => m.focus,
             Input::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let back = matches!(key, Input::Named(NamedKey::ArrowUp)) || mods.shift_key();
                 self.assignments
@@ -415,7 +549,7 @@ impl MainView {
                 record.property("gap", GAP, "Space::S1");
             },
         );
-        for (i, row) in rows.iter().enumerate().skip(m.offset).take(layout.count) {
+        for (i, row) in rows.iter().enumerate() {
             let Some(mut rect) = layout.row(i) else {
                 continue;
             };
@@ -428,21 +562,32 @@ impl MainView {
             );
             let hit = rect;
             if let Some(face) = row.face {
+                let selected_member = m.page == Page::Compose;
+                let diameter = if selected_member {
+                    theme::IconSize::L.px(theme::Profile::Desktop).min(rect.h)
+                } else {
+                    rect.h
+                };
                 let at = Rect::new(
                     if rtl {
-                        rect.x + rect.w - rect.h
+                        rect.x + rect.w - diameter
                     } else {
                         rect.x
                     },
-                    rect.y,
-                    rect.h,
-                    rect.h,
+                    rect.y + (rect.h - diameter) * 0.5,
+                    diameter,
+                    diameter,
                 );
-                Face::new(face, &row.text).draw(canvas, root, &mut self.engine, at);
+                let name = if selected_member {
+                    m.draft.bots[i / 2].name.as_str()
+                } else {
+                    &row.text
+                };
+                Face::new(face, name).draw(canvas, root, &mut self.engine, at);
                 if !rtl {
-                    rect.x += ROW;
+                    rect.x += diameter + GAP;
                 }
-                rect.w = (rect.w - ROW).max(1.);
+                rect.w = (rect.w - diameter - GAP).max(1.);
             }
             if let Some(action) = row.action {
                 m.hits.push((action, hit));
@@ -455,6 +600,30 @@ impl MainView {
                         rect,
                         InputStyle::form(focused),
                         Some(&row.text),
+                        focused,
+                    );
+                } else if let Action::Address(index) = action {
+                    let selected = m.draft.mentions.contains(&m.draft.bots[index].id);
+                    let label = self.engine.elided(
+                        &row.text,
+                        theme::role::row(),
+                        (rect.w - 2. * PAD).max(1.),
+                    );
+                    koru_ui::chip::Chip::new(&label, selected).draw(
+                        canvas,
+                        root,
+                        &mut self.engine,
+                        rect,
+                        hit.contains(self.pointer.0, self.pointer.1),
+                        focused,
+                    );
+                } else if matches!(action, Action::RemoveBot(_)) {
+                    ActionButton::new("×", ActionStyle::Ghost, None).draw_focused(
+                        canvas,
+                        root,
+                        &mut self.engine,
+                        rect,
+                        hit.contains(self.pointer.0, self.pointer.1),
                         focused,
                     );
                 } else if matches!(action, Action::Remove(_) | Action::RemoveFile(_)) {

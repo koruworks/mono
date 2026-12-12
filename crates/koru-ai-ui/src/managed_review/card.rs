@@ -20,7 +20,10 @@ impl ChatSurface {
     /// Native controls are projected from the same measured button targets
     /// the pointer uses. The composer remains a sibling and keeps input focus.
     pub fn attention_card_semantics(&self) -> Option<BotWorkSemantics> {
-        if !self.review.open || !self.assignment_item() {
+        if !self.review.open {
+            return self.room_controls();
+        }
+        if !self.assignment_item() {
             return None;
         }
         let detail = self.review_displayed()?;
@@ -83,7 +86,24 @@ impl ChatSurface {
 
     pub fn attention_card_revision(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        if !self.review.open || !self.assignment_item() {
+        if !self.review.open {
+            let Some(room) = self.room_controls() else {
+                return 0;
+            };
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            room.focus.hash(&mut hash);
+            room.name.hash(&mut hash);
+            room.details.hash(&mut hash);
+            for c in room.controls {
+                c.key.hash(&mut hash);
+                c.name.hash(&mut hash);
+                [c.bounds.x, c.bounds.y, c.bounds.w, c.bounds.h]
+                    .map(f32::to_bits)
+                    .hash(&mut hash);
+            }
+            return hash.finish();
+        }
+        if !self.assignment_item() {
             return 0;
         }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -104,6 +124,9 @@ impl ChatSurface {
     }
 
     pub fn attention_card_focus(&mut self, target: Control) -> bool {
+        if !self.review.open {
+            return self.room_focus(target, false);
+        }
         if !self
             .attention_card_semantics()
             .is_some_and(|s| s.controls.iter().any(|c| c.key == target))
@@ -125,6 +148,9 @@ impl ChatSurface {
     }
 
     pub fn attention_card_activate(&mut self, target: Control) -> bool {
+        if !self.review.open {
+            return self.room_focus(target, true);
+        }
         if !self.attention_card_focus(target) {
             return false;
         }

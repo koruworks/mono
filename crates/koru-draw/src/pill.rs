@@ -51,7 +51,55 @@ pub enum PillKind {
     /// A Bot mention, with the host's current avatar choice.
     Bot(u8),
     /// Same face and outline as a Bot mention, with locally projected status.
-    Assignment(u8, AssignmentMark),
+    Assignment(AssignmentFaces, AssignmentMark),
+}
+
+/// At most three live participants are painted. Keeping the stack in the
+/// cache key lets a membership change repaint even when the count is stable.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct AssignmentFaces {
+    faces: [u8; 3],
+    initials: [char; 3],
+    len: u8,
+}
+
+impl From<u8> for AssignmentFaces {
+    fn from(face: u8) -> Self {
+        Self {
+            faces: [face, 0, 0],
+            initials: ['\0'; 3],
+            len: 1,
+        }
+    }
+}
+
+impl FromIterator<(u8, char)> for AssignmentFaces {
+    fn from_iter<T: IntoIterator<Item = (u8, char)>>(iter: T) -> Self {
+        let mut stack = Self::from(0);
+        for (index, (face, initial)) in iter.into_iter().take(3).enumerate() {
+            stack.faces[index] = face;
+            stack.initials[index] = initial;
+            stack.len = index as u8 + 1;
+        }
+        stack
+    }
+}
+
+impl AssignmentFaces {
+    pub(crate) fn members(self) -> impl Iterator<Item = (u8, char)> {
+        self.faces
+            .into_iter()
+            .zip(self.initials)
+            .take(self.len as usize)
+    }
+
+    pub(crate) fn diameter(self, slot: f32, height: f32) -> f32 {
+        if self.len > 1 {
+            theme::IconSize::L.px(theme::Profile::Desktop).min(height)
+        } else {
+            slot
+        }
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -69,6 +117,14 @@ pub enum AssignmentMark {
 }
 
 impl PillKind {
+    pub(crate) fn faces(self) -> Option<AssignmentFaces> {
+        match self {
+            Self::Bot(face) => Some(face.into()),
+            Self::Assignment(stack, _) => Some(stack),
+            _ => None,
+        }
+    }
+
     pub fn palette(self) -> crate::theme::PillPalette {
         let p = crate::theme::p();
         let mut palette = match self {
@@ -101,6 +157,8 @@ pub struct PillTextStyle {
     pub size: f32,
     pub line_height: f32,
     pub stack: &'static str,
+    /// Space for an unbreakable assignment, including its artifact action.
+    assignment_width: u16,
 }
 
 impl PillTextStyle {
@@ -109,12 +167,28 @@ impl PillTextStyle {
             size,
             line_height,
             stack: theme::body_stack(),
+            assignment_width: u16::MAX,
         }
     }
 
     pub const fn with_stack(mut self, stack: &'static str) -> Self {
         self.stack = stack;
         self
+    }
+
+    pub fn with_assignment_width(mut self, width: f32) -> Self {
+        // Share fitted layouts across adjacent resize steps without ever
+        // rounding above the actual line width.
+        self.assignment_width = ((width.max(80.) as u16) / 8) * 8;
+        self
+    }
+
+    pub(crate) fn width_for(self, kind: PillKind) -> u16 {
+        if matches!(kind, PillKind::Assignment(..)) {
+            self.assignment_width
+        } else {
+            u16::MAX
+        }
     }
 
     pub fn body() -> Self {
@@ -142,6 +216,9 @@ pub struct PillVisual {
     pub label_descent: f32,
     /// Cap-height icon column. Zero only when no icon is needed.
     pub icon_slot: f32,
+    /// Horizontal advance of the icon or the whole overlapping face stack.
+    pub(crate) leading_width: f32,
+    pub(crate) avatar_diameter: f32,
     pub label: Layout<Brush>,
     /// Scheme glyph for links or a leading emoji for documents. Other kinds
     /// draw their icon as vectors.
@@ -156,14 +233,22 @@ impl PillVisual {
     pub fn artifact_rect(&self, at: crate::geometry::Rect) -> Option<crate::geometry::Rect> {
         self.artifact.as_ref()?;
         let split = self.horizontal_padding
-            + self.icon_slot
+            + self.leading_width
             + theme::PILL_ICON_GAP * 2.0
             + self.label.width();
         (at.w > split).then(|| crate::geometry::Rect::new(at.x + split, at.y, at.w - split, at.h))
     }
 }
 
-pub(crate) type PillKey = (PillKind, String, Option<String>, u32, u32, &'static str);
+pub(crate) type PillKey = (
+    PillKind,
+    String,
+    Option<String>,
+    u32,
+    u32,
+    &'static str,
+    u16,
+);
 
 /// Visuals keyed by every input that affects shaping or icon choice.
 #[derive(Default)]
@@ -185,15 +270,7 @@ impl PillCache {
         url: Option<&str>,
         style: PillTextStyle,
     ) -> Option<&PillVisual> {
-        let (size, line_height, stack) = style.key();
-        self.0.get(&(
-            kind,
-            label.to_owned(),
-            url.map(str::to_owned),
-            size,
-            line_height,
-            stack,
-        ))
+        self.0.get(&Self::key(kind, label, url, style))
     }
 
     pub(crate) fn key(
@@ -210,6 +287,7 @@ impl PillCache {
             size,
             line_height,
             stack,
+            style.width_for(kind),
         )
     }
 }
@@ -252,8 +330,9 @@ pub fn draw(
     selected: bool,
 ) {
     let palette = kind.palette();
-    let foreground = match kind {
-        PillKind::Bot(face) | PillKind::Assignment(face, _) => {
+    let first = kind.faces().map(|stack| stack.faces[0]);
+    let foreground = match first {
+        Some(face) => {
             theme::p().accents
                 [crate::face::ROWS[face as usize % crate::face::ROWS.len()].accent as usize]
                 .ink
@@ -261,7 +340,7 @@ pub fn draw(
         _ => palette.fg,
     };
     let alpha = if dimmed { 0.5 } else { 1.0 };
-    if let PillKind::Bot(face) | PillKind::Assignment(face, _) = kind {
+    if let Some(face) = first {
         draw_bot_chip_outline(
             scene,
             root,
@@ -276,7 +355,7 @@ pub fn draw(
     } else {
         0.0
     };
-    let label_x = x + visual.horizontal_padding + slot + gap;
+    let label_x = x + visual.horizontal_padding + visual.leading_width + gap;
     let label_y = y + visual.inline_ascent - visual.label_baseline;
     let baseline_y = label_y + visual.label_baseline;
     let icon_x = x + visual.horizontal_padding;
@@ -285,23 +364,20 @@ pub fn draw(
     // File state icons win over the cached glyph: trash when binned, a broken
     // mark when the target is gone. Live files keep the measured FILE glyph.
     if let Some(avatar) = &visual.avatar {
-        let avatar_y = y + (visual.height - slot) * 0.5;
+        let diameter = visual.avatar_diameter;
+        let avatar_y = y + (visual.height - diameter) * 0.5;
         scene.append(
             avatar,
             Some(root * Affine::translate((icon_x as f64, avatar_y as f64))),
         );
-        if let PillKind::Bot(face) | PillKind::Assignment(face, _) = kind {
-            draw_bot_avatar_border(
-                scene,
-                root,
-                face,
-                crate::geometry::Rect::new(icon_x, avatar_y, slot, slot),
-            );
-        }
         if let PillKind::Assignment(_, mark) = kind {
             match mark {
                 AssignmentMark::Working | AssignmentMark::Attention => {
-                    let dot = crate::scene::circle(icon_x + slot, avatar_y + slot, slot * 0.18);
+                    let dot = crate::scene::circle(
+                        icon_x + visual.leading_width,
+                        avatar_y + diameter - slot * 0.14,
+                        slot * 0.16,
+                    );
                     let color = if mark == AssignmentMark::Working {
                         theme::p().success
                     } else {
@@ -324,7 +400,7 @@ pub fn draw(
                             scene,
                             root,
                             theme::p().panel_border,
-                            &crate::scene::rect(part.x, avatar_y, 1., slot),
+                            &crate::scene::rect(part.x, y + (visual.height - slot) * 0.5, 1., slot),
                         );
                         let gx = part.x + gap + (slot - icon.width()) * 0.5;
                         draw_layout(

@@ -228,12 +228,16 @@ pub(crate) fn thread(
     command: Uuid,
     bot: Option<Uuid>,
     thread: Uuid,
+    room: Option<RoomConfirmation>,
     now: i64,
 ) -> Result<Receipt<Purged>, Error> {
     if command.is_nil() {
         return Err(Error::InvalidRequest);
     }
-    let digest = messages::receipts::digest("purge-thread", &(bot, thread))?;
+    let digest = match room {
+        Some(confirmed) => messages::receipts::digest("purge-room", &(bot, thread, confirmed))?,
+        None => messages::receipts::digest("purge-thread", &(bot, thread))?,
+    };
     let subject = who.receipt_subject();
     let tx = db.connection.transaction()?;
     if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
@@ -243,16 +247,20 @@ pub(crate) fn thread(
         });
     }
     messages::authorize_thread(&tx, who, thread)?;
-    let row: Option<(String, String, String)> = tx
+    if bot.is_some() == room.is_some() {
+        return Err(Error::NotAllowed);
+    }
+    let row: Option<(String, String, String,u64,Option<Vec<u8>>)> = tx
         .query_row(
-            "SELECT COALESCE(b.owner,rf.owner),t.kind,t.lifecycle FROM threads t
+            "SELECT COALESCE(b.owner,rf.owner),t.kind,t.lifecycle,t.revision,t.lifecycle_holder FROM threads t
              LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
-             WHERE t.id=?1 AND ((?2 IS NULL AND rf.thread IS NOT NULL) OR t.bot=?2)",
+             WHERE t.id=?1 AND ((?2 IS NULL AND rf.thread IS NOT NULL)
+                          OR (rf.thread IS NULL AND t.bot=?2))",
             params![thread.to_string(), bot.map(|b| b.to_string())],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?,r.get(3)?,r.get(4)?)),
         )
         .optional()?;
-    let Some((owner, kind, lifecycle)) = row else {
+    let Some((owner, kind, lifecycle, revision, holder)) = row else {
         return Err(Error::NotAllowed);
     };
     if owner != who.owner {
@@ -260,6 +268,15 @@ pub(crate) fn thread(
     }
     if kind == "main" || lifecycle != "trashed" {
         return Err(Error::NotAllowed);
+    }
+    if let Some(confirmed) = room {
+        let held: LifecycleHolder = decode(holder.as_deref().ok_or(Error::Conflict)?)?;
+        if revision != confirmed.revision
+            || held.request != confirmed.source
+            || held.lifecycle != Lifecycle::Trashed
+        {
+            return Err(Error::Conflict);
+        }
     }
     tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
     tx.execute_batch(SETUP)?;

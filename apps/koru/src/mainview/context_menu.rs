@@ -398,6 +398,7 @@ pub enum MenuAction {
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
     BotArchived(bool),
+    BotRooms,
     /// Open the Trash tab from a navigator header menu (e.g. Bots `…`).
     OpenTrash,
     /// **Move a Bot to Trash** (S14): asks first; its conversations go with
@@ -1436,6 +1437,12 @@ impl MenuAction {
             }
             MenuAction::BotTeamPause(words) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
+            }
+            MenuAction::BotRooms => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::RoomPaneRooms,
+                ));
             }
             MenuAction::BotArchived(on) => {
                 return Cow::Borrowed(koru_i18n::t(

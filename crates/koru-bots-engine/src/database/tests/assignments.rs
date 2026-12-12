@@ -335,6 +335,7 @@ fn purge_preserves_shared_artifacts_and_removes_the_others() {
             id: Uuid::new_v4(),
             bot: Some(bot),
             thread,
+            room: None,
         },
     );
     for table in ["thread_artifacts", "thread_assignments", "threads"] {

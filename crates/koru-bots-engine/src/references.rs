@@ -190,6 +190,7 @@ fn summary(c: &Connection, target: ReferenceTarget) -> Result<Option<ReferenceSu
                 name: bounded(name, 48),
                 avatar,
                 active,
+                deleted: false,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -205,6 +206,7 @@ fn summary(c: &Connection, target: ReferenceTarget) -> Result<Option<ReferenceSu
                 name: bounded(row.get(1)?, 48),
                 avatar: row.get(2)?,
                 active: false,
+                deleted: true,
             });
         }
     }

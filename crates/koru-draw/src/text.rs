@@ -561,7 +561,7 @@ impl TextEngine {
         } else {
             (None, label)
         };
-        let (display_label, artifact) = if let PillKind::Assignment(
+        let (display_label, artifact_text) = if let PillKind::Assignment(
             _,
             crate::pill::AssignmentMark::Artifact { title_bytes, .. },
         ) = kind
@@ -570,11 +570,12 @@ impl TextEngine {
             && let Some(title) = label.get(offset..)
             && !title.is_empty()
         {
-            (bot, Some(self.pill_label(title, fg, style)))
+            (bot, Some(title))
         } else {
             (display_label, None)
         };
-        let label_layout = if kind == PillKind::Link {
+        let mut artifact = artifact_text.map(|title| self.pill_label(title, fg, style));
+        let mut label_layout = if kind == PillKind::Link {
             // A URL is an opaque token an inline box cannot wrap, so cap it: past
             // the cap, drop the scheme and path and show the host (with an
             // ellipsis if even the host is too long). The full URL stays on
@@ -635,10 +636,11 @@ impl TextEngine {
             .unwrap_or_default();
         // Icon fills the capital band (baseline ←→ top of M). A mention has
         // no icon and so no slot: its caption's own `@` leads it.
+        let max_width = f32::from(style.width_for(kind));
         let icon_slot = if kind == PillKind::Mention {
             0.0
         } else if matches!(kind, PillKind::Bot(_) | PillKind::Assignment(..)) {
-            style.size.min(label_baseline)
+            style.size.min(label_baseline).min(max_width / 6.)
         } else {
             cap_height_of(&label_layout)
         };
@@ -677,15 +679,30 @@ impl TextEngine {
         } else {
             0.0
         };
-        let avatar = if let PillKind::Bot(face) | PillKind::Assignment(face, _) = kind {
+        let mut leading_width = icon_slot;
+        let mut avatar_diameter = icon_slot;
+        let avatar = if let Some(stack) = kind.faces() {
             let mut scene = vello::Scene::new();
-            crate::face::Face::new(face, label.trim_start_matches('@')).draw_in(
-                &mut scene,
-                vello::kurbo::Affine::IDENTITY,
-                self,
-                crate::geometry::Rect::new(0.0, 0.0, icon_slot, icon_slot),
-                theme::p(),
-            );
+            let diameter = stack
+                .diameter(icon_slot, style.line_height)
+                .min(max_width / 6.);
+            avatar_diameter = diameter;
+            for (i, (face, initial)) in stack.members().enumerate() {
+                // One third overlap: three 18px faces occupy 42px. Heights
+                // continue to inherit the enclosing paragraph's metrics.
+                let x = i as f32 * diameter * (2. / 3.);
+                leading_width = x + diameter;
+                let at = crate::geometry::Rect::new(x, 0., diameter, diameter);
+                let root = vello::kurbo::Affine::IDENTITY;
+                let mut buffer = [0; 4];
+                let name: &str = if initial == '\0' {
+                    label.trim_start_matches('@')
+                } else {
+                    initial.encode_utf8(&mut buffer)
+                };
+                crate::face::Face::new(face, name).draw_in(&mut scene, root, self, at, theme::p());
+                crate::pill::draw_bot_avatar_border(&mut scene, root, face, at);
+            }
             Some(scene)
         } else {
             None
@@ -695,25 +712,53 @@ impl TextEngine {
         // composer grow when a page/file, skill or Bot mention was inserted.
         let height = style.line_height;
         let inline_ascent = (style.line_height + cap_height_of(&label_layout)) * 0.5;
+        let fixed = horizontal_padding * 2.0
+            + leading_width
+            + gap
+            + if artifact.is_some() { 2. * gap } else { 0. }
+            + if avatar.is_some() && icon.is_some() {
+                icon_slot + gap
+            } else {
+                0.0
+            };
+        // Parley can wrap an oversized box away from its leading zero-width
+        // strut, leaving a blank first line. Fit just the displayed captions,
+        // keeping both actions, the full accessible label and the anchor.
+        if matches!(kind, PillKind::Assignment(..)) {
+            let budget = (max_width - fixed).max(0.);
+            let title_width = artifact.as_ref().map_or(0., Layout::width);
+            if label_layout.width() + title_width > budget {
+                let label_budget = budget - title_width.min(budget * 0.5);
+                if label_layout.width() > label_budget {
+                    let text = elide_measured(display_label, label_budget - ELIDE_SLACK, |s| {
+                        self.pill_label(s, fg, style).width()
+                    });
+                    label_layout = self.pill_label(&text, fg, style);
+                    if label_layout.width() > label_budget {
+                        label_layout = self.pill_label("", fg, style);
+                    }
+                }
+                let remaining = budget - label_layout.width();
+                if let Some(title) = artifact_text
+                    && title_width > remaining
+                {
+                    let text = elide_middle_measured(title, remaining - ELIDE_SLACK, |s| {
+                        self.pill_label(s, fg, style).width()
+                    });
+                    artifact = Some(self.pill_label(&text, fg, style));
+                }
+            }
+        }
         let visual = PillVisual {
-            width: horizontal_padding * 2.0
-                + icon_slot
-                + gap
-                + label_layout.width()
-                + artifact
-                    .as_ref()
-                    .map_or(0., |title| title.width() + 2. * gap)
-                + if avatar.is_some() && icon.is_some() {
-                    icon_slot + gap
-                } else {
-                    0.0
-                },
+            width: fixed + label_layout.width() + artifact.as_ref().map_or(0., Layout::width),
             height,
             horizontal_padding,
             inline_ascent,
             label_baseline,
             label_descent,
             icon_slot,
+            leading_width,
+            avatar_diameter,
             label: label_layout,
             icon,
             avatar,
