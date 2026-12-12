@@ -79,6 +79,17 @@ fixed release, then confirm with `cargo metadata --locked` and
 re-resolves unrelated entries the lockfile holds on purpose. An advisory that
 does not apply gets an `ignore` entry in `deny.toml` with the reason.
 
+A dependency fix must also compile in the feature sets CI checks. For example,
+`owned_ttf_parser` 0.25.3 makes `PreParsedSubtables::face` private;
+`ab_glyph` 0.2.33 uses the new accessors and must accompany that update.
+The incompatible pair can pass `cargo test --workspace` because ordinary tests
+exclude recognition. After changes to this dependency chain, run CI's check
+with the platform's ONNX Runtime `ORT_LIB_PATH` configured:
+
+```sh
+cargo check -p koru-read-worker -p koru-read-paddle -p koru-read-bench --features koru-read-worker/recognition,koru-read-paddle/runtime,koru-read-bench/recognition --all-targets --locked
+```
+
 Some primers retain ADR and plan identifiers as provenance for past experiments.
 Maintainers keep those original records in the private documentation repository;
 the implementation guidance is included in the public pages.
