@@ -11,12 +11,15 @@ setup, and launching a development build. Rust is pinned in
 [`rust-toolchain.toml`](../../rust-toolchain.toml); the workspace's minimum Rust
 version is declared in [`Cargo.toml`](../../Cargo.toml).
 
-On Windows, `koru.bat root` builds and starts an isolated development root at
-`.dev-data\root-mode`. Rebuilding stops this checkout's debug windows and services
-across all roots so Windows can replace the shared executables. To run a second
+`koru.bat root` (`./koru.sh root` on macOS and Linux) builds and starts an
+isolated development root at `.dev-data/root-mode`. On Windows, rebuilding stops
+this checkout's debug windows and services across all roots so Windows can
+replace the shared executables; on macOS and Linux it stops this checkout's debug
+windows and that root's services, and leaves other roots running. To run a second
 root alongside it, use `koru.bat root-open .dev-data\root-b`: this uses the built
 binaries and leaves other roots running. An explicit path may be supplied to
 either command. `koru.bat root-stop <path>` stops only that root's services.
+`koru.sh` takes the same three verbs and arguments.
 
 `koru.bat font-test` launches the standalone font comparison editor, using the
 monorepo's fonts and rendering dependencies. Its [controls and implementation](../../apps/koru-font-test/README.md)

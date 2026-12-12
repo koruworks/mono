@@ -2224,17 +2224,37 @@ options are absent rather than controls that do nothing.
 After the first Profile and Workspace are durable, Koru selects the Welcome tab
 even when creation began in the Manage tab. It offers:
 
-- **Customize…** — opens Settings: theme, fonts, caret color, page width.
+- **Customize Koru** — four quick choices, applied and saved as you click:
+  **Theme** (System, Light, Dark), **Accent** (the theme's own colour and six
+  others; one pick sets the light and the dark accent together), **Font**
+  (System, Inter, Source Sans, Plex) and **Size** (14 to 18). **All
+  settings…** opens Settings for everything else.
 - **Your first five minutes** — *Make your first document* opens a new tab
-  with a page to type on straight away, as Ctrl+T does (or **set up your
-  mic**, which opens Settings at Voice input); *Bring your documents in*, one
-  button per import format; *Bring your files in* with **Choose files…**;
-  *Set up a reminder*, which opens All Reminders; and *Let us know how it
-  went* — **feedback form** opens the Feedback tab and **email** writes to
-  `support@koru.do`.
-- **Connect your devices** — *Another computer* opens **Link another device**,
-  and so does the small QR square at the row's right; the real pairing code is
-  in that window.
+  with a page to type on straight away, as Ctrl+T does. **set up your mic**
+  starts voice setup there and then: it asks before downloading whichever
+  voice model is missing, and when both are installed it says *Voice input is
+  ready* and names the dictation shortcut (⌘⇧D on a Mac, Ctrl+Shift+D
+  elsewhere). *Bring your documents in* has one button per import format.
+  *Bring your files in* has **Choose files…**, and **turn on text
+  recognition** opens that section of Settings and starts its download.
+  *Access your workspace from Claude, ChatGPT, Grok and others* is for
+  assistants outside Koru, and needs Koru Cloud: each of the three chips opens
+  that assistant's connectors page, **Copy** takes Koru's server address
+  (`https://mcp.koru.do/mcp`) for any other client, and **download the
+  plugin** opens the plugin's releases page. An assistant reaches only the
+  Cloud workspaces you approve when you sign in. *Set up a reminder* opens All
+  Reminders, and *Let us know how it went* — **feedback form** opens the
+  Feedback tab and **email** writes to `support@koru.do`.
+- **Connect your devices** — shown while this computer is not signed in to
+  Koru Cloud; once it is, Cloud keeps your devices in step and the section is
+  gone. *Sync with Koru Cloud* leads it, with **Create free account** (1 GB),
+  which opens Manage → Koru Cloud. *Another computer* opens **Link another
+  device**, and so does the small QR square at the row's right; the real
+  pairing code is in that window.
+- **Set up your agents** — *Set up your agent runtimes*; **Manage runtimes**
+  opens Settings → Agent runtimes.
+- **Work with bots** — *Create your first bot*; **New bot…** opens the New bot
+  dialog.
 - **When you're ready to go further** — *Run an agent in a terminal* opens the
   list of agents from the **+** menu; choosing one starts it in a new tab.
   *Manage documents over MCP* asks which agent you use — one chip each,
@@ -3762,7 +3782,8 @@ languages, microphones, tones, the renderer — is a dropdown showing the value
 in force, opened with a click or Enter and stepped with the arrow keys.
 
 Welcome’s **turn on text recognition** and **Customize your terminal** links
-open the relevant Settings section. Back returns to Welcome at its previous
+open the relevant Settings section; the first also starts text recognition's
+download, as **Turn on** there does. Back returns to Welcome at its previous
 scroll position; Forward returns to Settings. This also works when the
 Settings tab was already open.
 

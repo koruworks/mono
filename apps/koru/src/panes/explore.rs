@@ -4528,7 +4528,13 @@ impl ExploreView {
                     return Outcome::Consumed;
                 };
                 if part == PopoverPart::Gear {
-                    return Outcome::OpenProfileInNewWindow(id);
+                    // The current Profile's lane is its settings; another's
+                    // opens it beside this window.
+                    return if self.current_profile == Some(id) {
+                        Outcome::ManageProfile(id)
+                    } else {
+                        Outcome::OpenProfileInNewWindow(id)
+                    };
                 }
                 if self.current_profile == Some(id) {
                     Outcome::Consumed
@@ -4775,8 +4781,7 @@ impl ExploreView {
                 if matches!(
                     hovered,
                     Some(PopoverRow::Workspace(_) | PopoverRow::Profile(_))
-                ) && self.popover_part.is_none()
-                    && !matches!(hovered, Some(PopoverRow::Profile(i)) if self.profiles.get(i).is_some_and(|p| Some(p.id) == self.current_profile)) =>
+                ) && self.popover_part.is_none() =>
             {
                 self.popover_part = Some(PopoverPart::Gear);
                 Some(Outcome::Consumed)
