@@ -694,6 +694,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-editor/src/clipboard.rs"),
     ),
     (
+        "crates/koru-editor/src/clipboard/lists.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/clipboard/lists.rs"),
+    ),
+    (
         "crates/koru-editor/src/components/attr_menu.rs",
         include_str!("../../../../../../../crates/koru-editor/src/components/attr_menu.rs"),
     ),

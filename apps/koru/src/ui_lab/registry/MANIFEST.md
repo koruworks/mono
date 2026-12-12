@@ -245,7 +245,7 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 375 |
+| domain crate source files | 376 |
 | domain crate lib.rs modules | 284 |
 | domain crate lib.rs public modules | 126 |
 | domain crate modules excluded | 99 |
