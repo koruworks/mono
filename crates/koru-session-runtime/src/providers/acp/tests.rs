@@ -1328,7 +1328,18 @@ fn a_tools_output_is_its_text_or_its_diff_and_is_bounded() {
     ] {
         h.injected.lock().unwrap().push_back(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":update}}));
     }
-    let events = drain(&mut h.control);
+    let mut events = Vec::new();
+    let mut sizes = Vec::new();
+    while let Some(event) = h.control.next_event(Duration::ZERO).unwrap() {
+        if matches!(
+            event,
+            AgentEvent::ToolStarted { .. } | AgentEvent::ToolCompleted { .. }
+        ) {
+            sizes.push(h.control.last_tool_text_bytes());
+        }
+        events.push(event);
+    }
+    assert_eq!(&sizes[2..], &[Some(6), Some(10_000)]);
     let inputs: Vec<Option<String>> = events
         .iter()
         .filter_map(|e| match e {

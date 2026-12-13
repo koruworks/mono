@@ -22037,6 +22037,27 @@
         ],
         "type": "string"
       },
+      "MetricsToolSamples": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "description": "Only calls with a reported value contribute to this average.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "calls"
+        ],
+        "type": "object"
+      },
       "MetricsTools": {
         "additionalProperties": false,
         "properties": {
@@ -22049,6 +22070,33 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "estimated_cache_reads": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MetricsToolSamples"
+              }
+            ],
+            "description": "Portion of the estimate attributable to cache reads when reported."
+          },
+          "estimated_tokens": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MetricsToolSamples"
+              }
+            ],
+            "description": "Sum of equal shares of reported turn tokens, including cached input."
+          },
+          "request_bytes": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MetricsToolSamples"
+              }
+            ],
+            "description": "Measured UTF-8 text sizes before shortening for display."
+          },
+          "result_bytes": {
+            "$ref": "#/components/schemas/MetricsToolSamples"
           },
           "succeeded": {
             "format": "uint64",

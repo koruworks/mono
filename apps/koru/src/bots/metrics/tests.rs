@@ -227,14 +227,41 @@ fn tools_expand_locally_and_include_the_unnamed_remainder() {
         calls: 4,
         succeeded: 3,
         duration_ms: 8000,
+        estimated_tokens: MetricsToolSamples {
+            total: 161514,
+            calls: 2,
+        },
+        estimated_cache_reads: MetricsToolSamples {
+            total: 149990,
+            calls: 2,
+        },
+        result_bytes: MetricsToolSamples {
+            total: 2048,
+            calls: 1,
+        },
+        ..Default::default()
     };
-    for name in ["Treg/call", "Treg/balance"] {
+    for (name, tokens, cached) in [("Treg/call", 100000, 90000), ("Treg/balance", 61514, 59990)] {
         o.tool_details[6].insert(
             name.into(),
             MetricsTools {
                 calls: 1,
                 succeeded: 1,
                 duration_ms: 3000,
+                estimated_tokens: MetricsToolSamples {
+                    total: tokens,
+                    calls: 1,
+                },
+                estimated_cache_reads: MetricsToolSamples {
+                    total: cached,
+                    calls: 1,
+                },
+                result_bytes: if name == "Treg/call" {
+                    o.tools[6].result_bytes.clone()
+                } else {
+                    Default::default()
+                },
+                ..Default::default()
             },
         );
     }
@@ -251,8 +278,18 @@ fn tools_expand_locally_and_include_the_unnamed_remainder() {
             .iter()
             .any(|(_, label, _, _)| label.contains("Treg")
                 && label.contains("75%")
+                && label.contains("≈80.8k tokens/call")
+                && label.contains("Cache reads ≈92.9%")
+                && label.contains("Avg result")
+                && label.contains("(1/2)")
+                && label.contains("≈100k tokens/call")
                 && label.contains("call")
                 && label.contains("balance"))
+    );
+    assert!(
+        v.controls()
+            .iter()
+            .any(|(_, label, _, _)| label.starts_with("Unknown") && !label.contains("tokens/call"))
     );
     assert!(v.accessible_action(id, accesskit::Action::Click));
     paint(&mut v);

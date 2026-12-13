@@ -25,7 +25,7 @@ pub(super) struct Fact {
     pub pages: u64,
     pub more: u64,
     pub tools: [MetricsTools; 7],
-    pub named: Vec<(usize, String, u64, bool)>,
+    pub named: Vec<(usize, String, MetricsTools)>,
     pub questions: [u64; 2],
     pub operations: [u64; 3],
 }
@@ -142,13 +142,22 @@ fn project_turn(r: &rusqlite::Row<'_>) -> Result<Option<Fact>, Error> {
         f.more = stats.tools_more.into();
         for tool in stats.tools {
             let k = TOOLS.iter().position(|k| *k == tool.kind).unwrap_or(6);
-            if let Some(name) = operation(&tool.label) {
-                f.named.push((k, name, tool.ms, tool.succeeded));
+            let mut call = MetricsTools {
+                calls: 1,
+                duration_ms: tool.ms,
+                succeeded: u64::from(tool.succeeded),
+                ..Default::default()
+            };
+            if let Some(bytes) = tool.request_bytes {
+                call.request_bytes.record(bytes, 1);
             }
-            let t = &mut f.tools[k];
-            t.calls += 1;
-            t.duration_ms = t.duration_ms.saturating_add(tool.ms);
-            t.succeeded += u64::from(tool.succeeded);
+            if let Some(bytes) = tool.result_bytes {
+                call.result_bytes.record(bytes, 1);
+            }
+            f.tools[k].merge(&call);
+            if let Some(name) = operation(&tool.label) {
+                f.named.push((k, name, call));
+            }
         }
         if let Some(usage) = stats.usage {
             let tokens = RunTokens {

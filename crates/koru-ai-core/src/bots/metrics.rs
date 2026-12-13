@@ -168,10 +168,71 @@ pub struct MetricsActivity {
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct MetricsToolSamples {
+    pub total: u64,
+    /// Only calls with a reported value contribute to this average.
+    pub calls: u64,
+}
+impl MetricsToolSamples {
+    pub fn record(&mut self, total: u64, calls: u64) {
+        self.total = self.total.saturating_add(total);
+        self.calls += calls;
+    }
+    fn is_empty(&self) -> bool {
+        self.calls == 0
+    }
+}
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct MetricsTools {
     pub calls: u64,
     pub succeeded: u64,
     pub duration_ms: u64,
+    /// Sum of equal shares of reported turn tokens, including cached input.
+    #[serde(default, skip_serializing_if = "MetricsToolSamples::is_empty")]
+    pub estimated_tokens: MetricsToolSamples,
+    /// Portion of the estimate attributable to cache reads when reported.
+    #[serde(default, skip_serializing_if = "MetricsToolSamples::is_empty")]
+    pub estimated_cache_reads: MetricsToolSamples,
+    /// Measured UTF-8 text sizes before shortening for display.
+    #[serde(default, skip_serializing_if = "MetricsToolSamples::is_empty")]
+    pub request_bytes: MetricsToolSamples,
+    #[serde(default, skip_serializing_if = "MetricsToolSamples::is_empty")]
+    pub result_bytes: MetricsToolSamples,
+}
+impl MetricsTools {
+    pub fn merge(&mut self, other: &Self) {
+        self.calls += other.calls;
+        self.succeeded += other.succeeded;
+        self.duration_ms = self.duration_ms.saturating_add(other.duration_ms);
+        for (dest, src) in self.samples(other) {
+            dest.record(src.total, src.calls);
+        }
+    }
+    pub fn subtract(&mut self, other: &Self) {
+        self.calls = self.calls.saturating_sub(other.calls);
+        self.succeeded = self.succeeded.saturating_sub(other.succeeded);
+        self.duration_ms = self.duration_ms.saturating_sub(other.duration_ms);
+        for (dest, src) in self.samples(other) {
+            dest.total = dest.total.saturating_sub(src.total);
+            dest.calls = dest.calls.saturating_sub(src.calls);
+        }
+    }
+    fn samples<'a>(
+        &'a mut self,
+        other: &'a Self,
+    ) -> [(&'a mut MetricsToolSamples, &'a MetricsToolSamples); 4] {
+        [
+            (&mut self.estimated_tokens, &other.estimated_tokens),
+            (
+                &mut self.estimated_cache_reads,
+                &other.estimated_cache_reads,
+            ),
+            (&mut self.request_bytes, &other.request_bytes),
+            (&mut self.result_bytes, &other.result_bytes),
+        ]
+    }
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

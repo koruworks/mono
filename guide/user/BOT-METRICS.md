@@ -24,6 +24,16 @@ Expand a tool category to see which services and operations took the most time, 
 
 Each category lists up to 64 operations by total time. **Unknown** includes the remaining calls, calls without a recognizable tool name and calls from permanently deleted work.
 
+### Comparing tool usage
+
+**≈ tokens/call** estimates the average share of model usage for each service and operation. Koru divides each turn’s reported tokens equally among all its tool calls, including failed calls and calls without timing. For example, a turn with 12,000 tokens and three calls contributes 4,000 tokens to each call. If two calls used the same service, each contributes a sample to that service’s average.
+
+These estimates include shared context, reasoning and the final answer. **Cache reads** shows the estimated portion read from cache when the provider gives a complete breakdown. Providers can charge different rates for cache reads, new input and output. The estimates cannot tell you how much a particular call added to the bill or what an external service charged.
+
+**Avg request** and **Avg result** measure the size of the text the provider adapter receives before shortening it for display. Use them to spot operations that send large requests or bring long results into the conversation. Sizes are available for new calls where the adapter reports text. Metrics records byte counts without storing the text in the report.
+
+Each average uses only calls with that measurement. For example, **(8/10)** means eight of ten calls contributed. Missing measurements are omitted. Historical calls can still show token estimates. Permanent deletion removes the size and operation breakdown while retaining the category’s share of reported tokens.
+
 ## Providers and accounts
 
 In **Providers & account quotas**, choose an account to narrow a provider card. **All** restores the provider total. **System default** means the provider used its own login. The switcher changes the report only.

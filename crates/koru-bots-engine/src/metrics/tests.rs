@@ -175,6 +175,72 @@ fn a_running_cto_is_live_before_the_turn_settles() {
 }
 
 #[test]
+fn tool_estimates_split_across_categories_and_count_only_reported_samples() {
+    let mut f = Fixture::v8();
+    f.upgrade();
+    let details = json!({"run_stats":{"active_ms":100,"tools_more":1,
+    "usage":{"input_tokens":100,"output_tokens":103,"cached_input_tokens":800,"cached_input":"separate"},
+    "tools":[
+        {"kind":"other","label":"mcp__treg__call","ms":100,"succeeded":true,"request_bytes":100,"result_bytes":50000},
+        {"kind":"other","label":"mcp__treg__call","ms":0,"succeeded":false,"request_bytes":20},
+        {"kind":"web_search","label":"WebSearch","ms":10,"succeeded":true}
+    ]}});
+    let unreported = json!({"run_stats":{"active_ms":1,"tools":[
+        {"kind":"other","label":"mcp__treg__call","ms":1,"succeeded":true,"result_bytes":0}
+    ]}});
+    for (room, stats) in [(true, details), (false, unreported)] {
+        f.db.connection
+            .execute(
+                "UPDATE turns SET details=?1 WHERE bot=?2 AND (thread=?3)=?4",
+                params![
+                    serde_json::to_vec(&stats).unwrap(),
+                    f.cto.to_string(),
+                    f.room.to_string(),
+                    room
+                ],
+            )
+            .unwrap();
+    }
+    let before = f.read(MetricsScope::Workspace).overview;
+    let tool = &before.tool_details[6]["Treg/call"];
+    assert_eq!(tool.calls, 3);
+    assert_eq!(
+        tool.estimated_tokens,
+        MetricsToolSamples {
+            total: 502,
+            calls: 2
+        }
+    );
+    assert_eq!(tool.estimated_cache_reads.total, 400);
+    assert_eq!(
+        tool.request_bytes,
+        MetricsToolSamples {
+            total: 120,
+            calls: 2
+        }
+    );
+    assert_eq!(
+        tool.result_bytes,
+        MetricsToolSamples {
+            total: 50000,
+            calls: 2
+        }
+    );
+    assert_eq!(
+        before.tool_details[4]["WebSearch"].estimated_tokens.total,
+        251
+    );
+    f.purge_bot();
+    let after = f.read(MetricsScope::Workspace).overview;
+    assert_eq!(
+        before.tools[6].estimated_tokens,
+        after.tools[6].estimated_tokens
+    );
+    assert_eq!(after.tools[6].result_bytes.calls, 0);
+    assert!(after.tool_details[6].is_empty());
+}
+
+#[test]
 fn tool_breakdown_is_scoped_and_never_archives_labels() {
     let mut f = Fixture::v8();
     f.upgrade();
@@ -205,7 +271,8 @@ fn tool_breakdown_is_scoped_and_never_archives_labels() {
         MetricsTools {
             calls: 2,
             succeeded: 2,
-            duration_ms: 1120
+            duration_ms: 1120,
+            ..Default::default()
         }
     );
     assert_eq!(groups["Koru/message_bot"].succeeded, 0);

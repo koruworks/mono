@@ -129,6 +129,41 @@ fn firing(counts: &mut MetricsFiringCounts, r: &Run) {
     counts.manual += u64::from(r.manual);
 }
 
+// Split each turn once, across every category and even calls whose timing
+// was omitted. Give out whole-token remainders in category order so purging
+// operation names cannot change category totals.
+fn record_tools(f: &mut Fact, details: &mut [BTreeMap<String, MetricsTools>; 7]) {
+    let calls = f.more + f.tools.iter().map(|t| t.calls).sum::<u64>();
+    let mut next = [0; 7];
+    if let Some(usage) = f.tokens
+        && calls > 0
+    {
+        let assign = |tool: &mut MetricsTools, start: u64| {
+            let split = |total: u64| {
+                (total / calls) * tool.calls + (total % calls).saturating_sub(start).min(tool.calls)
+            };
+            tool.estimated_tokens.record(split(usage.total), tool.calls);
+            if usage.cache_split_known {
+                tool.estimated_cache_reads
+                    .record(split(usage.cache_read), tool.calls);
+            }
+        };
+        let mut start = 0;
+        for (tool, offset) in f.tools.iter_mut().zip(&mut next) {
+            *offset = start;
+            assign(tool, start);
+            start += tool.calls;
+        }
+        for (i, _, call) in &mut f.named {
+            assign(call, next[*i]);
+            next[*i] += 1;
+        }
+    }
+    for (i, name, call) in std::mem::take(&mut f.named) {
+        details[i].entry(name).or_default().merge(&call);
+    }
+}
+
 // Bound the response after aggregation so a slow operation still surfaces
 // when its first call comes late in the period. Ties retain name order.
 fn slowest_tools(group: BTreeMap<String, MetricsTools>) -> BTreeMap<String, MetricsTools> {
@@ -166,18 +201,14 @@ pub(crate) fn history(
         AND t.created_at_ms>=?3 AND t.created_at_ms<?4 AND (?5 IS NULL OR t.bot=?5) AND (?6 IS NULL OR t.thread=?6)";
     facts(c, sql, args, |mut f| {
         if filter.routine.is_none() || filter.routine == f.routine {
-            for (i, name, ms, ok) in std::mem::take(&mut f.named) {
-                let stat = tool_details[i].entry(name).or_default();
-                stat.calls += 1;
-                stat.succeeded += u64::from(ok);
-                stat.duration_ms = stat.duration_ms.saturating_add(ms);
-            }
+            record_tools(&mut f, &mut tool_details);
             work.push(f);
         }
         Ok(())
     })?;
     if filter.routine.is_none() {
-        archive::retained(c, args, |f| {
+        archive::retained(c, args, |mut f| {
+            record_tools(&mut f, &mut tool_details);
             work.push(f);
             Ok(())
         })?;
@@ -364,9 +395,7 @@ pub(crate) fn history(
         o.operations_unresolved += f.operations[2];
         o.tools_more += f.more;
         for (dest, t) in o.tools.iter_mut().zip(f.tools) {
-            dest.calls += t.calls;
-            dest.succeeded += t.succeeded;
-            dest.duration_ms += t.duration_ms;
+            dest.merge(&t);
         }
     }
     for r in runs {

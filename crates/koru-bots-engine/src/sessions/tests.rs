@@ -80,6 +80,7 @@ impl ManagedProviderFactory for Factory {
                 hashes: vec![],
                 history: Uuid::new_v4().to_string(),
                 events: VecDeque::new(),
+                last_tool_bytes: None,
                 caps: None,
                 question: None,
             }),
@@ -93,6 +94,7 @@ struct Agent {
     hashes: Vec<[u8; 32]>,
     history: String,
     events: VecDeque<AgentEvent>,
+    last_tool_bytes: Option<u64>,
     caps: Option<AgentCapabilities>,
     question: Option<(
         koru_session_protocol::QuestionRequestId,
@@ -285,7 +287,16 @@ impl AgentControl for Agent {
         if self.plan.hold && self.events.is_empty() {
             std::thread::yield_now();
         }
-        Ok(self.events.pop_front())
+        let event = self.events.pop_front();
+        self.last_tool_bytes = match &event {
+            Some(AgentEvent::ToolStarted { .. }) => Some(42),
+            Some(AgentEvent::ToolCompleted { .. }) => Some(31_000),
+            _ => None,
+        };
+        Ok(event)
+    }
+    fn last_tool_text_bytes(&self) -> Option<u64> {
+        self.last_tool_bytes
     }
     fn cancel(&mut self, _: AgentTurnId) -> Result<(), ProviderFailure> {
         Ok(())
@@ -1438,6 +1449,8 @@ fn a_finished_turn_keeps_its_time_usage_and_tool_calls() {
     assert_eq!(stats.tools.len(), 1);
     assert_eq!(stats.tools[0].label, "Read the sheet");
     assert_eq!(stats.tools[0].kind, "mcp_tool");
+    assert_eq!(stats.tools[0].request_bytes, Some(42));
+    assert_eq!(stats.tools[0].result_bytes, Some(31_000));
     assert!(stats.tools[0].succeeded);
 }
 

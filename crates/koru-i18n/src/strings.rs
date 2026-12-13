@@ -6183,6 +6183,10 @@ pub enum Key {
     MetricsQuestions,
     MetricsToolTime,
     MetricsToolNote,
+    MetricsTokensPerCall,
+    MetricsRequestSize,
+    MetricsResultSize,
+    MetricsToolEstimateNote,
     MetricsCommand,
     MetricsFileChange,
     MetricsMcpTool,
@@ -6206,7 +6210,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4540] = [
+    pub const ALL: [Key; 4544] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10730,6 +10734,10 @@ impl Key {
         Key::MetricsQuestions,
         Key::MetricsToolTime,
         Key::MetricsToolNote,
+        Key::MetricsTokensPerCall,
+        Key::MetricsRequestSize,
+        Key::MetricsResultSize,
+        Key::MetricsToolEstimateNote,
         Key::MetricsCommand,
         Key::MetricsFileChange,
         Key::MetricsMcpTool,
@@ -27745,6 +27753,10 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::MetricsQuestions, en: "Questions", es: "Preguntas", pt_br: "Perguntas", de: "Fragen", fr: "Questions", ar: "الأسئلة", zh_hans: "问题", ja: "質問" },
     Row { key: Key::MetricsToolTime, en: "Where tool time went", es: "Tiempo por herramienta", pt_br: "Tempo por ferramenta", de: "Zeit je Werkzeug", fr: "Temps par outil", ar: "الوقت حسب الأداة", zh_hans: "各工具耗时", ja: "ツール別の所要時間" },
     Row { key: Key::MetricsToolNote, en: "Tool calls can overlap, so their times can add up to more than the bot’s work time.", es: "Las llamadas pueden solaparse y sumar más tiempo que el trabajo del bot.", pt_br: "As chamadas podem se sobrepor e somar mais tempo que o trabalho do bot.", de: "Aufrufe können sich überschneiden. Ihre Summe kann die Arbeitszeit des Bots übersteigen.", fr: "Les appels peuvent se chevaucher et leur durée cumulée dépasser le temps de travail du bot.", ar: "قد تتداخل استدعاءات الأدوات فيتجاوز مجموع مدتها وقت عمل البوت.", zh_hans: "工具调用可能重叠，因此总耗时可能超过 Bot 的工作时长。", ja: "ツールの呼び出しが重なると、合計時間が Bot の作業時間を超えることがあります。" },
+    Row { key: Key::MetricsTokensPerCall, en: "≈{} tokens/call", es: "≈{} tokens/llamada", pt_br: "≈{} tokens/chamada", de: "≈{} Token/Aufruf", fr: "≈{} jetons/appel", ar: "≈{} رمز لكل استدعاء", zh_hans: "每次调用约 {} 个词元", ja: "呼び出しあたり約 {} トークン" },
+    Row { key: Key::MetricsRequestSize, en: "Avg request {}", es: "Solicitud media {}", pt_br: "Solicitação média {}", de: "Ø Anfrage {}", fr: "Requête moyenne {}", ar: "متوسط الطلب {}", zh_hans: "平均请求大小 {}", ja: "平均リクエスト {}" },
+    Row { key: Key::MetricsResultSize, en: "Avg result {}", es: "Resultado medio {}", pt_br: "Resultado médio {}", de: "Ø Ergebnis {}", fr: "Résultat moyen {}", ar: "متوسط النتيجة {}", zh_hans: "平均结果大小 {}", ja: "平均結果 {}" },
+    Row { key: Key::MetricsToolEstimateNote, en: "Estimates split each turn’s tokens, including cached input, equally across its tool calls. Sizes measure text. Averages use only reported data.", es: "Las estimaciones reparten los tokens de cada turno, incluida la entrada en caché, a partes iguales entre sus llamadas. Los tamaños miden texto. Los promedios solo usan datos disponibles.", pt_br: "As estimativas dividem os tokens de cada turno, incluindo a entrada em cache, igualmente entre as chamadas. Os tamanhos medem texto. As médias usam apenas dados disponíveis.", de: "Die Schätzung verteilt die Token jeder Runde einschließlich Cache-Eingaben gleichmäßig auf die Aufrufe. Größen messen Text. Mittelwerte verwenden nur gemeldete Daten.", fr: "Les estimations répartissent les jetons de chaque tour, y compris les entrées en cache, à parts égales entre les appels. Les tailles mesurent le texte. Les moyennes utilisent les données disponibles.", ar: "توزّع التقديرات رموز كل دور، بما فيها المدخلات المخزّنة مؤقتًا، بالتساوي بين استدعاءات الأدوات. تقيس الأحجام النصوص وتعتمد المتوسطات على البيانات المتاحة فقط.", zh_hans: "估算时将每轮的词元（含缓存输入）平均分配给该轮的工具调用。大小按文本计算，平均值仅使用已报告的数据。", ja: "各ターンのトークン（キャッシュ入力を含む）をツール呼び出しに均等配分した推定値です。サイズはテキストを対象とし、平均には報告されたデータのみを使います。" },
     Row { key: Key::MetricsCommand, en: "Commands", es: "Comandos", pt_br: "Comandos", de: "Befehle", fr: "Commandes", ar: "الأوامر", zh_hans: "命令", ja: "コマンド" },
     Row { key: Key::MetricsFileChange, en: "File changes", es: "Cambios en archivos", pt_br: "Alterações em arquivos", de: "Dateiänderungen", fr: "Modifications de fichiers", ar: "تغييرات الملفات", zh_hans: "文件更改", ja: "ファイル変更" },
     Row { key: Key::MetricsMcpTool, en: "MCP tools", es: "Herramientas MCP", pt_br: "Ferramentas MCP", de: "MCP-Werkzeuge", fr: "Outils MCP", ar: "أدوات MCP", zh_hans: "MCP 工具", ja: "MCP ツール" },

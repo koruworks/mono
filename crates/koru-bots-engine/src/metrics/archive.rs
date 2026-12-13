@@ -171,6 +171,7 @@ pub(super) fn retained(
                 calls: t.get(1)?,
                 succeeded: t.get(2)?,
                 duration_ms: t.get(3)?,
+                ..Default::default()
             };
         }
         consume(f)?;

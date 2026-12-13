@@ -20,7 +20,9 @@ mod usage;
 pub use config::{AcpConfig, AcpRoute};
 pub use probe::{AcpCompatibilityProbe, AcpFactory};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
@@ -110,7 +112,7 @@ pub struct AcpControl {
     /// answered: each one a question set (D108).
     elicitations:
         BTreeMap<koru_session_protocol::QuestionRequestId, elicitation::PendingElicitation>,
-    events: VecDeque<AgentEvent>,
+    events: super::event_queue::AdapterEvents,
     diagnostics: ProviderDiagnostics,
     log: diagnostics::SessionLog,
     unusable: Option<ProviderFailure>,
@@ -148,6 +150,7 @@ struct Tool {
     title: Option<String>,
     /// The latest of what the call was asked to do (`rawInput`), bounded.
     input: Option<String>,
+    input_bytes: Option<u64>,
     /// What the tool produced, as its updates carried it (UC17): the latest
     /// diff blocks, the latest result text, and the latest `rawOutput`. The
     /// completion takes the diff and the text, else the raw output.
@@ -207,7 +210,7 @@ impl AcpControl {
             unstarted: Vec::new(),
             approvals: BTreeMap::new(),
             elicitations: BTreeMap::new(),
-            events: VecDeque::new(),
+            events: Default::default(),
             diagnostics: ProviderDiagnostics::default(),
             log: diagnostics::SessionLog::default(),
             unusable: None,
@@ -535,7 +538,9 @@ impl AcpControl {
                     .and_then(|parent| self.tools.get(parent))
                     .map(|parent| parent.id),
             };
+            let bytes = tool.input_bytes;
             self.push_event(event)?;
+            self.events.mark_tool_size(bytes);
         }
         Ok(())
     }
@@ -1478,6 +1483,10 @@ impl AgentControl for AcpControl {
             return Err(error.clone());
         }
         Ok(self.events.pop_front())
+    }
+
+    fn last_tool_text_bytes(&self) -> Option<u64> {
+        self.events.last_tool_bytes
     }
 
     fn diagnostics(&self) -> ProviderDiagnostics {

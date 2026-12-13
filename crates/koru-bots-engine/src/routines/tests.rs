@@ -1189,6 +1189,7 @@ fn a_runs_history_says_what_it_took_and_spent() {
                 kind: "mcp_tool".into(),
                 ms: 4_000,
                 succeeded: true,
+                ..Default::default()
             }],
             tools_more: 0,
             requested_model: Some("model-asked".into()),

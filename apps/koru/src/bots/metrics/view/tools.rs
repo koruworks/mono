@@ -9,7 +9,7 @@ struct Group<'a> {
     methods: Vec<(&'a str, &'a MetricsTools)>,
 }
 
-fn line(l: Lang, name: &str, stats: &MetricsTools) -> String {
+fn line(l: Lang, name: &str, stats: &MetricsTools, category_ms: Option<u64>) -> String {
     let calls = if stats.calls == 1 {
         t(l, BotsRunCallOne).to_owned()
     } else {
@@ -23,6 +23,43 @@ fn line(l: Lang, name: &str, stats: &MetricsTools) -> String {
             &[&decimal(l, stats.calls - stats.succeeded)],
         ));
     }
+    if let Some(total) = category_ms {
+        text.push_str(&format!("  ·  {}", pct(l, stats.duration_ms, total)));
+    }
+    let tokens = &stats.estimated_tokens;
+    let cache = &stats.estimated_cache_reads;
+    for (key, samples) in [
+        (MetricsTokensPerCall, tokens),
+        (MetricsRequestSize, &stats.request_bytes),
+        (MetricsResultSize, &stats.result_bytes),
+    ] {
+        if samples.calls == 0 {
+            continue;
+        }
+        let average = ((u128::from(samples.total) + u128::from(samples.calls / 2))
+            / u128::from(samples.calls)) as u64;
+        let value = if key == MetricsTokensPerCall {
+            compact(l, average)
+        } else {
+            koru_i18n::number::bytes(l, average)
+        };
+        text.push_str("  ·  ");
+        text.push_str(&koru_i18n::fill(t(l, key), &[&value]));
+        if samples.calls < stats.calls {
+            text.push_str(&format!(
+                " ({}/{})",
+                decimal(l, samples.calls),
+                decimal(l, stats.calls)
+            ));
+        }
+        if key == MetricsTokensPerCall && tokens.total > 0 && cache.calls == tokens.calls {
+            text.push_str(&format!(
+                "  ·  {} ≈{}",
+                t(l, MetricsCacheRead),
+                pct(l, cache.total, tokens.total)
+            ));
+        }
+    }
     text
 }
 
@@ -32,15 +69,11 @@ pub(super) fn details(o: &MetricsOverview, index: usize, l: Lang) -> El {
     for (key, stat) in &o.tool_details[index] {
         let (service, method) = key.split_once('/').unwrap_or((key, ""));
         let group = groups.entry(service).or_default();
-        group.totals.calls += stat.calls;
-        group.totals.succeeded += stat.succeeded;
-        group.totals.duration_ms += stat.duration_ms;
+        group.totals.merge(stat);
         if !method.is_empty() {
             group.methods.push((method, stat));
         }
-        remaining.calls = remaining.calls.saturating_sub(stat.calls);
-        remaining.succeeded = remaining.succeeded.saturating_sub(stat.succeeded);
-        remaining.duration_ms = remaining.duration_ms.saturating_sub(stat.duration_ms);
+        remaining.subtract(stat);
     }
     let mut sorted: Vec<_> = groups.into_iter().collect();
     sorted.sort_by_key(|(_, g)| std::cmp::Reverse(g.totals.duration_ms));
@@ -56,11 +89,7 @@ pub(super) fn details(o: &MetricsOverview, index: usize, l: Lang) -> El {
     }
     let mut panel = col("Tool breakdown").pad_x(Space::S2).gap(Space::S2);
     for (n, (name, mut group)) in sorted.into_iter().enumerate() {
-        let label = format!(
-            "{}  ·  {}",
-            line(l, name, &group.totals),
-            pct(l, group.totals.duration_ms, o.tools[index].duration_ms),
-        );
+        let label = line(l, name, &group.totals, Some(o.tools[index].duration_ms));
         let mut accessible = label.clone();
         let mut row = col("Tool provider")
             .gap(Space::S1)
@@ -75,7 +104,7 @@ pub(super) fn details(o: &MetricsOverview, index: usize, l: Lang) -> El {
             .methods
             .sort_by_key(|(_, m)| std::cmp::Reverse(m.duration_ms));
         for (method, stat) in group.methods {
-            let text = line(l, method, stat);
+            let text = line(l, method, stat, None);
             accessible.push_str(" · ");
             accessible.push_str(&text);
             row = row.child(note(text));
@@ -88,6 +117,10 @@ pub(super) fn details(o: &MetricsOverview, index: usize, l: Lang) -> El {
             .semantics(Role::Image)
             .name_text(accessible),
         );
+    }
+    let total = &o.tools[index];
+    if total.estimated_tokens.calls + total.request_bytes.calls + total.result_bytes.calls > 0 {
+        panel = panel.child(note(t(l, MetricsToolEstimateNote)));
     }
     panel
 }

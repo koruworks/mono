@@ -2024,6 +2024,24 @@ fn a_failed_item_is_classified_from_its_status_or_left_unclassified() {
 }
 
 #[test]
+fn tool_text_sizes_measure_utf8_before_display_limits() {
+    let mut frames = tool_frames(&[("read", "commandExecution", "completed", None)]);
+    frames[0]["params"]["item"]["command"] = json!("echo 你好");
+    frames[1]["params"]["item"]["aggregatedOutput"] = json!("x".repeat(10_000));
+    let (mut control, _) = tool_turn(frames);
+    assert!(matches!(next(&mut control), AgentEvent::ToolStarted { .. }));
+    assert_eq!(control.last_tool_text_bytes(), Some(11));
+    let AgentEvent::ToolCompleted {
+        output: Some(text), ..
+    } = next(&mut control)
+    else {
+        panic!("expected command result");
+    };
+    assert_eq!(text.len(), koru_session_protocol::TOOL_CONTENT_CHARS);
+    assert_eq!(control.last_tool_text_bytes(), Some(10_000));
+}
+
+#[test]
 fn every_tool_the_adapter_names_arrives_as_its_token_and_its_class() {
     let calls: Vec<(&str, &str, &str, Option<Value>)> = vec![
         ("a", "commandExecution", "failed", None),

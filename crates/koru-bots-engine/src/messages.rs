@@ -230,6 +230,11 @@ pub struct ToolTime {
     pub kind: String,
     pub ms: u64,
     pub succeeded: bool,
+    /// UTF-8 sizes before the provider adapter shortens text for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -424,8 +424,7 @@ fn observe(
         .map_err(|_| Error::InvalidRequest)?;
     let mut accepted = false;
     let mut reply = String::new();
-    let mut tools_running: std::collections::HashMap<String, (std::time::Instant, String)> =
-        std::collections::HashMap::new();
+    let mut tools_running = std::collections::HashMap::new();
     let mut steer_at = std::time::Instant::now();
     let mut answer_at = std::time::Instant::now();
     let mut questions = std::collections::BTreeMap::new();
@@ -532,7 +531,14 @@ fn observe(
                 ..
             } => {
                 let label: String = label.chars().take(120).collect();
-                tools_running.insert(tool_call_id.to_string(), (std::time::Instant::now(), label));
+                tools_running.insert(
+                    *tool_call_id,
+                    (
+                        std::time::Instant::now(),
+                        label,
+                        control.last_tool_text_bytes(),
+                    ),
+                );
             }
             AgentEvent::ToolCompleted {
                 tool_call_id,
@@ -540,13 +546,15 @@ fn observe(
                 tool,
                 ..
             } => {
-                if let Some((at, label)) = tools_running.remove(&tool_call_id.to_string()) {
+                if let Some((at, label, request_bytes)) = tools_running.remove(tool_call_id) {
                     if stats.tools.len() < crate::messages::MAX_TOOL_TIMES {
                         stats.tools.push(crate::messages::ToolTime {
                             label,
                             kind: tool.unwrap_or_default().as_str().to_owned(),
                             ms: at.elapsed().as_millis().min(u64::MAX as u128) as u64,
                             succeeded: *succeeded,
+                            request_bytes,
+                            result_bytes: control.last_tool_text_bytes(),
                         });
                     } else {
                         stats.tools_more = stats.tools_more.saturating_add(1);
