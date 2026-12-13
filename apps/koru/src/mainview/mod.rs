@@ -8532,6 +8532,18 @@ impl MainView {
         true
     }
 
+    /// Whether the Welcome page should offer devices and the free account,
+    /// from the Agent's account stage.
+    fn welcome_cloud(&self) -> crate::welcome::WelcomeCloud {
+        use crate::welcome::WelcomeCloud;
+        use koru_agent_wire::AccountStage;
+        match self.account_state.stage {
+            AccountStage::NotConfigured => WelcomeCloud::NotConfigured,
+            AccountStage::SignedIn => WelcomeCloud::Connected,
+            _ => WelcomeCloud::Offline,
+        }
+    }
+
     /// Who the Welcome page greets, from what this window knows now.
     fn welcome_identity(&self) -> crate::welcome::WelcomeIdentity {
         let (profile, workspace) = match self.pane_context.as_ref() {
@@ -8813,16 +8825,6 @@ impl MainView {
         let opened = self.open_settings_tab();
         let moved = match &mut self.tabs_mut().active_mut().view {
             TabView::Settings(view) => view.show_page(page),
-            _ => false,
-        };
-        self.drain_settings_requests();
-        opened || moved
-    }
-
-    fn open_voice_settings_tab(&mut self) -> bool {
-        let opened = self.open_settings_tab();
-        let moved = match &mut self.tabs_mut().active_mut().view {
-            TabView::Settings(view) => view.scroll_to_voice(),
             _ => false,
         };
         self.drain_settings_requests();
@@ -10884,8 +10886,12 @@ impl MainView {
                 WelcomeWant::NewDocument => {
                     self.new_tab();
                 }
+                // Set-up itself, not the page about it: the consent dialog
+                // for whatever model is missing (high accuracy included), or,
+                // with everything installed, the notice saying it is ready and
+                // which shortcut dictates.
                 WelcomeWant::VoiceSettings => {
-                    self.open_voice_settings_tab();
+                    self.ask_pane(PaneRequest::SetUpVoice);
                 }
                 WelcomeWant::TerminalSettings => {
                     self.open_settings_tab();
@@ -10896,8 +10902,35 @@ impl MainView {
                 WelcomeWant::SubscribeCloud => {
                     self.ask_pane(PaneRequest::OpenUri(crate::welcome::cloud_pricing_url()));
                 }
+                // As *set up your mic* does: the download itself, not the
+                // page about it. Settings opens on the section so its
+                // progress is on screen, and *Turn on* is pressed for them.
                 WelcomeWant::ReaderSettings => {
                     self.open_reader_settings();
+                    if let TabView::Settings(view) = &mut self.tabs_mut().active_mut().view {
+                        view.turn_on_reader();
+                    }
+                }
+                WelcomeWant::CloudSignup => {
+                    self.open_manage(crate::manage::Page::Cloud);
+                }
+                WelcomeWant::AgentRuntimes => {
+                    self.open_settings_tab();
+                    if let TabView::Settings(view) = &mut self.tabs_mut().active_mut().view {
+                        view.show_page(koru_settings_ui::PageId::AgentProviders);
+                    }
+                }
+                WelcomeWant::FirstBot => {
+                    self.open_new_bot_dialog(new_bot::Opener::Elsewhere);
+                }
+                WelcomeWant::OpenAssistant(assistant) => {
+                    self.ask_pane(PaneRequest::OpenUri(assistant.url()));
+                }
+                WelcomeWant::CopyCloudMcpUrl => {
+                    koru_editor::clipboard::put_system_text(crate::welcome::CLOUD_MCP_SERVER);
+                }
+                WelcomeWant::DownloadPlugin => {
+                    self.ask_pane(PaneRequest::OpenUri(crate::welcome::plugin_releases_url()));
                 }
                 WelcomeWant::Import(format) => {
                     self.ask_pane(PaneRequest::ImportContent {
@@ -11631,11 +11664,13 @@ impl MainView {
     fn sync_welcome_lists(&mut self) {
         let identity = self.welcome_identity();
         let done: Vec<String> = self.welcome_progress.done().map(str::to_owned).collect();
+        let cloud = self.welcome_cloud();
         for (_, group) in self.panes.iter_groups_mut() {
             for t in group.iter_tabs_mut() {
                 if let TabView::Welcome(w) = &mut t.view {
                     w.set_identity(identity.clone());
                     w.set_done(done.iter().map(String::as_str));
+                    w.set_cloud(cloud);
                 }
             }
         }
@@ -16209,6 +16244,7 @@ impl View for MainView {
         let account_changed = self.account_state.active_scope != state.active_scope
             || self.account_state.active_account_id != state.active_account_id;
         self.account_state = state.clone();
+        self.sync_welcome_lists();
         let note_limit_notice = state.cloud_note_limit_paused
             && !was_note_limit_paused
             && self.show_cloud_note_limit_notice();

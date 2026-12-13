@@ -2224,17 +2224,37 @@ options are absent rather than controls that do nothing.
 After the first Profile and Workspace are durable, Koru selects the Welcome tab
 even when creation began in the Manage tab. It offers:
 
-- **Customize…** — opens Settings: theme, fonts, caret color, page width.
+- **Customize Koru** — four quick choices, applied and saved as you click:
+  **Theme** (System, Light, Dark), **Accent** (the theme's own colour and six
+  others; one pick sets the light and the dark accent together), **Font**
+  (System, Inter, Source Sans, Plex) and **Size** (14 to 18). **All
+  settings…** opens Settings for everything else.
 - **Your first five minutes** — *Make your first document* opens a new tab
-  with a page to type on straight away, as Ctrl+T does (or **set up your
-  mic**, which opens Settings at Voice input); *Bring your documents in*, one
-  button per import format; *Bring your files in* with **Choose files…**;
-  *Set up a reminder*, which opens All Reminders; and *Let us know how it
-  went* — **feedback form** opens the Feedback tab and **email** writes to
-  `support@koru.do`.
-- **Connect your devices** — *Another computer* opens **Link another device**,
-  and so does the small QR square at the row's right; the real pairing code is
-  in that window.
+  with a page to type on straight away, as Ctrl+T does. **set up your mic**
+  starts voice setup there and then: it asks before downloading whichever
+  voice model is missing, and when both are installed it says *Voice input is
+  ready* and names the dictation shortcut (⌘⇧D on a Mac, Ctrl+Shift+D
+  elsewhere). *Bring your documents in* has one button per import format.
+  *Bring your files in* has **Choose files…**, and **turn on text
+  recognition** opens that section of Settings and starts its download.
+  *Access your workspace from Claude, ChatGPT, Grok and others* is for
+  assistants outside Koru, and needs Koru Cloud: each of the three chips opens
+  that assistant's connectors page, **Copy** takes Koru's server address
+  (`https://mcp.koru.do/mcp`) for any other client, and **download the
+  plugin** opens the plugin's releases page. An assistant reaches only the
+  Cloud workspaces you approve when you sign in. *Set up a reminder* opens All
+  Reminders, and *Let us know how it went* — **feedback form** opens the
+  Feedback tab and **email** writes to `support@koru.do`.
+- **Connect your devices** — shown while this computer is not signed in to
+  Koru Cloud; once it is, Cloud keeps your devices in step and the section is
+  gone. *Sync with Koru Cloud* leads it, with **Create free account** (1 GB),
+  which opens Manage → Koru Cloud. *Another computer* opens **Link another
+  device**, and so does the small QR square at the row's right; the real
+  pairing code is in that window.
+- **Set up your agents** — *Set up your agent runtimes*; **Manage runtimes**
+  opens Settings → Agent runtimes.
+- **Work with bots** — *Create your first bot*; **New bot…** opens the New bot
+  dialog.
 - **When you're ready to go further** — *Run an agent in a terminal* opens the
   list of agents from the **+** menu; choosing one starts it in a new tab.
   *Manage documents over MCP* asks which agent you use — one chip each,
@@ -3762,7 +3782,8 @@ languages, microphones, tones, the renderer — is a dropdown showing the value
 in force, opened with a click or Enter and stepped with the arrow keys.
 
 Welcome’s **turn on text recognition** and **Customize your terminal** links
-open the relevant Settings section. Back returns to Welcome at its previous
+open the relevant Settings section; the first also starts text recognition's
+download, as **Turn on** there does. Back returns to Welcome at its previous
 scroll position; Forward returns to Settings. This also works when the
 Settings tab was already open.
 
@@ -3819,13 +3840,15 @@ Document links use your chosen accent color.
 all heading levels. A font without the requested weight uses its nearest face.
 Changing this weight refreshes layout; body text and app labels keep their weights.
 
-Windows defaults are **font hinting on**, **MSAA16**, **0 physical pixels of
-offset on both axes**, **gamma 1.75**, and **5% faint-edge cutoff** in light mode.
-Dark mode defaults to **hinting on, MSAA16, offset 0, gamma 0.75 and cutoff 15%**.
+On Windows, DX12 (including Auto) and Vulkan share the same light mode
+defaults. Both use **font hinting on**, **Area** antialiasing, **0 physical
+pixels of offset on both axes**, **gamma 1.25**, and **0% faint-edge cutoff**.
+In dark mode, DX12 changes only gamma to 1. Vulkan uses MSAA16, gamma 0.75
+and cutoff 15%.
 Hovering a dropdown option previews it immediately; clicking saves it and
 dismissing the dropdown restores your saved choice. **Restore defaults** resets
-only the current theme. Existing explicit rendering choices remain light-theme
-overrides. Larger gamma values reduce faint edge coverage; cutoff removes it
+only the current backend and theme. Existing explicit rendering choices are
+preserved. Larger gamma values reduce faint edge coverage; cutoff removes it
 below the chosen threshold, so excessive values can make small text jagged.
 The offset changes where glyphs meet the screen's pixels without changing font
 size, wrapping or line spacing. Antialiasing affects the whole window's sampling.
@@ -4993,9 +5016,10 @@ lists of names that hold on.
 
 Press `Ctrl+F` to open a small search panel at the top-right of the current
 document. It aligns to the page edge in Page or Narrow layout and to the window
-edge in Full width. The query is focused immediately. If text is selected it
-becomes the query; otherwise the tab remembers its last query and matching
-options. Search covers the visible title, prose, lists, tasks, quotes, code,
+edge in Full width. The query is focused immediately with its text selected, so
+you can step through matches right away or start typing to replace it. If text
+is selected in the document it becomes the query; otherwise the tab remembers
+its last query and matching options. Search covers the visible title, prose, lists, tasks, quotes, code,
 rendered table-cell text, and inline-object labels, including linked document
 titles. Each matching inline object counts once and is highlighted across its
 icon and label. Its label stays searchable
@@ -7263,13 +7287,13 @@ arrow at the end of the row expands them (OpenCode groups them by provider),
 and picking one puts it on the chip after the agent's name. Type and press
 Enter.
 
-**Antigravity** in a chat is Google's own connector for it, a separate
-download from the `agy` command (Windows only). Run
-`scripts\setup\fetch-antigravity-acp.ps1` once, then
-`scripts\setup\fetch-antigravity-acp.ps1 -SignIn` to sign in with your Google
-account in the browser, and restart Koru. Its first message takes about
-twenty seconds to start. The **+** menu's Antigravity tab still opens `agy`
-itself.
+**Antigravity** is Google's Antigravity CLI, the same `agy` command in a tab
+and in a chat (`agy acp --stdio`). Koru looks on your `PATH` and where its
+installer puts it (`%LOCALAPPDATA%\agy\bin\agy.exe` on Windows,
+`~/.local/bin/agy` elsewhere). A chat needs `agy` 1.5.30 or newer; if yours is
+older, Antigravity reads *Needs a supported version* — run `agy update` and
+refresh status. Sign in with `agy login`; until you do, Antigravity reads
+*Signed out*. The **+** menu's Antigravity tab still opens `agy` itself.
 
 **Devin** is Cognition's Devin CLI, the same `devin` command in a tab and in
 a chat. Its installers leave it off your `PATH`, so Koru also looks where

@@ -90,8 +90,16 @@ impl Launcher {
         policy: Policy,
         requests: mpsc::SyncSender<crate::carrier::Request>,
     ) -> Result<Self, Error> {
-        // Unix containment has not been qualified; never silently claim it.
-        if !cfg!(windows) {
+        // **Where containment is qualified, and nowhere else.** Windows has the
+        // engine's Job Object. A Mac has the supervisor's process group: every
+        // worker leads its own from spawn, and stop, kill and parent loss take
+        // the whole group (`koru-agent-worker`, macOS CATCHUP M24 — the same
+        // containment the delegate and gateway workers already run under
+        // there). Linux shares that code but no one has qualified it, so it
+        // stays refused rather than silently claimed. Before 2026-12-12 a Mac
+        // was refused too, and the engine crash-looped on `engine_unavailable`
+        // until the Agent's restart budget ran out — no Bot could run at all.
+        if !cfg!(any(windows, target_os = "macos")) {
             return Err(Error::EngineUnavailable);
         }
         let listener = koru_ipc::Listener::bind(crate::bot_worker::endpoint(&root, &segment)?)

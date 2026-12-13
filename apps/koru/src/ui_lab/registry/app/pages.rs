@@ -67,6 +67,8 @@ pub(super) const RECORDS: &[Entry] = &[
                     &[
                         literal("FirstMinutes"),
                         literal("Devices"),
+                        literal("Agents"),
+                        literal("Bots"),
                         literal("Further"),
                     ],
                 )],

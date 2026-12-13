@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-mod antigravity;
 mod claude;
 mod commands;
 mod config;
@@ -392,15 +391,6 @@ impl AcpControl {
                     .route
                     .installed_claude(koru_session_profiles::resolve_executable),
             );
-            let scratch = if self.config.route.dialect.unpacks_into_temp() {
-                let directory = private_temp()?;
-                for name in ["TMP", "TEMP"] {
-                    environment.push((name.into(), directory.clone().into_os_string()));
-                }
-                Some(directory)
-            } else {
-                None
-            };
             let unset = match &self.config.account {
                 Some(account) => {
                     environment.extend(account.set.iter().cloned());
@@ -408,7 +398,7 @@ impl AcpControl {
                 }
                 None => Vec::new(),
             };
-            let spawned = StdioJsonRpc::spawn(
+            let transport = StdioJsonRpc::spawn(
                 &self.config.executable,
                 &self.config.route.arguments,
                 &environment,
@@ -417,19 +407,7 @@ impl AcpControl {
                 self.config.maximum_inbound_frame_bytes,
                 self.config.maximum_prompt_frame_bytes,
                 self.config.wake.clone(),
-            );
-            let mut transport = match spawned {
-                Ok(transport) => transport,
-                Err(error) => {
-                    if let Some(directory) = scratch {
-                        let _ = std::fs::remove_dir_all(directory);
-                    }
-                    return Err(error);
-                }
-            };
-            if let Some(directory) = scratch {
-                transport.own_scratch(directory);
-            }
+            )?;
             self.transport = Some(Box::new(transport));
         }
         Ok(())
@@ -974,7 +952,7 @@ impl AcpControl {
             return Err(handshake_rejected());
         }
         if self.config.route.is_claude() {
-            claude::validate_handshake(&initialized)?;
+            claude::validate_handshake(&initialized, &self.config.executable_version)?;
         }
         self.native_resume = self.qualified_resume_route()
             && initialized
@@ -983,9 +961,6 @@ impl AcpControl {
                 == Some(true);
         if start.resume.is_some() && !self.native_resume {
             return Err(handshake_rejected());
-        }
-        if self.config.route.is_antigravity() {
-            antigravity::validate_handshake(&initialized, &self.config.executable_version)?;
         }
         // serde's optional-field fallback is not evidence of a capability.
         let http = initialized
@@ -1499,11 +1474,6 @@ impl AgentControl for AcpControl {
         }
         self.shut_down = true;
         let result = match &mut self.transport {
-            // A server that never exits on EOF would only spend the whole
-            // timeout and then be terminated anyway, reported as a failure.
-            Some(transport) if !self.config.route.dialect.exits_on_eof() => {
-                transport.terminate_tree()
-            }
             Some(transport) => transport.shutdown(self.config.shutdown_timeout),
             None => Ok(()),
         };
@@ -1516,53 +1486,6 @@ impl Drop for AcpControl {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
-}
-
-/// A fresh folder under the system temp for one launch's own temp files,
-/// unique by this process's id and a sequence. A folder already carrying the
-/// name was left by a dead process that had this id before, so it is stale.
-fn private_temp() -> Result<std::path::PathBuf, ProviderFailure> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temp = std::env::temp_dir();
-    sweep_abandoned_temp(&temp);
-    let directory = temp.join(format!("koru-acp-{}-{sequence}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir(&directory)
-        .map_err(|error| ProviderFailure::io(ProviderStage::Spawn, &error))?;
-    Ok(directory)
-}
-
-/// **The folders of runtimes that died without shutting down.** A shutdown
-/// removes its own folder (`StdioJsonRpc::release_scratch`); a runtime that
-/// was killed cannot, and each one leaves a bundle unpacked in it — about
-/// 300 MB a launch, which filled a disk. They are removed here, at the next
-/// launch, once the process a folder is named after no longer runs. A process
-/// id reused by another program keeps its folder: the sweep may leave one
-/// behind, never remove a live session's.
-fn sweep_abandoned_temp(temp: &std::path::Path) {
-    let own = std::process::id();
-    let Ok(entries) = std::fs::read_dir(temp) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Some(owner) = entry.file_name().to_str().and_then(temp_owner) else {
-            continue;
-        };
-        if owner == own || super::process::process_exists(owner) {
-            continue;
-        }
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-}
-
-/// The process a `koru-acp-<pid>-<sequence>` folder belongs to.
-fn temp_owner(name: &str) -> Option<u32> {
-    let (pid, sequence) = name.strip_prefix("koru-acp-")?.split_once('-')?;
-    sequence.parse::<u64>().ok()?;
-    pid.parse().ok()
 }
 
 /// **What Koru tells the agent it can do** at `initialize`: form

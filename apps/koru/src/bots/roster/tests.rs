@@ -2285,6 +2285,9 @@ fn running_activity_schedules_bounded_reread_until_work_stops() {
 
 #[test]
 fn ambient_face_ticks_reuse_cached_roster_layout_and_state_changes_invalidate() {
+    // The cache key includes the UI font. Another roster test temporarily
+    // selects Inter, which would legitimately invalidate layout between draws.
+    let _theme = crate::tests::lock_theme();
     let mut f = fixture();
     let bot = f.bot("Scout");
     f.shown_with(vec![bot.clone()]);
