@@ -784,13 +784,21 @@ mod through_the_container {
         assert!(view.begin_test_rerun());
 
         let viewport = view.viewport;
-        let controls = {
-            let modal = view.delegation.as_ref().expect("the surface");
-            paint::layout(&mut view.engine, modal, viewport)
-        };
         let centre =
             |rect: &koru_draw::geometry::Rect| (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-        for want in [Hit::Cancel, Hit::Submit, Hit::Objective] {
+        // The longer provider list can put the footer below the fold. Check
+        // the objective at the top, then scroll to the actual button positions.
+        let modal = view.delegation.as_ref().expect("the surface");
+        let objective =
+            paint::objective_rect(&mut view.engine, modal, viewport).expect("the objective");
+        let (x, y) = centre(&objective);
+        View::mouse_move(&mut view, x, y);
+        assert_eq!(View::cursor_icon(&view), CursorIcon::Text);
+
+        let modal = view.delegation.as_mut().expect("the surface");
+        paint::scroll_by(&mut view.engine, modal, viewport, f32::MAX);
+        let controls = paint::layout(&mut view.engine, modal, viewport);
+        for want in [Hit::Cancel, Hit::Submit] {
             assert!(
                 controls.iter().any(|(hit, _)| *hit == want),
                 "{want:?} is on the panel"
@@ -799,7 +807,7 @@ mod through_the_container {
 
         // Every control on the panel wears the plain arrow — Koru does not use
         // the hand — including the *Cancel* / *Delegate* pair the report was
-        // about. The one exception is asserted below.
+        // about. The one exception is asserted above.
         for (hit, rect) in &controls {
             if *hit == Hit::Objective {
                 continue;
@@ -812,15 +820,6 @@ mod through_the_container {
                 "{hit:?} must not borrow the document's I-beam"
             );
         }
-
-        // The one field a caret goes into is the one place the I-beam belongs.
-        let (_, rect) = controls
-            .iter()
-            .find(|(hit, _)| *hit == Hit::Objective)
-            .expect("the objective");
-        let (x, y) = centre(rect);
-        View::mouse_move(&mut view, x, y);
-        assert_eq!(View::cursor_icon(&view), CursorIcon::Text);
 
         // And the scrim, which is over the document and answers for it.
         View::mouse_move(&mut view, 4.0, viewport.1 - 4.0);
