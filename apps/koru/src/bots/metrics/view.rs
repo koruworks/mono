@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod routines;
 use super::*;
 use crate::bots::{
     faces::FaceLeaf,
@@ -330,6 +331,9 @@ pub(super) fn tree(
         }
         let kpi = |key, v: String, caption: String| {
             card("Summary")
+                .id(Id::model(key as u128, "summary"))
+                .semantics(Role::Image)
+                .name_text(format!("{} · {} · {}", w(key), v, caption))
                 .child(note(w(key)))
                 .child(text(v).role(roles::PANE_TITLE))
                 .child(note(caption))
@@ -394,6 +398,10 @@ pub(super) fn tree(
             vec![activity(d, l), mix(o, l)],
         ));
         page = page.child(bots(state, d, l, width, actions, cx));
+        if let Some(rows) = &d.routines {
+            page = page.child(routines::table(state, d, rows, l, width, actions, cx));
+        }
+        page = page.child(routines::breakdown(o, l, width));
         page = page.child(note(w(MetricsFooter)));
     } else {
         page = page

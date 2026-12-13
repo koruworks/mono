@@ -616,6 +616,9 @@ impl AiChatView {
     }
     /// The Routine whose *Edit* was pressed on a result card: its Bot, its
     /// id and its name.
+    pub fn take_routine_metrics_request(&mut self) -> Option<uuid::Uuid> {
+        self.surface.take_routine_metrics_request()
+    }
     pub fn take_routine_edit_request(&mut self) -> Option<(uuid::Uuid, uuid::Uuid, String)> {
         self.surface.take_routine_edit_request()
     }

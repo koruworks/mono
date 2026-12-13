@@ -12,6 +12,12 @@ A conversation with five Bots might have spent 100,000 tokens. If CTO spent 25,0
 - **Active time** adds measured turn durations. Concurrent Bots can accumulate more time than the elapsed time on the clock. Average time divides by measured turns. Last context shows the latest reported sample in the range.
 - **Pages** counts recorded page outputs. Tool time adds measured calls, including overlapping calls. These numbers describe work and token consumption. They do not estimate a bill.
 
+## Routines, work sources and tools
+
+Choose **View metrics** on a Routine’s details or result card. Select a Routine row to open its conversation. The Bot’s main chat stays open. Ordinary conversation filters hide the Routine table.
+
+Runs are counted on their occurrence date. Each has one outcome, and manual runs are also marked separately. A missed run can have no turn, and multiple firings can share one turn. Sources count settled turns. The tools panel shows measured time and successful calls out of recorded calls for each category. Calls without timing are listed separately.
+
 ## Trash and privacy
 
 Archived and trashed Bots appear in an inactive subtotal. Deleting a Bot forever moves its contribution into a permanent deletion subtotal. Deleting a conversation removes its filter, while its usage still contributes to the workspace and surviving Bots. The local engine keeps measurements and launch identity without the deleted names, messages or raw tool labels. It cannot restore statistics for work purged before this feature was installed.

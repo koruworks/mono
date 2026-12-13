@@ -95,6 +95,7 @@ pub(super) struct Spec<'a> {
     /// The footer's labelled actions, in focus order; `true` is primary.
     pub actions: &'a [(Part, String, bool)],
     /// *Edit routine* at the footer's end: its label and accessible name.
+    pub metrics: Option<&'a str>,
     pub edit: Option<(&'a str, &'a str)>,
     pub focused: Option<Part>,
     pub busy: bool,
@@ -651,28 +652,37 @@ fn page_header(
             .w(Length::Runtime(words_w, "bounded review title")),
     );
     // The line: the Bot, when, next; then *Edit routine*, after a dot.
-    let edit = spec.edit.map(|(label, name)| {
-        let edit_key = key(spec.id, Part::EditRoutine);
-        keys.push((Part::EditRoutine, edit_key, true));
-        let label_w = engine.simple_layout(label, crate::role::meta()).width();
-        let el = row(EDIT)
-            .pad_x(Space::S1)
-            .radius(Radius::S)
-            .items_center()
-            .child(
-                text(label)
-                    .role(roles::META)
-                    .ink(Ink::Secondary)
-                    .w(Length::Runtime(label_w, "measured edit routine")),
-            )
-            .states(&LINK_STATES)
-            .id(edit_key)
-            .hit()
-            .focusable()
-            .semantics(Role::Button)
-            .name_text(name);
-        (el, label_w)
-    });
+    let links = spec
+        .metrics
+        .map(|label| (Part::RoutineMetrics, label, label))
+        .into_iter()
+        .chain(
+            spec.edit
+                .map(|(label, name)| (Part::EditRoutine, label, name)),
+        )
+        .map(|(part, label, name)| {
+            let edit_key = key(spec.id, part);
+            keys.push((part, edit_key, true));
+            let label_w = engine.simple_layout(label, crate::role::meta()).width();
+            let el = row(EDIT)
+                .pad_x(Space::S1)
+                .radius(Radius::S)
+                .items_center()
+                .child(
+                    text(label)
+                        .role(roles::META)
+                        .ink(Ink::Secondary)
+                        .w(Length::Runtime(label_w, "measured edit routine")),
+                )
+                .states(&LINK_STATES)
+                .id(edit_key)
+                .hit()
+                .focusable()
+                .semantics(Role::Button)
+                .name_text(name);
+            (el, label_w)
+        })
+        .collect::<Vec<_>>();
     let line = spec.subtitle.filter(|line| !line.is_empty());
     // **The run's facts** after the line (2026-12-03), opening its details.
     let run = spec.run.as_ref().and_then(|run| {
@@ -681,7 +691,7 @@ fn page_header(
         )
     });
     let next = spec.next.filter(|next| !next.is_empty());
-    if line.is_some() || edit.is_some() || run.is_some() || next.is_some() {
+    if line.is_some() || !links.is_empty() || run.is_some() || next.is_some() {
         let dot = "\u{b7}";
         let dot_w = engine.simple_layout(dot, crate::role::meta()).width();
         let gap = Space::S1_5.px(Profile::Desktop);
@@ -716,8 +726,8 @@ fn page_header(
                 );
             end_w += IconSize::XS.px(Profile::Desktop) + gap + next_w;
         }
-        if let Some((el, w)) = edit {
-            if next.is_some() {
+        for (el, w) in links {
+            if end_w > 0. {
                 end = end.child(dot_el());
                 end_w += dot_room;
             }
@@ -873,9 +883,18 @@ fn footer(
         ));
     }
     // The page names *Edit routine* in its heading's line instead.
-    if let Some((label, name)) = spec.edit.filter(|_| !page) {
-        let key = key(spec.id, Part::EditRoutine);
-        keys.push((Part::EditRoutine, key, true));
+    for (part, label, name) in spec
+        .metrics
+        .map(|label| (Part::RoutineMetrics, label, label))
+        .into_iter()
+        .chain(
+            spec.edit
+                .map(|(label, name)| (Part::EditRoutine, label, name)),
+        )
+        .filter(|_| !page)
+    {
+        let key = key(spec.id, part);
+        keys.push((part, key, true));
         let words_w = engine.simple_layout(label, crate::role::meta()).width();
         end_w += words_w + 2.0 * small + if end.is_empty() { 0.0 } else { gap };
         end.push(

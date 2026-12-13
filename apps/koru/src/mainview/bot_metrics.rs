@@ -55,11 +55,37 @@ impl MainView {
                 }
             }
         }
-        if let Some(row) =
-            target.filter(|row| ws.is_some_and(|id| row.home.as_uuid() == id.as_uuid()))
+        if let Some((row, chat)) =
+            target.filter(|(row, _)| ws.is_some_and(|id| row.home.as_uuid() == id.as_uuid()))
         {
+            if let Some(chat) = chat {
+                return self.open_metrics_routine(row, chat);
+            }
             return self.open_bot_tab(row);
         }
         changed
     }
+    fn open_metrics_routine(
+        &mut self,
+        row: crate::bots::roster::RosterBot,
+        chat: koru_ai_core::ChatId,
+    ) -> bool {
+        if !matches!(self.active_view(), TabView::BotMetrics(_))
+            || self.current_workspace().map(|id| id.as_uuid()) != Some(row.home.as_uuid())
+        {
+            return false;
+        }
+        if self.panes.iter_groups().any(|(_, g)| {
+            g.tabs().iter().any(|t| {
+                t.view.chat_id() == Some(chat)
+                    && !matches!(&t.view,TabView::Bot(v) if v.bot()==Some(row.id))
+            })
+        }) {
+            return false;
+        }
+        self.open_bot_conversation(row, chat)
+    }
 }
+
+#[cfg(test)]
+mod tests;

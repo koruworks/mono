@@ -314,6 +314,9 @@ impl MainView {
             self.dismiss_bot_context();
             return true;
         }
+        if let Action::Routine(crate::bots::view::context_routines::Action::Metrics(id)) = &action {
+            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(*id));
+        }
         let dismiss = matches!(action, Action::Open(_));
         let changed = match self.active_view() {
             TabView::Bot(view) => match action {

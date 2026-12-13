@@ -102,6 +102,25 @@ fn fixture() -> MetricsView {
         expected_snapshot: Some(s),
     };
     v.state.data = Some(Arc::new(state::Data {
+        routines: Some(MetricsRoutinesPage {
+            snapshot: overview.snapshot.clone(),
+            next: None,
+            rows: vec![MetricsRoutineRow {
+                routine_id: Some(ScheduleId::from_uuid(Uuid::new_v4())),
+                thread_id: Some(ChatId::new()),
+                bot_id: bots.rows[0].bot_id,
+                name: Some("Daily summary".into()),
+                bot_name: Some("CTO".into()),
+                bot_avatar: Some(0),
+                recurrence: None,
+                enabled: true,
+                next_due_ms: None,
+                subtotal: None,
+                totals,
+                firings: Default::default(),
+            }],
+        }),
+        routine_cursor: None,
         overview,
         bots,
         live,

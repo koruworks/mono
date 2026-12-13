@@ -2386,6 +2386,20 @@ fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
         .find(|(part, _, _)| *part == Part::EditRoutine)
         .map(|(_, at, _)| *at)
         .expect("Edit is on the result's line");
+    let metrics = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::RoutineMetrics)
+        .map(|(_, at, _)| *at)
+        .expect("Metrics is on the same line");
+    assert!(metrics.x + metrics.w <= edit.x);
+    assert_eq!(
+        view.review_press(metrics.x + metrics.w / 2.0, metrics.y + metrics.h / 2.0),
+        Some(true)
+    );
+    assert_eq!(view.take_routine_metrics_request(), Some(first.routine));
+    assert_eq!(view.take_routine_metrics_request(), None);
     let words = view.review.words_at.unwrap();
     assert!(
         (edit.x + edit.w - (words.x + words.w)).abs() < 8.0,

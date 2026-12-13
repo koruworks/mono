@@ -5,8 +5,9 @@ mod state;
 mod tests;
 mod view;
 use super::roster::RosterBot;
-use koru_ai_core::{WorkspaceId, bots::*};
+use koru_ai_core::{ChatId, WorkspaceId, bots::*};
 use koru_core::schema::WorkspaceDoc;
+use koru_delegate_core::ScheduleId;
 use koru_draw::{
     ImageCache,
     el::{Frame, FrameCx, Interaction, Key as Id, TextCache},
@@ -38,6 +39,9 @@ enum Action {
     Clear,
     Refresh,
     Bot(BotId),
+    Routine(BotId, ScheduleId, ChatId),
+    MoreRoutines,
+    PreviousRoutines,
     More,
     Previous,
     Sort(MetricsSort),
@@ -50,6 +54,11 @@ impl Action {
                 Self::Range => return RANGE,
                 Self::Clear => "clear",
                 Self::Refresh => "refresh",
+                Self::Routine(_, id, _) => {
+                    return Id::model(id.as_uuid().as_u128(), "routine-metrics");
+                }
+                Self::MoreRoutines => "next-routines",
+                Self::PreviousRoutines => "previous-routines",
                 Self::More => "next",
                 Self::Previous => "previous",
                 Self::Bot(b) => return Id::model(b.as_uuid().as_u128(), "bot-metrics"),
@@ -149,6 +158,9 @@ impl MetricsView {
     }
     fn reset(&mut self) {
         self.state.clear();
+        self.cache.clear();
+        self.segments.clear();
+        self.drag = None;
         self.frame = None;
         self.actions.clear();
         self.scroll = 0.;
@@ -171,7 +183,7 @@ impl MetricsView {
         self.reset();
         true
     }
-    pub fn take_target(&mut self) -> Option<RosterBot> {
+    pub fn take_target(&mut self) -> Option<(RosterBot, Option<ChatId>)> {
         self.state.target.take()
     }
     fn activate(&mut self, a: Action) -> bool {
@@ -179,7 +191,28 @@ impl MetricsView {
             Action::Refresh => self.reset(),
             Action::Clear => self.open(self.state.workspace, MetricsScope::Workspace),
             Action::Range => return self.range(1),
-            Action::Bot(id) => self.state.start(Some(id)),
+            Action::Bot(_) | Action::Routine(..) => self.state.start(Some(a)),
+            Action::MoreRoutines => {
+                let Some(cursor) = self
+                    .state
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.routines.as_ref()?.next.clone())
+                else {
+                    return false;
+                };
+                self.state
+                    .routine_previous
+                    .push(self.state.routine_cursor.replace(cursor));
+                self.state.start(None);
+            }
+            Action::PreviousRoutines => {
+                let Some(cursor) = self.state.routine_previous.pop() else {
+                    return false;
+                };
+                self.state.routine_cursor = cursor;
+                self.state.start(None);
+            }
             Action::Sort(sort) => {
                 self.state.descending = self.state.sort != sort || !self.state.descending;
                 self.state.sort = sort;
@@ -264,9 +297,9 @@ impl View for MetricsView {
                 }
                 true
             }
-            Input::Named(NamedKey::Enter | NamedKey::Space) => {
-                self.focus.is_some_and(|a| self.activate(a))
-            }
+            Input::Named(NamedKey::Enter | NamedKey::Space) => self
+                .focus
+                .is_some_and(|a| self.actions.contains(&a) && self.activate(a)),
             Input::Named(NamedKey::Home) => {
                 self.scroll = 0.;
                 true

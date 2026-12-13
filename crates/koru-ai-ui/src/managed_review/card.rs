@@ -579,6 +579,7 @@ impl ChatSurface {
             Part::Close => (Words::ViewerClose, None),
             Part::Expand => (Words::BotsReviewFullView, None),
             Part::Collapse => (Words::BotsReviewLeaveFullView, None),
+            Part::RoutineMetrics => (Words::MetricsView, None),
             Part::EditRoutine => (Words::BotsRoutineInstructions, None),
             Part::Copy => (Words::AiReplyCopy, None),
             Part::Save => (Words::AiReplySave, None),

@@ -111,6 +111,7 @@ pub(crate) struct State {
     /// name, taken once by the window, which opens its instructions as a
     /// note.
     edit_request: Option<(Uuid, Uuid, String)>,
+    metrics_request: Option<Uuid>,
     /// **The cards settled while the card is open** (Steven, 2026-11-25:
     /// "I pressed enter without fully going over a card ... allow me to go
     /// back"): oldest first, as each was shown, marked with how it was
@@ -234,6 +235,7 @@ pub(crate) enum Part {
     Collapse,
     /// The result line's *Edit*: the Routine's instructions (2026-11-25).
     EditRoutine,
+    RoutineMetrics,
     /// **The run's details** at the result's end, open or shut
     /// (2026-12-03).
     RunDetails,
@@ -296,6 +298,7 @@ impl Part {
             Self::Expand => "review-expand",
             Self::Collapse => "review-collapse",
             Self::EditRoutine => "review-edit-routine",
+            Self::RoutineMetrics => "review-routine-metrics",
             Self::RunDetails => "review-run-details",
             Self::RunFailedOnly => "review-run-failed-only",
             Self::RunShowAll => "review-run-show-all",
@@ -326,6 +329,7 @@ impl Part {
             Self::Expand => 19,
             Self::Collapse => 20,
             Self::EditRoutine => 21,
+            Self::RoutineMetrics => 26,
             Self::RunDetails => 22,
             Self::RunFailedOnly => 23,
             Self::RunShowAll => 24,
@@ -1863,6 +1867,7 @@ impl ChatSurface {
             documents: &documents,
             open: t(self.lang, Words::BotsReviewOpenDocument),
             actions: &actions,
+            metrics: edit.as_ref().map(|_| t(self.lang, Words::MetricsView)),
             edit: edit
                 .as_ref()
                 .map(|(label, name)| (label.as_str(), name.as_str())),
@@ -1971,6 +1976,9 @@ impl ChatSurface {
             t(self.lang, Words::DelegateScheduleEditTitle).to_owned(),
             koru_i18n::fill(t(self.lang, Words::BotsRoutineEditTitle), &[&item.name]),
         ))
+    }
+    pub fn take_routine_metrics_request(&mut self) -> Option<Uuid> {
+        self.review.metrics_request.take()
     }
     /// The Routine whose *Edit* was pressed on the card, taken once: its
     /// Bot, its id and its name. The window opens its instructions.
@@ -2107,6 +2115,17 @@ impl ChatSurface {
         let Some((bot, _, _)) = self.review_subject() else {
             return false;
         };
+        if part == Part::RoutineMetrics {
+            let Some(id) = self
+                .review_displayed()
+                .map(|d| d.item.routine)
+                .filter(|id| !id.is_nil())
+            else {
+                return false;
+            };
+            self.review.metrics_request = Some(id);
+            return true;
+        }
         if part == Part::EditRoutine {
             let Some(item) = self.review_displayed().map(|d| d.item.clone()) else {
                 return false;
@@ -2402,6 +2421,7 @@ impl ChatSurface {
             | Part::CancelClear
             | Part::Expand
             | Part::Collapse
+            | Part::RoutineMetrics
             | Part::EditRoutine
             | Part::RunDetails
             | Part::RunFailedOnly
@@ -2745,6 +2765,16 @@ impl ChatSurface {
             self.open_with_keys_in_composer();
             self.review.resizing = Some((y, panel.h));
             return Some(true);
+        }
+        if self.review.open
+            && self
+                .review
+                .targets
+                .iter()
+                .any(|(part, at, _)| *part == Part::RoutineMetrics && at.contains(x, y))
+        {
+            self.open_with_keys_in_composer();
+            return Some(self.review_action(Part::RoutineMetrics));
         }
         // The footer's *Edit routine*.
         if self.review.open

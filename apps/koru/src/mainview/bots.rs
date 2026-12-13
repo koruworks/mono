@@ -694,6 +694,15 @@ impl MainView {
     /// instructions open as a note, as the Routines panel's *Instructions*
     /// open them.
     pub(super) fn open_pending_routine_edit(&mut self) -> bool {
+        if let Some(id) = self
+            .active_view()
+            .chat_view_mut()
+            .and_then(|v| v.take_routine_metrics_request())
+        {
+            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(
+                koru_delegate_core::ScheduleId::from_uuid(id),
+            ));
+        }
         let request = self
             .active_view()
             .chat_view_mut()

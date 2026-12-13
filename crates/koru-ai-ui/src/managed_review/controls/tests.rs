@@ -38,6 +38,7 @@ fn spec<'a>(actions: &'a [(Part, String, bool)], busy: bool, previous: bool) -> 
         open: "Open",
         actions,
         edit: None,
+        metrics: None,
         focused: None,
         busy,
         page: None,

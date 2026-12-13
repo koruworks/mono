@@ -56,6 +56,9 @@ pub(crate) fn seen_key(list: &str) -> Key {
     }
     Key::model(hash, "seen-list")
 }
+pub(crate) fn metrics_key(schedule: ScheduleId) -> Key {
+    Key::model(schedule.as_uuid().as_u128(), "routine-metrics")
+}
 /// A Routine's *Instructions*, on its page: opens them as a note.
 pub(crate) fn instructions_key(schedule: ScheduleId) -> Key {
     Key::model(schedule.as_uuid().as_u128(), "routine-instructions")
@@ -121,6 +124,7 @@ pub(crate) enum Action {
     Delete(ScheduleId),
     /// *Instructions* on its page: the window opens them as a note.
     Instructions(ScheduleId),
+    Metrics(ScheduleId),
     /// Open the conversation whose Run waits for a decision.
     Decide(ChatId),
     EditTiming,
@@ -209,6 +213,7 @@ impl Data {
         }
         if self.expanded == Some(id) && switchable(item).is_some() {
             keys.push(instructions_key(id));
+            keys.push(metrics_key(id));
         }
         if self.expanded == Some(id)
             && switchable(item).is_some()
@@ -357,6 +362,9 @@ impl Data {
             }
             if key == delete_key(id) {
                 return Some(Action::Delete(id));
+            }
+            if key == metrics_key(id) {
+                return Some(Action::Metrics(id));
             }
             if key == instructions_key(id) {
                 return Some(Action::Instructions(id));
@@ -827,6 +835,10 @@ impl Data {
         // "Don't display the context of the routine in the context pane").
         // The link opens them in a tab, to read and edit.
         if switchable(item).is_some() {
+            let metrics = t(lang, Words::MetricsView);
+            page = page.child(row("Routine metrics").child(
+                link(metrics_key(id), metrics, false).name_text(format!("{metrics}: {name}")),
+            ));
             let label = t(lang, Words::BotsRoutineInstructions);
             page = page.child(row("Routine instructions").pad_top(Space::S1).child(
                 link(instructions_key(id), label, false).name_text(format!("{label}: {name}")),
@@ -1075,6 +1087,7 @@ impl BotView {
                 let command = self.routines.test_routine(schedule);
                 self.send_routine_control(command)
             }
+            Action::Metrics(_) => false, // Handled by the window.
             Action::Instructions(schedule) => {
                 let Some(name) = self.routines.name(schedule) else {
                     return false;

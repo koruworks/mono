@@ -8,12 +8,15 @@ use std::sync::{Arc, mpsc};
 pub(super) struct Data {
     pub overview: MetricsOverview,
     pub bots: MetricsBotsPage,
+    pub routines: Option<MetricsRoutinesPage>,
+    pub routine_cursor: Option<MetricsCursor>,
     pub live: MetricsLiveSnapshot,
     pub(super) page: MetricsPageRequest,
     pub zone: SystemZone,
     pub updated: i64,
 }
-type Response = Result<(Data, Option<RosterBot>), Key>;
+type Target = (RosterBot, Option<ChatId>);
+type Response = Result<(Data, Option<Target>), Key>;
 
 pub(super) struct State {
     pub workspace: WorkspaceId,
@@ -23,7 +26,9 @@ pub(super) struct State {
     pub notice: Option<Key>,
     pub visible: bool,
     pub next: Instant,
-    pub target: Option<RosterBot>,
+    pub target: Option<Target>,
+    pub routine_cursor: Option<MetricsCursor>,
+    pub routine_previous: Vec<Option<MetricsCursor>>,
     pub cursor: Option<MetricsCursor>,
     pub previous: Vec<Option<MetricsCursor>>,
     pub sort: MetricsSort,
@@ -46,6 +51,8 @@ impl State {
             target: None,
             cursor: None,
             previous: vec![],
+            routine_cursor: None,
+            routine_previous: vec![],
             sort: MetricsSort::Tokens,
             descending: true,
             requester: Uuid::new_v4(),
@@ -62,6 +69,8 @@ impl State {
         self.notice = None;
         self.cursor = None;
         self.previous.clear();
+        self.routine_previous.clear();
+        self.routine_cursor = None;
         self.next = Instant::now();
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -92,6 +101,10 @@ impl State {
                         self.previous.clear();
                         self.cursor = None;
                     }
+                    if self.routine_cursor != data.routine_cursor {
+                        self.routine_previous.clear();
+                        self.routine_cursor = None;
+                    }
                     self.target = target;
                     self.data = Some(Arc::new(data));
                     self.notice = None;
@@ -109,7 +122,7 @@ impl State {
         }
         false
     }
-    pub fn start(&mut self, open: Option<BotId>) {
+    pub fn start(&mut self, open: Option<Action>) {
         if !self.visible {
             return;
         }
@@ -124,6 +137,7 @@ impl State {
                 request_seq: self.seq,
             },
             prior: self.data.clone(),
+            routine_cursor: self.routine_cursor.clone(),
             cursor: self.cursor.clone(),
             sort: self.sort,
             descending: self.descending,
@@ -145,9 +159,10 @@ struct Job {
     request: MetricsRequest,
     prior: Option<Arc<Data>>,
     cursor: Option<MetricsCursor>,
+    routine_cursor: Option<MetricsCursor>,
     sort: MetricsSort,
     descending: bool,
-    open: Option<BotId>,
+    open: Option<Action>,
 }
 
 fn probe(client: &Client, ws: WorkspaceId) -> Result<GatewayStatus, Key> {
@@ -175,6 +190,9 @@ fn probe(client: &Client, ws: WorkspaceId) -> Result<GatewayStatus, Key> {
 }
 impl Job {
     fn run(&self) -> Response {
+        self.read(true)
+    }
+    fn read(&self, retry: bool) -> Response {
         let client = super::super::link::connect_checked(crate::search::gateway_root().as_deref())
             .map_err(|err| {
                 if err.code == Code::Forbidden {
@@ -191,13 +209,13 @@ impl Job {
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or(Key::MetricsUnavailable)?;
         let now = self.request.window;
-        let old = self.prior.as_deref().filter(|v| {
+        let old = self.prior.as_deref().filter(|_| retry).filter(|v| {
             let s = &v.overview.snapshot;
             s.engine_boot == boot
                 && Some(s.metrics_rev) == status.metrics_rev
                 && v.zone == zone
                 && now >= v.updated
-                && now - v.updated < 15000
+                && now - s.window.sample_ms < 15000
                 && v.overview.next_window_expiry_ms.is_none_or(|at| now < at)
         });
         let call = |command| {
@@ -249,15 +267,39 @@ impl Job {
         let bots = if let Some(old) = old.filter(|o| o.matches(&page)) {
             old.bots.clone()
         } else {
-            let BotResponse::MetricsBotsPage(MetricsOutcome::Ready(b)) =
-                call(BotCommand::MetricsBotsPage(page.clone()))?
-            else {
-                return Err(Key::MetricsUnavailable);
+            let b = match call(BotCommand::MetricsBotsPage(page.clone()))? {
+                BotResponse::MetricsBotsPage(MetricsOutcome::Ready(b)) => b,
+                BotResponse::MetricsBotsPage(MetricsOutcome::StaleSnapshot { .. }) if retry => {
+                    return self.read(false);
+                }
+                _ => return Err(Key::MetricsUnavailable),
             };
             if b.snapshot != *s {
                 return Err(Key::MetricsUnavailable);
             }
             b
+        };
+        let routine_cursor = self.routine_cursor.clone().filter(|c| c.snapshot == *s);
+        let routines = if !overview.show_routines {
+            None
+        } else if let Some(old) = old.filter(|o| o.routine_cursor == routine_cursor) {
+            old.routines.clone()
+        } else {
+            let req = MetricsPageRequest {
+                cursor: routine_cursor.clone(),
+                sort: MetricsSort::Tokens,
+                descending: true,
+                ..page.clone()
+            };
+            match call(BotCommand::MetricsRoutinesPage(req))? {
+                BotResponse::MetricsRoutinesPage(MetricsOutcome::Ready(r)) if r.snapshot == *s => {
+                    Some(r)
+                }
+                BotResponse::MetricsRoutinesPage(MetricsOutcome::StaleSnapshot { .. }) if retry => {
+                    return self.read(false);
+                }
+                _ => return Err(Key::MetricsUnavailable),
+            }
         };
         let visible_bots: Vec<_> = bots.rows.iter().filter_map(|r| r.bot_id).collect();
         let live = if let Some(old) = old.filter(|o| {
@@ -288,7 +330,7 @@ impl Job {
             }
             l
         };
-        let target = if let Some(bot_id) = self.open {
+        let target = if let Some(Action::Bot(bot_id) | Action::Routine(bot_id, ..)) = self.open {
             let BotResponse::Bot { bot } = call(BotCommand::Read { bot_id })? else {
                 return Err(Key::MetricsTargetUnavailable);
             };
@@ -298,7 +340,39 @@ impl Job {
             {
                 return Err(Key::MetricsTargetUnavailable);
             }
-            Some(bot.into())
+            let chat = if let Some(Action::Routine(_, schedule, chat)) = self.open {
+                use koru_ai_core::bots::routines::RoutineDetailLive;
+                use koru_api_client::bot_routines::{Command, Response};
+                let reply = client
+                    .ai()
+                    .bot_routine(&Command::History {
+                        bot: bot_id,
+                        routine: schedule.as_uuid(),
+                        before: None,
+                    })
+                    .map_err(|e| match e.code.as_str() {
+                        "not_found" | "wrong_owner" | "forbidden" | "not_allowed" => {
+                            probe(&client, s.workspace)
+                                .err()
+                                .unwrap_or(Key::MetricsTargetUnavailable)
+                        }
+                        _ => Key::MetricsUnavailable,
+                    })?;
+                let Response::History { snapshot } = reply else {
+                    return Err(Key::MetricsTargetUnavailable);
+                };
+                if snapshot.thread != chat
+                    || snapshot.detail.bot_id != bot_id
+                    || snapshot.detail.schedule_id != schedule
+                    || !matches!(snapshot.detail.live, RoutineDetailLive::Current { .. })
+                {
+                    return Err(Key::MetricsTargetUnavailable);
+                }
+                Some(chat)
+            } else {
+                None
+            };
+            Some((bot.into(), chat))
         } else {
             None
         };
@@ -306,6 +380,8 @@ impl Job {
             Data {
                 overview,
                 bots,
+                routines,
+                routine_cursor,
                 live,
                 zone,
                 updated: now,
