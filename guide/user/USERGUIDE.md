@@ -7212,13 +7212,13 @@ arrow at the end of the row expands them (OpenCode groups them by provider),
 and picking one puts it on the chip after the agent's name. Type and press
 Enter.
 
-**Antigravity** in a chat is Google's own connector for it, a separate
-download from the `agy` command (Windows only). Run
-`scripts\setup\fetch-antigravity-acp.ps1` once, then
-`scripts\setup\fetch-antigravity-acp.ps1 -SignIn` to sign in with your Google
-account in the browser, and restart Koru. Its first message takes about
-twenty seconds to start. The **+** menu's Antigravity tab still opens `agy`
-itself.
+**Antigravity** is Google's Antigravity CLI, the same `agy` command in a tab
+and in a chat (`agy acp --stdio`). Koru looks on your `PATH` and where its
+installer puts it (`%LOCALAPPDATA%\agy\bin\agy.exe` on Windows,
+`~/.local/bin/agy` elsewhere). A chat needs `agy` 1.5.30 or newer; if yours is
+older, Antigravity reads *Needs a supported version* — run `agy update` and
+refresh status. Sign in with `agy login`; until you do, Antigravity reads
+*Signed out*. The **+** menu's Antigravity tab still opens `agy` itself.
 
 **Devin** is Cognition's Devin CLI, the same `devin` command in a tab and in
 a chat. Its installers leave it off your `PATH`, so Koru also looks where
