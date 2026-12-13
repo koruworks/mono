@@ -305,7 +305,8 @@ impl NavigatorMode {
     ];
 
     /// Whether this build shows the mode (`koru_features`,
-    /// guide/contributing/FEATURE-FLAGS.md): Code with agents (on by default),
+    /// guide/contributing/FEATURE-FLAGS.md): Code with `koru_features::code()`
+    /// (nightly and local dev builds by default, hidden on stable/beta),
     /// Tasks with tasks, Chats with Koru AI, Artifacts with agent views,
     /// Canvases with canvas, Socials with socials, Bots where agents and Koru
     /// AI both are — never behind agent views (`crate::bots::shown`).
@@ -317,7 +318,7 @@ impl NavigatorMode {
             Self::Documents | Self::Files => true,
             Self::Tasks => koru_features::tasks(),
             Self::Chats => koru_features::ai(),
-            Self::Code => koru_features::agents(),
+            Self::Code => koru_features::code(),
             Self::Artifacts => koru_features::agent_views(),
             Self::Canvases => koru_features::canvas(),
             Self::Socials => koru_features::socials(),
@@ -1587,6 +1588,9 @@ impl ExploreView {
     ) -> NodeId {
         self.show_agents();
         let proj_node = NodeId::from_uuid(project.as_uuid());
+        if self.mode != NavigatorMode::Code {
+            return proj_node;
+        }
         self.agent_collapsed.remove(&proj_node);
 
         let effective_folder = worktree_path.map(str::to_owned).or_else(|| {

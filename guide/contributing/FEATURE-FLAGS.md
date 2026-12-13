@@ -41,6 +41,7 @@ decision record is ADR-450.
 | `ENABLE_CLOUD_SYNC` | `KORU_ENABLE_CLOUD_SYNC` | **on** | Koru Cloud: account sign-in (email, Google, Apple), the Cloud page, every Cloud pointer |
 | `ENABLE_AGENTS` | `KORU_ENABLE_AGENTS` | **on** | Agent sessions as tabs: the `+` menu's *Agents ▸*, agent tabs and their restore, the tray's Agents submenu. **Shell sessions are always shown** |
 | `ENABLE_AGENT_VIEWS` | `KORU_ENABLE_AGENT_VIEWS` | off | Explore's *Agents* and *Artifacts* views and every way into them — **and every way to start Delegate** (with `ENABLE_AI` on). Needs `ENABLE_AGENTS` on as well |
+| `ENABLE_CODE` | `KORU_ENABLE_CODE` | **nightly / dev** (off on stable & beta) | Koru Code: the *Code* rail view, projects, Git worktrees, worktree sessions, worktree headers, and the Code files pane. Needs `ENABLE_AGENTS` on as well |
 | `ENABLE_TASKS` | `KORU_ENABLE_TASKS` | **on** | The Tasks view and every way into it. **`/due` stays** and still creates a task |
 | `ENABLE_AI` | `KORU_ENABLE_AI` | **on** | Koru AI chat **and Delegate** (runs, results, schedules) — grouped by the maintainers. *Starting* a delegation also needs `ENABLE_AGENT_VIEWS` |
 | `ENABLE_REMINDERS` | `KORU_ENABLE_REMINDERS` | off | The reminders UI. The reminder worker still runs, so an existing reminder can still notify |
@@ -51,16 +52,19 @@ decision record is ADR-450.
 
 All of it is in one leaf crate, [`crates/koru-features`](../../crates/koru-features/src/lib.rs):
 `koru_features::features()` (a `&'static Features` latched in a `OnceLock`) and
-one accessor per flag — `cloud_sync()`, `agents()`, `agent_views()`,
-`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`. Four answer for
+one accessor per flag — `cloud_sync()`, `agents()`, `agent_views()`, `code()`,
+`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`. Five answer for
 a rule over the flags: `agent_views()` is `agents && agent_views`;
+`code()` is `agents && code`;
 `delegate()` — whether Delegate can be *started* — is `ai() && agent_views()`;
 `bots()` — whether Bots are shown — is `agents()` alone; and `chat_links()` —
 whether a link to a chat is delivered — is `ai() || bots()`.
 
 1. **Baked in.** Each `ENABLE_*` constant is `option_env!("KORU_ENABLE_*")`
    read through koru-env's truthiness rule when `koru-features` is compiled.
-   Cloud sync, agents, Tasks and Koru AI are **on** when unset; the other four
+   Cloud sync, agents, Tasks and Koru AI are **on** when unset; Code is **on**
+   on `nightly` and local `internal`/`dev` builds and **off** on `stable` and
+   `beta` (from `option_env!("KORU_RELEASE_CHANNEL")`); the other four
    flags are **off**. This applies to development and release builds on every
    platform.
 2. **Overridden at run time.** A `KORU_ENABLE_*` variable that is **set** in the
@@ -82,7 +86,7 @@ settings or automatically enable sync for every Profile or workspace.
 
 ## Baking a surface into a release
 
-`koru-release` forwards each of the eight variables that is set to its
+`koru-release` forwards each of the nine variables that is set to its
 `cargo build` invocations, normalised by koru-env's rule (on becomes `1`,
 off becomes `0`); an unset one is removed and takes the default above. Set
 them in the packager's environment or in `.env.production`, which the release

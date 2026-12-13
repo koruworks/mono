@@ -604,6 +604,11 @@ pub const VARS: &[EnvVar] = &[
         "koru.exe (product surfaces)",
     ),
     switch_var(
+        name::KORU_ENABLE_CODE,
+        "Shows Koru Code (the Code rail view, projects, Git worktrees, worktree sessions, worktree headers and the Code files pane), which also needs KORU_ENABLE_AGENTS on. On by default on nightly and local internal/dev builds, off on stable and beta; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
+        "koru.exe (product surfaces)",
+    ),
+    switch_var(
         name::KORU_ENABLE_TASKS,
         "Shows the Tasks view and its entry points (`/due` still creates a task). On by default; a release bakes it off by setting it to 0 for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces)",
@@ -1036,6 +1041,7 @@ pub mod name {
     pub const KORU_ENABLE_CLOUD_SYNC: &str = "KORU_ENABLE_CLOUD_SYNC";
     pub const KORU_ENABLE_AGENTS: &str = "KORU_ENABLE_AGENTS";
     pub const KORU_ENABLE_AGENT_VIEWS: &str = "KORU_ENABLE_AGENT_VIEWS";
+    pub const KORU_ENABLE_CODE: &str = "KORU_ENABLE_CODE";
     pub const KORU_ENABLE_TASKS: &str = "KORU_ENABLE_TASKS";
     pub const KORU_ENABLE_AI: &str = "KORU_ENABLE_AI";
     pub const KORU_ENABLE_REMINDERS: &str = "KORU_ENABLE_REMINDERS";

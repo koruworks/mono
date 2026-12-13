@@ -11,6 +11,7 @@
 //! | [`ENABLE_CLOUD_SYNC`] | `KORU_ENABLE_CLOUD_SYNC` | Koru Cloud: sign-in, OAuth, the Cloud page, subscribe pointers |
 //! | [`ENABLE_AGENTS`] | `KORU_ENABLE_AGENTS` | agent sessions as tabs (shell sessions stay); **on unless set off** |
 //! | [`ENABLE_AGENT_VIEWS`] | `KORU_ENABLE_AGENT_VIEWS` | Explore's Agents and Artifacts views (need agents on as well), and every way to start Delegate ([`delegate`]) |
+//! | [`ENABLE_CODE`] | `KORU_ENABLE_CODE` | Koru Code (projects, Git worktrees, worktree sessions, files pane; needs agents); **on on nightly/internal, off on stable/beta** |
 //! | [`ENABLE_TASKS`] | `KORU_ENABLE_TASKS` | the Tasks view and its entry points (`/due` stays) |
 //! | [`ENABLE_AI`] | `KORU_ENABLE_AI` | Koru AI chat and Delegate (runs, results, and starting one with agent views on) |
 //! | [`ENABLE_REMINDERS`] | `KORU_ENABLE_REMINDERS` | the reminders UI (the worker still runs) |
@@ -59,7 +60,7 @@
 
 use std::sync::OnceLock;
 
-/// The eight surfaces, as one value.
+/// The nine surfaces, as one value.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Features {
     /// Koru Cloud: account sign-in (email, Google, Apple), the Cloud page,
@@ -75,6 +76,11 @@ pub struct Features {
     /// see [`agent_views`]. With [`Self::ai`] on too, every way to *start*
     /// Delegate — see [`delegate`].
     pub agent_views: bool,
+    /// Koru Code: the Code rail view, projects, Git worktrees, worktree
+    /// sessions, worktree headers, and the Code files pane. Shown only with
+    /// [`Self::agents`] on as well — see [`code`]. On by default on nightly
+    /// and local internal/dev builds; hidden on stable and beta.
+    pub code: bool,
     /// The Tasks view and every way into it.
     pub tasks: bool,
     /// Koru AI chat, and the runs and schedules Delegate has made. Starting
@@ -94,6 +100,7 @@ impl Features {
         cloud_sync: true,
         agents: true,
         agent_views: true,
+        code: true,
         tasks: true,
         ai: true,
         reminders: true,
@@ -105,6 +112,7 @@ impl Features {
         cloud_sync: false,
         agents: false,
         agent_views: false,
+        code: false,
         tasks: false,
         ai: false,
         reminders: false,
@@ -116,6 +124,7 @@ impl Features {
         cloud_sync: ENABLE_CLOUD_SYNC,
         agents: ENABLE_AGENTS,
         agent_views: ENABLE_AGENT_VIEWS,
+        code: ENABLE_CODE,
         tasks: ENABLE_TASKS,
         ai: ENABLE_AI,
         reminders: ENABLE_REMINDERS,
@@ -135,6 +144,7 @@ impl Features {
             cloud_sync: flag(env::KORU_ENABLE_CLOUD_SYNC, baked.cloud_sync),
             agents: flag(env::KORU_ENABLE_AGENTS, baked.agents),
             agent_views: flag(env::KORU_ENABLE_AGENT_VIEWS, baked.agent_views),
+            code: flag(env::KORU_ENABLE_CODE, baked.code),
             tasks: flag(env::KORU_ENABLE_TASKS, baked.tasks),
             ai: flag(env::KORU_ENABLE_AI, baked.ai),
             reminders: flag(env::KORU_ENABLE_REMINDERS, baked.reminders),
@@ -151,10 +161,11 @@ impl std::fmt::Display for Features {
         let word = |on: bool| if on { "on" } else { "off" };
         write!(
             f,
-            "cloud_sync={} agents={} agent_views={} tasks={} ai={} reminders={} canvas={} socials={}",
+            "cloud_sync={} agents={} agent_views={} code={} tasks={} ai={} reminders={} canvas={} socials={}",
             word(self.cloud_sync),
             word(self.agents),
             word(self.agent_views),
+            word(self.code),
             word(self.tasks),
             word(self.ai),
             word(self.reminders),
@@ -169,17 +180,19 @@ pub mod env {
     pub const KORU_ENABLE_CLOUD_SYNC: &str = "KORU_ENABLE_CLOUD_SYNC";
     pub const KORU_ENABLE_AGENTS: &str = "KORU_ENABLE_AGENTS";
     pub const KORU_ENABLE_AGENT_VIEWS: &str = "KORU_ENABLE_AGENT_VIEWS";
+    pub const KORU_ENABLE_CODE: &str = "KORU_ENABLE_CODE";
     pub const KORU_ENABLE_TASKS: &str = "KORU_ENABLE_TASKS";
     pub const KORU_ENABLE_AI: &str = "KORU_ENABLE_AI";
     pub const KORU_ENABLE_REMINDERS: &str = "KORU_ENABLE_REMINDERS";
     pub const KORU_ENABLE_CANVAS: &str = "KORU_ENABLE_CANVAS";
     pub const KORU_ENABLE_SOCIALS: &str = "KORU_ENABLE_SOCIALS";
-    /// All eight, in [`super::Features`] field order — what the release tool
+    /// All nine, in [`super::Features`] field order — what the release tool
     /// forwards to `cargo build`.
-    pub const ALL: [&str; 8] = [
+    pub const ALL: [&str; 9] = [
         KORU_ENABLE_CLOUD_SYNC,
         KORU_ENABLE_AGENTS,
         KORU_ENABLE_AGENT_VIEWS,
+        KORU_ENABLE_CODE,
         KORU_ENABLE_TASKS,
         KORU_ENABLE_AI,
         KORU_ENABLE_REMINDERS,
@@ -201,6 +214,14 @@ pub const ENABLE_AGENTS: bool = switch_value_or(option_env!("KORU_ENABLE_AGENTS"
 /// "Delete project" menu item follow it too. Saved mini-app discovery does
 /// not need it: it runs with Koru AI on as well (`ai() || agent_views()`).
 pub const ENABLE_AGENT_VIEWS: bool = switch_value(option_env!("KORU_ENABLE_AGENT_VIEWS"));
+/// Koru Code (projects, Git worktrees, worktree sessions, files pane), as
+/// baked into this build. **On on nightly and local internal/dev builds, off
+/// on stable and beta** when unset; `KORU_ENABLE_CODE=1|0` overrides the
+/// channel default at compile time or run time.
+pub const ENABLE_CODE: bool = switch_value_or(
+    option_env!("KORU_ENABLE_CODE"),
+    channel_enables_code(option_env!("KORU_RELEASE_CHANNEL")),
+);
 /// The Tasks view and its entry points, as baked into this build. **On when
 /// unset** (the review's note, 2026-10-26, QUESTIONS.md E52): the view ships;
 /// `KORU_ENABLE_TASKS=0` bakes it off.
@@ -252,6 +273,13 @@ pub fn agents() -> bool {
 pub fn agent_views() -> bool {
     let features = features();
     features.agents && features.agent_views
+}
+/// Koru Code (the Code rail view, projects, Git worktrees, worktree sessions,
+/// worktree headers, and the Code files pane) is shown. Needs agents on as
+/// well; defaults on in nightly and local dev builds, off in stable and beta.
+pub fn code() -> bool {
+    let features = features();
+    features.agents && features.code
 }
 /// The Tasks view and its entry points are shown.
 pub fn tasks() -> bool {
@@ -376,6 +404,28 @@ pub const fn switch_value(value: Option<&str>) -> bool {
         || eq_ignore_case(bytes, start, len, b"false")
         || eq_ignore_case(bytes, start, len, b"no")
         || eq_ignore_case(bytes, start, len, b"off"))
+}
+
+/// Whether the build channel enables Koru Code when `KORU_ENABLE_CODE` is
+/// unset. Nightly and local internal/dev builds show Code; stable and beta
+/// hide it.
+pub const fn channel_enables_code(channel: Option<&str>) -> bool {
+    let Some(channel) = channel else {
+        return true;
+    };
+    let bytes = channel.as_bytes();
+    let mut start = 0;
+    let mut end = bytes.len();
+    while start < end && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    while end > start && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let len = end - start;
+    eq_ignore_case(bytes, start, len, b"nightly")
+        || eq_ignore_case(bytes, start, len, b"internal")
+        || eq_ignore_case(bytes, start, len, b"dev")
 }
 
 /// [`switch_value`] with the answer for an unset variable chosen by the

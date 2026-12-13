@@ -55,6 +55,10 @@ impl MainView {
 
     /// Update Code navigator visibility and trigger a refresh when opening Code (§5).
     pub(super) fn sync_code_visibility(&mut self) {
+        if !koru_features::code() {
+            self.code.refresh.set_visible(false);
+            return;
+        }
         let visible = self.explore.navigator_mode() == NavigatorMode::Code;
         let was_visible = self.code.refresh.is_visible();
         self.code.refresh.set_visible(visible);
@@ -65,7 +69,7 @@ impl MainView {
 
     /// Trigger a single-flight Code refresh across visible projects (§5).
     pub(super) fn trigger_code_refresh(&mut self) {
-        if self.explore.navigator_mode() != NavigatorMode::Code {
+        if !koru_features::code() || self.explore.navigator_mode() != NavigatorMode::Code {
             return;
         }
         self.code.refresh.set_visible(true);
@@ -262,6 +266,10 @@ impl MainView {
 
     /// Periodic maintenance called from `MainView::maintain`.
     pub(super) fn maintain_code(&mut self, now: Instant) -> bool {
+        if !koru_features::code() {
+            self.code.refresh.set_visible(false);
+            return false;
+        }
         let mut changed = false;
         self.sync_code_visibility();
 
@@ -442,6 +450,9 @@ impl MainView {
 
     /// Open or focus the singleton **New project** (`CodeHomeView`) tab.
     pub(super) fn open_code_home_tab(&mut self, reset: bool) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let existing = self
             .tabs()
             .iter()
@@ -475,6 +486,9 @@ impl MainView {
 
     /// Open or focus the simplified **New worktree** page for `project_id`.
     pub(super) fn open_new_worktree_tab(&mut self, project_id: ProjectId) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let project_name = self
             .explore
             .agent_project_name(project_id)
@@ -577,6 +591,9 @@ impl MainView {
         worktree_name: &str,
         agent_override: Option<&str>,
     ) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let project_name = self
             .explore
             .agent_project_name(project_id)
@@ -635,6 +652,9 @@ impl MainView {
 
     /// Open or focus a read-only [`TabView::CodeFile`] tab for `path`.
     pub(super) fn open_code_file_tab(&mut self, path: PathBuf) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let ci = platform_case_insensitive();
         let target = path.to_string_lossy().into_owned();
         let existing = self.tabs().iter().position(|t| {
@@ -1157,6 +1177,9 @@ impl MainView {
     /// True when the active tab is a Koru Code project Chat or Terminal tab that
     /// hosts the right-hand Files pane (toggled via `Ctrl+J` or the header icon).
     pub(super) fn active_tab_has_code_files_pane(&self) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let Some(tab) = self.tabs().get(self.tabs().active()) else {
             return false;
         };
@@ -1173,6 +1196,9 @@ impl MainView {
         &self,
         index: usize,
     ) -> Option<(context_menu::MenuAction, ProjectId, String)> {
+        if !koru_features::code() {
+            return None;
+        }
         let tab = self.tabs().get(index)?;
         match &tab.view {
             TabView::AiChat(view) => {
@@ -1202,6 +1228,9 @@ impl MainView {
         Option<String>,
         Option<koru_session_protocol::SessionId>,
     )> {
+        if !koru_features::code() {
+            return None;
+        }
         match view {
             TabView::CodeWorktree(wt) => Some((
                 wt.project_id(),
@@ -1312,12 +1341,18 @@ impl MainView {
     }
 
     pub(super) fn code_maintenance_deadline(&self) -> Option<Instant> {
+        if !koru_features::code() {
+            return None;
+        }
         self.code.refresh.next_deadline()
     }
 
     /// Push Code worktrees, statuses and open-chat activity to `ExploreView` and
     /// update the session header + Files pane on open `AiChat`, `Session`, and `CodeHome` tabs.
     pub(super) fn sync_code_surfaces(&mut self) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let mut changed = false;
 
         let project_names: HashMap<ProjectId, String> = self
@@ -1779,6 +1814,9 @@ impl MainView {
     /// exist, Frame 6 `Worktree · No sessions` when empty) and refreshes ended
     /// CLI/chat sessions in the background when the cache is absent or stale.
     pub(super) fn open_worktree_row(&mut self, project_id: ProjectId, path: String) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let Some(wt) = self.code.find_worktree(project_id, &path).cloned() else {
             return false;
         };
@@ -1904,6 +1942,9 @@ impl MainView {
         path: String,
         at: (f32, f32),
     ) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
         let Some(wt) = self.code.find_worktree(project_id, &path).cloned() else {
             return false;
         };

@@ -329,3 +329,68 @@ fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
         assert!(!v.delegation_open());
     });
 }
+
+/// **Koru Code is hidden on stable (`code: false`) while agents, Chats and
+/// Bots stay on**: the Code rail icon disappears, restoring `"code"` or
+/// `"agents"` falls back to Documents, every Code tab/worktree door refuses,
+/// and Code-only menu actions are hidden while agent/chat/bot actions remain.
+#[test]
+fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
+    let stable = Features {
+        code: false,
+        ..Features::ALL_ON
+    };
+    testing::with(stable, || {
+        assert!(!NavigatorMode::Code.shown_in_product());
+        assert!(NavigatorMode::Chats.shown_in_product());
+        assert!(NavigatorMode::Bots.shown_in_product());
+
+        for saved_mode in ["code", "agents"] {
+            let (_, workspace) = on_document();
+            let mut settings = Settings::default();
+            settings.navigator_mode = saved_mode.into();
+            let mut restored = MainView::new();
+            View::restore(&mut restored, &workspace, &settings);
+            assert_eq!(
+                restored.explore.navigator_mode(),
+                NavigatorMode::Documents,
+                "saved {saved_mode:?} must fall back to Documents when Code is hidden"
+            );
+        }
+
+        let (mut v, _workspace) = on_document();
+        let before = v.tabs().len();
+        let pid = koru_session_protocol::ProjectId::mint();
+        assert!(!v.open_code_home_tab(false));
+        assert!(!v.open_new_worktree_tab(pid));
+        assert!(!v.open_code_home_for_new_session(pid, "/tmp/wt", "wt", None));
+        assert!(!v.open_code_file_tab(std::path::PathBuf::from("/tmp/wt/README.md")));
+        assert!(!v.open_worktree_row(pid, "/tmp/wt".into()));
+        assert!(!v.active_tab_has_code_files_pane());
+        assert_eq!(v.tabs().len(), before, "no Code tab opened");
+
+        for hidden in [
+            MenuAction::SetProjectFolder,
+            MenuAction::DeleteProject,
+            MenuAction::CodeNewWorktree,
+            MenuAction::CodeProjectSettings,
+            MenuAction::CodeRemoveWorktree,
+            MenuAction::CodeNewSession,
+            MenuAction::CodeOpenTerminalHere,
+            MenuAction::CodeShowInFolder,
+            MenuAction::CodeCopyPath,
+            MenuAction::CodeViewInGitHub,
+            MenuAction::SwitchToChatUi,
+            MenuAction::SwitchToTerminalUi,
+        ] {
+            assert!(!hidden.shown_in_product(), "{hidden:?} must be hidden");
+        }
+        for kept in [
+            MenuAction::NewAgent,
+            MenuAction::NewBot,
+            MenuAction::NewAiChat,
+        ] {
+            assert!(kept.shown_in_product(), "{kept:?} stays on stable");
+        }
+    });
+}

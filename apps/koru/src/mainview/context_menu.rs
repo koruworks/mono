@@ -1183,8 +1183,19 @@ impl MenuAction {
             // Agents (shell sessions stay).
             Self::NewAgent | Self::ActiveAgents | Self::ManageAgents => f::agents(),
             Self::NewBot => f::bots(),
-            // A project is a row of the Code view's tree.
-            Self::SetProjectFolder | Self::DeleteProject => f::agents(),
+            // Koru Code: project, worktree, and Chat/Terminal UI switch actions.
+            Self::SetProjectFolder
+            | Self::DeleteProject
+            | Self::CodeNewWorktree
+            | Self::CodeProjectSettings
+            | Self::CodeRemoveWorktree
+            | Self::CodeNewSession
+            | Self::CodeOpenTerminalHere
+            | Self::CodeShowInFolder
+            | Self::CodeCopyPath
+            | Self::CodeViewInGitHub
+            | Self::SwitchToChatUi
+            | Self::SwitchToTerminalUi => f::code(),
             Self::TerminalProfile(index) => {
                 f::agents()
                     || built_in_profiles()

@@ -6539,9 +6539,8 @@ fn socials_mode_requests_its_shared_tab_and_has_no_library_footer() {
     assert!(std::rc::Rc::ptr_eq(&shared, &view.ensure_socials(None)));
 }
 
-/// **Code ships by default with agents; Artifacts stays behind agent views**:
-/// with `agents` on and `agent_views` off, Code is shown while Artifacts
-/// remains hidden; enabling `agent_views` brings Artifacts back as well.
+/// **Code is hidden on stable (`code: false`) even when agents are on**, and
+/// requires both `agents` and `code`; Artifacts stays behind `agent_views`.
 #[test]
 fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
     use koru_features::Features;
@@ -6550,6 +6549,28 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
         ..Features::ALL_OFF
     };
     koru_features::testing::with(tabs_only, || {
+        assert!(!NavigatorMode::Code.shown_in_product());
+        assert!(!NavigatorMode::Artifacts.shown_in_product());
+        let mut view = ExploreView::new();
+        view.show_agents();
+        assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
+    });
+    let code_without_agents = Features {
+        code: true,
+        ..Features::ALL_OFF
+    };
+    koru_features::testing::with(code_without_agents, || {
+        assert!(!NavigatorMode::Code.shown_in_product());
+        let mut view = ExploreView::new();
+        view.show_agents();
+        assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
+    });
+    let nightly_code = Features {
+        agents: true,
+        code: true,
+        ..Features::ALL_OFF
+    };
+    koru_features::testing::with(nightly_code, || {
         assert!(NavigatorMode::Code.shown_in_product());
         assert!(!NavigatorMode::Artifacts.shown_in_product());
         let mut view = ExploreView::new();
@@ -6558,6 +6579,7 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
     });
     let with_views = Features {
         agents: true,
+        code: true,
         agent_views: true,
         ..Features::ALL_OFF
     };
