@@ -22,7 +22,7 @@ use koru_git::paths_equal;
 #[cfg(not(test))]
 use koru_git::platform_case_insensitive;
 use koru_session_profiles::{ProfileLabel, is_valid_resume_session_id};
-use koru_session_protocol::{ProcessState, SessionId, SessionSummary};
+use koru_session_protocol::SessionId;
 use rusqlite::{Connection, OpenFlags};
 
 /// Claude Code truncates encoded project bucket directory names beyond 200
@@ -218,50 +218,6 @@ pub fn is_claude_project_own_bucket(
         return bucket_name.starts_with(&prefix);
     }
     false
-}
-
-/// Collect live (non-exited) Koru sessions whose working directory matches `worktree_path`.
-pub fn collect_live_koru_sessions(
-    sessions: &[SessionSummary],
-    worktree_path: &str,
-    case_insensitive: bool,
-) -> Vec<WorktreeSessionItem> {
-    let mut items = Vec::new();
-    for s in sessions {
-        if matches!(s.process, ProcessState::Exited { .. }) {
-            continue;
-        }
-        let Some(wd) = s.working_directory.as_deref() else {
-            continue;
-        };
-        if !same_worktree_path(wd, worktree_path, case_insensitive) {
-            continue;
-        }
-        let lower = s.display_name.to_ascii_lowercase();
-        let (provider_id, provider_label) = if lower.contains("claude") {
-            ("agent-claude".to_owned(), "Claude".to_owned())
-        } else if lower.contains("codex") {
-            ("agent-codex".to_owned(), "Codex".to_owned())
-        } else if lower.contains("antigravity") || lower.contains("agy") {
-            ("agent-antigravity".to_owned(), "Antigravity".to_owned())
-        } else if lower.contains("opencode") {
-            ("agent-opencode".to_owned(), "OpenCode".to_owned())
-        } else if lower.contains("gemini") {
-            ("agent-gemini".to_owned(), "Gemini".to_owned())
-        } else {
-            ("terminal".to_owned(), "Terminal".to_owned())
-        };
-        items.push(WorktreeSessionItem {
-            title: s.display_name.clone(),
-            provider_id,
-            provider_label,
-            surface_label: "Running in Koru".to_owned(),
-            updated_at_ms: s.created_at_ms,
-            is_live: true,
-            target: WorktreeSessionTarget::LiveSession(s.id),
-        });
-    }
-    items
 }
 
 /// Discover Claude Code CLI sessions under `<claude_dir>/projects/<encoded-cwd>/*.jsonl`.

@@ -8,7 +8,7 @@
 //! - the Koru AI gateway (off-thread 5-step *Start agent* and manual *Send task*);
 //! - ordinary `TabView::AiChat` tabs (worktree header + *Send task* banner);
 //! - `ExploreView` (Code projection sync and context menus);
-//! - the three Code modals (New worktree, Project Git Settings, Remove confirmation).
+//! - the Code modals (Project Git Settings, Remove confirmation).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ use koru_session_backend::CodeResponse;
 use koru_session_profiles::built_in_profiles;
 use koru_session_protocol::{
     ProcessState, ProfileKind, ProjectId, SessionFailure, SessionOrigin, SessionSummary,
-    WorktreeListOutcome, WorktreeStartSpec, WorktreeSummary, WorktreeTaskState,
+    WorktreeListOutcome, WorktreeSummary, WorktreeTaskState,
 };
 use vello::Scene;
 use vello::kurbo::Affine;
@@ -29,16 +29,12 @@ use winit::keyboard::{Key, ModifiersState};
 use super::context_menu::{self, ContextMenu, MenuSubject};
 use super::tab::{Tab, TabView};
 use super::{MainView, ProjectFolderAsk};
-use crate::code::dialog::{
-    AgentOption, NewWorktreeAction, NewWorktreeDialog, ProjectGitSettingsAction,
-    ProjectGitSettingsDialog,
-};
+use crate::code::dialog::{AgentOption, ProjectGitSettingsAction, ProjectGitSettingsDialog};
 use crate::code::files_pane::FilesPaneAction;
 use crate::code::header::HeaderAction;
 use crate::code::home::{CodeHomeAction, NewSessionContext, NewWorktreeContext, StartSurface};
 use crate::code::projection::ChatActivity;
 use crate::code::remove::RemoveDialogAction;
-use crate::code::session_picker::SessionPickerAction;
 use crate::code::sessions::{
     KoruChatCandidate, WorktreeSessionItem, WorktreeSessionTarget, filter_running_in_koru,
     same_worktree_path,
@@ -54,10 +50,7 @@ use crate::panes::explore::NavigatorMode;
 impl MainView {
     /// Whether any Koru Code modal dialog is currently open.
     pub(super) fn code_modal_open(&self) -> bool {
-        self.code.new_worktree_dialog.is_some()
-            || self.code.remove_dialog.is_some()
-            || self.code.settings_dialog.is_some()
-            || self.code.session_picker.is_some()
+        self.code.remove_dialog.is_some() || self.code.settings_dialog.is_some()
     }
 
     /// Update Code navigator visibility and trigger a refresh when opening Code (§5).
@@ -345,34 +338,6 @@ impl MainView {
             self.code
                 .cache_worktree_sessions(&finished.worktree_path, &finished.items);
             let _ = &finished.stats;
-            let matches_picker = self.code.session_picker.as_ref().is_some_and(|picker| {
-                picker.project_id == finished.project_id
-                    && same_worktree_path(
-                        &picker.worktree_path,
-                        &finished.worktree_path,
-                        platform_case_insensitive(),
-                    )
-            });
-            if matches_picker {
-                let visible = self.filter_out_running_in_koru(finished.items);
-                if visible.is_empty() {
-                    self.code.session_picker = None;
-                    if koru_features::ai() {
-                        self.start_fresh_worktree_chat(
-                            finished.project_id,
-                            &finished.worktree_path,
-                            &finished.worktree_name,
-                        );
-                    } else {
-                        self.open_terminal_in_worktree(
-                            finished.project_id,
-                            &finished.worktree_path,
-                        );
-                    }
-                } else if let Some(picker) = self.code.session_picker.as_mut() {
-                    picker.set_items(visible);
-                }
-            }
             self.sync_code_surfaces();
             changed = true;
         }
@@ -1852,7 +1817,6 @@ impl MainView {
         };
 
         self.menu = None;
-        self.code.session_picker = None;
 
         // Focus existing Worktree Overview tab for this worktree if already open.
         let existing = self.tabs().iter().position(|t| {
@@ -1924,9 +1888,7 @@ impl MainView {
         let gateway = self.open_code_gateway_client();
         let wake = self.agent.wake_proxy();
         self.code.spawn_session_discovery(
-            project_id,
             path,
-            wt.name,
             Vec::new(),
             koru_chats,
             gateway,
@@ -1968,40 +1930,6 @@ impl MainView {
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
         self.menu = Some(menu);
-        true
-    }
-
-    /// Open the **New worktree** dialog for `project_id` (§7, C3, C10).
-    pub(super) fn open_new_worktree_dialog(&mut self, project_id: ProjectId) -> bool {
-        let project_name = self
-            .explore
-            .agent_project_name(project_id)
-            .unwrap_or("Project")
-            .to_owned();
-        let (branches, default_base) = match self.code.worktrees.get(&project_id) {
-            Some(WorktreeListOutcome::Worktrees {
-                branches,
-                default_base,
-                ..
-            }) => (branches.clone(), default_base.clone()),
-            _ => (vec!["HEAD".to_owned()], None),
-        };
-        let agents = self.available_code_agents();
-        let default_agent = self
-            .code
-            .project_settings
-            .get(&project_id)
-            .and_then(|s| s.agent.as_deref());
-        self.code.new_worktree_dialog = Some(NewWorktreeDialog::open(
-            &mut self.engine,
-            project_id,
-            project_name,
-            koru_features::ai(),
-            branches,
-            default_base.as_deref(),
-            agents,
-            default_agent,
-        ));
         true
     }
 
@@ -2199,16 +2127,6 @@ impl MainView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
-        if let Some(picker) = self.code.session_picker.as_mut() {
-            let action = picker.key(key, mods);
-            self.settle_session_picker_action(action);
-            return true;
-        }
-        if let Some(dialog) = self.code.new_worktree_dialog.as_mut() {
-            let action = dialog.key(&mut self.engine, key, text, mods);
-            self.settle_new_worktree_action(action);
-            return true;
-        }
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
             let action = dialog.key(key, mods);
             self.settle_remove_action(action);
@@ -2223,12 +2141,6 @@ impl MainView {
     }
 
     pub(super) fn code_modal_mouse_move(&mut self, x: f32, y: f32) -> Option<bool> {
-        if let Some(picker) = self.code.session_picker.as_mut() {
-            return Some(picker.pointer_move(x, y));
-        }
-        if let Some(dialog) = self.code.new_worktree_dialog.as_mut() {
-            return Some(dialog.pointer_move(x, y));
-        }
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
             return Some(dialog.pointer_move(x, y));
         }
@@ -2240,16 +2152,6 @@ impl MainView {
 
     pub(super) fn code_modal_mouse_down(&mut self, x: f32, y: f32) -> bool {
         let viewport = self.viewport;
-        if let Some(picker) = self.code.session_picker.as_mut() {
-            let action = picker.pointer_press(x, y, viewport);
-            self.settle_session_picker_action(action);
-            return true;
-        }
-        if let Some(dialog) = self.code.new_worktree_dialog.as_mut() {
-            let action = dialog.pointer_press(x, y, viewport);
-            self.settle_new_worktree_action(action);
-            return true;
-        }
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
             let action = dialog.pointer_press(x, y, viewport);
             self.settle_remove_action(action);
@@ -2263,116 +2165,12 @@ impl MainView {
         false
     }
 
-    pub(super) fn code_modal_scroll(&mut self, delta: winit::event::MouseScrollDelta) -> bool {
-        if let Some(picker) = self.code.session_picker.as_mut() {
-            picker.scroll_by(delta);
-            return true;
-        }
-        false
-    }
-
     pub(super) fn draw_code_modals(&mut self, scene: &mut Scene, root: Affine) {
         let viewport = self.viewport;
-        if let Some(picker) = self.code.session_picker.as_mut() {
-            picker.draw(scene, root, &mut self.engine, viewport);
-        } else if let Some(dialog) = self.code.new_worktree_dialog.as_mut() {
-            dialog.draw(scene, root, &mut self.engine, viewport);
-        } else if let Some(dialog) = self.code.remove_dialog.as_mut() {
+        if let Some(dialog) = self.code.remove_dialog.as_mut() {
             dialog.draw(scene, root, &mut self.engine, viewport);
         } else if let Some(dialog) = self.code.settings_dialog.as_mut() {
             dialog.draw(scene, root, &mut self.engine, viewport);
-        }
-    }
-
-    fn settle_session_picker_action(&mut self, action: SessionPickerAction) {
-        match action {
-            SessionPickerAction::Keep => {}
-            SessionPickerAction::Cancel => {
-                self.code.session_picker = None;
-            }
-            SessionPickerAction::StartNewChat {
-                project_id,
-                worktree_path,
-                worktree_name,
-            } => {
-                self.code.session_picker = None;
-                self.code.invalidate_worktree_sessions(&worktree_path);
-                self.start_fresh_worktree_chat(project_id, &worktree_path, &worktree_name);
-            }
-            SessionPickerAction::Open {
-                project_id,
-                worktree_path,
-                item,
-            } => {
-                self.code.session_picker = None;
-                match item.target {
-                    WorktreeSessionTarget::LiveSession(session_id) => {
-                        self.open_session_tab_for_existing(session_id);
-                    }
-                    WorktreeSessionTarget::KoruChat(chat_id) => {
-                        self.open_ai_chat_tab_for(chat_id);
-                    }
-                    WorktreeSessionTarget::ExternalCli {
-                        profile,
-                        session_id,
-                        config_dir,
-                    } => {
-                        let profiles = built_in_profiles();
-                        if let Some(launch_profile) =
-                            profiles.into_iter().find(|p| p.label == profile)
-                        {
-                            self.open_resumed_session_tab_in(
-                                launch_profile,
-                                Some(item.title),
-                                Some(project_id),
-                                PathBuf::from(worktree_path),
-                                session_id,
-                                config_dir,
-                            );
-                            self.sync_code_surfaces();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn settle_new_worktree_action(&mut self, action: NewWorktreeAction) {
-        match action {
-            NewWorktreeAction::Keep => {}
-            NewWorktreeAction::Cancel => {
-                self.code.new_worktree_dialog = None;
-            }
-            NewWorktreeAction::Submit {
-                project_id,
-                name,
-                base,
-                task,
-                agent,
-                chat_id,
-            } => {
-                let profile = self
-                    .current_profile_id()
-                    .map(|p| p.as_uuid().hyphenated().to_string())
-                    .unwrap_or_default();
-                let start = task.and_then(|task_text| {
-                    let a = agent?;
-                    Some(WorktreeStartSpec {
-                        chat: chat_id,
-                        profile,
-                        agent: a.id,
-                        model: a.model,
-                        mode: a.mode,
-                        task: task_text,
-                    })
-                });
-                if let Some(sender) = self.session_verbs() {
-                    self.code
-                        .submit_create(&sender, project_id, name, base, None, start);
-                } else if let Some(dlg) = self.code.new_worktree_dialog.as_mut() {
-                    dlg.set_error("Session host is unavailable".to_owned());
-                }
-            }
         }
     }
 

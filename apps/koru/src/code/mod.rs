@@ -8,7 +8,7 @@
 //! - pure row projection for `ExploreView` (`projection.rs`);
 //! - idempotent 5-step *Start agent* custody (`start_agent.rs`);
 //! - the worktree header on ordinary `TabView::AiChat` tabs (`header.rs`);
-//! - the New worktree, Project Git Settings, and Remove confirmation dialogs
+//! - the Project Git Settings and Remove confirmation dialogs
 //!   (`dialog.rs`, `remove.rs`).
 
 pub mod agent_picker;
@@ -20,7 +20,6 @@ pub mod home;
 pub mod projection;
 pub mod refresh;
 pub mod remove;
-pub mod session_picker;
 pub mod sessions;
 pub mod start_agent;
 pub mod worktree_view;
@@ -88,12 +87,11 @@ use koru_session_protocol::{
 };
 use koru_workspace_host::app::Wake;
 
-use self::dialog::{AgentOption, NewWorktreeDialog, ProjectGitSettingsDialog};
+use self::dialog::{AgentOption, ProjectGitSettingsDialog};
 use self::header::{SessionHeaderMode, WorktreeHeaderData};
 use self::home::StartSurface;
 use self::refresh::RefreshCoordinator;
 use self::remove::RemoveWorktreeDialog;
-use self::session_picker::WorktreeSessionPicker;
 use self::sessions::{
     KoruChatCandidate, SessionDiscoveryStats, WorktreeSessionItem, discover_worktree_sessions,
 };
@@ -150,9 +148,7 @@ pub struct CachedWorktreeSessions {
 /// Result delivered from the background worktree session discovery worker.
 #[derive(Clone, Debug)]
 pub struct SessionDiscoveryFinished {
-    pub project_id: ProjectId,
     pub worktree_path: String,
-    pub worktree_name: String,
     pub items: Vec<WorktreeSessionItem>,
     pub stats: SessionDiscoveryStats,
 }
@@ -193,10 +189,8 @@ pub struct CodeState {
     /// User-resized width of the right-hand Files explorer pane.
     pub files_pane_width: f32,
     pub row_errors: HashMap<String, String>,
-    pub new_worktree_dialog: Option<NewWorktreeDialog>,
     pub remove_dialog: Option<RemoveWorktreeDialog>,
     pub settings_dialog: Option<ProjectGitSettingsDialog>,
-    pub session_picker: Option<WorktreeSessionPicker>,
     /// Per-worktree (normalized path) cache of discovered sessions (Koru chats +
     /// external CLI sessions) so reopening a worktree's picker is instant.
     pub worktree_sessions_cache: HashMap<String, CachedWorktreeSessions>,
@@ -234,10 +228,8 @@ impl Default for CodeState {
             files_pane_open: true,
             files_pane_width: files_pane::FILES_PANE_WIDTH,
             row_errors: HashMap::new(),
-            new_worktree_dialog: None,
             remove_dialog: None,
             settings_dialog: None,
-            session_picker: None,
             worktree_sessions_cache: HashMap::new(),
             resumed_external_sessions: HashMap::new(),
             pending_create_req: None,
@@ -630,12 +622,9 @@ impl CodeState {
         self.worktree_sessions_cache.remove(&key);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn spawn_session_discovery(
         &mut self,
-        project_id: ProjectId,
         worktree_path: String,
-        worktree_name: String,
         live_sessions: Vec<WorktreeSessionItem>,
         koru_chats: Vec<KoruChatCandidate>,
         gateway: Option<koru_api_client::Client>,
@@ -653,9 +642,7 @@ impl CodeState {
                     gateway,
                 );
                 let _ = tx.send(SessionDiscoveryFinished {
-                    project_id,
                     worktree_path,
-                    worktree_name,
                     items,
                     stats,
                 });
@@ -860,7 +847,6 @@ impl CodeState {
             let launch = self.pending_create_launch.take();
             match result {
                 Ok(CodeResponse::WorktreeCreated { project, created }) => {
-                    self.new_worktree_dialog = None;
                     let norm = normalize_path_for_compare(
                         &created.worktree.path,
                         platform_case_insensitive(),
@@ -889,9 +875,6 @@ impl CodeState {
                     };
                 }
                 Err(failure) => {
-                    if let Some(dlg) = self.new_worktree_dialog.as_mut() {
-                        dlg.set_error(failure.message.clone());
-                    }
                     return CodeEventAction::CreateFailed {
                         message: failure.message,
                     };

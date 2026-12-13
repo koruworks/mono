@@ -1,55 +1,46 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Floating **Agent & Model** picker popover for Koru Code, matching the
-//! composer's model picker in `koru-ai-ui`:
-//! - Left `44px` agent rail wearing each agent's vector brand mark
-//!   (`koru_ai_ui::provider_mark`).
-//! - Right column with `Search models…` input + refresh button (`↻`) and a
-//!   scrollable list of **Default** plus the agent's discovered models (or
-//!   cross-agent search results grouped by agent when a query is entered).
-//! - Drawn through `scene::floating_panel_scope` so every primitive nests
-//!   inside the popover surface in the F12 inspector.
+//! Floating **Agent & Model** picker popover for Koru Code, hosting the shared
+//! agent-configuration control (`koru_ai_ui::agent_catalog::config::picker::ModelPicker`)
+//! used by both Chat and Bots.
+//!
+//! This module owns only Koru Code's off-thread model-discovery bridge and the
+//! translation between `CodeHomeView`'s [`AgentOption`] slice and the control's
+//! plain [`Inputs`]; all layout, rail paging, cross-agent search, Effort strip,
+//! Fast / 1M-context pills, tooltips, keyboard navigation and F12 element
+//! nesting run inside `koru-agent-config-ui`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
+use std::time::Instant;
 
-use koru_ai_core::{AGENT_DEFAULT_MODEL, ReasoningChoice, ReasoningControl, ReasoningLevel};
-#[cfg(not(test))]
-use koru_ai_core::AiProviderId;
+use koru_ai_core::{AGENT_DEFAULT_MODEL, AiProviderId, ReasoningChoice, ReasoningLevel};
+use koru_ai_ui::agent_catalog::{
+    self, CatalogListing,
+    config::picker::{
+        Agent, AgentAccounts, Applies, Current, FavoriteModel, FooterOffer, Inputs, Listing, MAX_W,
+        ModelPicker, Outcome, Picker, PickerState, Place, Readiness,
+        inputs::{default_model_label, model_label},
+    },
+};
+#[cfg(test)]
 use koru_ai_wire::AgentModelView;
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
-use koru_draw::{brand, icons, inspect, scene, theme};
+use koru_draw::{brand, icons, scene};
 use koru_i18n::{Key as I18nKey, Lang, t};
-use koru_ui::text_input::{InputStyle, TextInput};
+use koru_ui::tooltip::Tooltip;
 use koru_workspace_host::app::Wake;
 use vello::Scene;
-use vello::kurbo::{Affine, RoundedRect};
+use vello::kurbo::Affine;
 use winit::event::MouseScrollDelta;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState};
 use winit::window::CursorIcon;
 
 use crate::code::dialog::AgentOption;
 
-const POPOVER_W: f32 = 360.0;
-const RAIL_W: f32 = 44.0;
-const RAIL_BTN: f32 = 32.0;
-const RAIL_GAP: f32 = 6.0;
-const SEARCH_H: f32 = 32.0;
-const ROW_H: f32 = 30.0;
-const VISIBLE_ROWS: usize = 7;
-const PAD: f32 = 8.0;
-const FOOTER_TOP_PAD: f32 = 10.0;
-const FOOTER_BOTTOM_PAD: f32 = 10.0;
-const FOOTER_ROW_GAP: f32 = 8.0;
-const STRIP_H: f32 = 28.0;
-const PILL_H: f32 = 26.0;
-const PILL_GAP: f32 = 6.0;
-/// Phosphor's `ph-lightning`, matching `koru-ai-ui/src/model_picker/elements.rs`.
-const LIGHTNING: char = '\u{E2DE}';
-
 /// A concrete `(agent, model, effort, fast)` selection returned when the user
-/// picks a model or toggles Effort / Fast / Context in the popover footer.
+/// picks a model or adjusts Effort / Fast / Context in the shared picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentModelChoice {
     pub agent_index: usize,
@@ -58,48 +49,6 @@ pub struct AgentModelChoice {
     pub model_label: String,
     pub reasoning: ReasoningChoice,
     pub fast: Option<bool>,
-}
-
-#[derive(Clone, Debug)]
-enum ListItem {
-    Heading {
-        agent_id: String,
-        label: String,
-    },
-    Model {
-        agent_index: usize,
-        agent_id: String,
-        model_id: String,
-        label: String,
-    },
-    Note(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PopoverHover {
-    Rail(usize),
-    Search,
-    Refresh,
-    Row(usize),
-    Effort(usize),
-    Fast,
-    Context,
-}
-
-#[derive(Clone, Debug)]
-struct FooterTarget {
-    agent_index: usize,
-    agent_id: String,
-    model_id: String,
-    model_label: String,
-    base_model_id: String,
-    reasoning_control: Option<ReasoningControl>,
-    reasoning_choice: ReasoningChoice,
-    fast_default: Option<bool>,
-    fast_choice: Option<bool>,
-    context_id: Option<String>,
-    context_tokens: Option<u32>,
-    context_on: bool,
 }
 
 /// Local API scopes required by Koru Code's AI gateway calls (matching `koru-ai-ui`).
@@ -131,47 +80,32 @@ pub fn connect_ai_gateway_client()
     }
 }
 
-#[cfg(not(test))]
-const AGENT_MODELS_LISTING: &str = "agent_models_listing";
-#[cfg(not(test))]
-const LISTING_ASKS: usize = 4;
-
 #[derive(Clone, Debug)]
 #[cfg_attr(test, allow(dead_code))]
 enum AgentModelsState {
-    Listed(Vec<AgentModelView>),
+    Listed(CatalogListing),
     Pending,
     Failed,
 }
 
 struct ModelsReply {
-    agent_id: String,
+    provider: AiProviderId,
     state: AgentModelsState,
 }
 
-/// Interactive floating popover for choosing a coding agent and model.
+/// Interactive floating popover for choosing a coding agent, model, effort,
+/// Fast mode, and context window — backed by `koru-agent-config-ui`.
 pub struct AgentModelPopover {
     open: bool,
-    /// Which agent is highlighted on the left rail while browsing.
-    rail_index: usize,
-    models_by_agent: HashMap<String, AgentModelsState>,
-    loading_agents: HashSet<String>,
-    query_input: Option<TextInput>,
-    scroll: f32,
-    highlight: Option<usize>,
-    panel_rect: Rect,
-    rail_rects: Vec<Rect>,
-    search_rect: Rect,
-    search_input_rect: Rect,
-    refresh_rect: Rect,
-    list_rect: Rect,
-    effort_rects: Vec<(ReasoningChoice, Rect)>,
-    fast_rect: Option<Rect>,
-    context_rect: Option<Rect>,
-    footer_target: Option<FooterTarget>,
-    items: Vec<ListItem>,
-    hover: Option<PopoverHover>,
+    state: Option<PickerState<AiProviderId>>,
+    tooltip: Tooltip,
     pointer: (f32, f32),
+    place: Place,
+    selected_agent: usize,
+    listings: HashMap<AiProviderId, AgentModelsState>,
+    loading_agents: HashSet<AiProviderId>,
+    favorites: Vec<FavoriteModel>,
+    #[cfg_attr(test, allow(dead_code))]
     tx: mpsc::Sender<ModelsReply>,
     rx: mpsc::Receiver<ModelsReply>,
     wake: Option<winit::event_loop::EventLoopProxy<Wake>>,
@@ -180,28 +114,21 @@ pub struct AgentModelPopover {
 impl Default for AgentModelPopover {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        let z = Rect::new(0.0, 0.0, 0.0, 0.0);
+        let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
         Self {
             open: false,
-            rail_index: 0,
-            models_by_agent: HashMap::new(),
-            loading_agents: HashSet::new(),
-            query_input: None,
-            scroll: 0.0,
-            highlight: None,
-            panel_rect: z,
-            rail_rects: Vec::new(),
-            search_rect: z,
-            search_input_rect: z,
-            refresh_rect: z,
-            list_rect: z,
-            effort_rects: Vec::new(),
-            fast_rect: None,
-            context_rect: None,
-            footer_target: None,
-            items: Vec::new(),
-            hover: None,
+            state: None,
+            tooltip: Tooltip::default(),
             pointer: (0.0, 0.0),
+            place: Place {
+                anchor: zero,
+                viewport: zero,
+                width: MAX_W,
+            },
+            selected_agent: 0,
+            listings: HashMap::new(),
+            loading_agents: HashSet::new(),
+            favorites: Vec::new(),
             tx,
             rx,
             wake: None,
@@ -220,8 +147,16 @@ impl AgentModelPopover {
 
     pub fn close(&mut self) {
         self.open = false;
-        self.hover = None;
-        self.highlight = None;
+        if let Some(state) = self.state.as_mut() {
+            state.release_drag();
+        }
+        self.tooltip.clear();
+    }
+
+    pub fn release_drag(&mut self) {
+        if let Some(state) = self.state.as_mut() {
+            state.release_drag();
+        }
     }
 
     pub fn open_for(
@@ -231,302 +166,32 @@ impl AgentModelPopover {
         selected_agent: usize,
     ) {
         self.open = true;
-        self.rail_index = selected_agent.min(agents.len().saturating_sub(1));
-        self.scroll = 0.0;
-        self.highlight = None;
-        self.hover = None;
-        let input = self
-            .query_input
-            .get_or_insert_with(|| TextInput::new(engine, theme::role::ui()));
-        input.set_text(engine, "");
-
-        // Fetch models for the active agent first, then prefetch other ready agents.
-        if let Some(active) = agents.get(self.rail_index) {
-            self.request_models(&active.id, false);
-        }
-        for agent in agents {
-            if agent.ready {
-                self.request_models(&agent.id, false);
+        self.selected_agent = selected_agent.min(agents.len().saturating_sub(1));
+        self.favorites = load_favorite_models();
+        let _ = self.state.get_or_insert_with(|| PickerState::new(engine));
+        // Prefetch every ready agent's model list so cross-agent search is ready immediately.
+        for agent in agents.iter().filter(|a| a.ready) {
+            if let Some(provider) = parse_provider(&agent.id) {
+                self.ensure_models_requested(&provider, false);
             }
         }
+        let _ = self.run_picker(engine, agents, self.selected_agent, |view| {
+            view.reset();
+        });
     }
 
+    /// Drain completed off-thread model discovery replies. Returns `true` if redraw needed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok(reply) = self.rx.try_recv() {
-            self.loading_agents.remove(&reply.agent_id);
-            self.models_by_agent.insert(reply.agent_id, reply.state);
+            self.loading_agents.remove(&reply.provider);
+            if let Some(state) = self.state.as_mut() {
+                state.refresh_answered(&reply.provider);
+            }
+            self.listings.insert(reply.provider, reply.state);
             changed = true;
         }
         changed
-    }
-
-    fn request_models(&mut self, agent_id: &str, force_refresh: bool) {
-        if !force_refresh
-            && matches!(
-                self.models_by_agent.get(agent_id),
-                Some(AgentModelsState::Listed(_))
-            )
-        {
-            return;
-        }
-        if !self.loading_agents.insert(agent_id.to_owned()) {
-            return;
-        }
-        #[cfg(not(test))]
-        {
-            let id = agent_id.to_owned();
-            let tx = self.tx.clone();
-            let wake = self.wake.clone();
-            std::thread::Builder::new()
-                .name("koru-code-agent-models".into())
-                .spawn(move || {
-                    let state = match (connect_ai_gateway_client(), AiProviderId::parse(&id)) {
-                        (Ok(c), Ok(pid)) => {
-                            let mut asks = 0;
-                            let answer = loop {
-                                asks += 1;
-                                let resp = if force_refresh && asks == 1 {
-                                    c.ai().refresh_agent_models(&pid)
-                                } else {
-                                    c.ai().discover_agent_models(&pid)
-                                };
-                                match resp {
-                                    Err(failure)
-                                        if failure.code == AGENT_MODELS_LISTING
-                                            && asks < LISTING_ASKS =>
-                                    {
-                                        std::thread::sleep(std::time::Duration::from_millis(250));
-                                    }
-                                    other => break other,
-                                }
-                            };
-                            match answer {
-                                Ok(resp) => AgentModelsState::Listed(resp.models),
-                                Err(failure) if failure.code == AGENT_MODELS_LISTING => {
-                                    AgentModelsState::Pending
-                                }
-                                Err(failure) => {
-                                    tracing::warn!(
-                                        target: "koru_code::agent_picker",
-                                        agent = %id,
-                                        code = failure.code.as_str(),
-                                        "Code agent model discovery failed"
-                                    );
-                                    AgentModelsState::Failed
-                                }
-                            }
-                        }
-                        (Err(err), _) => {
-                            tracing::warn!(
-                                target: "koru_code::agent_picker",
-                                agent = %id,
-                                error = %err,
-                                "Code agent model discovery could not open gateway client"
-                            );
-                            AgentModelsState::Failed
-                        }
-                        (_, Err(_)) => AgentModelsState::Failed,
-                    };
-                    let _ = tx.send(ModelsReply {
-                        agent_id: id,
-                        state,
-                    });
-                    if let Some(proxy) = wake {
-                        let _ = proxy.send_event(Wake::Session);
-                    }
-                })
-                .ok();
-        }
-        #[cfg(test)]
-        {
-            let _ = (&self.tx, &self.wake, force_refresh);
-        }
-    }
-
-    fn query_text(&self) -> String {
-        self.query_input
-            .as_ref()
-            .map(|i| i.raw_text().trim().to_owned())
-            .unwrap_or_default()
-    }
-
-    fn rebuild_items(&mut self, agents: &[AgentOption]) {
-        self.items.clear();
-        let query = self.query_text();
-        let q_lower = query.to_ascii_lowercase();
-
-        if !q_lower.is_empty() {
-            // Search spans every available agent (matching koru-ai-ui D67).
-            for (idx, agent) in agents.iter().enumerate() {
-                let mut matches = Vec::new();
-                if "default".contains(&q_lower) || agent.label.to_ascii_lowercase().contains(&q_lower)
-                {
-                    matches.push((AGENT_DEFAULT_MODEL.to_owned(), "Default".to_owned()));
-                }
-                if let Some(AgentModelsState::Listed(models)) = self.models_by_agent.get(&agent.id)
-                {
-                    for m in models
-                        .iter()
-                        .filter(|m| !m.legacy && m.id != AGENT_DEFAULT_MODEL)
-                    {
-                        let lbl = model_display_name(m);
-                        if lbl.to_ascii_lowercase().contains(&q_lower)
-                            || m.id.to_ascii_lowercase().contains(&q_lower)
-                        {
-                            matches.push((m.id.clone(), lbl));
-                        }
-                    }
-                }
-                if !matches.is_empty() {
-                    self.items.push(ListItem::Heading {
-                        agent_id: agent.id.clone(),
-                        label: agent.label.clone(),
-                    });
-                    for (mid, mlbl) in matches {
-                        self.items.push(ListItem::Model {
-                            agent_index: idx,
-                            agent_id: agent.id.clone(),
-                            model_id: mid,
-                            label: mlbl,
-                        });
-                    }
-                }
-            }
-            if self.items.is_empty() {
-                self.items.push(ListItem::Note("No matching models".to_owned()));
-            }
-            return;
-        }
-
-        let Some(agent) = agents.get(self.rail_index) else {
-            return;
-        };
-        let default_label = match self.models_by_agent.get(&agent.id) {
-            Some(AgentModelsState::Listed(models)) => models
-                .iter()
-                .find(|m| m.id == AGENT_DEFAULT_MODEL)
-                .and_then(|m| m.name.as_deref())
-                .filter(|n| !n.trim().is_empty())
-                .map(|n| n.trim().to_owned())
-                .unwrap_or_else(|| "Default".to_owned()),
-            _ => "Default".to_owned(),
-        };
-        self.items.push(ListItem::Model {
-            agent_index: self.rail_index,
-            agent_id: agent.id.clone(),
-            model_id: AGENT_DEFAULT_MODEL.to_owned(),
-            label: default_label,
-        });
-
-        let loading = self.loading_agents.contains(&agent.id);
-        match self.models_by_agent.get(&agent.id) {
-            Some(AgentModelsState::Listed(models)) => {
-                for m in models
-                    .iter()
-                    .filter(|m| !m.legacy && m.id != AGENT_DEFAULT_MODEL)
-                {
-                    self.items.push(ListItem::Model {
-                        agent_index: self.rail_index,
-                        agent_id: agent.id.clone(),
-                        model_id: m.id.clone(),
-                        label: model_display_name(m),
-                    });
-                }
-            }
-            _ if loading => {
-                self.items.push(ListItem::Note("Loading models…".to_owned()));
-            }
-            Some(AgentModelsState::Pending) => {
-                self.items.push(ListItem::Note("Loading models…".to_owned()));
-            }
-            Some(AgentModelsState::Failed) => {
-                self.items.push(ListItem::Note(
-                    "Couldn't load models — click ↻ to retry".to_owned(),
-                ));
-            }
-            None => {}
-        }
-    }
-
-    fn clamp_scroll(&mut self) {
-        let content_h = self.items.len() as f32 * ROW_H;
-        let max_scroll = (content_h - self.list_rect.h).max(0.0);
-        self.scroll = self.scroll.clamp(0.0, max_scroll);
-    }
-
-    fn resolve_footer_target(
-        &self,
-        agents: &[AgentOption],
-        selected_agent: usize,
-        selected_model: &str,
-    ) -> Option<FooterTarget> {
-        let agent = agents.get(selected_agent)?;
-        let AgentModelsState::Listed(models) = self.models_by_agent.get(&agent.id)? else {
-            return None;
-        };
-        let wanted = if selected_model.is_empty() {
-            AGENT_DEFAULT_MODEL
-        } else {
-            selected_model
-        };
-        let (view, context_on) = models
-            .iter()
-            .find(|m| m.id == wanted)
-            .map(|m| (m, false))
-            .or_else(|| {
-                models
-                    .iter()
-                    .find(|m| m.context.as_ref().is_some_and(|c| c.id == wanted))
-                    .map(|m| (m, true))
-            })?;
-        let reasoning_control = view
-            .reasoning
-            .clone()
-            .filter(|c| !effort_stops(c).is_empty());
-        let fast_default = view.fast.map(|f| f.on_by_default);
-        let context_id = view.context.as_ref().map(|c| c.id.clone());
-        let context_tokens = view.context.as_ref().map(|c| c.tokens);
-        if reasoning_control.is_none() && fast_default.is_none() && context_id.is_none() {
-            return None;
-        }
-        Some(FooterTarget {
-            agent_index: selected_agent,
-            agent_id: agent.id.clone(),
-            model_id: wanted.to_owned(),
-            model_label: model_display_name(view),
-            base_model_id: view.id.clone(),
-            reasoning_control,
-            reasoning_choice: agent.reasoning,
-            fast_default,
-            fast_choice: agent.fast,
-            context_id,
-            context_tokens,
-            context_on,
-        })
-    }
-
-    fn model_has_footer_controls(&self, agent_id: &str, model_id: &str) -> bool {
-        let Some(AgentModelsState::Listed(models)) = self.models_by_agent.get(agent_id) else {
-            return false;
-        };
-        let wanted = if model_id.is_empty() {
-            AGENT_DEFAULT_MODEL
-        } else {
-            model_id
-        };
-        models
-            .iter()
-            .find(|m| {
-                m.id == wanted || m.context.as_ref().is_some_and(|c| c.id == wanted)
-            })
-            .is_some_and(|m| {
-                m.reasoning
-                    .as_ref()
-                    .is_some_and(|c| !effort_stops(c).is_empty())
-                    || m.fast.is_some()
-                    || m.context.is_some()
-            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -539,769 +204,619 @@ impl AgentModelPopover {
         viewport: (f32, f32),
         agents: &[AgentOption],
         selected_agent: usize,
-        selected_model: &str,
-        caret_on: bool,
+        _selected_model_id: &str,
+        _caret_on: bool,
     ) {
-        if !self.open {
+        if !self.open || agents.is_empty() {
             return;
         }
-        self.poll();
-        self.rebuild_items(agents);
-
-        self.footer_target = self.resolve_footer_target(agents, selected_agent, selected_model);
-        self.effort_rects.clear();
-        self.fast_rect = None;
-        self.context_rect = None;
-
-        let footer_h = if let Some(ft) = &self.footer_target {
-            let has_levels = ft.reasoning_control.is_some();
-            let has_second_row =
-                has_levels || ft.fast_default.is_some() || ft.context_id.is_some();
-            let mut h = 1.0 + FOOTER_TOP_PAD + FOOTER_BOTTOM_PAD;
-            if has_levels {
-                h += STRIP_H;
-                if has_second_row {
-                    h += FOOTER_ROW_GAP + PILL_H;
-                }
-            } else if has_second_row {
-                h += PILL_H;
-            }
-            h
-        } else {
-            0.0
+        self.selected_agent = selected_agent.min(agents.len().saturating_sub(1));
+        self.place = Place {
+            anchor,
+            viewport: Rect::new(0.0, 0.0, viewport.0, viewport.1),
+            width: anchor.w.max(MAX_W).min(MAX_W),
         };
-
-        let p = theme::p();
-        let panel_w = POPOVER_W.min((viewport.0 - 24.0).max(240.0));
-        let list_h = VISIBLE_ROWS as f32 * ROW_H;
-        let panel_h = PAD + SEARCH_H + PAD + list_h + PAD + footer_h;
-
-        // Open upward above the trigger when near the bottom, else below.
-        let space_below = viewport.1 - (anchor.y + anchor.h) - 12.0;
-        let space_above = anchor.y - 12.0;
-        let y = if space_below >= panel_h || space_below >= space_above {
-            (anchor.y + anchor.h + 6.0).min((viewport.1 - panel_h - 12.0).max(12.0))
-        } else {
-            (anchor.y - panel_h - 6.0).max(12.0)
-        };
-        let x = anchor.x.clamp(12.0, (viewport.0 - panel_w - 12.0).max(12.0));
-        let panel = Rect::new(x, y, panel_w, panel_h);
-        self.panel_rect = panel;
-
-        let _panel_scope = scene::floating_panel_scope(
-            scene_out,
-            root,
-            panel.x,
-            panel.y,
-            panel.w,
-            panel.h,
-            &scene::Panel::popover(8.0),
-        );
-
-        // ---------------- Left agent rail ----------------
-        let rail_rect = Rect::new(panel.x, panel.y, RAIL_W, panel.h);
-        let rail_clip = RoundedRect::new(
-            panel.x as f64,
-            panel.y as f64,
-            (panel.x + RAIL_W) as f64,
-            (panel.y + panel.h) as f64,
-            0.0,
-        );
-        scene_out.push_clip_layer(vello::peniko::Fill::NonZero, root, &rail_clip);
-        scene::fill(
-            scene_out,
-            root,
-            p.ground,
-            &scene::rrect(panel.x, panel.y, panel.w, panel.h, 8.0),
-        );
-        scene_out.pop_layer();
-        scene::fill(
-            scene_out,
-            root,
-            p.panel_border,
-            &scene::rect(panel.x + RAIL_W, panel.y, 1.0, panel.h),
-        );
-
-        self.rail_rects.clear();
-        let searching = !self.query_text().is_empty();
-        for (i, agent) in agents.iter().enumerate() {
-            let bx = rail_rect.x + (RAIL_W - RAIL_BTN) * 0.5;
-            let by = rail_rect.y + PAD + i as f32 * (RAIL_BTN + RAIL_GAP);
-            if by + RAIL_BTN > rail_rect.y + rail_rect.h - 4.0 {
-                break;
-            }
-            let r = Rect::new(bx, by, RAIL_BTN, RAIL_BTN);
-            self.rail_rects.push(r);
-            let active = !searching && i == self.rail_index;
-            let hovered = self.hover == Some(PopoverHover::Rail(i));
-            let rr = scene::rrect(r.x, r.y, r.w, r.h, 6.0);
-            if active {
-                scene::fill(scene_out, root, p.row_chosen, &rr);
-            } else if hovered {
-                scene::fill(scene_out, root, p.hover_tint, &rr);
-            }
-            let fg = if agent.ready {
-                p.text
-            } else {
-                p.text_dim.multiply_alpha(0.55)
-            };
-            let icon_box = Rect::new(r.x + 7.0, r.y + 7.0, 18.0, 18.0);
-            draw_agent_mark(scene_out, root, engine, &agent.id, icon_box, fg);
-        }
-
-        // ---------------- Right content column ----------------
-        let col_x = panel.x + RAIL_W + 1.0 + PAD;
-        let col_w = (panel.w - RAIL_W - 1.0 - PAD * 2.0).max(40.0);
-
-        // Search row + refresh button
-        let ref_s = 28.0_f32;
-        let refresh_rect = Rect::new(
-            col_x + col_w - ref_s,
-            panel.y + PAD + (SEARCH_H - ref_s) * 0.5,
-            ref_s,
-            ref_s,
-        );
-        self.refresh_rect = refresh_rect;
-        if self.hover == Some(PopoverHover::Refresh) {
-            scene::fill(
-                scene_out,
-                root,
-                p.hover_tint,
-                &scene::rrect(
-                    refresh_rect.x,
-                    refresh_rect.y,
-                    refresh_rect.w,
-                    refresh_rect.h,
-                    6.0,
-                ),
-            );
-        }
-        let ref_ico = engine.icon_layout(icons::ARROWS_CLOCKWISE, 14.0);
-        let rix = refresh_rect.x + (refresh_rect.w - ref_ico.width()) * 0.5;
-        let riy = scene::centre_y_in(&ref_ico, refresh_rect);
-        scene::draw_layout(scene_out, root, &ref_ico, rix, riy, Some(p.text_dim));
-
-        let search_rect = Rect::new(col_x, panel.y + PAD, (refresh_rect.x - 6.0 - col_x).max(40.0), SEARCH_H);
-        self.search_rect = search_rect;
-        scene::fill(
-            scene_out,
-            root,
-            p.ground,
-            &scene::rrect(search_rect.x, search_rect.y, search_rect.w, search_rect.h, 6.0),
-        );
-        let input_rect = Rect::new(
-            search_rect.x + 10.0,
-            search_rect.y + 4.0,
-            (search_rect.w - 20.0).max(20.0),
-            search_rect.h - 8.0,
-        );
-        self.search_input_rect = input_rect;
-        let input = self
-            .query_input
-            .get_or_insert_with(|| TextInput::new(engine, theme::role::ui()));
-        input.draw(
-            scene_out,
-            root,
-            engine,
-            input_rect,
-            InputStyle::bare(theme::role::ui()).caret_shown(caret_on),
-            Some("Search models…"),
-            true,
-        );
-
-        // Scrollable model list
-        let list_y = search_rect.y + search_rect.h + PAD;
-        let list_rect = Rect::new(col_x, list_y, col_w, list_h);
-        self.list_rect = list_rect;
-        self.clamp_scroll();
-
-        let _list_scope = inspect::scope(
-            "AgentModelList",
-            "list",
-            root,
-            scene::rect(list_rect.x, list_rect.y, list_rect.w, list_rect.h),
-            |r| {
-                r.property("items", self.items.len(), "model rows");
-            },
-        );
-
-        let clip = RoundedRect::new(
-            list_rect.x as f64,
-            list_rect.y as f64,
-            (list_rect.x + list_rect.w) as f64,
-            (list_rect.y + list_rect.h) as f64,
-            0.0,
-        );
-        scene_out.push_clip_layer(vello::peniko::Fill::NonZero, root, &clip);
-
-        let first = (self.scroll / ROW_H).floor().max(0.0) as usize;
-        let count = (list_rect.h / ROW_H).ceil() as usize + 2;
-        let end = (first + count).min(self.items.len());
-        let needs_scrollbar = self.items.len() as f32 * ROW_H > list_rect.h + 1.0;
-        let row_w = if needs_scrollbar {
-            (list_rect.w - 8.0).max(20.0)
-        } else {
-            list_rect.w
-        };
-
-        for idx in first..end {
-            let ry = list_rect.y + idx as f32 * ROW_H - self.scroll;
-            let row_rect = Rect::new(list_rect.x, ry, row_w, ROW_H);
-            match &self.items[idx] {
-                ListItem::Heading { agent_id, label } => {
-                    let ico_box = Rect::new(row_rect.x + 8.0, row_rect.y + 8.0, 14.0, 14.0);
-                    draw_agent_mark(scene_out, root, engine, agent_id, ico_box, p.text_dim);
-                    let lbl = engine.simple_layout(label, theme::role::meta());
-                    let ly = scene::centre_y_in(&lbl, row_rect);
-                    scene::draw_layout(
-                        scene_out,
-                        root,
-                        &lbl,
-                        row_rect.x + 28.0,
-                        ly,
-                        Some(p.text_dim),
-                    );
-                }
-                ListItem::Note(msg) => {
-                    let lbl = engine.simple_layout(msg, theme::role::meta());
-                    let ly = scene::centre_y_in(&lbl, row_rect);
-                    scene::draw_layout(
-                        scene_out,
-                        root,
-                        &lbl,
-                        row_rect.x + 10.0,
-                        ly,
-                        Some(p.text_dim),
-                    );
-                }
-                ListItem::Model {
-                    agent_index,
-                    model_id,
-                    label,
-                    ..
-                } => {
-                    let is_selected = *agent_index == selected_agent
-                        && (model_id == selected_model
-                            || (selected_model.is_empty() && model_id == AGENT_DEFAULT_MODEL)
-                            || self.footer_target.as_ref().is_some_and(|ft| {
-                                ft.agent_index == *agent_index
-                                    && ft.base_model_id == *model_id
-                                    && ft.context_on
-                            }));
-                    let is_hot =
-                        self.hover == Some(PopoverHover::Row(idx)) || self.highlight == Some(idx);
-                    let rr = scene::rrect(row_rect.x, row_rect.y, row_rect.w, row_rect.h, 6.0);
-                    if is_selected {
-                        scene::fill(scene_out, root, p.row_chosen, &rr);
-                    } else if is_hot {
-                        scene::fill(scene_out, root, p.hover_tint, &rr);
-                    }
-
-                    let check_reserve = if is_selected { 24.0 } else { 8.0 };
-                    let max_w = (row_rect.w - 10.0 - check_reserve).max(20.0);
-                    let elided = engine.elided(label, theme::role::ui(), max_w);
-                    let lbl = engine.simple_layout(&elided, theme::role::ui());
-                    let ly = scene::centre_y_in(&lbl, row_rect);
-                    scene::draw_layout(
-                        scene_out,
-                        root,
-                        &lbl,
-                        row_rect.x + 10.0,
-                        ly,
-                        Some(p.text),
-                    );
-
-                    if is_selected {
-                        let chk = engine.icon_layout(icons::CHECK, 13.0);
-                        let cy = scene::centre_y_in(&chk, row_rect);
-                        scene::draw_layout(
-                            scene_out,
-                            root,
-                            &chk,
-                            row_rect.x + row_rect.w - 10.0 - chk.width(),
-                            cy,
-                            Some(p.text_dim),
-                        );
-                    }
-                }
-            }
-        }
-
-        scene_out.pop_layer();
-
-        // Overlay scrollbar thumb when the list scrolls
-        if needs_scrollbar {
-            let total_h = self.items.len() as f32 * ROW_H;
-            let thumb_h = ((list_rect.h / total_h) * list_rect.h).clamp(24.0, list_rect.h);
-            let max_scroll = (total_h - list_rect.h).max(1.0);
-            let ratio = (self.scroll / max_scroll).clamp(0.0, 1.0);
-            let thumb_y = list_rect.y + ratio * (list_rect.h - thumb_h);
-            scene::fill(
-                scene_out,
-                root,
-                p.scrollbar_thumb,
-                &scene::rrect(list_rect.x + list_rect.w - 4.0, thumb_y, 4.0, thumb_h, 2.0),
-            );
-        }
-
-        // ---------------- Effort / Fast / Context footer (standard koru-ai-ui contract) ----------------
-        if let Some(ft) = self.footer_target.clone() {
-            let lang = crate::format::lang();
-            let footer_y = list_rect.y + list_rect.h + PAD;
-            // Hairline divider across the right column.
-            scene::fill(
-                scene_out,
-                root,
-                p.panel_border,
-                &scene::rect(panel.x + RAIL_W + 1.0, footer_y, panel.w - RAIL_W - 1.0, 1.0),
-            );
-            let mut fy = footer_y + 1.0 + FOOTER_TOP_PAD;
-
-            // 1. Effort strip (segmented control)
-            if let Some(control) = &ft.reasoning_control {
-                let stops = effort_stops(control);
-                if !stops.is_empty() {
-                    let resolved = resolve_effort(control, ft.reasoning_choice);
-                    let strip = Rect::new(col_x, fy, col_w, STRIP_H);
-                    let strip_rr = scene::rrect(strip.x, strip.y, strip.w, strip.h, 6.0);
-                    scene::fill(scene_out, root, p.chip_bg, &strip_rr);
-
-                    let inset = 2.0_f32;
-                    let n = stops.len() as f32;
-                    let seg_w = ((strip.w - inset * 2.0 - inset * (n - 1.0)) / n).max(12.0);
-                    let seg_h = (strip.h - inset * 2.0).max(12.0);
-                    for (i, stop) in stops.iter().copied().enumerate() {
-                        let sx = strip.x + inset + i as f32 * (seg_w + inset);
-                        let sy = strip.y + inset;
-                        let seg_rect = Rect::new(sx, sy, seg_w, seg_h);
-                        self.effort_rects.push((stop, seg_rect));
-                        let selected = resolved == Some(stop);
-                        let hovered = self.hover == Some(PopoverHover::Effort(i));
-                        let seg_rr = scene::rrect(seg_rect.x, seg_rect.y, seg_rect.w, seg_rect.h, 4.5);
-                        if selected {
-                            scene::fill(scene_out, root, p.bg, &seg_rr);
-                            scene::stroke(scene_out, root, p.control_border, 1.0, &seg_rr);
-                        } else if hovered {
-                            scene::fill(scene_out, root, p.hover_tint, &seg_rr);
-                        }
-                        let word = effort_short_word(lang, stop);
-                        let lbl = engine.simple_layout(&word, theme::role::meta());
-                        let lx = seg_rect.x + (seg_rect.w - lbl.width()) * 0.5;
-                        let ly = scene::centre_y_in(&lbl, seg_rect);
-                        let fg = if selected { p.text } else { p.text_dim };
-                        scene::draw_layout(scene_out, root, &lbl, lx, ly, Some(fg));
-                    }
-                    fy += STRIP_H + FOOTER_ROW_GAP;
-                }
-            }
-
-            // 2. Second row: ⚡ Fast pill, 1M context pill, and right-aligned effort readout
-            let mut px = col_x;
-            let row_rect = Rect::new(col_x, fy, col_w, PILL_H);
-
-            if let Some(default_on) = ft.fast_default {
-                let on = ft.fast_choice.unwrap_or(default_on);
-                let fast_label = t(lang, I18nKey::AiModelFast);
-                let bolt = engine.icon_layout(LIGHTNING, 12.0);
-                let lbl = engine.simple_layout(fast_label, theme::role::meta());
-                let pw = 9.0 + bolt.width() + 4.0 + lbl.width() + 9.0;
-                let pill = Rect::new(px, fy, pw, PILL_H);
-                self.fast_rect = Some(pill);
-                let hovered = self.hover == Some(PopoverHover::Fast);
-                let rr = scene::rrect(pill.x, pill.y, pill.w, pill.h, PILL_H * 0.5);
-                if on {
-                    scene::fill(scene_out, root, p.accent.multiply_alpha(0.14), &rr);
-                    scene::stroke(scene_out, root, p.accent.multiply_alpha(0.55), 1.0, &rr);
-                } else {
-                    scene::fill(
-                        scene_out,
-                        root,
-                        if hovered { p.hover_tint } else { p.bg },
-                        &rr,
-                    );
-                    scene::stroke(scene_out, root, p.control_border, 1.0, &rr);
-                }
-                let fg = if on { p.accent } else { p.text_dim };
-                let by = scene::centre_y_in(&bolt, pill);
-                let ly = scene::centre_y_in(&lbl, pill);
-                scene::draw_layout(scene_out, root, &bolt, pill.x + 9.0, by, Some(fg));
-                scene::draw_layout(
-                    scene_out,
-                    root,
-                    &lbl,
-                    pill.x + 9.0 + bolt.width() + 4.0,
-                    ly,
-                    Some(fg),
-                );
-                px += pw + PILL_GAP;
-            }
-
-            if let Some(tokens) = ft.context_tokens {
-                let on = ft.context_on;
-                let ctx_label = context_pill_label(tokens);
-                let lbl = engine.simple_layout(&ctx_label, theme::role::meta());
-                let pw = 10.0 + lbl.width() + 10.0;
-                let pill = Rect::new(px, fy, pw, PILL_H);
-                self.context_rect = Some(pill);
-                let hovered = self.hover == Some(PopoverHover::Context);
-                let rr = scene::rrect(pill.x, pill.y, pill.w, pill.h, PILL_H * 0.5);
-                if on {
-                    scene::fill(scene_out, root, p.accent.multiply_alpha(0.14), &rr);
-                    scene::stroke(scene_out, root, p.accent.multiply_alpha(0.55), 1.0, &rr);
-                } else {
-                    scene::fill(
-                        scene_out,
-                        root,
-                        if hovered { p.hover_tint } else { p.bg },
-                        &rr,
-                    );
-                    scene::stroke(scene_out, root, p.control_border, 1.0, &rr);
-                }
-                let fg = if on { p.accent } else { p.text_dim };
-                let ly = scene::centre_y_in(&lbl, pill);
-                scene::draw_layout(scene_out, root, &lbl, pill.x + 10.0, ly, Some(fg));
-                px += pw + PILL_GAP;
-            }
-
-            if let Some(control) = &ft.reasoning_control {
-                let text = effort_readout(lang, control, ft.reasoning_choice);
-                let avail = (col_x + col_w - px).max(0.0);
-                if avail > 24.0 {
-                    let elided = engine.elided(&text, theme::role::meta(), avail);
-                    let lbl = engine.simple_layout(&elided, theme::role::meta());
-                    let rx = (col_x + col_w - lbl.width()).max(px);
-                    let ry = scene::centre_y_in(&lbl, row_rect);
-                    scene::draw_layout(scene_out, root, &lbl, rx, ry, Some(p.text_dim));
-                }
-            }
-        }
+        let _ = self.state.get_or_insert_with(|| PickerState::new(engine));
+        let _ = self.run_picker(engine, agents, self.selected_agent, |view| {
+            view.draw(scene_out, root);
+        });
     }
 
-    pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+    pub fn pointer_move(
+        &mut self,
+        engine: &mut TextEngine,
+        agents: &[AgentOption],
+        selected_agent: usize,
+        x: f32,
+        y: f32,
+    ) -> bool {
         self.pointer = (x, y);
-        if !self.open {
+        if !self.open || agents.is_empty() {
             return false;
         }
-        let next = if !self.panel_rect.contains(x, y) {
-            None
-        } else if let Some(idx) = self.rail_rects.iter().position(|r| r.contains(x, y)) {
-            Some(PopoverHover::Rail(idx))
-        } else if self.refresh_rect.contains(x, y) {
-            Some(PopoverHover::Refresh)
-        } else if self.search_rect.contains(x, y) {
-            Some(PopoverHover::Search)
-        } else if let Some(idx) = self.effort_rects.iter().position(|(_, r)| r.contains(x, y)) {
-            Some(PopoverHover::Effort(idx))
-        } else if self.fast_rect.is_some_and(|r| r.contains(x, y)) {
-            Some(PopoverHover::Fast)
-        } else if self.context_rect.is_some_and(|r| r.contains(x, y)) {
-            Some(PopoverHover::Context)
-        } else if let Some(idx) = self.row_at(x, y) {
-            Some(PopoverHover::Row(idx))
-        } else {
-            None
-        };
-        if next != self.hover {
-            self.hover = next;
-            true
-        } else {
-            false
-        }
+        self.selected_agent = selected_agent.min(agents.len().saturating_sub(1));
+        let now = Instant::now();
+        let (res, _) = self.run_picker(engine, agents, self.selected_agent, |view| {
+            view.mouse_move(x, y, now)
+        });
+        res.flatten().unwrap_or(false)
     }
 
-    /// Handle a click while the popover is open.
     /// Returns `(consumed, Option<AgentModelChoice>)`.
-    /// Clicking outside the popover closes it and returns `(true, None)`.
     pub fn pointer_press(
         &mut self,
         engine: &mut TextEngine,
         agents: &[AgentOption],
+        selected_agent: usize,
         x: f32,
         y: f32,
     ) -> (bool, Option<AgentModelChoice>) {
-        if !self.open {
+        self.pointer = (x, y);
+        if !self.open || agents.is_empty() {
             return (false, None);
         }
-        if !self.panel_rect.contains(x, y) {
-            self.close();
-            return (true, None);
-        }
+        self.selected_agent = selected_agent.min(agents.len().saturating_sub(1));
+        let (res, choice) = self.run_picker(engine, agents, self.selected_agent, |view| {
+            view.mouse_down(x, y)
+        });
+        (res.flatten().is_some(), choice)
+    }
 
-        if let Some(idx) = self.rail_rects.iter().position(|r| r.contains(x, y)) {
-            if idx < agents.len() {
-                self.rail_index = idx;
-                self.scroll = 0.0;
-                self.highlight = None;
-                if let Some(input) = self.query_input.as_mut() {
-                    input.set_text(engine, "");
-                }
-                let id = agents[idx].id.clone();
-                self.request_models(&id, false);
-            }
-            return (true, None);
+    pub fn scroll_by(
+        &mut self,
+        engine: &mut TextEngine,
+        agents: &[AgentOption],
+        selected_agent: usize,
+        delta: MouseScrollDelta,
+    ) -> bool {
+        if !self.open || agents.is_empty() {
+            return false;
         }
-
-        if self.refresh_rect.contains(x, y) {
-            if let Some(agent) = agents.get(self.rail_index) {
-                let id = agent.id.clone();
-                self.request_models(&id, true);
-            }
-            return (true, None);
-        }
-
-        if self.search_rect.contains(x, y) {
-            let input_rect = self.search_input_rect;
-            let input = self
-                .query_input
-                .get_or_insert_with(|| TextInput::new(engine, theme::role::ui()));
-            input.click(engine, input_rect, x, y);
-            return (true, None);
-        }
-
-        if let Some((stop, _)) = self.effort_rects.iter().find(|(_, r)| r.contains(x, y)).copied()
-            && let Some(ft) = self.footer_target.clone()
-            && let Some(control) = &ft.reasoning_control
-        {
-            let next = if default_effort_level(control) == Some(stop) {
-                ReasoningChoice::Default
-            } else {
-                stop
-            };
-            return (
-                true,
-                Some(AgentModelChoice {
-                    agent_index: ft.agent_index,
-                    agent_id: ft.agent_id,
-                    model_id: ft.model_id,
-                    model_label: ft.model_label,
-                    reasoning: next,
-                    fast: ft.fast_choice,
-                }),
-            );
-        }
-
-        if self.fast_rect.is_some_and(|r| r.contains(x, y))
-            && let Some(ft) = self.footer_target.clone()
-            && let Some(default_on) = ft.fast_default
-        {
-            let current_on = ft.fast_choice.unwrap_or(default_on);
-            return (
-                true,
-                Some(AgentModelChoice {
-                    agent_index: ft.agent_index,
-                    agent_id: ft.agent_id,
-                    model_id: ft.model_id,
-                    model_label: ft.model_label,
-                    reasoning: ft.reasoning_choice,
-                    fast: Some(!current_on),
-                }),
-            );
-        }
-
-        if self.context_rect.is_some_and(|r| r.contains(x, y))
-            && let Some(ft) = self.footer_target.clone()
-            && let Some(ctx_id) = ft.context_id
-        {
-            let next_model = if ft.context_on {
-                ft.base_model_id
-            } else {
-                ctx_id
-            };
-            return (
-                true,
-                Some(AgentModelChoice {
-                    agent_index: ft.agent_index,
-                    agent_id: ft.agent_id,
-                    model_id: next_model,
-                    model_label: ft.model_label,
-                    reasoning: ft.reasoning_choice,
-                    fast: ft.fast_choice,
-                }),
-            );
-        }
-
-        if let Some(idx) = self.row_at(x, y) {
-            if let Some(ListItem::Model {
-                agent_index,
-                agent_id,
-                model_id,
-                label,
-            }) = self.items.get(idx).cloned()
-            {
-                // Keep the popover open when the chosen model exposes Effort, Fast,
-                // or Context controls so the person can set them without reopening
-                // (matching koru-ai-ui's model picker).
-                if !self.model_has_footer_controls(&agent_id, &model_id) {
-                    self.close();
-                }
-                return (
-                    true,
-                    Some(AgentModelChoice {
-                        agent_index,
-                        agent_id,
-                        model_id,
-                        model_label: label,
-                        reasoning: ReasoningChoice::Default,
-                        fast: None,
-                    }),
-                );
-            }
-        }
-        (true, None)
+        self.selected_agent = selected_agent.min(agents.len().saturating_sub(1));
+        let dy = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y,
+            MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 30.0,
+        };
+        let (res, _) = self.run_picker(engine, agents, self.selected_agent, |view| {
+            view.scroll(dy)
+        });
+        res.unwrap_or(false)
     }
 
     pub fn key(
         &mut self,
         engine: &mut TextEngine,
         agents: &[AgentOption],
+        selected_agent: usize,
         key: &Key,
         text: Option<&str>,
         mods: ModifiersState,
     ) -> (bool, Option<AgentModelChoice>) {
-        if !self.open {
+        if !self.open || agents.is_empty() {
             return (false, None);
         }
-        match key {
-            Key::Named(NamedKey::Escape) => {
-                self.close();
-                return (true, None);
-            }
-            Key::Named(NamedKey::ArrowDown) => {
-                self.step_highlight(1);
-                return (true, None);
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                self.step_highlight(-1);
-                return (true, None);
-            }
-            Key::Named(NamedKey::Enter) => {
-                let target = self.highlight.or_else(|| {
-                    self.items
-                        .iter()
-                        .position(|i| matches!(i, ListItem::Model { .. }))
-                });
-                if let Some(idx) = target
-                    && let Some(ListItem::Model {
-                        agent_index,
-                        agent_id,
-                        model_id,
-                        label,
-                    }) = self.items.get(idx).cloned()
-                {
-                    self.close();
-                    return (
-                        true,
-                        Some(AgentModelChoice {
-                            agent_index,
-                            agent_id,
-                            model_id,
-                            model_label: label,
-                            reasoning: ReasoningChoice::Default,
-                            fast: None,
-                        }),
-                    );
-                }
-                return (true, None);
-            }
-            _ => {}
-        }
-        let input = self
-            .query_input
-            .get_or_insert_with(|| TextInput::new(engine, theme::role::ui()));
-        input.key(engine, key, text, mods);
-        self.scroll = 0.0;
-        self.highlight = None;
-        self.rebuild_items(agents);
-        (true, None)
+        self.selected_agent = selected_agent.min(agents.len().saturating_sub(1));
+        let (res, choice) = self.run_picker(engine, agents, self.selected_agent, |view| {
+            view.key(key, text, mods)
+        });
+        (res.flatten().is_some(), choice)
     }
 
-    pub fn scroll_by(&mut self, delta: MouseScrollDelta) -> bool {
-        if !self.open || !self.panel_rect.contains(self.pointer.0, self.pointer.1) {
-            return false;
+    pub fn cursor_icon(&self, agents: &[AgentOption], selected_agent: usize) -> Option<CursorIcon> {
+        if !self.open || agents.is_empty() {
+            return None;
         }
-        let dy = match delta {
-            MouseScrollDelta::LineDelta(_, y) => -y * ROW_H * 2.0,
-            MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
+        let state = self.state.as_ref()?;
+        let idx = selected_agent.min(agents.len().saturating_sub(1));
+        let lang = crate::format::lang();
+        let current_provider = parse_provider(&agents[idx].id)?;
+        let current_opt = &agents[idx];
+        let accounts = build_agent_accounts(agents, self.open);
+        let inputs = build_inputs(
+            lang,
+            agents,
+            &self.listings,
+            &current_provider,
+            current_opt,
+            &self.favorites,
+            accounts,
+            self.place,
+        );
+        Picker::new(&inputs, state, self.open).cursor(self.pointer.0, self.pointer.1)
+    }
+
+    /// Run one operation on the shared [`ModelPicker`], drain and apply all
+    /// [`Outcome`]s (updating local shadow state and triggering refreshes), and
+    /// resume the picker while it owes a follow-up settlement.
+    fn run_picker<R>(
+        &mut self,
+        engine: &mut TextEngine,
+        agents: &[AgentOption],
+        selected_agent: usize,
+        f: impl FnOnce(&mut ModelPicker<'_, '_, AiProviderId>) -> R,
+    ) -> (Option<R>, Option<AgentModelChoice>) {
+        if agents.is_empty() {
+            return (None, None);
+        }
+        let mut cur_idx = selected_agent.min(agents.len().saturating_sub(1));
+        let mut working: Vec<AgentOption> = agents.to_vec();
+        let lang = crate::format::lang();
+        let _ = self.state.get_or_insert_with(|| PickerState::new(engine));
+
+        let result = {
+            let Some(current_provider) = parse_provider(&working[cur_idx].id) else {
+                return (None, None);
+            };
+            let accounts = build_agent_accounts(&working, self.open);
+            let inputs = build_inputs(
+                lang,
+                &working,
+                &self.listings,
+                &current_provider,
+                &working[cur_idx],
+                &self.favorites,
+                accounts,
+                self.place,
+            );
+            let state = self.state.as_mut().expect("picker state initialized");
+            let mut view = ModelPicker::new(
+                &inputs,
+                state,
+                &mut self.open,
+                &mut self.tooltip,
+                engine,
+                self.pointer,
+            );
+            f(&mut view)
         };
-        self.scroll += dy;
-        self.clamp_scroll();
-        true
+
+        let mut emitted: Option<AgentModelChoice> = None;
+        loop {
+            let outcomes = self
+                .state
+                .as_mut()
+                .map(PickerState::take_outcomes)
+                .unwrap_or_default();
+            for outcome in outcomes {
+                match outcome {
+                    Outcome::Model { provider, model } => {
+                        if let Some(next_idx) = working
+                            .iter()
+                            .position(|a| a.id == provider.as_str())
+                        {
+                            let agent_changed = next_idx != cur_idx;
+                            cur_idx = next_idx;
+                            self.selected_agent = cur_idx;
+                            if agent_changed {
+                                working[cur_idx].reasoning = ReasoningChoice::Default;
+                                working[cur_idx].fast = None;
+                            }
+                            let offers_fast = self
+                                .listings
+                                .get(&provider)
+                                .and_then(|s| match s {
+                                    AgentModelsState::Listed(cat) => cat.find(&model),
+                                    _ => None,
+                                })
+                                .is_some_and(|(listed, _)| listed.fast.is_some());
+                            if !offers_fast {
+                                working[cur_idx].fast = None;
+                            }
+                            working[cur_idx].model = model.clone();
+                            let label =
+                                self.resolve_model_label(&provider, &model, lang);
+                            emitted = Some(AgentModelChoice {
+                                agent_index: cur_idx,
+                                agent_id: working[cur_idx].id.clone(),
+                                model_id: model,
+                                model_label: label,
+                                reasoning: working[cur_idx].reasoning,
+                                fast: working[cur_idx].fast,
+                            });
+                        }
+                    }
+                    Outcome::Level(effort) => {
+                        let reasoning = agent_catalog::reasoning(effort);
+                        working[cur_idx].reasoning = reasoning;
+                        if let Some(provider) = parse_provider(&working[cur_idx].id) {
+                            let label = self.resolve_model_label(
+                                &provider,
+                                &working[cur_idx].model,
+                                lang,
+                            );
+                            emitted = Some(AgentModelChoice {
+                                agent_index: cur_idx,
+                                agent_id: working[cur_idx].id.clone(),
+                                model_id: working[cur_idx].model.clone(),
+                                model_label: label,
+                                reasoning,
+                                fast: working[cur_idx].fast,
+                            });
+                        }
+                    }
+                    Outcome::Fast(on) => {
+                        working[cur_idx].fast = Some(on);
+                        if let Some(provider) = parse_provider(&working[cur_idx].id) {
+                            let label = self.resolve_model_label(
+                                &provider,
+                                &working[cur_idx].model,
+                                lang,
+                            );
+                            emitted = Some(AgentModelChoice {
+                                agent_index: cur_idx,
+                                agent_id: working[cur_idx].id.clone(),
+                                model_id: working[cur_idx].model.clone(),
+                                model_label: label,
+                                reasoning: working[cur_idx].reasoning,
+                                fast: Some(on),
+                            });
+                        }
+                    }
+                    Outcome::Context(long) => {
+                        if let Some(provider) = parse_provider(&working[cur_idx].id)
+                            && let Some(AgentModelsState::Listed(cat)) = self.listings.get(&provider)
+                            && let Some((listed, _)) = cat.find(&working[cur_idx].model)
+                        {
+                            let next_id = if long {
+                                listed
+                                    .context
+                                    .as_ref()
+                                    .map(|(id, _)| id.clone())
+                                    .unwrap_or_else(|| listed.id.clone())
+                            } else {
+                                listed.id.clone()
+                            };
+                            working[cur_idx].model = next_id.clone();
+                            let label = self.resolve_model_label(&provider, &next_id, lang);
+                            emitted = Some(AgentModelChoice {
+                                agent_index: cur_idx,
+                                agent_id: working[cur_idx].id.clone(),
+                                model_id: next_id,
+                                model_label: label,
+                                reasoning: working[cur_idx].reasoning,
+                                fast: working[cur_idx].fast,
+                            });
+                        }
+                    }
+                    Outcome::Catalog(provider) => {
+                        self.ensure_models_requested(&provider, false);
+                    }
+                    Outcome::Refresh(provider) => {
+                        if let Some(state) = self.state.as_mut() {
+                            state.refresh_started(provider.clone());
+                        }
+                        self.ensure_models_requested(&provider, true);
+                    }
+                    Outcome::Favorites(next) => {
+                        self.favorites = next;
+                        save_favorite_models(&self.favorites);
+                    }
+                    Outcome::Account { provider, account } => {
+                        #[cfg(not(test))]
+                        if let Some(kind) = koru_ai_ui::agent_key(&provider) {
+                            let _ = crate::agent_accounts::use_account(kind, account.as_deref());
+                        }
+                        #[cfg(test)]
+                        let _ = (provider, account);
+                    }
+                    Outcome::BuiltinModel(_)
+                    | Outcome::EffortLocked
+                    | Outcome::Setup
+                    | Outcome::AddAccount(_)
+                    | Outcome::SignIn(_)
+                    | Outcome::Compact
+                    | Outcome::Switch
+                    | Outcome::SwitchNote(_) => {}
+                }
+            }
+
+            let pending = self.state.as_ref().is_some_and(PickerState::pending);
+            if !pending {
+                break;
+            }
+            let Some(current_provider) = parse_provider(&working[cur_idx].id) else {
+                break;
+            };
+            let accounts = build_agent_accounts(&working, self.open);
+            let inputs = build_inputs(
+                lang,
+                &working,
+                &self.listings,
+                &current_provider,
+                &working[cur_idx],
+                &self.favorites,
+                accounts,
+                self.place,
+            );
+            let state = self.state.as_mut().expect("picker state initialized");
+            ModelPicker::new(
+                &inputs,
+                state,
+                &mut self.open,
+                &mut self.tooltip,
+                engine,
+                self.pointer,
+            )
+            .resume();
+        }
+
+        (Some(result), emitted)
     }
 
-    pub fn cursor_icon(&self) -> Option<CursorIcon> {
-        if !self.open {
-            return None;
+    fn resolve_model_label(&self, provider: &AiProviderId, model_id: &str, lang: Lang) -> String {
+        if let Some(AgentModelsState::Listed(cat)) = self.listings.get(provider) {
+            let records = cat.records();
+            if model_id == AGENT_DEFAULT_MODEL || model_id == "default" {
+                return default_model_label(&records, lang);
+            }
+            if let Some((listed, _)) = cat.find(model_id) {
+                return model_label(&koru_ai_ui::agent_catalog::config::picker::ModelRecord {
+                    id: &listed.id,
+                    group: &listed.group,
+                    name: listed.name.as_deref(),
+                    description: listed.description.as_deref(),
+                    group_name: listed.group_name.as_deref(),
+                    legacy: listed.legacy,
+                    context: listed.context.as_ref().map(|(id, _)| id.as_str()),
+                });
+            }
         }
-        if !self.panel_rect.contains(self.pointer.0, self.pointer.1) {
-            return Some(CursorIcon::Default);
+        if model_id == AGENT_DEFAULT_MODEL || model_id == "default" {
+            t(lang, I18nKey::AiModelAgentDefault).to_owned()
+        } else {
+            model_id.to_owned()
         }
-        Some(match self.hover {
-            Some(PopoverHover::Search) => CursorIcon::Text,
-            Some(
-                PopoverHover::Rail(_)
-                | PopoverHover::Refresh
-                | PopoverHover::Row(_)
-                | PopoverHover::Effort(_)
-                | PopoverHover::Fast
-                | PopoverHover::Context,
-            ) => koru_ui::cursor::PRESS,
-            None => CursorIcon::Default,
-        })
     }
 
-    fn row_at(&self, x: f32, y: f32) -> Option<usize> {
-        if !self.list_rect.contains(x, y) {
-            return None;
-        }
-        let rel_y = y - self.list_rect.y + self.scroll;
-        if rel_y < 0.0 {
-            return None;
-        }
-        let idx = (rel_y / ROW_H).floor() as usize;
-        matches!(self.items.get(idx), Some(ListItem::Model { .. })).then_some(idx)
-    }
-
-    fn step_highlight(&mut self, dir: isize) {
-        let selectable: Vec<usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| matches!(item, ListItem::Model { .. }).then_some(i))
-            .collect();
-        if selectable.is_empty() {
+    fn ensure_models_requested(&mut self, provider: &AiProviderId, force_refresh: bool) {
+        #[cfg(test)]
+        {
+            let _ = (provider, force_refresh);
             return;
         }
-        let next = match self.highlight {
-            Some(cur) => {
-                let pos = selectable.iter().position(|&i| i == cur).unwrap_or(0);
-                if dir > 0 {
-                    selectable[(pos + 1) % selectable.len()]
-                } else {
-                    selectable[(pos + selectable.len() - 1) % selectable.len()]
-                }
+        #[cfg(not(test))]
+        {
+            if !force_refresh && self.listings.contains_key(provider) {
+                return;
             }
-            None => {
-                if dir > 0 {
-                    selectable[0]
-                } else {
-                    *selectable.last().unwrap()
-                }
+            if !self.loading_agents.insert(provider.clone()) {
+                return;
             }
-        };
-        self.highlight = Some(next);
-        let top = next as f32 * ROW_H;
-        let bottom = top + ROW_H;
-        if top < self.scroll {
-            self.scroll = top;
-        } else if bottom > self.scroll + self.list_rect.h {
-            self.scroll = (bottom - self.list_rect.h).max(0.0);
+            self.listings
+                .insert(provider.clone(), AgentModelsState::Pending);
+            let tx = self.tx.clone();
+            let wake = self.wake.clone();
+            let provider_owned = provider.clone();
+            std::thread::Builder::new()
+                .name("koru-code-agent-models".into())
+                .spawn(move || {
+                    let state = match connect_ai_gateway_client() {
+                        Ok(client) => {
+                            let mut asks = 0;
+                            loop {
+                                asks += 1;
+                                let res = if force_refresh && asks == 1 {
+                                    client.ai().refresh_agent_models(&provider_owned)
+                                } else {
+                                    client.ai().discover_agent_models(&provider_owned)
+                                };
+                                match res {
+                                    Ok(resp) => {
+                                        break AgentModelsState::Listed(agent_catalog::listing_from(
+                                            &resp,
+                                        ));
+                                    }
+                                    Err(err)
+                                        if agent_catalog::is_still_listing(&err)
+                                            && asks < agent_catalog::LISTING_ASKS =>
+                                    {
+                                        continue;
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            target: "koru_code::agent_picker",
+                                            agent = %provider_owned,
+                                            code = %err.code,
+                                            message = %err.message,
+                                            "agent model discovery failed"
+                                        );
+                                        break AgentModelsState::Failed;
+                                    }
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                target: "koru_code::agent_picker",
+                                agent = %provider_owned,
+                                %err,
+                                "could not connect AI gateway for model discovery"
+                            );
+                            AgentModelsState::Failed
+                        }
+                    };
+                    let _ = tx.send(ModelsReply {
+                        provider: provider_owned,
+                        state,
+                    });
+                    if let Some(proxy) = wake {
+                        let _ = proxy.send_event(Wake::Session);
+                    }
+                })
+                .ok();
         }
     }
 
     #[cfg(test)]
     pub fn set_models_for_test(&mut self, agent_id: &str, models: Vec<AgentModelView>) {
-        self.models_by_agent
-            .insert(agent_id.to_owned(), AgentModelsState::Listed(models));
+        if let Some(provider) = parse_provider(agent_id) {
+            let resp = koru_ai_wire::AgentModelsResponse {
+                provider: provider.clone(),
+                models,
+                modes: Vec::new(),
+                default_mode: None,
+                levels_per_turn: true,
+                models_per_turn: true,
+            };
+            self.listings.insert(
+                provider,
+                AgentModelsState::Listed(agent_catalog::listing_from(&resp)),
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub fn geometry_for_test(
+        &self,
+        agents: &[AgentOption],
+        selected_agent: usize,
+    ) -> Option<koru_ai_ui::agent_catalog::config::picker::Geometry> {
+        let state = self.state.as_ref()?;
+        let idx = selected_agent.min(agents.len().saturating_sub(1));
+        let provider = parse_provider(&agents[idx].id)?;
+        let inputs = build_inputs(
+            crate::format::lang(),
+            agents,
+            &self.listings,
+            &provider,
+            &agents[idx],
+            &self.favorites,
+            Vec::new(),
+            self.place,
+        );
+        Picker::new(&inputs, state, self.open).geometry()
+    }
+}
+
+fn parse_provider(id: &str) -> Option<AiProviderId> {
+    AiProviderId::parse(id).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_inputs<'a>(
+    lang: Lang,
+    agents: &'a [AgentOption],
+    listings: &'a HashMap<AiProviderId, AgentModelsState>,
+    current_provider: &'a AiProviderId,
+    current_opt: &'a AgentOption,
+    favorites: &'a [FavoriteModel],
+    accounts: Vec<AgentAccounts<AiProviderId>>,
+    place: Place,
+) -> Inputs<'a, AiProviderId> {
+    let mut control_agents = Vec::with_capacity(agents.len());
+    for a in agents {
+        let Some(id) = parse_provider(&a.id) else {
+            continue;
+        };
+        let key = a.id.strip_prefix("agent-").filter(|k| !k.is_empty());
+        let mark = agent_catalog::mark(&id);
+        let readiness = Some(if a.ready {
+            Readiness::Ready
+        } else {
+            Readiness::Unavailable
+        });
+        let listing = match listings.get(&id) {
+            Some(AgentModelsState::Listed(cat)) => Listing::Listed(cat.records()),
+            Some(AgentModelsState::Failed) => Listing::Failed,
+            Some(AgentModelsState::Pending) | None => Listing::Loading,
+        };
+        control_agents.push(Agent {
+            id,
+            key,
+            label: a.label.as_str(),
+            mark,
+            readiness,
+            hidden: false,
+            listing,
+        });
+    }
+    let footer = match listings.get(current_provider) {
+        Some(AgentModelsState::Listed(cat)) => cat.footer(&current_opt.model, current_opt.fast),
+        _ => FooterOffer::default(),
+    };
+    Inputs {
+        lang,
+        agents: control_agents,
+        builtin: None,
+        current: Some(Current {
+            provider: current_provider,
+            model: current_opt.model.as_str(),
+            effort: agent_catalog::effort(current_opt.reasoning),
+        }),
+        applies: Applies::NextTask,
+        allowed: None,
+        handoff: false,
+        switch: None,
+        preferred: Some(current_provider.clone()),
+        favorites,
+        manage: false,
+        footer,
+        report: None,
+        accounts,
+        place,
+    }
+}
+
+fn build_agent_accounts(
+    agents: &[AgentOption],
+    picker_open: bool,
+) -> Vec<AgentAccounts<AiProviderId>> {
+    #[cfg(test)]
+    {
+        let _ = (agents, picker_open);
+        Vec::new()
+    }
+    #[cfg(not(test))]
+    {
+        if !crate::agent_accounts::available() {
+            return Vec::new();
+        }
+        let registry = crate::agent_accounts::registry();
+        let mut out = Vec::new();
+        for a in agents {
+            let Some(provider) = parse_provider(&a.id) else {
+                continue;
+            };
+            let Some(kind) =
+                koru_ai_ui::agent_key(&provider).filter(|k| crate::agent_accounts::supported(k))
+            else {
+                continue;
+            };
+            let active = registry.active.get(kind).map(String::as_str);
+            let choices = crate::agent_accounts::picker_choices(kind, active);
+            if picker_open {
+                for choice in choices.iter().filter(|c| c.usable) {
+                    crate::agent_accounts::want_usage(&(kind.to_owned(), choice.id.clone()), false);
+                }
+            }
+            out.push(AgentAccounts {
+                agent: provider,
+                choices,
+            });
+        }
+        out
+    }
+}
+
+fn load_favorite_models() -> Vec<FavoriteModel> {
+    #[cfg(test)]
+    {
+        Vec::new()
+    }
+    #[cfg(not(test))]
+    {
+        crate::ai_chat_view::favorite_models()
+    }
+}
+
+fn save_favorite_models(favorites: &[FavoriteModel]) {
+    #[cfg(test)]
+    {
+        let _ = favorites;
+    }
+    #[cfg(not(test))]
+    {
+        crate::ai_chat_view::set_favorite_models(favorites.to_vec());
     }
 }
 
@@ -1364,70 +879,6 @@ pub fn friendly_agent_name(key: &str) -> String {
     }
 }
 
-fn model_display_name(model: &AgentModelView) -> String {
-    if let Some(name) = model.name.as_deref()
-        && !name.trim().is_empty()
-    {
-        return name.trim().to_owned();
-    }
-    model.id.clone()
-}
-
-pub(crate) fn effort_stops(control: &ReasoningControl) -> Vec<ReasoningChoice> {
-    match control {
-        ReasoningControl::Unsupported => Vec::new(),
-        ReasoningControl::Toggle { .. } => vec![ReasoningChoice::Off, ReasoningChoice::On],
-        ReasoningControl::Levels {
-            values,
-            supports_off,
-            ..
-        } => {
-            let mut stops = Vec::with_capacity(values.len() + 1);
-            if *supports_off {
-                stops.push(ReasoningChoice::Off);
-            }
-            stops.extend(values.iter().map(|level| ReasoningChoice::Level(*level)));
-            stops
-        }
-    }
-}
-
-pub(crate) fn resolve_effort(
-    control: &ReasoningControl,
-    choice: ReasoningChoice,
-) -> Option<ReasoningChoice> {
-    match control {
-        ReasoningControl::Unsupported => None,
-        ReasoningControl::Toggle { default_on } => Some(match choice {
-            ReasoningChoice::Default => {
-                if *default_on {
-                    ReasoningChoice::On
-                } else {
-                    ReasoningChoice::Off
-                }
-            }
-            ReasoningChoice::Off => ReasoningChoice::Off,
-            ReasoningChoice::On | ReasoningChoice::Level(_) => ReasoningChoice::On,
-        }),
-        ReasoningControl::Levels {
-            values,
-            default,
-            supports_off,
-        } => Some(match choice {
-            ReasoningChoice::Off if *supports_off => ReasoningChoice::Off,
-            ReasoningChoice::Level(level) if values.contains(&level) => {
-                ReasoningChoice::Level(level)
-            }
-            _ => default.map_or(ReasoningChoice::Default, ReasoningChoice::Level),
-        }),
-    }
-}
-
-fn default_effort_level(control: &ReasoningControl) -> Option<ReasoningChoice> {
-    resolve_effort(control, ReasoningChoice::Default)
-        .filter(|level| *level != ReasoningChoice::Default)
-}
-
 fn effort_word_key(choice: ReasoningChoice) -> I18nKey {
     match choice {
         ReasoningChoice::Default => I18nKey::AiEffortDefault,
@@ -1442,10 +893,6 @@ fn effort_word_key(choice: ReasoningChoice) -> I18nKey {
     }
 }
 
-pub(crate) fn effort_word(lang: Lang, choice: ReasoningChoice) -> String {
-    t(lang, effort_word_key(choice)).to_owned()
-}
-
 pub(crate) fn effort_short_word(lang: Lang, choice: ReasoningChoice) -> String {
     let key = match choice {
         ReasoningChoice::Level(ReasoningLevel::Minimal) => I18nKey::AiEffortShortMinimal,
@@ -1457,22 +904,4 @@ pub(crate) fn effort_short_word(lang: Lang, choice: ReasoningChoice) -> String {
         other => effort_word_key(other),
     };
     t(lang, key).to_owned()
-}
-
-fn effort_readout(lang: Lang, control: &ReasoningControl, choice: ReasoningChoice) -> String {
-    let shown = resolve_effort(control, choice).unwrap_or(ReasoningChoice::Default);
-    let word = effort_word(lang, shown);
-    if choice == ReasoningChoice::Default && default_effort_level(control).is_some() {
-        format!("{word} · {}", t(lang, I18nKey::AiEffortDefault))
-    } else {
-        word
-    }
-}
-
-fn context_pill_label(tokens: u32) -> String {
-    if tokens >= 1_000_000 {
-        format!("{}M context", tokens / 1_000_000)
-    } else {
-        format!("{}K context", tokens / 1_000)
-    }
 }

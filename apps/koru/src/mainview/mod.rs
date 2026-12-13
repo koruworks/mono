@@ -5246,7 +5246,6 @@ impl MainView {
                 | MenuAction::ActiveShells
                 | MenuAction::ActiveAgents
                 | MenuAction::OpenRunningSession(_)
-                | MenuAction::CodeStartAgent
                 | MenuAction::CodeNewSession
                 | MenuAction::CodeOpenTerminalHere
                 | MenuAction::CodeShowInFolder
@@ -5818,14 +5817,6 @@ impl MainView {
                 | MenuAction::ActiveAgents => false,
                 MenuAction::OpenRunningSession(session) => {
                     self.open_session_tab_for_existing(session)
-                }
-                MenuAction::CodeStartAgent => {
-                    if let Some(wt) = self.code.find_worktree(project, &path).cloned() {
-                        self.start_worktree_agent(project, wt);
-                        true
-                    } else {
-                        false
-                    }
                 }
                 MenuAction::CodeNewSession => {
                     let name = self
@@ -13971,9 +13962,6 @@ impl View for MainView {
             return;
         }
         if self.link_device.is_some() {
-            return;
-        }
-        if self.code_modal_scroll(delta) {
             return;
         }
         if self.file_paste.is_some()

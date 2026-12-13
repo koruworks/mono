@@ -339,6 +339,7 @@ impl CodeHomeView {
         }
     }
 
+    #[cfg(test)]
     pub fn step(&self) -> CodeHomeStep {
         self.step
     }
@@ -392,10 +393,12 @@ impl CodeHomeView {
         self.focus = FocusTarget::SetupCreate;
     }
 
+    #[cfg(test)]
     pub fn source(&self) -> FolderSource {
         self.source
     }
 
+    #[cfg(test)]
     pub fn start_in(&self) -> StartSurface {
         self.start_in
     }
@@ -1684,6 +1687,7 @@ impl View for CodeHomeView {
                     let (handled, choice) = self.agent_picker.key(
                         &mut self.engine,
                         &self.agents,
+                        self.selected_agent,
                         key,
                         text,
                         mods,
@@ -1763,9 +1767,13 @@ impl View for CodeHomeView {
                 self.agent_picker.close();
                 return true;
             }
-            let (consumed, choice) =
-                self.agent_picker
-                    .pointer_press(&mut self.engine, &self.agents, x, y);
+            let (consumed, choice) = self.agent_picker.pointer_press(
+                &mut self.engine,
+                &self.agents,
+                self.selected_agent,
+                x,
+                y,
+            );
             if let Some(picked) = choice {
                 self.apply_agent_choice(picked);
             }
@@ -1854,7 +1862,13 @@ impl View for CodeHomeView {
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         if self.agent_picker.is_open() {
-            let picker_changed = self.agent_picker.pointer_move(x, y);
+            let picker_changed = self.agent_picker.pointer_move(
+                &mut self.engine,
+                &self.agents,
+                self.selected_agent,
+                x,
+                y,
+            );
             let next = if self.hits.agent_select.contains(x, y) {
                 Some(HoverTarget::AgentSelect)
             } else {
@@ -1874,6 +1888,7 @@ impl View for CodeHomeView {
     }
 
     fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+        self.agent_picker.release_drag();
         false
     }
 
@@ -1882,7 +1897,12 @@ impl View for CodeHomeView {
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
-        if self.agent_picker.scroll_by(delta) {
+        if self.agent_picker.scroll_by(
+            &mut self.engine,
+            &self.agents,
+            self.selected_agent,
+            delta,
+        ) {
             return;
         }
         let dy = match delta {
@@ -1899,7 +1919,10 @@ impl View for CodeHomeView {
     }
 
     fn cursor_icon(&self) -> CursorIcon {
-        if let Some(icon) = self.agent_picker.cursor_icon() {
+        if let Some(icon) = self
+            .agent_picker
+            .cursor_icon(&self.agents, self.selected_agent)
+        {
             if self.hover == Some(HoverTarget::AgentSelect) {
                 return koru_ui::cursor::PRESS;
             }

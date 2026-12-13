@@ -238,10 +238,6 @@ impl WorktreeOverviewView {
         &self.data.worktree_path
     }
 
-    pub fn worktree_name(&self) -> &str {
-        &self.data.worktree_name
-    }
-
     pub fn update_data(&mut self, data: WorktreeOverviewData) -> bool {
         let same = self.data.project_id == data.project_id
             && self.data.project_name == data.project_name

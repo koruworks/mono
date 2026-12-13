@@ -383,8 +383,6 @@ pub enum MenuAction {
     CodeNewWorktree,
     /// Configure `koru.worktreeFolder`, `koru.setup`, and `koru.branchPrefix`.
     CodeProjectSettings,
-    /// Start or resume a worktree's agent chat.
-    CodeStartAgent,
     /// Open the Remove worktree safety check and confirmation dialog.
     CodeRemoveWorktree,
     /// Start a new session inside a worktree (Frame 6 context menu).
@@ -1410,12 +1408,6 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::code::t(
                     crate::format::lang(),
                     koru_i18n::code::Key::ProjectSettings,
-                ));
-            }
-            MenuAction::CodeStartAgent => {
-                return Cow::Borrowed(koru_i18n::code::t(
-                    crate::format::lang(),
-                    koru_i18n::code::Key::StartAgent,
                 ));
             }
             MenuAction::CodeRemoveWorktree => {

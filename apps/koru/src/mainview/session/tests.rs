@@ -1056,13 +1056,14 @@ fn a_running_session(id: SessionId, project: Option<ProjectId>) -> SessionSummar
     }
 }
 
-/// Koru Terminal's four items, in its order (Q-E7 P8).
+/// Koru Terminal's session menu items, in order (plus Rename for Koru Code).
 #[test]
 fn the_session_menu_offers_the_original_four_items() {
     assert_eq!(
         context_menu::session_items(),
         vec![
             MenuAction::SessionOpenInNewTab,
+            MenuAction::Rename,
             MenuAction::SessionMoveToNewWindow,
             MenuAction::SessionMoveToProject,
             MenuAction::SessionTerminate,

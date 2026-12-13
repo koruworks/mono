@@ -954,13 +954,11 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
 }
 
 #[test]
-fn worktree_session_discovery_helpers_and_picker_navigation() {
+fn worktree_session_discovery_helpers_and_cache() {
     use koru_session_profiles::{
         ProfileLabel, is_valid_resume_session_id, resume_session_arguments,
     };
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-    use super::session_picker::{SessionPickerAction, WorktreeSessionPicker};
     use super::sessions::{
         WorktreeSessionItem, WorktreeSessionTarget, dedup_external_sessions,
         encode_claude_project_dir, file_uri_to_path, is_claude_project_own_bucket,
@@ -1016,22 +1014,7 @@ fn worktree_session_discovery_helpers_and_picker_navigation() {
     assert!(!is_valid_resume_session_id("--evil-flag"));
     assert!(!is_valid_resume_session_id("has space"));
 
-    // Picker lets the user pick between Claude, Codex, and Antigravity sessions or start new.
-    let project_id = ProjectId::mint();
-    let claude = WorktreeSessionItem {
-        title: "Koru drive mapping".into(),
-        provider_id: "agent-claude".into(),
-        provider_label: "Claude".into(),
-        surface_label: "CLI".into(),
-        updated_at_ms: 300,
-        is_live: false,
-        target: WorktreeSessionTarget::ExternalCli {
-            profile: ProfileLabel::Claude,
-            session_id: "a8e2e3cd-70b1-4487-8511-819268c1ae7f".into(),
-            config_dir: None,
-        },
-    };
-    let codex = WorktreeSessionItem {
+    let codex_for_cache = WorktreeSessionItem {
         title: "Summarize AGENTS.md".into(),
         provider_id: "agent-codex".into(),
         provider_label: "Codex".into(),
@@ -1044,30 +1027,6 @@ fn worktree_session_discovery_helpers_and_picker_navigation() {
             config_dir: None,
         },
     };
-    let codex_for_cache = codex.clone();
-    let mut picker = WorktreeSessionPicker::open(
-        project_id,
-        "D:/projects/orca-workspaces/koru-mono/drive".into(),
-        "sliechti/drive".into(),
-        vec![claude, codex.clone()],
-        false,
-    );
-    assert_eq!(
-        picker.key(&Key::Named(NamedKey::ArrowDown), ModifiersState::empty()),
-        SessionPickerAction::Keep
-    );
-    assert_eq!(
-        picker.key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
-        SessionPickerAction::Open {
-            project_id,
-            worktree_path: "D:/projects/orca-workspaces/koru-mono/drive".into(),
-            item: codex,
-        }
-    );
-    assert_eq!(
-        picker.key(&Key::Named(NamedKey::Escape), ModifiersState::empty()),
-        SessionPickerAction::Cancel
-    );
 
     // Per-worktree cache stores non-live sessions, stays fresh, and invalidates cleanly.
     let mut state = super::CodeState::default();
@@ -1417,6 +1376,7 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
     let (handled, _) = popover.key(
         &mut engine,
         &agents,
+        0,
         &Key::Character("sol".into()),
         Some("sol"),
         ModifiersState::empty(),
@@ -1426,12 +1386,15 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
     let (handled, choice) = popover.key(
         &mut engine,
         &agents,
+        0,
         &Key::Named(NamedKey::Enter),
         None,
         ModifiersState::empty(),
     );
     assert!(handled);
-    assert!(!popover.is_open());
+    // Shared ModelPicker keeps the popover open on model choice (D66) so the
+    // person can still adjust effort/fast before dismissing with Escape.
+    assert!(popover.is_open());
     let picked = choice.expect("Enter selects the matching model");
     assert_eq!(picked.agent_index, 1);
     assert_eq!(picked.agent_id, "agent-codex");
@@ -1503,12 +1466,13 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
         true,
     );
 
-    // Click the third effort segment ("High") in the footer strip.
-    let effort_y = anchor.y + anchor.h + 6.0 + 8.0 + 32.0 + 8.0 + 7.0 * 30.0 + 8.0 + 1.0 + 10.0 + 14.0;
-    let strip_left = 200.0 + 44.0 + 1.0 + 8.0;
-    let strip_w = 360.0 - 44.0 - 1.0 - 16.0;
-    let high_x = strip_left + strip_w * 0.85;
-    let (consumed, choice) = popover.pointer_press(&mut engine, &agents, high_x, effort_y);
+    let geom = popover
+        .geometry_for_test(&agents, 0)
+        .expect("open picker computes geometry");
+    let strip = geom.strip.expect("effort strip present for model with levels");
+    let high_x = strip.x + strip.w * 0.85;
+    let effort_y = strip.y + strip.h * 0.5;
+    let (consumed, choice) = popover.pointer_press(&mut engine, &agents, 0, high_x, effort_y);
     assert!(consumed);
     assert!(popover.is_open(), "adjusting effort keeps popover open");
     let picked = choice.expect("clicking High effort emits updated choice");
@@ -1527,9 +1491,17 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
         "gpt-6.2-astra",
         true,
     );
-    let fast_y = effort_y + 14.0 + 8.0 + 13.0;
-    let fast_x = strip_left + 20.0;
-    let (consumed, choice) = popover.pointer_press(&mut engine, &agents, fast_x, fast_y);
+    let geom = popover
+        .geometry_for_test(&agents, 0)
+        .expect("open picker computes geometry");
+    let fast = geom.fast.expect("fast pill present for model offering fast");
+    let (consumed, choice) = popover.pointer_press(
+        &mut engine,
+        &agents,
+        0,
+        fast.x + fast.w * 0.5,
+        fast.y + fast.h * 0.5,
+    );
     assert!(consumed);
     assert!(popover.is_open(), "toggling fast keeps popover open");
     let picked = choice.expect("clicking Fast toggles fast mode on");
@@ -1614,61 +1586,6 @@ fn filter_running_in_koru_hides_live_open_chats_and_resumed_cli_sessions() {
     let visible = filter_running_in_koru(items, &open_chats, &running_external);
     let titles: Vec<&str> = visible.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles, vec!["Koru drive mapping", "Closed Koru chat"]);
-}
-
-#[test]
-fn session_picker_list_never_clips_last_row() {
-    use koru_draw::text::TextEngine;
-    use koru_session_profiles::ProfileLabel;
-    use vello::Scene;
-    use vello::kurbo::Affine;
-
-    use super::session_picker::WorktreeSessionPicker;
-    use super::sessions::{WorktreeSessionItem, WorktreeSessionTarget};
-
-    let items: Vec<WorktreeSessionItem> = (0..4)
-        .map(|i| WorktreeSessionItem {
-            title: format!("Session {i}"),
-            provider_id: "agent-claude".to_owned(),
-            provider_label: "Claude".to_owned(),
-            surface_label: "CLI".to_owned(),
-            updated_at_ms: 1_000 - i as i64,
-            is_live: false,
-            target: WorktreeSessionTarget::ExternalCli {
-                profile: ProfileLabel::Claude,
-                session_id: format!("sess-{i}"),
-                config_dir: None,
-            },
-        })
-        .collect();
-
-    let mut picker = WorktreeSessionPicker::open(
-        ProjectId::mint(),
-        "D:/repo/drive".to_owned(),
-        "sliechti/drive".to_owned(),
-        items,
-        false,
-    );
-    let mut engine = TextEngine::new();
-    let mut scene = Scene::new();
-    picker.draw(&mut scene, Affine::IDENTITY, &mut engine, (1280.0, 800.0));
-
-    let (list_rect, rows) = picker.debug_list_and_rows();
-    assert_eq!(rows.len(), 4);
-    let first = rows.first().unwrap().1;
-    let last = rows.last().unwrap().1;
-    assert!(
-        first.y >= list_rect.y,
-        "first row top {} must sit inside list top {}",
-        first.y,
-        list_rect.y
-    );
-    assert!(
-        last.y + last.h <= list_rect.y + list_rect.h,
-        "last row bottom {} must sit inside list bottom {}",
-        last.y + last.h,
-        list_rect.y + list_rect.h
-    );
 }
 
 #[test]

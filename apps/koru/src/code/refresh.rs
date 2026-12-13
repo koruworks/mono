@@ -48,6 +48,7 @@ impl RefreshCoordinator {
         self.visible
     }
 
+    #[cfg(test)]
     pub fn is_in_flight(&self) -> bool {
         self.active_epoch.is_some()
     }

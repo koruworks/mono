@@ -159,6 +159,7 @@ impl FilesPane {
         self.pane_focused = false;
     }
 
+    #[cfg(test)]
     pub fn selected_path(&self) -> Option<&Path> {
         self.selected.as_deref()
     }

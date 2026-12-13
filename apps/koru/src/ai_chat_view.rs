@@ -953,7 +953,7 @@ pub(crate) fn set_favorite_models(favorites: Vec<koru_ai_ui::FavoriteModel>) {
         .unwrap_or_else(|error| error.into_inner()) = favorites;
 }
 
-fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
+pub(crate) fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
     FAVORITE_MODELS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
