@@ -1369,9 +1369,9 @@ fn text_settings_preview_without_saving_and_restore_on_dismissal() {
             0.75_f32.to_bits(),
         ),
         (
-            "1.25",
+            "1.5",
             PreviewSlot::TextGamma(koru_draw::theme::is_dark()),
-            1.25_f32.to_bits(),
+            1.5_f32.to_bits(),
         ),
         (
             "30%",

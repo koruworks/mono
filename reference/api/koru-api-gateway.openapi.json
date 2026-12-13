@@ -17823,7 +17823,7 @@
             "default": "area"
           },
           "text_cutoff": {
-            "default": 0.05000000074505806,
+            "default": 0.0,
             "format": "float",
             "type": "number"
           },
@@ -17833,7 +17833,7 @@
             "type": "number"
           },
           "text_gamma": {
-            "default": 1.0,
+            "default": 1.25,
             "format": "float",
             "type": "number"
           },
@@ -30643,13 +30643,13 @@
             "default": "area"
           },
           "cutoff": {
-            "default": 0.05000000074505806,
+            "default": 0.0,
             "description": "Fraction of geometric pixel coverage, before brush opacity.",
             "format": "float",
             "type": "number"
           },
           "gamma": {
-            "default": 1.0,
+            "default": 1.25,
             "format": "float",
             "type": "number"
           },

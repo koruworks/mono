@@ -4246,6 +4246,7 @@ impl<H: Host> OnboardingApp<H> {
         if let Some(icon) = self.host.window_icon().or_else(app_icon) {
             attributes = attributes.with_window_icon(Some(icon));
         }
+        let attributes = frame::with_shadow(attributes);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
@@ -8676,6 +8677,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // `maximize_at_reveal`. Remembered on the pane, applied at reveal.
         let maximize_on_reveal =
             maximize_at_reveal(first, self.runtime.settings.maximized, global_search);
+        let attrs = frame::with_shadow(attrs);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // **Here, and before anything can reveal it.** Every window this file
         // opens is created hidden and shown later — by `reveal_pane`, by a
@@ -18452,8 +18454,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// There is no "maximised changed" event — it arrives as a resize like any
     /// other — so the last state is remembered and this only acts on a real
     /// change. Two things depend on it: the caption's maximise button becomes a
-    /// restore button, and [`frame::apply`] squares corners and turns off the
-    /// drop shadow (a mere snap must keep both — see [`Self::sync_flush`] for
+    /// restore button, and [`frame::apply`] squares corners. Windows skips the
+    /// shadow inset while maximized (a snap keeps both — see [`Self::sync_flush`] for
     /// the hairline, which does follow flush edges).
     fn sync_maximized(&mut self, id: WindowId) {
         let border = theme::p().panel_border;

@@ -3840,13 +3840,15 @@ Document links use your chosen accent color.
 all heading levels. A font without the requested weight uses its nearest face.
 Changing this weight refreshes layout; body text and app labels keep their weights.
 
-Windows defaults are **font hinting on**, **MSAA16**, **0 physical pixels of
-offset on both axes**, **gamma 1.75**, and **5% faint-edge cutoff** in light mode.
-Dark mode defaults to **hinting on, MSAA16, offset 0, gamma 0.75 and cutoff 15%**.
+On Windows, DX12 (including Auto) and Vulkan share the same light mode
+defaults. Both use **font hinting on**, **Area** antialiasing, **0 physical
+pixels of offset on both axes**, **gamma 1.25**, and **0% faint-edge cutoff**.
+In dark mode, DX12 changes only gamma to 1. Vulkan uses MSAA16, gamma 0.75
+and cutoff 15%.
 Hovering a dropdown option previews it immediately; clicking saves it and
 dismissing the dropdown restores your saved choice. **Restore defaults** resets
-only the current theme. Existing explicit rendering choices remain light-theme
-overrides. Larger gamma values reduce faint edge coverage; cutoff removes it
+only the current backend and theme. Existing explicit rendering choices are
+preserved. Larger gamma values reduce faint edge coverage; cutoff removes it
 below the chosen threshold, so excessive values can make small text jagged.
 The offset changes where glyphs meet the screen's pixels without changing font
 size, wrapping or line spacing. Antialiasing affects the whole window's sampling.
