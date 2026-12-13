@@ -244,9 +244,7 @@ impl SessionView {
     /// The external CLI `(profile, session_id)` this tab is currently running
     /// or launching, if any. Returns `None` once the session exits, fails, or
     /// falls back to a recovery offer.
-    pub fn running_external_session(
-        &self,
-    ) -> Option<(koru_session_profiles::ProfileLabel, &str)> {
+    pub fn running_external_session(&self) -> Option<(koru_session_profiles::ProfileLabel, &str)> {
         if self.offer.is_some()
             || matches!(
                 self.surface.status,
@@ -782,8 +780,8 @@ impl View for SessionView {
             let max_w = (self.viewport.0 - 240.0)
                 .max(crate::code::files_pane::FILES_PANE_MIN_WIDTH)
                 .min(crate::code::files_pane::FILES_PANE_MAX_WIDTH);
-            let next = (self.viewport.0 - x)
-                .clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w);
+            let next =
+                (self.viewport.0 - x).clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w);
             if (next - self.files_pane_width).abs() >= 0.5 {
                 self.files_pane_width = next;
                 let (w, h) = self.viewport;

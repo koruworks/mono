@@ -125,6 +125,7 @@ impl Gateway {
             device_id: None,
             run_authority: None,
             bots_engine: None,
+            mcp_bots_service: None,
             launch_id: launch_id.clone(),
             bridge_version: BRIDGE_VERSION,
             channel: segment().into(),

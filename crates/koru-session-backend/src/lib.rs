@@ -975,13 +975,12 @@ fn run<S: BackendSink>(
                 .set_project_scope(project_id, workspace_scope)
                 .map(|_| ())
                 .and_then(|()| publish_projects(&connection.client, &sink)),
-            BackendCommand::DeleteProject { project_id } => connection
-                .client
-                .delete_project(project_id)
-                .and_then(|()| {
+            BackendCommand::DeleteProject { project_id } => {
+                connection.client.delete_project(project_id).and_then(|()| {
                     send(&sink, BackendEvent::Sessions(connection.client.list()?));
                     publish_projects(&connection.client, &sink)
-                }),
+                })
+            }
             BackendCommand::AssignProject {
                 session_id,
                 project_id,

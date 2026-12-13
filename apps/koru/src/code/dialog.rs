@@ -99,7 +99,11 @@ impl ProjectGitSettingsDialog {
     fn build_save(&self) -> ProjectGitSettingsAction {
         let non_empty = |s: &str| {
             let t = s.trim();
-            if t.is_empty() { None } else { Some(t.to_owned()) }
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_owned())
+            }
         };
         ProjectGitSettingsAction::Save {
             project_id: self.project_id,
@@ -179,7 +183,12 @@ impl ProjectGitSettingsDialog {
         changed
     }
 
-    pub fn pointer_press(&mut self, x: f32, y: f32, viewport: (f32, f32)) -> ProjectGitSettingsAction {
+    pub fn pointer_press(
+        &mut self,
+        x: f32,
+        y: f32,
+        viewport: (f32, f32),
+    ) -> ProjectGitSettingsAction {
         let panel = self.panel_rect(viewport);
         if !panel.contains(x, y) || self.cancel_rect.contains(x, y) {
             return ProjectGitSettingsAction::Cancel;

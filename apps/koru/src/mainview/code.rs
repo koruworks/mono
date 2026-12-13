@@ -87,12 +87,9 @@ impl MainView {
     ) -> bool {
         let known_projects = self.explore.visible_code_project_ids();
         let sender = self.session_verbs();
-        let action = self.code.handle_code_event(
-            request_id,
-            result,
-            sender.as_ref(),
-            &known_projects,
-        );
+        let action =
+            self.code
+                .handle_code_event(request_id, result, sender.as_ref(), &known_projects);
         match action {
             CodeEventAction::None => false,
             CodeEventAction::Redraw => {
@@ -216,10 +213,8 @@ impl MainView {
 
         for id in to_auto_start {
             if let Some(pending) = self.code.pending_setups.remove(&id) {
-                let norm = normalize_path_for_compare(
-                    &pending.worktree.path,
-                    platform_case_insensitive(),
-                );
+                let norm =
+                    normalize_path_for_compare(&pending.worktree.path, platform_case_insensitive());
                 self.code.row_errors.remove(&norm);
                 match pending.launch {
                     Some(launch) if launch.start_in == StartSurface::Terminal => {
@@ -361,9 +356,7 @@ impl MainView {
                     .explore
                     .agent_project_name(finished.project_id)
                     .is_some();
-                if !is_existing_project
-                    && let Some(sender) = self.session_verbs()
-                {
+                if !is_existing_project && let Some(sender) = self.session_verbs() {
                     let scope = self.explore.agent_creation_scope();
                     sender.create_project(
                         finished.project_id,
@@ -381,10 +374,9 @@ impl MainView {
                 match finished.start_in {
                     StartSurface::Chat if koru_features::ai() => {
                         if let Some(cid_str) = finished.chat_id {
-                            self.code.project_chats.insert(
-                                cid_str.clone(),
-                                (finished.project_id, folder_str.clone()),
-                            );
+                            self.code
+                                .project_chats
+                                .insert(cid_str.clone(), (finished.project_id, folder_str.clone()));
                             if let Some(cid) = ChatId::parse(&cid_str) {
                                 self.open_ai_chat_tab_for(cid);
                             }
@@ -494,7 +486,11 @@ impl MainView {
             .agent_project_name(project_id)
             .unwrap_or("Project")
             .to_owned();
-        let Some(root_str) = self.explore.agent_project_root(project_id).map(str::to_owned) else {
+        let Some(root_str) = self
+            .explore
+            .agent_project_root(project_id)
+            .map(str::to_owned)
+        else {
             return false;
         };
         let project_root = PathBuf::from(&root_str);
@@ -1109,10 +1105,9 @@ impl MainView {
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             });
-        let provider = koru_ai_core::AiProviderId::parse(&picked.id)
-            .unwrap_or_else(|_| {
-                koru_ai_core::AiProviderId::parse("agent-claude").expect("valid built-in provider")
-            });
+        let provider = koru_ai_core::AiProviderId::parse(&picked.id).unwrap_or_else(|_| {
+            koru_ai_core::AiProviderId::parse("agent-claude").expect("valid built-in provider")
+        });
         let model = if picked.model.trim().is_empty() {
             koru_ai_core::AGENT_DEFAULT_MODEL.to_owned()
         } else {
@@ -1143,9 +1138,9 @@ impl MainView {
 
     fn is_chat_tab_open(&self, chat_id: ChatId) -> bool {
         self.panes.iter_groups().any(|(_, group)| {
-            group.tabs().iter().any(|tab| {
-                matches!(&tab.view, TabView::AiChat(view) if view.chat_id() == Some(chat_id))
-            })
+            group.tabs().iter().any(
+                |tab| matches!(&tab.view, TabView::AiChat(view) if view.chat_id() == Some(chat_id)),
+            )
         })
     }
 
@@ -1167,11 +1162,7 @@ impl MainView {
             return;
         }
         let preferred_agent = self.code.project_agents.get(&project_id).cloned();
-        self.open_agent_terminal_in_worktree(
-            project_id,
-            folder_path,
-            preferred_agent.as_deref(),
-        );
+        self.open_agent_terminal_in_worktree(project_id, folder_path, preferred_agent.as_deref());
     }
 
     /// True when the active tab is a Koru Code project Chat or Terminal tab that
@@ -1232,11 +1223,9 @@ impl MainView {
             return None;
         }
         match view {
-            TabView::CodeWorktree(wt) => Some((
-                wt.project_id(),
-                Some(wt.worktree_path().to_owned()),
-                None,
-            )),
+            TabView::CodeWorktree(wt) => {
+                Some((wt.project_id(), Some(wt.worktree_path().to_owned()), None))
+            }
             TabView::Session(sess) => {
                 if let Some((pid, folder)) = self.session_project_and_folder(sess) {
                     return Some((pid, Some(folder), sess.session));
@@ -1261,8 +1250,7 @@ impl MainView {
             }
             TabView::AiChat(chat) => {
                 let cid = chat.chat_id()?;
-                if let Some((pid, folder)) =
-                    self.code.project_and_folder_for_chat(&cid.to_string())
+                if let Some((pid, folder)) = self.code.project_and_folder_for_chat(&cid.to_string())
                 {
                     return Some((pid, Some(folder), None));
                 }
@@ -1416,8 +1404,10 @@ impl MainView {
         let ci = platform_case_insensitive();
         let files_pane_width = self.code.files_pane_width;
         let mut chat_activity: HashMap<String, ChatActivity> = HashMap::new();
-        let mut open_chats_by_wt: HashMap<String, Vec<crate::panes::explore::CodeWorktreeChatEntry>> =
-            HashMap::new();
+        let mut open_chats_by_wt: HashMap<
+            String,
+            Vec<crate::panes::explore::CodeWorktreeChatEntry>,
+        > = HashMap::new();
         let mut seen_chat_entries = std::collections::HashSet::new();
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
@@ -1431,12 +1421,10 @@ impl MainView {
                         let persisted_cid = chat.chat_id();
                         let folder_for_tree = if let Some(cid) = shown_cid {
                             let cid_str = cid.to_string();
-                            let header_data = self.code.header_for_chat(&cid_str, |pid| {
-                                project_names.get(&pid).cloned()
-                            });
-                            let folder = header_data
-                                .as_ref()
-                                .map(|h| h.folder_path.clone());
+                            let header_data = self
+                                .code
+                                .header_for_chat(&cid_str, |pid| project_names.get(&pid).cloned());
+                            let folder = header_data.as_ref().map(|h| h.folder_path.clone());
                             if chat.set_worktree_header(header_data) {
                                 changed = true;
                             }
@@ -1450,10 +1438,10 @@ impl MainView {
                             entry.open_working |= chat.is_working();
                             entry.open_needs_you |= chat.needs_you();
                             if seen_chat_entries.insert(cid) {
-                                let meta = self.explore.chats().chats().iter().find(|c| c.id == cid);
-                                let folder = folder_for_tree.or_else(|| {
-                                    meta.and_then(|c| c.agent_working_folder.clone())
-                                });
+                                let meta =
+                                    self.explore.chats().chats().iter().find(|c| c.id == cid);
+                                let folder = folder_for_tree
+                                    .or_else(|| meta.and_then(|c| c.agent_working_folder.clone()));
                                 if let Some(folder) = folder {
                                     let norm = normalize_path_for_compare(&folder, ci);
                                     let title = meta
@@ -1619,7 +1607,10 @@ impl MainView {
             }
         }
         for s in self.explore.agent_sessions() {
-            if matches!(s.process, koru_session_protocol::ProcessState::Exited { .. }) {
+            if matches!(
+                s.process,
+                koru_session_protocol::ProcessState::Exited { .. }
+            ) {
                 continue;
             }
             if let Some((profile, session_id)) = self.code.resumed_external_sessions.get(&s.id)
@@ -1671,10 +1662,7 @@ impl MainView {
             ) {
                 continue;
             }
-            if matches!(
-                s.origin,
-                koru_session_protocol::SessionOrigin::Chat { .. }
-            ) {
+            if matches!(s.origin, koru_session_protocol::SessionOrigin::Chat { .. }) {
                 continue;
             }
             if self.explore.session_belongs_to_a_run(s.id) {
@@ -1743,8 +1731,7 @@ impl MainView {
                 let provider_id = meta
                     .map(|c| c.current_model.provider.as_str().to_owned())
                     .unwrap_or_else(|| "agent-claude".to_owned());
-                let provider_label =
-                    crate::code::agent_picker::friendly_agent_name(&provider_id);
+                let provider_label = crate::code::agent_picker::friendly_agent_name(&provider_id);
                 let state = if chat.needs_you() {
                     WorktreeSessionState::NeedsYou
                 } else if chat.is_working() {
@@ -1925,13 +1912,8 @@ impl MainView {
 
         let gateway = self.open_code_gateway_client();
         let wake = self.agent.wake_proxy();
-        self.code.spawn_session_discovery(
-            path,
-            Vec::new(),
-            koru_chats,
-            gateway,
-            wake,
-        );
+        self.code
+            .spawn_session_discovery(path, Vec::new(), koru_chats, gateway, wake);
         true
     }
 
@@ -2002,7 +1984,10 @@ impl MainView {
         let profiles = built_in_profiles();
         let picked = agent_id
             .and_then(|raw| {
-                let key = raw.strip_prefix("agent-").unwrap_or(raw).to_ascii_lowercase();
+                let key = raw
+                    .strip_prefix("agent-")
+                    .unwrap_or(raw)
+                    .to_ascii_lowercase();
                 // For Codex, prefer the interactive `codex-cli` raw PTY profile over
                 // `codex` (CodexEmbedded) so "Start in Terminal" opens the real CLI.
                 if key == "codex" {
@@ -2068,7 +2053,11 @@ impl MainView {
     }
 
     /// Start (or resume) the worktree's agent chat via the 5-step custody flow (§7).
-    pub(super) fn start_worktree_agent(&mut self, project_id: ProjectId, worktree: WorktreeSummary) {
+    pub(super) fn start_worktree_agent(
+        &mut self,
+        project_id: ProjectId,
+        worktree: WorktreeSummary,
+    ) {
         self.start_worktree_agent_with(project_id, worktree, None);
     }
 

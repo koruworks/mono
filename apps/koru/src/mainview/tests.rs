@@ -7984,20 +7984,21 @@ fn a_welcome_tick_reaches_the_container_and_runs_the_existing_command() {
     let TabView::Welcome(welcome) = &mut v.tabs_mut().active_mut().view else {
         panic!("a fresh container opens Welcome")
     };
-    // Tab past Customize to the first row, and press Enter.
+    // Tab through Customize and its quick choices to the first document.
     let ws = &mut workspace.ws;
-    assert!(welcome.key(
-        ws,
-        &Key::Named(winit::keyboard::NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
-    assert!(welcome.key(
-        ws,
-        &Key::Named(winit::keyboard::NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
+    let target = crate::welcome::Target::Row(crate::welcome::RowId::FirstDocument);
+    for _ in 0..64 {
+        if welcome.focused_target() == Some(target) {
+            break;
+        }
+        assert!(welcome.key(
+            ws,
+            &Key::Named(winit::keyboard::NamedKey::Tab),
+            None,
+            ModifiersState::empty()
+        ));
+    }
+    assert_eq!(welcome.focused_target(), Some(target));
     assert!(welcome.key(
         ws,
         &Key::Named(winit::keyboard::NamedKey::Enter),
@@ -11561,10 +11562,8 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
     v.explore.clear_focus();
     let standalone_view =
         crate::session_tab::SessionView::new(&crate::session_tab::SessionSender(sender), None);
-    v.tabs_mut().push(crate::mainview::tab::Tab::session(
-        standalone_view,
-        "Shell",
-    ));
+    v.tabs_mut()
+        .push(crate::mainview::tab::Tab::session(standalone_view, "Shell"));
     assert!(v.focus_or_toggle_sidebar(&w.ws));
     assert_eq!(
         v.explore.navigator_mode(),
@@ -16337,7 +16336,7 @@ fn add_existing_opens_the_link_picker_on_the_page_in_front() {
     let items = context_menu::page_plus_items(false);
     assert_eq!(items.len(), 3);
     assert_eq!(items[2], MenuAction::PageAddExisting);
-    assert_eq!(items[2].label(), "Add existing document or file\u{2026}");
+    assert_eq!(items[2].label(), "Add existing document or file");
 
     let list = koru_core::ids::ListId::new();
     let page = PageKey::List(list);

@@ -993,7 +993,7 @@ fn draw_entity_panel(
             } else {
                 "No matching heading"
             };
-            draw_entity_status(scene, root, engine, px, rows_y, message);
+            draw_entity_status(scene, root, engine, px, rows_y, pw, message);
         }
         if let Some(thumb) = scrollbar {
             draw_entity_scrollbar(scene, root, px, py, thumb);
@@ -1124,9 +1124,9 @@ fn draw_entity_panel(
             } else if loading {
                 "Searching\u{2026}"
             } else {
-                "No matches"
+                picker.empty_note.as_deref().unwrap_or("No matches")
             };
-            draw_entity_status(scene, root, engine, px, rows_y, message);
+            draw_entity_status(scene, root, engine, px, rows_y, pw, message);
         }
         if let Some(thumb) = scrollbar {
             draw_entity_scrollbar(scene, root, px, py, thumb);
@@ -1262,9 +1262,11 @@ fn draw_entity_status(
     engine: &mut koru_draw::text::TextEngine,
     px: f32,
     y: f32,
+    pw: f32,
     text: &str,
 ) {
-    let row = engine.simple_layout(text, theme::role::meta());
+    let fitted = engine.elided(text, theme::role::meta(), (pw - 20.0).max(40.0));
+    let row = engine.simple_layout(&fitted, theme::role::meta());
     draw_layout(
         scene,
         root,

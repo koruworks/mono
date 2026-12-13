@@ -171,6 +171,33 @@ impl RestoredContent {
     }
 }
 
+/// The longest workspace name the account surfaces carry, in characters: the
+/// `cloud-usage-workspaces-v1` wire's own bound on `display_name`.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 1024;
+
+impl RestoredContent {
+    /// The workspace's name as its verified manifest holds it (`meta.name`),
+    /// for the account surfaces that list a workspace beside its usage.
+    ///
+    /// `None` for anything but a workspace manifest, and for a name that is
+    /// missing, not a string, blank, or longer than
+    /// [`MAX_WORKSPACE_NAME_CHARS`] — the surfaces then say "Workspace"
+    /// rather than show a truncated or invented name. The name is customer
+    /// content: callers keep it out of logs.
+    pub fn workspace_name(&self) -> Option<String> {
+        if self.proof.unit != Unit::WorkspaceManifest {
+            return None;
+        }
+        let Some(ValueOrContainer::Value(LoroValue::String(name))) =
+            self.doc.get_map("meta").get("name")
+        else {
+            return None;
+        };
+        (!name.trim().is_empty() && name.chars().count() <= MAX_WORKSPACE_NAME_CHARS)
+            .then(|| name.to_string())
+    }
+}
+
 fn uuid_value(map: &LoroMap, key: &str) -> Result<CloudId, StrictReferenceError> {
     let Some(ValueOrContainer::Value(LoroValue::String(value))) = map.get(key) else {
         return Err(StrictReferenceError::Identity);

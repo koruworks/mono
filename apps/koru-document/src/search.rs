@@ -156,6 +156,7 @@ pub struct LocalSearch {
     toast: Option<Toast>,
     undo: Option<UndoBatch>,
     standalone_title: Option<(NodeId, String)>,
+    labels_dirty: bool,
     /// How many times [`refresh`](Self::refresh) has been asked to re-scan.
     ///
     /// Counted rather than inferred: a re-scan is idempotent, so running it
@@ -186,6 +187,7 @@ impl LocalSearch {
             toast: None,
             undo: None,
             standalone_title: None,
+            labels_dirty: false,
             refreshes: 0,
         }
     }
@@ -335,8 +337,10 @@ impl LocalSearch {
             return;
         }
         if select {
+            self.settle_labels(editor);
             self.select_active(ws, editor);
         }
+        self.labels_dirty = false;
         self.open = false;
         self.subpanel = Subpanel::None;
         self.focus = Field::Query;
@@ -361,6 +365,7 @@ impl LocalSearch {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        self.settle_labels(editor);
         if self.open {
             koru_ui::keys::debug::write(format_args!(
                 "[Koru][local-search] key focus={:?} key={} text={} effective_mods={} query_selected={} replacement_selected={} query_dragging={} replacement_dragging={}",
@@ -517,6 +522,7 @@ impl LocalSearch {
         if !layout.panel.contains(x, y) {
             return false;
         }
+        self.settle_labels(editor);
         let Some(hit) = hit_at(&layout, x, y) else {
             return true;
         };
@@ -769,6 +775,7 @@ impl LocalSearch {
     }
 
     pub fn refresh(&mut self, editor: &mut Editor) {
+        self.labels_dirty = false;
         self.refreshes = self.refreshes.saturating_add(1);
         if !self.open {
             return;
@@ -789,12 +796,25 @@ impl LocalSearch {
         self.reveal_active(editor);
     }
 
-    /// **The words read out of a picture arrived or changed** (OCR), while the
+    /// A title update can reach a hidden tab. Remember it without scanning or
+    /// laying out that tab; its next frame or Find action settles the labels.
+    pub fn labels_changed(&mut self) {
+        self.labels_dirty = self.open;
+    }
+
+    pub fn settle_labels(&mut self, editor: &mut Editor) {
+        if std::mem::take(&mut self.labels_dirty) {
+            self.cached_text_changed(editor);
+        }
+    }
+
+    /// Inline labels or words read out of a picture changed while the
     /// bar may be open. Matches are found again, but unlike
     /// [`refresh`](Self::refresh), which is a new query, the match being looked
     /// at stays the one being looked at and the page does not move. Only when
     /// it is gone, or there was none, does this land the way a query does.
-    pub fn picture_texts_changed(&mut self, editor: &mut Editor) {
+    pub fn cached_text_changed(&mut self, editor: &mut Editor) {
+        self.labels_dirty = false;
         if !self.open {
             return;
         }
@@ -1766,6 +1786,8 @@ fn toast_geometry(editor: &Editor) -> (Rect, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod navigation;
     use koru_core::WorkspaceId;
     use koru_core::node::Node;
     use koru_core::schema::Parent;
@@ -1957,7 +1979,7 @@ mod tests {
         assert_eq!(looking_at.node, ids[2]);
 
         assert!(editor.set_picture_text(PICTURE, Some("receipt")));
-        search.picture_texts_changed(&mut editor);
+        search.cached_text_changed(&mut editor);
         assert_eq!(search.matches.len(), 3);
         assert!(
             search.matches[search.active.unwrap()].same_target(&looking_at),
@@ -1969,7 +1991,7 @@ mod tests {
             "no change"
         );
         assert!(editor.set_picture_text(PICTURE, None));
-        search.picture_texts_changed(&mut editor);
+        search.cached_text_changed(&mut editor);
         assert_eq!(search.matches.len(), 2);
     }
 

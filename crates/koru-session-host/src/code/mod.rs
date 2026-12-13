@@ -84,10 +84,18 @@ pub trait SessionControl {
 
 /// Build the platform shell argv for `koru.setup` (C7).
 pub fn setup_command_argv(command: &str) -> Vec<String> {
-    setup_command_argv_for(command, cfg!(windows), std::env::var("SHELL").ok().as_deref())
+    setup_command_argv_for(
+        command,
+        cfg!(windows),
+        std::env::var("SHELL").ok().as_deref(),
+    )
 }
 
-pub fn setup_command_argv_for(command: &str, windows: bool, unix_shell: Option<&str>) -> Vec<String> {
+pub fn setup_command_argv_for(
+    command: &str,
+    windows: bool,
+    unix_shell: Option<&str>,
+) -> Vec<String> {
     if windows {
         vec![
             "powershell.exe".to_owned(),
@@ -116,11 +124,7 @@ impl RepoQueues {
     pub fn lock_for(&self, common_dir: &str, case_insensitive: bool) -> Arc<Mutex<()>> {
         let key = normalize_path_for_compare(common_dir, case_insensitive);
         let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            guard
-                .entry(key)
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
+        Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
     }
 }
 
@@ -210,7 +214,12 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         Ok(parse_worktree_list(&out.stdout))
     }
 
-    fn private_git_dir_for(&self, worktree_path: &str, common_dir: &str, missing: bool) -> Option<String> {
+    fn private_git_dir_for(
+        &self,
+        worktree_path: &str,
+        common_dir: &str,
+        missing: bool,
+    ) -> Option<String> {
         if !missing {
             if let Ok(out) = self.git.run(&cmd_absolute_git_dir(worktree_path))
                 && out.success()
@@ -288,7 +297,10 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
     }
 
     /// `ListWorktrees` (§8)
-    pub fn list_worktrees(&self, project_root: &str) -> Result<WorktreeListOutcome, SessionFailure> {
+    pub fn list_worktrees(
+        &self,
+        project_root: &str,
+    ) -> Result<WorktreeListOutcome, SessionFailure> {
         let probe = match self.probe_repo(project_root) {
             Ok(probe) => probe,
             Err(ProbeFailure::NotARepository) => return Ok(WorktreeListOutcome::NotARepository),
@@ -308,12 +320,12 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             }
         };
 
-        let entries = self.list_git_worktrees(&probe.toplevel).map_err(|message| {
-            SessionFailure {
+        let entries = self
+            .list_git_worktrees(&probe.toplevel)
+            .map_err(|message| SessionFailure {
                 code: ErrorCode::Internal,
                 message,
-            }
-        })?;
+            })?;
         let config = self.read_config(&probe.common_dir);
 
         let worktrees = entries
@@ -432,7 +444,10 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         }
         let numstat = parse_numstat(&diff_out.stdout);
 
-        let status_out = self.git.run(&cmd_status_porcelain(worktree_path, false)).ok()?;
+        let status_out = self
+            .git
+            .run(&cmd_status_porcelain(worktree_path, false))
+            .ok()?;
         if !status_out.success() {
             return None;
         }
@@ -496,7 +511,9 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         sessions: &dyn SessionControl,
     ) -> Result<WorktreeCreated, SessionFailure> {
         let probe = self.probe_repo_or_fail(project_root)?;
-        let repo_lock = self.queues.lock_for(&probe.common_dir, self.case_insensitive);
+        let repo_lock = self
+            .queues
+            .lock_for(&probe.common_dir, self.case_insensitive);
         let _guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
 
         if !is_valid_worktree_name(name) {
@@ -522,7 +539,8 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
                 .enumerate()
                 .find(|(_, e)| paths_equal(&e.path, existing_path, self.case_insensitive))
             {
-                let private_dir = self.private_git_dir_for(&entry.path, &probe.common_dir, entry.prunable);
+                let private_dir =
+                    self.private_git_dir_for(&entry.path, &probe.common_dir, entry.prunable);
                 if let Some(dir) = private_dir {
                     let task_path = Path::new(&dir).join(KORU_TASK_FILE);
                     if let Ok(Some(saved_task)) = self.fs.read_utf8(&task_path)
@@ -594,11 +612,9 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         }
 
         // Read back the actual commit OID and private Git directory from the new worktree.
-        let base_oid = self
-            .resolve_oid(&wt_path, "HEAD")
-            .ok_or_else(|| {
-                internal_error("worktree created, but could not read its HEAD commit".to_owned())
-            })?;
+        let base_oid = self.resolve_oid(&wt_path, "HEAD").ok_or_else(|| {
+            internal_error("worktree created, but could not read its HEAD commit".to_owned())
+        })?;
         let private_git_dir = self
             .private_git_dir_for(&wt_path, &probe.common_dir, false)
             .ok_or_else(|| {
@@ -621,7 +637,11 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         let cfg_file = Self::config_path(&probe.common_dir);
         let section = format!("koruWorktree.{name}");
         self.write_config_key(&cfg_file, &format!("{section}.path"), &wt_path)?;
-        self.write_config_key(&cfg_file, &format!("{section}.created"), &now_ms.to_string())?;
+        self.write_config_key(
+            &cfg_file,
+            &format!("{section}.created"),
+            &now_ms.to_string(),
+        )?;
         self.write_config_key(&cfg_file, &format!("{section}.baseRef"), base)?;
         self.write_config_key(&cfg_file, &format!("{section}.baseOid"), &base_oid)?;
 
@@ -690,13 +710,15 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         })
     }
 
-    fn prepare_base_ref(&self, toplevel: &str, base: &str) -> Result<(String, bool), SessionFailure> {
+    fn prepare_base_ref(
+        &self,
+        toplevel: &str,
+        base: &str,
+    ) -> Result<(String, bool), SessionFailure> {
         // Check whether `base` is a remote ref `<remote>/<branch>`:
         // Either `refs/remotes/<base>` already exists, or `<remote>/<branch>` has a
         // slash and is not a local branch (`refs/heads/<base>`).
-        let remote_candidate = base
-            .strip_prefix("refs/remotes/")
-            .unwrap_or(base);
+        let remote_candidate = base.strip_prefix("refs/remotes/").unwrap_or(base);
         let is_local_branch = self
             .resolve_oid(toplevel, &format!("refs/heads/{base}"))
             .is_some();
@@ -725,9 +747,7 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             }
             return Err(SessionFailure {
                 code: ErrorCode::InvalidRequest,
-                message: format!(
-                    "Could not fetch {remote}/{branch} and no local copy exists"
-                ),
+                message: format!("Could not fetch {remote}/{branch} and no local copy exists"),
             });
         }
 
@@ -778,7 +798,8 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             .find(|e| paths_equal(&e.path, worktree_path, self.case_insensitive))
             .ok_or_else(|| not_found("worktree not found"))?;
         let missing = entry.prunable || !self.fs.path_exists(Path::new(&entry.path));
-        let Some(private_dir) = self.private_git_dir_for(&entry.path, &probe.common_dir, missing) else {
+        let Some(private_dir) = self.private_git_dir_for(&entry.path, &probe.common_dir, missing)
+        else {
             return Ok(PendingTaskResult::None);
         };
         let task_path = Path::new(&private_dir).join(KORU_TASK_FILE);
@@ -796,7 +817,9 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         worktree_path: &str,
     ) -> Result<(), SessionFailure> {
         let probe = self.probe_repo_or_fail(project_root)?;
-        let repo_lock = self.queues.lock_for(&probe.common_dir, self.case_insensitive);
+        let repo_lock = self
+            .queues
+            .lock_for(&probe.common_dir, self.case_insensitive);
         let _guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
 
         let entries = self
@@ -831,7 +854,9 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         mode: &str,
     ) -> Result<(), SessionFailure> {
         let probe = self.probe_repo_or_fail(project_root)?;
-        let repo_lock = self.queues.lock_for(&probe.common_dir, self.case_insensitive);
+        let repo_lock = self
+            .queues
+            .lock_for(&probe.common_dir, self.case_insensitive);
         let _guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
 
         let entries = self
@@ -912,11 +937,10 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         }
 
         // Step 3: Stop every Koru-owned session inside the folder (§7).
-        if let Err(stuck) = sessions.stop_sessions_in_worktree(&initial_entry.path, STOP_SESSIONS_TIMEOUT) {
-            let names: Vec<String> = stuck
-                .iter()
-                .map(|s| s.display_name.clone())
-                .collect();
+        if let Err(stuck) =
+            sessions.stop_sessions_in_worktree(&initial_entry.path, STOP_SESSIONS_TIMEOUT)
+        {
+            let names: Vec<String> = stuck.iter().map(|s| s.display_name.clone()).collect();
             let message = if names.is_empty() {
                 "A session inside the worktree did not stop within 10 seconds".to_owned()
             } else {
@@ -933,7 +957,9 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         }
 
         // Serialize removal + config writes per repository (§5).
-        let repo_lock = self.queues.lock_for(&probe.common_dir, self.case_insensitive);
+        let repo_lock = self
+            .queues
+            .lock_for(&probe.common_dir, self.case_insensitive);
         let _guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
 
         // Step 4: Check again now that Koru's own writers are stopped (§7).
@@ -1098,7 +1124,10 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
                 }
                 Ok(out) => {
                     unpublished.push(UnpublishedCommit::InspectionFailed {
-                        detail: non_empty_err(&out.stderr_text(), "could not inspect detached HEAD"),
+                        detail: non_empty_err(
+                            &out.stderr_text(),
+                            "could not inspect detached HEAD",
+                        ),
                     });
                 }
                 Err(err) => {
@@ -1119,7 +1148,8 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             match self.fs.find_git_dirs_under_modules(&modules_path) {
                 Ok(dirs) => {
                     for dir in dirs {
-                        let display = submodule_display_from_modules(&modules_path, Path::new(&dir));
+                        let display =
+                            submodule_display_from_modules(&modules_path, Path::new(&dir));
                         let norm = normalize_path_for_compare(&dir, self.case_insensitive);
                         submodule_git_dirs.entry(norm).or_insert((dir, display));
                     }
@@ -1245,7 +1275,9 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
                     let git_dir = gd_out.stdout_text();
                     if git_dir.is_empty() {
                         unpublished.push(UnpublishedCommit::InspectionFailed {
-                            detail: format!("could not locate Git directory for submodule {display}"),
+                            detail: format!(
+                                "could not locate Git directory for submodule {display}"
+                            ),
                         });
                         continue;
                     }
@@ -1290,14 +1322,24 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         settings: &ProjectGitSettings,
     ) -> Result<(), SessionFailure> {
         let probe = self.probe_repo_or_fail(project_root)?;
-        let repo_lock = self.queues.lock_for(&probe.common_dir, self.case_insensitive);
+        let repo_lock = self
+            .queues
+            .lock_for(&probe.common_dir, self.case_insensitive);
         let _guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
 
         let cfg_file = Self::config_path(&probe.common_dir);
-        self.set_or_unset(&cfg_file, "koru.worktreeFolder", settings.worktree_folder.as_deref())?;
+        self.set_or_unset(
+            &cfg_file,
+            "koru.worktreeFolder",
+            settings.worktree_folder.as_deref(),
+        )?;
         self.set_or_unset(&cfg_file, "koru.setup", settings.setup.as_deref())?;
         self.set_or_unset(&cfg_file, "koru.agent", settings.agent.as_deref())?;
-        self.set_or_unset(&cfg_file, "koru.branchPrefix", settings.branch_prefix.as_deref())?;
+        self.set_or_unset(
+            &cfg_file,
+            "koru.branchPrefix",
+            settings.branch_prefix.as_deref(),
+        )?;
         Ok(())
     }
 
@@ -1318,10 +1360,15 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         }
     }
 
-    fn probe_repo_or_fail(&self, project_root: &str) -> Result<koru_git::RepoProbe, SessionFailure> {
+    fn probe_repo_or_fail(
+        &self,
+        project_root: &str,
+    ) -> Result<koru_git::RepoProbe, SessionFailure> {
         match self.probe_repo(project_root) {
             Ok(probe) => Ok(probe),
-            Err(ProbeFailure::NotARepository) => Err(invalid_request("project is not a Git repository")),
+            Err(ProbeFailure::NotARepository) => {
+                Err(invalid_request("project is not a Git repository"))
+            }
             Err(ProbeFailure::GitUnavailable { found_version }) => Err(SessionFailure {
                 code: ErrorCode::InvalidRequest,
                 message: match found_version {

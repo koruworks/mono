@@ -701,17 +701,6 @@ const fn values(
     }
 }
 
-/// Shared Rust that ships in the desktop app: the Windows source is the
-/// production one, macOS and Linux build the same source unverified, and no
-/// mobile equivalent has been audited.
-const DESKTOP_SHARED: [(Platform, Availability); 5] = [
-    (Platform::Windows, Availability::Existing),
-    (Platform::MacOs, Availability::SharedSourceUnverified),
-    (Platform::Linux, Availability::SharedSourceUnverified),
-    (Platform::Android, Availability::NotAudited),
-    (Platform::Ios, Availability::NotAudited),
-];
-
 /// Shared desktop Rust, with what each phone has in its place. The phones
 /// link no Koru drawing crate, so a phone cell is never this source: it is
 /// the phone's own screen or control that plays the role
@@ -719,7 +708,7 @@ const DESKTOP_SHARED: [(Platform, Availability); 5] = [
 /// system's ([`Availability::NativeOwned`]), nothing
 /// ([`Availability::Unavailable`]) or a decision that it never crosses
 /// ([`Availability::NotApplicable`]). Settled against the native sources in
-/// batch 4; the desktop cells are [`DESKTOP_SHARED`]'s.
+/// batch 4; Windows is existing and macOS/Linux are shared-source unverified.
 const fn desktop_and(android: Availability, ios: Availability) -> [(Platform, Availability); 5] {
     [
         (Platform::Windows, Availability::Existing),

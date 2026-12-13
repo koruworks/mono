@@ -377,8 +377,7 @@ impl MainView {
         resume_config_dir: Option<std::path::PathBuf>,
         split: Option<koru_editor::SplitSide>,
     ) -> u64 {
-        let custom_name = tab_label
-            .filter(|s| !s.trim().is_empty());
+        let custom_name = tab_label.filter(|s| !s.trim().is_empty());
         let label = custom_name
             .clone()
             .unwrap_or_else(|| profile.fallback_display_name().to_owned());
@@ -1268,6 +1267,13 @@ impl MainView {
                 self.provider_readiness = Some(providers);
                 self.update_delegate_readiness();
                 self.sync_agent_providers();
+                self.ai_chat.refresh_agent_status();
+                self.each_tab_mut(|tab| {
+                    if let Some(chat) = tab.view.chat_view_mut() {
+                        chat.refresh_agent_status();
+                    }
+                    false
+                });
                 true
             }
             // §7.4, the moment the host says so rather than on the refresh

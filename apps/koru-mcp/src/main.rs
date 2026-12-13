@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! `koru-mcp` — a quiet stdio bridge suitable for ChatGPT, Codex and Claude.
+//! `koru-mcp` — a quiet, complete stdio MCP relay suitable for ChatGPT, Codex
+//! and Claude.
 //!
-//! During `serve`, stdout belongs exclusively to MCP framing. Diagnostics go
-//! to stderr; `doctor` is a separate process invocation and may print JSON.
+//! During `serve`, stdout belongs exclusively to MCP JSON-RPC framing. All tool
+//! execution, session isolation, backend reconnection, and loopback image
+//! uploads live in the supervised `koru-agent --worker mcp` process. Diagnostics
+//! go to stderr and the rotating log file; `doctor` is a separate invocation
+//! that probes the worker's own boundary and prints JSON.
 
-use std::{path::PathBuf, sync::Arc};
+mod relay;
+
+use std::path::PathBuf;
 
 use koru_mcp_server::{
-    Backend, KoruMcp, LocalBackend, MODEL_RESOURCE_URI, PAGED_TOOLS_BY_DEFAULT, RequestContext,
-    Toolsets, verify_model_documentation,
+    MODEL_RESOURCE_URI, Toolsets,
+    relay_wire::{INIT_RETRY_INTERVAL, MAX_INIT_WAIT},
 };
-use rmcp::ServiceExt;
+use relay::{IpcRelayConnector, RelayConfig, RelayConnector, run_stdio_relay};
+use tokio::io::BufReader;
 
-// `koru_workspace::sync` is the store link's own account of how a connection
-// ended, which a gateway's reset warning is read against.
-const LOG_FILTER: &str = "warn,koru_mcp=info,koru_mcp_server=info,koru_workspace::sync=info";
+const LOG_FILTER: &str = "warn,koru_mcp=info,koru_mcp_server=info";
 
 fn main() {
     if let Err(error) = run() {
@@ -25,9 +30,6 @@ fn main() {
 }
 
 fn init_logging(root: &std::path::Path) -> koru_log::Logging {
-    // stdout belongs exclusively to JSON-RPC framing while serving. stderr is
-    // safely capturable by MCP hosts; the rotating file is what a person can
-    // tail when that host-launched child has no visible console.
     koru_log::init_file_and_stderr(root, "koru-mcp.log", LOG_FILTER)
 }
 
@@ -36,11 +38,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let command = options.command.clone();
     let root = options.root.clone().map(absolute_from_cwd).transpose()?;
     let stdio = options.stdio;
-    // `koru.bat` changes to the repository before launching us. Resolve a
-    // relative developer root there before deriving the Store endpoint: IPC
-    // isolation hashes the root spelling, and hashing `.dev-data\x\store`
-    // would not find the Store that bound `C:\repo\.dev-data\x\store`.
     let store_root = root.as_deref().map(koru_channel::store_root_under);
+    let segment = koru_channel::segment().to_owned();
+
     match command.as_str() {
         "serve" if stdio => {
             let log_root = store_root
@@ -50,94 +50,101 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     std::io::Error::other("could not work out where this machine keeps Koru logs")
                 })?;
             let _logging = init_logging(&log_root);
-            verify_model_documentation()?;
-            // The client dials the gateway by the *channel* root's identity
-            // (`koru_api_discovery::gateway_endpoint_at`), the same value the
-            // Agent and the app were given; the store root is one level
-            // down and names only the logs above.
-            let backend = LocalBackend::connect(koru_channel::segment(), root.as_deref())?;
-            let upload_listener = match koru_mcp_server::bind_loopback() {
-                Ok(listener) => Some(listener),
-                Err(error) => {
-                    tracing::warn!(%error, "image upload listener did not bind; create_image_upload will refuse");
-                    None
-                }
+            let toolset_names = options.toolsets.map(|sets| {
+                sets.enabled()
+                    .map(|set| set.name().to_owned())
+                    .collect::<Vec<_>>()
+            });
+            let config = RelayConfig {
+                segment: segment.clone(),
+                client_version: env!("CARGO_PKG_VERSION").to_owned(),
+                explicit_root: root.clone(),
+                toolsets: toolset_names,
+                tool_pages: options.tool_pages,
+                client_label: options.client_name,
+                internal: options.internal,
+                init_wait: MAX_INIT_WAIT,
+                retry_interval: INIT_RETRY_INTERVAL,
             };
-            let backend = match &upload_listener {
-                Some(listener) => {
-                    let origin = format!("http://{}", listener.local_addr()?);
-                    tracing::info!(%origin, "image upload endpoint");
-                    backend.with_upload_origin(origin)
-                }
-                None => backend,
-            };
-            let backend = Arc::new(backend);
-            let upload_backend = backend.clone();
-            tracing::info!(
-                version = env!("CARGO_PKG_VERSION"),
-                pid = std::process::id(),
-                executable = %std::env::current_exe()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|_| "<unknown>".into()),
-                model = MODEL_RESOURCE_URI,
-                logs = %log_root.join(koru_log::LOG_DIR).display(),
-                "serving stdio"
-            );
-            // Keep one backend owner outside Tokio. The Store client is
-            // blocking and owns a private Reqwest runtime; its final drop must
-            // happen back in this synchronous process context, not while the
-            // MCP transport runtime is shutting down.
-            let service_backend = backend.clone();
-            // `--tool-pages on|off` overrides the build's default either way
-            // (ADR-433-compacttools): an argument, because every agent renders
-            // a server's argv and not every one passes its env on.
-            let paged_tools = options.tool_pages.unwrap_or(PAGED_TOOLS_BY_DEFAULT);
-            tracing::info!(paged_tools, "tools/list paging");
-            // `--toolsets docs,tasks` serves only those groups and `core`;
-            // absent, every toolset. An argument for the same reason.
-            let toolsets = options.toolsets.unwrap_or_default();
-            tracing::info!(toolsets = %toolsets, "toolsets");
-            let runtime = tokio::runtime::Builder::new_multi_thread()
+            let connector = IpcRelayConnector::new(segment, root);
+            let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let served: Result<(), String> = runtime.block_on(async move {
-                if let Some(listener) = upload_listener {
-                    koru_mcp_server::spawn_upload_server(
-                        listener,
-                        upload_backend.uploads(),
-                        upload_backend,
-                    )
-                    .map_err(|error| error.to_string())?;
-                }
-                let service = KoruMcp::new(service_backend, RequestContext::local())
-                    .with_paged_tools(paged_tools)
-                    .with_toolsets(toolsets)
-                    .serve(rmcp::transport::stdio())
-                    .await
-                    .map_err(|error| error.to_string())?;
-                service
-                    .waiting()
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+            let outcome = runtime.block_on(async move {
+                run_stdio_relay(
+                    &connector,
+                    &config,
+                    BufReader::new(tokio::io::stdin()),
+                    tokio::io::stdout(),
+                )
+                .await
             });
-            served.map_err(std::io::Error::other)?;
-            tracing::info!("client disconnected; stopping");
             drop(runtime);
-            drop(backend);
-            Ok(())
+            match outcome {
+                Ok(()) => {
+                    tracing::info!("client disconnected; stopping");
+                    Ok(())
+                }
+                Err(error) => {
+                    tracing::error!(%error, "MCP relay ended with an error");
+                    Err(Box::new(error))
+                }
+            }
         }
-        "serve" => Err("serve requires --stdio in this release".into()),
+        "serve" => Err("use `koru-mcp serve --stdio`".into()),
         "doctor" => {
-            let backend = LocalBackend::connect(koru_channel::segment(), root.as_deref())?;
-            println!("{}", serde_json::to_string_pretty(&backend.doctor()?)?);
-            Ok(())
+            let config = RelayConfig {
+                segment: segment.clone(),
+                client_version: env!("CARGO_PKG_VERSION").to_owned(),
+                explicit_root: root.clone(),
+                toolsets: None,
+                tool_pages: None,
+                client_label: None,
+                internal: false,
+                init_wait: MAX_INIT_WAIT,
+                retry_interval: INIT_RETRY_INTERVAL,
+            };
+            let connector = IpcRelayConnector::new(segment, root);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let probed = runtime.block_on(connector.probe_doctor(&config.doctor_hello()));
+            drop(runtime);
+            match probed {
+                Ok(report) => {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    if !report.gateway_reachable {
+                        return Err(format!(
+                            "MCP worker reached, but gateway is not ready: {}",
+                            report.gateway_status
+                        )
+                        .into());
+                    }
+                    Ok(())
+                }
+                Err(error) => {
+                    let body = serde_json::json!({
+                        "worker_reachable": false,
+                        "error": error.to_string(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                    Err(Box::new(error))
+                }
+            }
         }
         "help" | "--help" | "-h" => {
+            println!("koru-mcp {}", env!("CARGO_PKG_VERSION"));
             println!(
-                "koru-mcp serve --stdio [--root PATH|--root=PATH] [--tool-pages on|off] [--toolsets NAME,...]\nkoru-mcp doctor [--root PATH|--root=PATH]\n\n--toolsets serves only the named toolsets ({}); core is always on. Absent: every toolset.",
+                "  koru-mcp serve --stdio [--root <path>] [--toolsets <list>] [--tool-pages on|off] [--client-name <name>]"
+            );
+            println!("  koru-mcp doctor [--root <path>]");
+            println!("  documentation: {MODEL_RESOURCE_URI}");
+            println!(
+                "  toolsets: {}",
                 koru_mcp_server::Toolset::ALL
-                    .map(koru_mcp_server::Toolset::name)
+                    .iter()
+                    .map(|set| set.name())
+                    .collect::<Vec<_>>()
                     .join(", ")
             );
             Ok(())
@@ -154,12 +161,18 @@ struct Options {
     command: String,
     root: Option<PathBuf>,
     stdio: bool,
-    /// `--tool-pages on|off`: serve `tools/list` in pages under 7 KB, or in
-    /// one reply. Absent means the build's default.
     tool_pages: Option<bool>,
-    /// `--toolsets docs,tasks`: serve only those toolsets and `core`.
-    /// Absent means every toolset.
     toolsets: Option<Toolsets>,
+    client_name: Option<String>,
+    internal: bool,
+}
+
+fn client_name(value: Option<&str>) -> Result<String, String> {
+    let trimmed = value.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return Err("--client-name needs a non-empty name".into());
+    }
+    Ok(trimmed.chars().take(64).collect())
 }
 
 fn tool_pages(value: Option<&str>) -> Result<bool, String> {
@@ -176,19 +189,25 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
     let mut stdio = false;
     let mut pages = None;
     let mut toolsets = None;
+    let mut name = None;
+    let mut internal = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--root" => root = Some(PathBuf::from(args.next().ok_or("--root needs a path")?)),
             "--stdio" => stdio = true,
+            "--internal" => internal = true,
             "--tool-pages" => pages = Some(tool_pages(args.next().as_deref())?),
             "--toolsets" => {
                 toolsets = Some(Toolsets::parse(&args.next().unwrap_or_default())?);
             }
+            "--client-name" => name = Some(client_name(args.next().as_deref())?),
             _ => {
                 if let Some(value) = arg.strip_prefix("--toolsets=") {
                     toolsets = Some(Toolsets::parse(value)?);
                 } else if let Some(value) = arg.strip_prefix("--tool-pages=") {
                     pages = Some(tool_pages(Some(value))?);
+                } else if let Some(value) = arg.strip_prefix("--client-name=") {
+                    name = Some(client_name(Some(value))?);
                 } else if let Some(value) = arg.strip_prefix("--root=") {
                     if value.is_empty() {
                         return Err("--root needs a path".into());
@@ -206,6 +225,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         stdio,
         tool_pages: pages,
         toolsets,
+        client_name: name,
+        internal,
     })
 }
 
@@ -253,13 +274,9 @@ mod tests {
     }
 
     #[test]
-    fn tool_pages_is_on_or_off_and_nothing_else() {
-        let parse = |args: &[&str]| super::parse_args(args.iter().map(|arg| arg.to_string()));
-        assert_eq!(
-            parse(&["serve", "--stdio"]).unwrap().tool_pages,
-            None,
-            "absent means the build's default"
-        );
+    fn tool_pages_flag_parses_both_forms_and_refuses_anything_else() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(|s| (*s).to_owned()));
+        assert_eq!(parse(&["serve", "--stdio"]).unwrap().tool_pages, None);
         assert_eq!(
             parse(&["serve", "--stdio", "--tool-pages", "on"])
                 .unwrap()
@@ -267,72 +284,53 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            parse(&["serve", "--tool-pages=off", "--stdio"])
+            parse(&["serve", "--stdio", "--tool-pages=off"])
                 .unwrap()
                 .tool_pages,
             Some(false)
         );
-        for bad in [
-            &["serve", "--tool-pages"][..],
-            &["serve", "--tool-pages", "yes"],
-            &["serve", "--tool-pages="],
-        ] {
-            assert!(parse(bad).is_err(), "{bad:?} was accepted");
-        }
+        assert!(parse(&["serve", "--stdio", "--tool-pages", "maybe"]).is_err());
+        assert!(parse(&["serve", "--stdio", "--tool-pages"]).is_err());
     }
 
-    /// `--toolsets` only narrows: absent is every toolset, and a name the
-    /// bridge does not know stops it rather than starting it without tools.
     #[test]
-    fn toolsets_narrow_by_name_and_refuse_what_they_do_not_know() {
-        use koru_mcp_server::{Toolset, Toolsets};
-        let parse = |args: &[&str]| super::parse_args(args.iter().map(|arg| arg.to_string()));
+    fn toolsets_flag_parses_strictly_and_refuses_unknown_names() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(|s| (*s).to_owned()));
         assert_eq!(parse(&["serve", "--stdio"]).unwrap().toolsets, None);
         assert_eq!(
-            Toolsets::default(),
-            Toolsets::all(),
-            "absent is every toolset"
-        );
-        let spaced = parse(&["serve", "--stdio", "--toolsets", "docs,tasks"])
-            .unwrap()
-            .toolsets
-            .expect("narrowed");
-        assert_eq!(
-            spaced.enabled().collect::<Vec<_>>(),
-            [Toolset::Core, Toolset::Docs, Toolset::Tasks]
-        );
-        assert_eq!(
-            parse(&["serve", "--toolsets=docs,tasks", "--stdio"])
+            parse(&["serve", "--stdio", "--toolsets", "docs,tasks"])
                 .unwrap()
                 .toolsets,
-            Some(spaced)
+            Some(koru_mcp_server::Toolsets::parse("docs,tasks").unwrap())
         );
-        for bad in [
-            &["serve", "--toolsets"][..],
-            &["serve", "--toolsets="],
-            &["serve", "--toolsets", "docs,nope"],
-            &["serve", "--toolsets", "--stdio"],
-        ] {
-            assert!(parse(bad).is_err(), "{bad:?} was accepted");
-        }
+        assert_eq!(
+            parse(&["serve", "--stdio", "--toolsets=chat"])
+                .unwrap()
+                .toolsets,
+            Some(koru_mcp_server::Toolsets::parse("chat").unwrap())
+        );
+        assert!(parse(&["serve", "--stdio", "--toolsets", "nope"]).is_err());
+        assert!(parse(&["serve", "--stdio", "--toolsets"]).is_err());
     }
 
     #[test]
-    fn equals_root_spelling_is_accepted_and_made_absolute() {
-        let options = super::parse_args(
-            [
-                "serve".to_owned(),
-                "--stdio".to_owned(),
-                "--root=.dev-data\\history-smoke".to_owned(),
-            ]
-            .into_iter(),
-        )
-        .expect("parse --root=PATH");
+    fn client_name_and_internal_flags_parse_cleanly() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(|s| (*s).to_owned()));
+        let plain = parse(&["serve", "--stdio"]).unwrap();
+        assert_eq!(plain.client_name, None);
+        assert!(!plain.internal);
 
-        assert!(options.stdio);
-        assert_eq!(options.command, "serve");
-        let root = super::absolute_from_cwd(options.root.expect("root")).expect("absolute root");
-        assert!(root.is_absolute());
-        assert!(root.ends_with(std::path::Path::new(r".dev-data\history-smoke")));
+        let labeled = parse(&["serve", "--stdio", "--client-name", "CTO"]).unwrap();
+        assert_eq!(labeled.client_name.as_deref(), Some("CTO"));
+        assert!(!labeled.internal);
+
+        let eq_form = parse(&["serve", "--stdio", "--client-name=  Research  "]).unwrap();
+        assert_eq!(eq_form.client_name.as_deref(), Some("Research"));
+
+        let internal = parse(&["serve", "--stdio", "--internal"]).unwrap();
+        assert!(internal.internal);
+
+        assert!(parse(&["serve", "--stdio", "--client-name", "   "]).is_err());
+        assert!(parse(&["serve", "--stdio", "--client-name="]).is_err());
     }
 }

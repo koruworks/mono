@@ -11,7 +11,12 @@ use crate::runner::{GitCallKind, GitInvocation};
 
 /// `git --version`
 pub fn cmd_version() -> GitInvocation {
-    GitInvocation::new(None, vec!["--version".to_owned()], GitCallKind::Read, "git --version")
+    GitInvocation::new(
+        None,
+        vec!["--version".to_owned()],
+        GitCallKind::Read,
+        "git --version",
+    )
 }
 
 /// `git rev-parse --path-format=absolute --show-toplevel --git-common-dir`
@@ -323,11 +328,7 @@ pub fn cmd_merge_base(cwd: &str, a_oid: &str, b_oid: &str) -> Result<GitInvocati
     }
     Ok(GitInvocation::new(
         Some(cwd.to_owned()),
-        vec![
-            "merge-base".to_owned(),
-            a_oid.to_owned(),
-            b_oid.to_owned(),
-        ],
+        vec!["merge-base".to_owned(), a_oid.to_owned(), b_oid.to_owned()],
         GitCallKind::Read,
         "git merge-base <oid> <oid>",
     ))
@@ -475,11 +476,7 @@ pub fn cmd_branch_unpublished(cwd: &str, branch: &str) -> Result<GitInvocation, 
 pub fn cmd_ls_files_stage(cwd: &str) -> GitInvocation {
     GitInvocation::new(
         Some(cwd.to_owned()),
-        vec![
-            "ls-files".to_owned(),
-            "--stage".to_owned(),
-            "-z".to_owned(),
-        ],
+        vec!["ls-files".to_owned(), "--stage".to_owned(), "-z".to_owned()],
         GitCallKind::Read,
         "git ls-files --stage -z",
     )

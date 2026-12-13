@@ -2628,6 +2628,172 @@ fn a_move_does_not_care_whether_documents_are_open() {
     );
 }
 
+// ---------------------------------------------------------- batch import
+
+fn a_page_snapshot(text: &str) -> Vec<u8> {
+    let doc = loro::LoroDoc::new();
+    doc.get_text("body").insert(0, text).unwrap();
+    doc.commit();
+    doc.export(loro::ExportMode::Snapshot).unwrap()
+}
+
+fn importing(
+    id: DocumentId,
+    title: &str,
+    parent: Option<DocumentId>,
+    snapshot: Vec<u8>,
+) -> koru_store_core::service::ImportDocument {
+    koru_store_core::service::ImportDocument {
+        id,
+        title: title.into(),
+        kind: "page".into(),
+        mime: None,
+        parent,
+        index: None,
+        trashed_at: None,
+        snapshot,
+    }
+}
+
+/// A batch is one change to the workspace's list: every document is listed
+/// in the order it was sent, a later one may sit under an earlier one, and
+/// each is readable and survives a restart.
+#[test]
+fn a_batch_of_imported_documents_is_listed_in_order_and_survives_a_restart() {
+    let mut fixture = Fixture::new();
+    let workspace = fixture.a_workspace();
+    let notebook = DocumentId::new();
+    let first = DocumentId::new();
+    let second = DocumentId::new();
+
+    let (outcomes, delta) = fixture
+        .store
+        .import_documents(
+            workspace,
+            vec![
+                importing(notebook, "Notebook", None, a_page_snapshot("notebook")),
+                importing(first, "First", Some(notebook), a_page_snapshot("first")),
+                importing(second, "Second", Some(notebook), a_page_snapshot("second")),
+            ],
+            at(60),
+        )
+        .unwrap();
+
+    assert_eq!(
+        outcomes.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+        [notebook, first, second]
+    );
+    assert!(!delta.is_empty(), "one publication for the whole batch");
+    let listed = |store: &mut TestStore| -> Vec<(String, Option<DocumentId>)> {
+        store
+            .documents(workspace)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| [notebook, first, second].contains(&entry.id))
+            .map(|entry| (entry.title, entry.parent))
+            .collect()
+    };
+    let expected = vec![
+        ("Notebook".to_owned(), None),
+        ("First".to_owned(), Some(notebook)),
+        ("Second".to_owned(), Some(notebook)),
+    ];
+    assert_eq!(listed(&mut fixture.store), expected);
+    assert!(fixture.store.snapshot(workspace, second).is_ok());
+    fixture.restart();
+    assert_eq!(listed(&mut fixture.store), expected);
+    assert!(fixture.store.snapshot(workspace, second).is_ok());
+}
+
+/// A document the Store cannot take is refused in its own place, and the
+/// ones around it are stored: an empty snapshot, an id the workspace already
+/// has, and a parent it does not have.
+#[test]
+fn a_refused_document_in_a_batch_leaves_the_others_stored() {
+    let mut fixture = Fixture::new();
+    let workspace = fixture.a_workspace();
+    let good = DocumentId::new();
+    let empty = DocumentId::new();
+    let orphan = DocumentId::new();
+    let last = DocumentId::new();
+
+    let (outcomes, delta) = fixture
+        .store
+        .import_documents(
+            workspace,
+            vec![
+                importing(good, "Good", None, a_page_snapshot("good")),
+                importing(empty, "Empty", None, Vec::new()),
+                importing(good, "Again", None, a_page_snapshot("again")),
+                importing(
+                    orphan,
+                    "Orphan",
+                    Some(DocumentId::new()),
+                    a_page_snapshot("o"),
+                ),
+                importing(last, "Last", None, a_page_snapshot("last")),
+            ],
+            at(61),
+        )
+        .unwrap();
+
+    assert!(!delta.is_empty());
+    let codes: Vec<_> = outcomes
+        .iter()
+        .map(|outcome| outcome.as_ref().map_err(|error| error.code()).copied())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            Ok(good),
+            Err(koru_store_core::errors::Code::InvalidRequest),
+            Err(koru_store_core::errors::Code::DocumentExists),
+            Err(koru_store_core::errors::Code::DocumentNotFound),
+            Ok(last),
+        ]
+    );
+    let listed = titles(&mut fixture.store, workspace);
+    assert!(listed.contains(&"Good".to_owned()) && listed.contains(&"Last".to_owned()));
+    for refused in ["Empty", "Again", "Orphan"] {
+        assert!(
+            !listed.contains(&refused.to_owned()),
+            "{refused} was listed"
+        );
+    }
+    assert!(fixture.store.snapshot(workspace, empty).is_err());
+    assert!(fixture.store.snapshot(workspace, orphan).is_err());
+}
+
+/// Sending the same batch again, as an importer does when an answer is lost,
+/// stores nothing twice and says each document already exists.
+#[test]
+fn a_batch_sent_twice_stores_nothing_twice() {
+    let mut fixture = Fixture::new();
+    let workspace = fixture.a_workspace();
+    let id = DocumentId::new();
+    let batch = || vec![importing(id, "Once", None, a_page_snapshot("once"))];
+    fixture
+        .store
+        .import_documents(workspace, batch(), at(62))
+        .unwrap();
+    let before = titles(&mut fixture.store, workspace);
+
+    let (outcomes, delta) = fixture
+        .store
+        .import_documents(workspace, batch(), at(63))
+        .unwrap();
+
+    assert_eq!(
+        outcomes[0].as_ref().unwrap_err().code(),
+        koru_store_core::errors::Code::DocumentExists
+    );
+    assert!(
+        delta.is_empty(),
+        "nothing was added, so nothing is published"
+    );
+    assert_eq!(titles(&mut fixture.store, workspace), before);
+}
+
 // ------------------------------------------------------------- file notes
 
 /// A file in the store, as the import path registers one.

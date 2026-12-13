@@ -177,6 +177,9 @@ impl Database {
             [turn.session.to_string()],
         )?;
         tx.execute("UPDATE questions SET state='cancelled',delivery_state='sent' WHERE turn=?1 AND (state='open' OR delivery_state='pending')",[turn.id.to_string()])?;
+        if failed_start || row.2 == "needs_you" {
+            crate::routines::review::invalidate(&tx, id(row.1.clone())?, now)?;
+        }
         receipts::save(&tx, &subject, command, &digest, &answer, now)?;
         tx.commit()?;
         Ok(Receipt {

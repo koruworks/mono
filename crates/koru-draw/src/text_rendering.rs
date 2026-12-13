@@ -3,10 +3,11 @@
 //! One live raster preference shared by native windows and the Settings rows.
 //! Read once per composed frame, never per glyph or while laying out text.
 use crate::theme::preview::{self, PreviewSlot};
-use koru_settings::{TextRendering, TextRenderingPreferences};
+use koru_settings::{TextRendering, TextRenderingBackend, TextRenderingPreferences};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const MAX_TRACKED_SCENES: usize = 8;
 
@@ -73,6 +74,32 @@ pub fn take_surface_themes(scene: &vello::Scene) -> Vec<(Range<usize>, bool)> {
 }
 
 static CURRENT: RwLock<TextRenderingPreferences> = RwLock::new(TextRenderingPreferences::DEFAULT);
+static BACKEND: AtomicU8 = AtomicU8::new(TextRenderingBackend::platform_default().to_u8());
+
+/// The resolved GPU backend currently drawing native windows.
+pub fn backend() -> TextRenderingBackend {
+    TextRenderingBackend::from_u8(BACKEND.load(Ordering::Relaxed))
+}
+
+/// Record the resolved GPU backend. If live preferences still match the
+/// previous backend's defaults, they switch to the new backend's defaults
+/// immediately (before any Settings authority answer arrives).
+pub fn set_backend(value: TextRenderingBackend) {
+    let previous = TextRenderingBackend::from_u8(BACKEND.swap(value.to_u8(), Ordering::Relaxed));
+    if previous != value {
+        let mut current = CURRENT
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *current == TextRenderingPreferences::defaults_for(previous) {
+            *current = TextRenderingPreferences::defaults_for(value);
+        }
+    }
+}
+
+/// Built-in defaults for the active GPU backend and theme.
+pub fn defaults_for_active(dark: bool) -> TextRendering {
+    TextRendering::defaults_for(backend(), dark)
+}
 
 pub fn current() -> TextRendering {
     current_for(crate::theme::is_dark())

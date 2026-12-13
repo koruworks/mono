@@ -213,3 +213,115 @@ fn a_creation_request_without_a_face_has_exactly_the_bytes_it_had_before_ai24() 
         assert_eq!(serde_json::from_str::<BotCommand>(&json).unwrap(), command);
     }
 }
+
+#[test]
+fn select_preferred_agent_respects_default_order_hidden_and_readiness() {
+    let claude = crate::AiProviderId::parse("agent-claude").unwrap();
+    let codex = crate::AiProviderId::parse("agent-codex").unwrap();
+    let opencode = crate::AiProviderId::parse("agent-opencode").unwrap();
+
+    assert_eq!(agent_key(&claude), Some("claude"));
+    assert_eq!(
+        agent_key(&crate::AiProviderId::parse("openai").unwrap()),
+        None
+    );
+
+    let candidates = vec![
+        AgentCandidate {
+            id: claude.clone(),
+            key: Some("claude".into()),
+            ready: false,
+        },
+        AgentCandidate {
+            id: codex.clone(),
+            key: Some("codex".into()),
+            ready: true,
+        },
+        AgentCandidate {
+            id: opencode.clone(),
+            key: Some("opencode".into()),
+            ready: true,
+        },
+    ];
+
+    // No default agent: picks the first ready agent in person's order.
+    let order = vec!["opencode".into(), "codex".into()];
+    assert_eq!(
+        select_preferred_agent(
+            &candidates,
+            AgentPreferences {
+                default_agent: None,
+                order: &order,
+                hidden: &[],
+            }
+        ),
+        Some(opencode.clone())
+    );
+
+    // Explicit default wins when not hidden.
+    assert_eq!(
+        select_preferred_agent(
+            &candidates,
+            AgentPreferences {
+                default_agent: Some("claude"),
+                order: &order,
+                hidden: &[],
+            }
+        ),
+        Some(claude.clone())
+    );
+
+    // Hidden default is skipped in favor of the next ready agent in order.
+    let hidden = vec!["claude".into(), "opencode".into()];
+    assert_eq!(
+        select_preferred_agent(
+            &candidates,
+            AgentPreferences {
+                default_agent: Some("claude"),
+                order: &order,
+                hidden: &hidden,
+            }
+        ),
+        Some(codex.clone())
+    );
+
+    // All agents hidden yields None.
+    let all_hidden = vec!["claude".into(), "codex".into(), "opencode".into()];
+    assert_eq!(
+        select_preferred_agent(
+            &candidates,
+            AgentPreferences {
+                default_agent: Some("codex"),
+                order: &order,
+                hidden: &all_hidden,
+            }
+        ),
+        None
+    );
+
+    // No agents ready falls back to the first shown in order.
+    let unready = vec![
+        AgentCandidate {
+            id: claude.clone(),
+            key: Some("claude".into()),
+            ready: false,
+        },
+        AgentCandidate {
+            id: codex.clone(),
+            key: Some("codex".into()),
+            ready: false,
+        },
+    ];
+    let codex_first = vec!["codex".into(), "claude".into()];
+    assert_eq!(
+        select_preferred_agent(
+            &unready,
+            AgentPreferences {
+                default_agent: None,
+                order: &codex_first,
+                hidden: &[],
+            }
+        ),
+        Some(codex)
+    );
+}

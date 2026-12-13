@@ -9,6 +9,7 @@ fn bootstrap(
         device_id: None,
         run_authority: None,
         bots_engine: None,
+        mcp_bots_service: None,
         launch_id: "launch".into(),
         bridge_version: koru_network_bridge::BRIDGE_VERSION,
         channel: koru_channel::segment().into(),

@@ -212,9 +212,7 @@ impl FilesPane {
                     self.rows_dirty = true;
                     changed = true;
                 }
-                ScanMessage::IndexBuilt { generation, files }
-                    if generation == self.generation =>
-                {
+                ScanMessage::IndexBuilt { generation, files } if generation == self.generation => {
                     self.indexing = false;
                     self.indexed_files = Some(files);
                     self.rows_dirty = true;
@@ -312,7 +310,13 @@ impl FilesPane {
                 }
             } else {
                 // Fall back to already-loaded entries until index finishes.
-                collect_filtered_loaded(&root, &root, &self.children, &query, &mut self.visible_rows);
+                collect_filtered_loaded(
+                    &root,
+                    &root,
+                    &self.children,
+                    &query,
+                    &mut self.visible_rows,
+                );
             }
             self.clamp_scroll();
             return;
@@ -407,7 +411,14 @@ impl FilesPane {
         );
         let fiy = scene::centre_y_in(&f_ico, pill_rect);
         let fly = scene::centre_y_in(&f_lbl, pill_rect);
-        scene::draw_layout(scene_out, root_xf, &f_ico, pill_rect.x + 9.0, fiy, Some(p.text));
+        scene::draw_layout(
+            scene_out,
+            root_xf,
+            &f_ico,
+            pill_rect.x + 9.0,
+            fiy,
+            Some(p.text),
+        );
         scene::draw_layout(
             scene_out,
             root_xf,
@@ -479,7 +490,8 @@ impl FilesPane {
         }
 
         if self.root.is_none() {
-            let empty = engine.simple_layout("Set a project folder to browse files", theme::role::meta());
+            let empty =
+                engine.simple_layout("Set a project folder to browse files", theme::role::meta());
             scene::draw_layout(
                 scene_out,
                 root_xf,
@@ -683,9 +695,7 @@ impl FilesPane {
                 self.step_selection(-1);
                 return (true, None);
             }
-            Key::Named(NamedKey::ArrowRight)
-                if self.filter_text().is_none_or(|q| q.is_empty()) =>
-            {
+            Key::Named(NamedKey::ArrowRight) if self.filter_text().is_none_or(|q| q.is_empty()) => {
                 if let Some(row) = self.selected_row().cloned()
                     && row.is_dir
                     && !row.expanded
@@ -694,9 +704,7 @@ impl FilesPane {
                 }
                 return (true, None);
             }
-            Key::Named(NamedKey::ArrowLeft)
-                if self.filter_text().is_none_or(|q| q.is_empty()) =>
-            {
+            Key::Named(NamedKey::ArrowLeft) if self.filter_text().is_none_or(|q| q.is_empty()) => {
                 if let Some(row) = self.selected_row().cloned()
                     && row.is_dir
                     && row.expanded
@@ -969,9 +977,11 @@ fn read_dir_entries(dir: &Path) -> Vec<FileEntry> {
 
 fn sort_entries(entries: &mut [FileEntry]) {
     entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
 }
 

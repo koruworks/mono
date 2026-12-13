@@ -723,12 +723,7 @@ impl AiPersistence for Repository {
                         Ok(AiSearchHit {
                             chat_id: required_id(row, 0, ChatId::parse, "ChatId")?,
                             message_id: required_id(row, 1, MessageId::parse, "MessageId")?,
-                            block_id: required_id(
-                                row,
-                                2,
-                                MessageBlockId::parse,
-                                "MessageBlockId",
-                            )?,
+                            block_id: required_id(row, 2, MessageBlockId::parse, "MessageBlockId")?,
                             chat_title: row.get(3)?,
                             snippet,
                             spans,
@@ -766,13 +761,16 @@ impl AiPersistence for Repository {
             )
             .map_err(storage_failed)?;
         let title_rows = title_statement
-            .query_map(params![tool_surface, calling_chat, profile, removed], |row| {
-                Ok((
-                    required_id(row, 0, ChatId::parse, "ChatId")?,
-                    row.get::<_, String>(1)?,
-                    optional_id(row, 2, ProfileId::parse, "ProfileId")?,
-                ))
-            })
+            .query_map(
+                params![tool_surface, calling_chat, profile, removed],
+                |row| {
+                    Ok((
+                        required_id(row, 0, ChatId::parse, "ChatId")?,
+                        row.get::<_, String>(1)?,
+                        optional_id(row, 2, ProfileId::parse, "ProfileId")?,
+                    ))
+                },
+            )
             .map_err(storage_failed)?;
         let mut combined = Vec::new();
         for item in title_rows {

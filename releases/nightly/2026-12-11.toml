@@ -1,0 +1,41 @@
+title = "Web clips from Evernote open as pages, lower idle load, and steadier Bot handoffs"
+
+summary = [
+  "A web page clipped into Evernote is now imported as an HTML file attached to its note, so it opens looking like the page instead of a wall of text.",
+  "Koru uses much less GPU and CPU when idle, minimized or hidden, and three background loops that ran all day have stopped.",
+  "Switching a Bot away from an account that hit its limit now completes on its own, and reading a large picture no longer ends a Bot's turn.",
+  "Find now reaches documents and schedules placed inside a line of text.",
+]
+
+body = """
+## Evernote import
+
+- **A clipped web page is kept as a page.** A clip used to arrive as running text: headings as plain words, columns folded together, the site's menus and footer imported as content, and the pictures piled at the end. Each clip is now one HTML file, named for the note and attached where the clip stood, under a link to the address it was clipped from. Open the file to see the page as it was clipped, with its pictures inside it.
+- **What changes for you.** The clip's text is in the attached file, not in the note. Anything you wrote around the clip is imported as before. Clips made by older versions of Evernote, which do not mark the clipped part, are imported as text as before.
+- **The file is safe to open.** It contains no scripts and loads nothing from the web.
+- This was checked with test exports written for it, not yet with a customer's export. Notes already imported are not changed; import the export again to get the files.
+
+## Idle load
+
+- **Hidden windows stop drawing.** A minimized, covered or tray-hidden window no longer redraws, and it draws again as soon as you return to it.
+- **Working indicators share one clock.** Bot faces, chat status rings and the "Working for…" line now tick together at 20 frames a second instead of each on its own timer.
+- **A finished Bot stops showing as running.** The Bots list could stay on "Running", and keep animating, after a Routine or background Bot had finished.
+- **Three background loops stop.** A helper that reads files for search was being started and stopped about once a minute all day. The reminder schedule retried several times a second when one profile was locked. Two log lines repeated so often that they pushed everything else out of the log. All three are fixed.
+- **A slow window now says why.** When the window's main loop is slow, the log names the step that took the time. This is for diagnosing reports and changes nothing you see.
+
+## AI accounts
+
+- **Usage stays visible.** When the provider's usage service refuses to answer, Koru now shows the limits reported by your running chats and Bots instead of "Usage unavailable".
+- **Fewer background checks.** Koru asks for usage only for the account on screen, and looks up an agent's slash commands at most once a minute. A command you have just added to an agent can take up to a minute to appear.
+
+## Bots
+
+- **Switching accounts completes.** Switching a Bot away from an account that reached its limit, or is signed out, used to stall until you asked a second time. Koru now passes the conversation to the next account directly.
+- **Large pictures no longer end a turn.** A Bot that read a picture of about half a megabyte or more could stop with an error.
+- **Clearer failure text.** A Bot that fails after it has started working now says "This Bot stopped unexpectedly." instead of "This Bot couldn't start."
+- **The sign-in banner's links work.** Sign in, Retry and Stop on a Bot's sign-in banner did not respond to clicks.
+
+## Find
+
+- **Find reaches inline documents and schedules.** Find now matches the titles of documents and the labels of schedules placed inside a line, highlights them, and scrolls to the one you step to. Clicking outside Find keeps the place you clicked.
+"""

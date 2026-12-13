@@ -11,7 +11,10 @@ use crate::subscription::{
 use serde::{Deserialize, Serialize};
 
 pub const FREE_BYTES: u64 = 1_000_000_000;
+pub const FREE_NOTES: u64 = 100;
+pub const PRO_BYTES: u64 = 5_000_000_000;
 pub const PLUS_BYTES: u64 = 100_000_000_000;
+pub const MAX_TB_BYTES: u64 = 1_000_000_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,10 +141,22 @@ pub fn select_purchase(
     (Ok(selected.map(|s| s.summary(true, now_millis))), purchase)
 }
 
+/// Active non-trashed note cap for `tier`, across all workspaces of an account.
+/// `Some(FREE_NOTES)` for Free accounts; `None` for paid or unbilled plans.
+pub const fn note_limit_for_tier(tier: CloudTier) -> Option<u64> {
+    match tier {
+        CloudTier::Free => Some(FREE_NOTES),
+        CloudTier::Plus | CloudTier::Unbilled | CloudTier::Local | CloudTier::Unknown => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloudPlanPolicy {
     pub tier: CloudTier,
     pub allowance: CloudAllowance,
+    /// Maximum active non-trashed notes synced for this plan across all
+    /// workspaces of the account (`Some(FREE_NOTES)` on Free, `None` otherwise).
+    pub note_limit: Option<u64>,
     pub access: CloudAccessState,
     pub reason: CloudAccessReason,
     pub mcp_allowed: Option<bool>,
@@ -157,6 +172,7 @@ impl CloudPlanPolicy {
         let mut result = Self {
             tier: CloudTier::Unknown,
             allowance: CloudAllowance::Unavailable,
+            note_limit: None,
             access: CloudAccessState::Unavailable,
             reason: CloudAccessReason::PolicyUnavailable,
             mcp_allowed: None,
@@ -172,7 +188,7 @@ impl CloudPlanPolicy {
             result.mcp_allowed = Some(true);
             return result;
         }
-        let (Ok(subscription), Ok(grant), Ok(place)) = (
+        let (Ok(subscription), Ok(grant), Ok(_place)) = (
             &input.subscription,
             input.complimentary_until_millis,
             input.free_place,
@@ -191,10 +207,17 @@ impl CloudPlanPolicy {
         result.valid_until_millis = grant.into_iter().chain(paid).min();
         result.access_until_millis = grant.into_iter().chain(paid).max();
         if result.access_until_millis.is_some() {
+            let paid_bytes = subscription
+                .as_ref()
+                .filter(|s| s.cloud_access)
+                .map(|s| s.storage_allowance_bytes)
+                .unwrap_or(0);
+            let grant_bytes = if grant.is_some() { PLUS_BYTES } else { 0 };
+            let allowance_bytes = paid_bytes.max(grant_bytes);
             result.tier = CloudTier::Plus;
             result.allowance = CloudAllowance::Finite {
-                base_bytes: PLUS_BYTES,
-                effective_bytes: PLUS_BYTES,
+                base_bytes: allowance_bytes,
+                effective_bytes: allowance_bytes,
             };
             result.access = CloudAccessState::ReadWrite;
             result.reason = if grant.is_some() && grant > paid {
@@ -208,34 +231,19 @@ impl CloudPlanPolicy {
                 CloudAccessReason::PlusActive
             };
             result.mcp_allowed = Some(true);
-        } else if place == Some(FreePlace::Active) {
+        } else {
+            // Every active Koru account includes 1 GB of Cloud file storage,
+            // up to 100 synced notes, and Hosted MCP access automatically
+            // (no separate waitlist or place cap).
             result.tier = CloudTier::Free;
             result.allowance = CloudAllowance::Finite {
                 base_bytes: FREE_BYTES,
                 effective_bytes: FREE_BYTES,
             };
+            result.note_limit = Some(FREE_NOTES);
             result.access = CloudAccessState::ReadWrite;
             result.reason = CloudAccessReason::FreeActive;
-            // CTO decision 2026-11-15: a Free account with a place has Cloud MCP.
             result.mcp_allowed = Some(true);
-        } else if place == Some(FreePlace::HeldPlus) {
-            // Plus ended and the held place has not been returned yet. A read
-            // never moves a place, so this stays unavailable until the writer
-            // that owns the transition has run; it is not Local.
-            return result;
-        } else {
-            result.tier = CloudTier::Local;
-            result.allowance = CloudAllowance::Finite {
-                base_bytes: 0,
-                effective_bytes: 0,
-            };
-            result.access = CloudAccessState::None;
-            result.reason = if subscription.is_some() {
-                CloudAccessReason::EntitlementInactive
-            } else {
-                CloudAccessReason::CloudNotEnabled
-            };
-            result.mcp_allowed = Some(false);
         }
         result
     }
@@ -248,6 +256,7 @@ impl CloudPlanPolicy {
                 base_bytes: FREE_BYTES,
                 effective_bytes: FREE_BYTES,
             },
+            note_limit: Some(FREE_NOTES),
             access: CloudAccessState::ReadWrite,
             reason: CloudAccessReason::FreeActive,
             mcp_allowed: Some(true),

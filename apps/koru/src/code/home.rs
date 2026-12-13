@@ -660,12 +660,13 @@ impl CodeHomeView {
             agent.model = choice.model_id.clone();
             agent.reasoning = choice.reasoning;
             agent.fast = choice.fast;
-            self.selected_model_label =
-                if choice.model_id == koru_ai_core::AGENT_DEFAULT_MODEL || choice.model_id == "default" {
-                    None
-                } else {
-                    Some(choice.model_label)
-                };
+            self.selected_model_label = if choice.model_id == koru_ai_core::AGENT_DEFAULT_MODEL
+                || choice.model_id == "default"
+            {
+                None
+            } else {
+                Some(choice.model_label)
+            };
         }
     }
 
@@ -828,12 +829,7 @@ impl CodeHomeView {
 
             // Circular Continue button (28x28, r = 14)
             let btn_s = 28.0_f32;
-            let btn_rect = Rect::new(
-                foot_rect.x + foot_rect.w - btn_s,
-                foot_rect.y,
-                btn_s,
-                btn_s,
-            );
+            let btn_rect = Rect::new(foot_rect.x + foot_rect.w - btn_s, foot_rect.y, btn_s, btn_s);
             self.hits.start_continue = btn_rect;
             let btn_rr = scene::rrect(btn_rect.x, btn_rect.y, btn_rect.w, btn_rect.h, 14.0);
             scene::fill(scene_out, root, p.accent, &btn_rr);
@@ -1152,169 +1148,171 @@ impl CodeHomeView {
         y += title_h + SETUP_GAP;
 
         if !is_session {
-        // 3. Name / Worktree name
-        y = self.draw_field_label_with_hint(
-            scene_out,
-            root,
-            col_x,
-            y,
-            col_w,
-            if is_worktree { "Worktree name" } else { "Name" },
-            None,
-        );
-        let name_rect = Rect::new(col_x, y, col_w, INPUT_H);
-        self.hits.setup_name = name_rect;
-        let name_focused = self.focus == FocusTarget::SetupName;
-        self.name_input.draw(
-            scene_out,
-            root,
-            &mut self.engine,
-            name_rect,
-            InputStyle::form(name_focused).caret_shown(caret_on),
-            Some(if is_worktree {
-                "fix-login-bug"
-            } else {
-                "pottery-studio"
-            }),
-            name_focused,
-        );
-        y += INPUT_H + SETUP_GAP;
-
-        // 5. Where the code lives
-        y = self.draw_field_label_with_hint(
-            scene_out,
-            root,
-            col_x,
-            y,
-            col_w,
-            "Where the code lives",
-            None,
-        );
-        if !is_worktree {
-            // Segmented switch: [New folder] [Existing folder] [Git URL (disabled)]
-            let seg_rect = Rect::new(col_x, y, col_w, SEG_H);
-            let seg_rr = scene::rrect(seg_rect.x, seg_rect.y, seg_rect.w, seg_rect.h, 6.0);
-            scene::fill(scene_out, root, p.ground, &seg_rr);
-            scene::stroke(scene_out, root, p.panel_border, 1.0, &seg_rr);
-
-            let pad = 2.0_f32;
-            let inner_w = seg_rect.w - pad * 2.0;
-            let seg_w = (inner_w - 4.0) / 3.0;
-            let seg_h = seg_rect.h - pad * 2.0;
-            let seg_y = seg_rect.y + pad;
-
-            let new_rect = Rect::new(seg_rect.x + pad, seg_y, seg_w, seg_h);
-            let existing_rect = Rect::new(new_rect.x + seg_w + 2.0, seg_y, seg_w, seg_h);
-            let git_rect = Rect::new(existing_rect.x + seg_w + 2.0, seg_y, seg_w, seg_h);
-            self.hits.source_new = new_rect;
-            self.hits.source_existing = existing_rect;
-
-            self.draw_segment_pill(
+            // 3. Name / Worktree name
+            y = self.draw_field_label_with_hint(
                 scene_out,
                 root,
-                new_rect,
+                col_x,
+                y,
+                col_w,
+                if is_worktree { "Worktree name" } else { "Name" },
                 None,
-                "New folder",
-                self.source == FolderSource::NewFolder,
-                self.hover == Some(HoverTarget::SourceNew),
-                true,
             );
-            self.draw_segment_pill(
+            let name_rect = Rect::new(col_x, y, col_w, INPUT_H);
+            self.hits.setup_name = name_rect;
+            let name_focused = self.focus == FocusTarget::SetupName;
+            self.name_input.draw(
                 scene_out,
                 root,
-                existing_rect,
+                &mut self.engine,
+                name_rect,
+                InputStyle::form(name_focused).caret_shown(caret_on),
+                Some(if is_worktree {
+                    "fix-login-bug"
+                } else {
+                    "pottery-studio"
+                }),
+                name_focused,
+            );
+            y += INPUT_H + SETUP_GAP;
+
+            // 5. Where the code lives
+            y = self.draw_field_label_with_hint(
+                scene_out,
+                root,
+                col_x,
+                y,
+                col_w,
+                "Where the code lives",
                 None,
-                "Existing folder",
-                self.source == FolderSource::ExistingFolder,
-                self.hover == Some(HoverTarget::SourceExisting),
-                true,
             );
-            self.draw_segment_pill(
-                scene_out,
-                root,
-                git_rect,
-                None,
-                "Git URL",
-                false,
-                false,
-                false,
-            );
-            y += SEG_H + 8.0;
-        }
+            if !is_worktree {
+                // Segmented switch: [New folder] [Existing folder] [Git URL (disabled)]
+                let seg_rect = Rect::new(col_x, y, col_w, SEG_H);
+                let seg_rr = scene::rrect(seg_rect.x, seg_rect.y, seg_rect.w, seg_rect.h, 6.0);
+                scene::fill(scene_out, root, p.ground, &seg_rr);
+                scene::stroke(scene_out, root, p.panel_border, 1.0, &seg_rr);
 
-        // Folder display row
-        let folder_row = Rect::new(col_x, y, col_w, INPUT_H);
-        let folder_rr = scene::rrect(folder_row.x, folder_row.y, folder_row.w, folder_row.h, 6.0);
-        scene::fill(scene_out, root, p.bg, &folder_rr);
-        scene::stroke(scene_out, root, p.control_border, 1.0, &folder_rr);
+                let pad = 2.0_f32;
+                let inner_w = seg_rect.w - pad * 2.0;
+                let seg_w = (inner_w - 4.0) / 3.0;
+                let seg_h = seg_rect.h - pad * 2.0;
+                let seg_y = seg_rect.y + pad;
 
-        let f_icon = self.engine.icon_layout(icons::FOLDER, 14.0);
-        let fiy = scene::centre_y_in(&f_icon, folder_row);
-        scene::draw_layout(
-            scene_out,
-            root,
-            &f_icon,
-            folder_row.x + 10.0,
-            fiy,
-            Some(p.text_dim),
-        );
+                let new_rect = Rect::new(seg_rect.x + pad, seg_y, seg_w, seg_h);
+                let existing_rect = Rect::new(new_rect.x + seg_w + 2.0, seg_y, seg_w, seg_h);
+                let git_rect = Rect::new(existing_rect.x + seg_w + 2.0, seg_y, seg_w, seg_h);
+                self.hits.source_new = new_rect;
+                self.hits.source_existing = existing_rect;
 
-        let change_label = self.engine.simple_layout("Change", theme::role::ui());
-        let change_w = change_label.width() + 12.0;
-        let change_rect = Rect::new(
-            folder_row.x + folder_row.w - 4.0 - change_w,
-            folder_row.y + 3.0,
-            change_w,
-            folder_row.h - 6.0,
-        );
-        self.hits.change_folder = change_rect;
-        if self.hover == Some(HoverTarget::ChangeFolder) {
-            scene::fill(
-                scene_out,
-                root,
-                p.hover_tint,
-                &scene::rrect(change_rect.x, change_rect.y, change_rect.w, change_rect.h, 4.0),
-            );
-        }
-        let cly = scene::centre_y_in(&change_label, change_rect);
-        scene::draw_layout(
-            scene_out,
-            root,
-            &change_label,
-            change_rect.x + 6.0,
-            cly,
-            Some(p.accent),
-        );
-
-        let path_x = folder_row.x + 10.0 + f_icon.width() + 8.0;
-        let path_max_w = (change_rect.x - 8.0 - path_x).max(40.0);
-        let (path_str, path_color) = match self.effective_folder_display() {
-            Some(path) => (path, p.text),
-            None => ("Choose a folder…".to_owned(), p.placeholder),
-        };
-        let elided = self.engine.elided(&path_str, theme::role::meta(), path_max_w);
-        let path_layout = self.engine.simple_layout(&elided, theme::role::meta());
-        let ply = scene::centre_y_in(&path_layout, folder_row);
-        scene::draw_layout(scene_out, root, &path_layout, path_x, ply, Some(path_color));
-
-        y += INPUT_H + 6.0;
-        let folder_hint_text = if is_worktree {
-            "Koru creates a new Git worktree and branch in this folder."
-        } else {
-            match self.source {
-                FolderSource::NewFolder => {
-                    "Koru creates the folder and starts a Git repository in it."
-                }
-                FolderSource::ExistingFolder => {
-                    "Koru opens this folder and shows its Git worktrees if it is a repository."
-                }
+                self.draw_segment_pill(
+                    scene_out,
+                    root,
+                    new_rect,
+                    None,
+                    "New folder",
+                    self.source == FolderSource::NewFolder,
+                    self.hover == Some(HoverTarget::SourceNew),
+                    true,
+                );
+                self.draw_segment_pill(
+                    scene_out,
+                    root,
+                    existing_rect,
+                    None,
+                    "Existing folder",
+                    self.source == FolderSource::ExistingFolder,
+                    self.hover == Some(HoverTarget::SourceExisting),
+                    true,
+                );
+                self.draw_segment_pill(
+                    scene_out, root, git_rect, None, "Git URL", false, false, false,
+                );
+                y += SEG_H + 8.0;
             }
-        };
-        let folder_hint = self
-            .engine
-            .simple_layout_wrapped(folder_hint_text, theme::role::meta(), col_w);
-        scene::draw_layout(scene_out, root, &folder_hint, col_x, y, Some(p.text_dim));
-        y += folder_hint.height() + SETUP_GAP;
+
+            // Folder display row
+            let folder_row = Rect::new(col_x, y, col_w, INPUT_H);
+            let folder_rr =
+                scene::rrect(folder_row.x, folder_row.y, folder_row.w, folder_row.h, 6.0);
+            scene::fill(scene_out, root, p.bg, &folder_rr);
+            scene::stroke(scene_out, root, p.control_border, 1.0, &folder_rr);
+
+            let f_icon = self.engine.icon_layout(icons::FOLDER, 14.0);
+            let fiy = scene::centre_y_in(&f_icon, folder_row);
+            scene::draw_layout(
+                scene_out,
+                root,
+                &f_icon,
+                folder_row.x + 10.0,
+                fiy,
+                Some(p.text_dim),
+            );
+
+            let change_label = self.engine.simple_layout("Change", theme::role::ui());
+            let change_w = change_label.width() + 12.0;
+            let change_rect = Rect::new(
+                folder_row.x + folder_row.w - 4.0 - change_w,
+                folder_row.y + 3.0,
+                change_w,
+                folder_row.h - 6.0,
+            );
+            self.hits.change_folder = change_rect;
+            if self.hover == Some(HoverTarget::ChangeFolder) {
+                scene::fill(
+                    scene_out,
+                    root,
+                    p.hover_tint,
+                    &scene::rrect(
+                        change_rect.x,
+                        change_rect.y,
+                        change_rect.w,
+                        change_rect.h,
+                        4.0,
+                    ),
+                );
+            }
+            let cly = scene::centre_y_in(&change_label, change_rect);
+            scene::draw_layout(
+                scene_out,
+                root,
+                &change_label,
+                change_rect.x + 6.0,
+                cly,
+                Some(p.accent),
+            );
+
+            let path_x = folder_row.x + 10.0 + f_icon.width() + 8.0;
+            let path_max_w = (change_rect.x - 8.0 - path_x).max(40.0);
+            let (path_str, path_color) = match self.effective_folder_display() {
+                Some(path) => (path, p.text),
+                None => ("Choose a folder…".to_owned(), p.placeholder),
+            };
+            let elided = self
+                .engine
+                .elided(&path_str, theme::role::meta(), path_max_w);
+            let path_layout = self.engine.simple_layout(&elided, theme::role::meta());
+            let ply = scene::centre_y_in(&path_layout, folder_row);
+            scene::draw_layout(scene_out, root, &path_layout, path_x, ply, Some(path_color));
+
+            y += INPUT_H + 6.0;
+            let folder_hint_text = if is_worktree {
+                "Koru creates a new Git worktree and branch in this folder."
+            } else {
+                match self.source {
+                    FolderSource::NewFolder => {
+                        "Koru creates the folder and starts a Git repository in it."
+                    }
+                    FolderSource::ExistingFolder => {
+                        "Koru opens this folder and shows its Git worktrees if it is a repository."
+                    }
+                }
+            };
+            let folder_hint =
+                self.engine
+                    .simple_layout_wrapped(folder_hint_text, theme::role::meta(), col_w);
+            scene::draw_layout(scene_out, root, &folder_hint, col_x, y, Some(p.text_dim));
+            y += folder_hint.height() + SETUP_GAP;
         }
 
         // 6. Runs on (local PC only per A2)
@@ -1333,14 +1331,23 @@ impl CodeHomeView {
         );
         let desk_icon = self.engine.icon_layout(icons::DESKTOP, 14.0);
         let diy = scene::centre_y_in(&desk_icon, host_row);
-        scene::draw_layout(scene_out, root, &desk_icon, host_row.x + 8.0, diy, Some(p.text));
+        scene::draw_layout(
+            scene_out,
+            root,
+            &desk_icon,
+            host_row.x + 8.0,
+            diy,
+            Some(p.text),
+        );
 
         let this_pc = self.engine.simple_layout("This PC", theme::role::ui());
         let tpy = scene::centre_y_in(&this_pc, host_row);
         let pc_x = host_row.x + 8.0 + desk_icon.width() + 8.0;
         scene::draw_layout(scene_out, root, &this_pc, pc_x, tpy, Some(p.text));
 
-        let os_label = self.engine.simple_layout(current_os_name(), theme::role::meta());
+        let os_label = self
+            .engine
+            .simple_layout(current_os_name(), theme::role::meta());
         let osy = scene::centre_y_in(&os_label, host_row);
         scene::draw_layout(
             scene_out,
@@ -1700,7 +1707,10 @@ impl View for CodeHomeView {
                     }
                 }
                 if matches!(key, Key::Named(NamedKey::Escape)) {
-                    if matches!(self.step, CodeHomeStep::NewWorktree | CodeHomeStep::NewSession) {
+                    if matches!(
+                        self.step,
+                        CodeHomeStep::NewWorktree | CodeHomeStep::NewSession
+                    ) {
                         self.pending_action = Some(CodeHomeAction::Cancel);
                     } else {
                         self.step = CodeHomeStep::Start;
@@ -1897,12 +1907,10 @@ impl View for CodeHomeView {
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
-        if self.agent_picker.scroll_by(
-            &mut self.engine,
-            &self.agents,
-            self.selected_agent,
-            delta,
-        ) {
+        if self
+            .agent_picker
+            .scroll_by(&mut self.engine, &self.agents, self.selected_agent, delta)
+        {
             return;
         }
         let dy = match delta {

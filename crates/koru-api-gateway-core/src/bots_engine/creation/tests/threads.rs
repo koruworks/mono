@@ -452,6 +452,7 @@ fn another_agents_model_hands_the_conversation_off_with_a_file() {
             from: "Claude · Opus 5.5".into(),
             to: "Codex · GPT-5.5".into(),
             skip_note,
+            account: None,
         })
     };
     let other = |bot: &Bot| {

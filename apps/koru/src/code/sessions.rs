@@ -182,13 +182,7 @@ pub fn encode_claude_project_dir(worktree_path: &str) -> String {
         .trim_end_matches(['/', '\\']);
     trimmed
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c
-            } else {
-                '-'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
 }
 
@@ -356,7 +350,11 @@ fn read_claude_session_title(path: &Path, file_len: u64) -> Option<String> {
         &mut first_user,
     );
 
-    if let Some(title) = custom_title.clone().or(ai_title.clone()).or(summary.clone()) {
+    if let Some(title) = custom_title
+        .clone()
+        .or(ai_title.clone())
+        .or(summary.clone())
+    {
         return Some(title);
     }
 
@@ -364,7 +362,9 @@ fn read_claude_session_title(path: &Path, file_len: u64) -> Option<String> {
     // was found in the tail, check the head window for title or first user text.
     if tail_start > 0 && file.seek(SeekFrom::Start(0)).is_ok() {
         let mut head_buf = Vec::new();
-        let _ = file.take(CLAUDE_SCAN_WINDOW_BYTES).read_to_end(&mut head_buf);
+        let _ = file
+            .take(CLAUDE_SCAN_WINDOW_BYTES)
+            .read_to_end(&mut head_buf);
         let head_text = String::from_utf8_lossy(&head_buf);
         scan_claude_lines(
             head_text.lines(),
@@ -431,7 +431,8 @@ fn scan_claude_lines<'a>(
                 }
             }
             Some("user") if first_user.is_none() => {
-                if let Some(msg) = extract_claude_user_text(&val).and_then(|s| clean_title_snippet(&s))
+                if let Some(msg) =
+                    extract_claude_user_text(&val).and_then(|s| clean_title_snippet(&s))
                 {
                     *first_user = Some(msg);
                 }
@@ -729,8 +730,8 @@ pub fn discover_opencode_sessions(
         {
             continue;
         }
-        let title = clean_title_snippet(&raw_title)
-            .unwrap_or_else(|| "OpenCode session".to_owned());
+        let title =
+            clean_title_snippet(&raw_title).unwrap_or_else(|| "OpenCode session".to_owned());
         out.push(WorktreeSessionItem {
             title,
             provider_id: "agent-opencode".to_owned(),
@@ -1032,10 +1033,9 @@ fn user_home_dir() -> Option<PathBuf> {
 }
 
 fn clean_title_snippet(raw: &str) -> Option<String> {
-    let line = raw
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("<command-") && !l.starts_with("<local-command"))?;
+    let line = raw.lines().map(str::trim).find(|l| {
+        !l.is_empty() && !l.starts_with("<command-") && !l.starts_with("<local-command")
+    })?;
     let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;

@@ -13,6 +13,10 @@ use super::{
     sources::{self, SourcesLayout},
 };
 
+/// Vertical spacing between an external-agent sender header and the message
+/// body inside an external-agent card.
+pub(crate) const EXTERNAL_HEADER_GAP: f32 = 4.0;
+
 pub(crate) struct MessageLayout {
     pub bot_prose: bool,
     pub id: Option<MessageId>,
@@ -26,6 +30,11 @@ pub(crate) struct MessageLayout {
     pub links: Vec<koru_markdown::LinkSpan>,
     pub wrap_width: f32,
     pub layout: Layout<Brush>,
+    /// Display label for messages sent to a Bot by an outside MCP client
+    /// (for example `"External · Claude Code"`). `None` for the user's own
+    /// messages and Bot replies.
+    pub external_sender_text: Option<String>,
+    pub external_sender: Option<Layout<Brush>>,
     pub usage_text: Option<String>,
     pub usage: Option<Layout<Brush>>,
     pub sources: Option<SourcesLayout>,
@@ -36,13 +45,65 @@ pub(crate) struct MessageLayout {
 }
 
 impl MessageLayout {
-    pub(crate) fn padding(&self) -> f32 {
+    pub(crate) fn is_external_sender(&self) -> bool {
+        self.external_sender_text.is_some()
+    }
+
+    pub(crate) fn user_images_height(&self) -> f32 {
+        if self.role != ChatRole::User || self.attachments.is_empty() {
+            return 0.0;
+        }
+        crate::attachments::sent_image_tiles(
+            &self.attachments,
+            self.wrap_width,
+            !self.is_external_sender(),
+        )
+        .1
+    }
+
+    pub(crate) fn has_user_bubble(&self) -> bool {
+        self.role == ChatRole::User
+            && (!self.display.trim().is_empty()
+                || self.attachments.iter().any(|tile| !tile.is_image_preview())
+                || self.is_external_sender())
+    }
+
+    pub(crate) fn user_bubble_offset(&self) -> f32 {
+        let images = self.user_images_height();
+        if images > 0.0 && self.has_user_bubble() {
+            images + crate::attachments::IMAGE_BUBBLE_GAP
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn external_header_height(&self) -> f32 {
+        self.external_sender
+            .as_ref()
+            .map_or(0.0, |header| header.height() + EXTERNAL_HEADER_GAP)
+    }
+
+    pub(crate) fn text_top(&self, card_y: f32) -> f32 {
+        card_y + self.padding_y() + self.external_header_height()
+    }
+
+    pub(crate) fn padding_x(&self) -> f32 {
         if self.folded_empty_answer() {
             0.0
         } else if self.bot_prose {
             crate::bot_presentation::PROSE_PAD
         } else {
-            crate::message_padding(self.role)
+            crate::message_padding_x(self.role)
+        }
+    }
+
+    pub(crate) fn padding_y(&self) -> f32 {
+        if self.folded_empty_answer() {
+            0.0
+        } else if self.bot_prose {
+            crate::bot_presentation::PROSE_PAD_Y
+        } else {
+            crate::message_padding_y(self.role)
         }
     }
 
@@ -68,6 +129,13 @@ pub(crate) struct BlockLayout {
     /// A quote: set in and dim, with its bar drawn beside it — one bar down
     /// a run of quote blocks, through the gaps between them.
     pub quote: bool,
+    /// A heading block: given 30% more margin before the next block.
+    pub heading: bool,
+    /// A fenced or indented code block, drawn inside a bordered `code_bg` panel
+    /// with syntax colors.
+    pub code: bool,
+    /// A horizontal divider (`---`), drawn as a full-width thin rule.
+    pub rule: bool,
 }
 
 /// How tall a reply's picture box is; the picture is fitted inside it. A
@@ -79,6 +147,23 @@ impl BlockLayout {
         self.diagram.as_ref().is_some_and(|d| d.prepared.is_some())
     }
 
+    pub fn gap_after(&self) -> f32 {
+        if self.heading {
+            crate::HEADING_BLOCK_GAP
+        } else {
+            crate::BLOCK_GAP
+        }
+    }
+
+    /// Inner offset from the block's top-left to its text layout's top-left.
+    pub fn text_offset(&self) -> (f32, f32) {
+        if self.code && !self.diagram_drawn() {
+            (crate::CODE_BLOCK_PAD_X, crate::CODE_BLOCK_PAD_Y)
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
     pub fn height(&self) -> f32 {
         if let Some((_, height)) = self.diagram.as_ref().and_then(|d| d.size(self.wrap_width)) {
             return height;
@@ -86,9 +171,16 @@ impl BlockLayout {
         if self.image.is_some() {
             return IMAGE_BOX_H;
         }
-        self.table
-            .as_ref()
-            .map_or_else(|| self.layout.height(), |table| table.height)
+        if self.rule {
+            return crate::CHAT_RULE_HEIGHT;
+        }
+        if let Some(table) = &self.table {
+            return table.height;
+        }
+        if self.code {
+            return self.layout.height() + crate::CODE_BLOCK_PAD_Y * 2.0;
+        }
+        self.layout.height()
     }
 
     pub fn width(&self) -> f32 {
@@ -97,6 +189,9 @@ impl BlockLayout {
         }
         if self.image.is_some() {
             return 420.0;
+        }
+        if self.rule || self.code {
+            return self.wrap_width;
         }
         self.table
             .as_ref()
@@ -107,7 +202,7 @@ impl BlockLayout {
     /// text, or in one of its table's cells (koru-ai D95). Both answer
     /// through `koru_markdown`, so no kind of block finds links its own way.
     pub fn link_at(&self, x: f32, y: f32) -> Option<koru_markdown::LinkHit<'_>> {
-        if self.image.is_some() || self.diagram_drawn() {
+        if self.image.is_some() || self.diagram_drawn() || self.rule || self.code {
             return None;
         }
         match &self.table {
@@ -128,6 +223,7 @@ pub(crate) struct MessageInput {
     pub display: String,
     pub links: Vec<koru_markdown::LinkSpan>,
     pub wrap_width: f32,
+    pub external_sender_text: Option<String>,
     pub usage_text: Option<String>,
     pub sources: Vec<SourceLink>,
     pub blocks: Vec<(MessageBlockId, String)>,
@@ -208,6 +304,10 @@ pub(crate) fn reconcile_with_faces(
             }
         }
         stats.messages_laid_out += 1;
+        let external_sender = input
+            .external_sender_text
+            .as_ref()
+            .map(|text| engine.simple_layout_wrapped(text, theme::role::meta(), input.wrap_width));
         let usage = input
             .usage_text
             .as_ref()
@@ -237,6 +337,8 @@ pub(crate) fn reconcile_with_faces(
             layout,
             links: input.links,
             wrap_width: input.wrap_width,
+            external_sender_text: input.external_sender_text,
+            external_sender,
             usage_text: input.usage_text,
             usage,
             sources,
@@ -326,6 +428,7 @@ fn reusable(message: &MessageLayout, input: &MessageInput) -> bool {
         && message.markdown == input.markdown
         && message.display == input.display
         && (message.wrap_width - input.wrap_width).abs() <= 0.5
+        && message.external_sender_text == input.external_sender_text
         && message.usage_text == input.usage_text
         && message
             .sources

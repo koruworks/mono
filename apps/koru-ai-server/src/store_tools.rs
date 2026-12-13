@@ -3,7 +3,10 @@
 //! Koru AI's direct, bounded bridge to the shared workspace-tool semantics.
 mod native;
 pub mod pinned;
-pub use native::{NativeStoreAuthority, native_document_title, native_store_backend};
+pub use native::{
+    NativePageEditScope, NativeStoreAuthority, native_document_title, native_store_backend,
+    native_task_store_backend,
+};
 
 use std::sync::Arc;
 
@@ -13,7 +16,7 @@ use koru_ai_core::{
 };
 use koru_mcp_server::{
     EmbeddedSeedDocument, EmbeddedSeededDocument, EmbeddedStore, LocalBackend, RequestContext,
-    ToolError, WorkspaceToolExecutor, workspace_tool_catalog,
+    ToolError, WorkspaceToolExecutor, registry::koru_ai_store_catalog,
 };
 use koru_store_core::ids::{DocumentId, HistoryEntryId, WorkspaceId};
 use koru_store_core::model::{Blob, BlobHash, DocumentEntry, Scope, Workspace};
@@ -43,7 +46,7 @@ impl StoreToolAdapter {
         Self {
             store,
             executor: WorkspaceToolExecutor::new(backend),
-            definitions: workspace_tool_catalog()
+            definitions: koru_ai_store_catalog()
                 .into_iter()
                 .map(|tool| AiToolDefinition {
                     name: tool.name,
@@ -123,22 +126,30 @@ impl AiToolExecutor for StoreToolAdapter {
             [Scope::ReadDocuments, Scope::EditDocuments],
             self.readable_workspaces(context)?,
         );
-        tracing::info!(
+        let group = koru_mcp_server::Toolset::of(&call.name)
+            .map(koru_mcp_server::Toolset::name)
+            .unwrap_or("unknown");
+        tracing::debug!(
             chat = %context.chat_id,
             attempt = %context.attempt_id,
             invocation = %context.invocation_id,
             tool = %call.name,
+            group,
+            caller = "person",
             "AI workspace tool started"
         );
         let result = self
             .executor
             .invoke(&request, &call.name, call.arguments.clone())
             .map_err(tool_failure)?;
-        tracing::info!(
+        tracing::debug!(
             chat = %context.chat_id,
             attempt = %context.attempt_id,
             invocation = %context.invocation_id,
             tool = %call.name,
+            group,
+            caller = "person",
+            outcome = "ok",
             "AI workspace tool completed"
         );
         Ok(AiToolResult {

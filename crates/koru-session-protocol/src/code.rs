@@ -176,16 +176,9 @@ pub struct RemovalCheck {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RemoveWorktreeOutcome {
-    Removed {
-        branch_deleted: bool,
-    },
-    Refused {
-        check: RemovalCheck,
-    },
-    Failed {
-        message: String,
-        files_remain: bool,
-    },
+    Removed { branch_deleted: bool },
+    Refused { check: RemovalCheck },
+    Failed { message: String, files_remain: bool },
 }
 
 /// Per-project Koru Code Git settings (`koru.*`, §6).

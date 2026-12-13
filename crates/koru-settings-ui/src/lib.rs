@@ -195,6 +195,7 @@ impl Sections {
             .filter(|page| match page {
                 PageId::Host(_) => false,
                 PageId::Appearance | PageId::Editor => self.global,
+                PageId::Voice => self.global && self.ai,
                 PageId::Reminders => self.reminders,
                 PageId::Terminal => self.terminal,
                 PageId::System => self.global || self.ai,
@@ -212,6 +213,10 @@ struct OpenDropdown {
     index: usize,
     menu: Menu<DropdownOption>,
     actions: Vec<Action>,
+    /// Snapshot of option labels & checked flags so a live update (such as a
+    /// hot-plugged USB microphone answering while the picker is open) rebuilds
+    /// the menu in place without closing it.
+    options_sig: Vec<(String, bool)>,
     /// What the lit row is showing on the whole app, owned by this menu: it
     /// ends when the menu closes, by a choice or not, and a stale menu cannot
     /// end a newer one's (`theme::preview`).
@@ -379,6 +384,9 @@ pub struct SettingsSurface {
     /// record. `None` draws no row: there is no record to show a switch for
     /// (the events worker is not there, or has not answered yet).
     telemetry: Option<bool>,
+    /// *Record performance*, as the host last read it. `None` draws no row:
+    /// the host has no logs folder to keep the profiling log in.
+    profiling: Option<bool>,
     /// *Show Koru in the app menu*, as the host last read it. `None` draws no
     /// row: the platform has no app menu Koru adds itself to.
     app_menu: Option<bool>,
@@ -467,6 +475,7 @@ impl SettingsSurface {
             layout_applied: false,
             sample_document: false,
             telemetry: None,
+            profiling: None,
             app_menu: None,
             voice: VoiceFacts::default(),
             renderer: RendererRow::none(),
@@ -643,6 +652,14 @@ impl SettingsSurface {
         moved
     }
 
+    /// Which agent's expanded accounts drawer is currently open on the Agent
+    /// providers page, if any.
+    pub fn open_agent_accounts_kind(&self) -> Option<&str> {
+        (self.page == PageId::AgentProviders)
+            .then_some(self.accounts_open.as_deref())
+            .flatten()
+    }
+
     /// The rows as this surface holds them — the host's, with any press
     /// already applied.
     pub fn agent_providers(&self) -> &[AgentProviderRow] {
@@ -675,6 +692,15 @@ impl SettingsSurface {
     pub fn set_telemetry_consent(&mut self, granted: Option<bool>) -> bool {
         let changed = self.telemetry != granted;
         self.telemetry = granted;
+        changed
+    }
+
+    /// Whether the profiling log is being written, as the host last read
+    /// it: `Some(on)` draws the switch in that position, `None` draws no
+    /// row. Answers whether anything moved.
+    pub fn set_profiling(&mut self, on: Option<bool>) -> bool {
+        let changed = self.profiling != on;
+        self.profiling = on;
         changed
     }
 
@@ -807,6 +833,9 @@ impl SettingsSurface {
         self.agent_focus = None;
         self.agent_drag = None;
         self.sync_preview();
+        if page == PageId::Voice {
+            self.requests.push(Request::AskVoiceDevices);
+        }
         moved
     }
 
@@ -867,13 +896,12 @@ impl SettingsSurface {
         self.scroll = (self.scroll - lines).max(0.0);
     }
 
-    /// Open the Editor page with the Voice input card at the top.
+    /// Open the Voice page from its top.
     ///
     /// Welcome links here directly, instead of making a new user hunt for it
-    /// after choosing *set up your mic*. The card is found through a semantic
-    /// layout anchor, so localized copy cannot change where the link lands.
+    /// after choosing *set up your mic*.
     pub fn scroll_to_voice(&mut self) -> bool {
-        self.scroll_to_editor_anchor(page::Anchor::Voice)
+        self.show_page(PageId::Voice)
     }
 
     /// The Files menu's setup link, positioned by the card's semantic anchor.
@@ -1115,6 +1143,7 @@ impl SettingsSurface {
             layout_applied,
             sample_document,
             telemetry,
+            profiling,
             app_menu,
             voice,
             renderer,
@@ -1164,6 +1193,7 @@ impl SettingsSurface {
             personal_words: *personal_words,
             layout_applied: *layout_applied,
             telemetry: *telemetry,
+            profiling: *profiling,
             app_menu: *app_menu,
             sample_document: *sample_document,
         };
@@ -1171,6 +1201,7 @@ impl SettingsSurface {
             PageId::Host(_) => {}
             PageId::Appearance => global::appearance(&mut b, &rows),
             PageId::Editor => global::editor(&mut b, &rows),
+            PageId::Voice => global::voice(&mut b, &rows),
             PageId::Reminders => {
                 b.host(*host_section_height);
             }
@@ -1192,12 +1223,46 @@ impl SettingsSurface {
         }
         *laid = b.finish();
         // A relayout can drop the dropdown a list was opened from — the page
-        // changed, or the setting it belonged to went away.
-        if let Some(open) = self.open.as_ref()
-            && open.index >= self.laid.dropdowns.len()
-        {
-            self.open = None;
-            self.sync_preview();
+        // changed, or the setting it belonged to went away — or its live
+        // options may have updated (e.g., a newly plugged-in USB microphone).
+        if let Some(open) = self.open.as_mut() {
+            match self.laid.dropdowns.get(open.index) {
+                None => {
+                    self.open = None;
+                    self.sync_preview();
+                }
+                Some(laid) => {
+                    let sig: Vec<(String, bool)> = laid
+                        .options
+                        .iter()
+                        .map(|(_, option)| (option.label.clone(), option.selected))
+                        .collect();
+                    if open.options_sig != sig {
+                        let field = Rect::new(
+                            laid.field.x,
+                            laid.field.y - self.scroll,
+                            laid.field.w,
+                            laid.field.h,
+                        );
+                        let options: Vec<DropdownOption> = laid
+                            .options
+                            .iter()
+                            .map(|(_, option)| option.clone())
+                            .collect();
+                        let actions = laid
+                            .options
+                            .iter()
+                            .map(|(action, _)| clone_action(action))
+                            .collect();
+                        let hover = open.menu.hover.filter(|&i| i < options.len());
+                        let mut menu = Dropdown::menu(&mut self.engine, field, options);
+                        menu.hover = hover;
+                        open.menu = menu;
+                        open.actions = actions;
+                        open.options_sig = sig;
+                    }
+                }
+            }
         }
     }
 
@@ -1554,21 +1619,33 @@ impl SettingsSurface {
             laid.field.w,
             laid.field.h,
         );
+        let options_sig: Vec<(String, bool)> = laid
+            .options
+            .iter()
+            .map(|(_, option)| (option.label.clone(), option.selected))
+            .collect();
         let options: Vec<DropdownOption> = laid
             .options
             .iter()
             .map(|(_, option)| option.clone())
             .collect();
-        let actions = laid
+        let actions: Vec<Action> = laid
             .options
             .iter()
             .map(|(action, _)| clone_action(action))
             .collect();
+        if actions
+            .iter()
+            .any(|action| matches!(action, Action::VoiceInput(_)))
+        {
+            self.requests.push(Request::AskVoiceDevices);
+        }
         let menu = Dropdown::menu(&mut self.engine, field, options);
         self.open = Some(OpenDropdown {
             index,
             menu,
             actions,
+            options_sig,
             preview: None,
         });
     }
@@ -2910,6 +2987,12 @@ impl SettingsSurface {
                 self.telemetry = Some(on);
                 self.requests.push(Request::SetTelemetryConsent(on));
             }
+            // The switch is a file every Koru process looks for; the host
+            // writes it and pushes back what it finds.
+            Action::Profiling(on) => {
+                self.profiling = Some(on);
+                self.requests.push(Request::SetProfiling(on));
+            }
             // As above: the host writes the file and pushes what it finds.
             Action::AppMenuEntry(on) => {
                 self.app_menu = Some(on);
@@ -3217,6 +3300,7 @@ fn clone_action(action: &Action) -> Action {
         Action::CloseBehavior(v) => Action::CloseBehavior(*v),
         Action::StartOnLogin(v) => Action::StartOnLogin(*v),
         Action::TelemetryConsent(v) => Action::TelemetryConsent(*v),
+        Action::Profiling(v) => Action::Profiling(*v),
         Action::AppMenuEntry(v) => Action::AppMenuEntry(*v),
         Action::PreviewSampleDocument => Action::PreviewSampleDocument,
         Action::TerminalTheme(v) => Action::TerminalTheme(*v),

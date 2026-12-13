@@ -249,7 +249,7 @@ fn responding_is_a_read_only_request_and_has_an_accessible_button() {
     let object = &tree.children[0].children[0];
     let button = &object.children[0];
     assert_eq!(button.role, Role::Button);
-    assert_eq!(button.label.as_deref(), Some("Respond…"));
+    assert_eq!(button.label.as_deref(), Some("Respond"));
     let target = Occurrence::model(
         cx.window,
         cx.view,

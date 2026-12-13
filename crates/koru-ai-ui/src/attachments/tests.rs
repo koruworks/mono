@@ -317,14 +317,7 @@ fn a_failed_draft_is_red_blocks_the_send_and_comes_out_with_its_cross() {
             composer.y + crate::COMPOSER_PAD_TOP,
         )
         .unwrap();
-    let draft = &surface.strip()[0];
-    let cross = koru_ui::context_chip::ContextChip {
-        label: &draft.file_name,
-        secondary: "",
-        icon: surface.attachment_chip_icon(draft),
-        state: surface.attachment_chip_state(draft),
-    }
-    .remove_rect(tile);
+    let cross = image_remove_rect(tile);
     assert_eq!(
         surface.strip_mouse_down(cross.x + cross.w * 0.5, cross.y + cross.h * 0.5),
         Some(true)
@@ -561,11 +554,16 @@ fn a_sent_messages_attachments_are_laid_out_as_pills() {
     let mut expected = Tile::of(&attachment);
     expected.measure_chip(&mut TextEngine::new(), layout.wrap_width);
     assert_eq!(layout.attachments, vec![expected.clone()]);
-    assert_eq!(
-        message_content_height(layout),
-        koru_ui::label_chip::Size::Regular.height()
+    let (img_rects, img_h) = sent_image_tiles(&layout.attachments, layout.wrap_width, true);
+    assert_eq!(img_rects.len(), 1);
+    assert_eq!(img_rects[0].0.w, 280.0);
+    assert_eq!(img_rects[0].0.h, 140.0);
+    assert_eq!(message_content_height(layout), img_h);
+    assert_eq!(message_content_width(layout), img_rects[0].0.w);
+    assert!(
+        !layout.has_user_bubble(),
+        "image-only message has no empty bubble"
     );
-    assert_eq!(message_content_width(layout), expected.chip_width);
 
     // Drawn on screen, its thumbnail is asked for once — on the thumbnail
     // thread, never the reader's queue — and not again on the next draw.
@@ -926,20 +924,73 @@ fn a_draft_picture_opens_from_its_own_bytes() {
             composer.y + COMPOSER_PAD_TOP,
         )
         .unwrap();
+    assert_eq!(rect.w, COMPOSER_IMAGE_SIZE);
+    assert_eq!(rect.h, COMPOSER_IMAGE_SIZE);
     assert!(surface.mouse_down(rect.x + 4.0, rect.y + rect.h - 4.0));
     assert!(surface.attachment_work.viewer_fetched.is_empty());
     assert!(surface.mouse_double_click(rect.x + 4.0, rect.y + rect.h - 4.0));
     assert_eq!(surface.attachment_work.viewer_fetched, vec![draft.id]);
-    let cross = koru_ui::context_chip::ContextChip {
-        label: &draft.file_name,
-        secondary: "",
-        icon: surface.attachment_chip_icon(&draft),
-        state: surface.attachment_chip_state(&draft),
-    }
-    .remove_rect(rect);
+    let cross = image_remove_rect(rect);
     surface.strip_mouse_down(cross.x + 2.0, cross.y + 2.0);
     assert!(!surface.has_strip());
     assert_eq!(surface.attachment_work.viewer_fetched.len(), 1);
+}
+
+#[test]
+fn sent_image_sits_right_aligned_above_the_user_bubble() {
+    let (mut surface, _chat, _commands) = surface_with_agent_chat();
+    let message = koru_ai_core::Message {
+        id: koru_ai_core::MessageId::new(),
+        chat_id: surface.current_chat_id().unwrap(),
+        ordinal: 0,
+        role: koru_ai_core::ChatRole::User,
+        state: koru_ai_core::MessageState::Complete,
+        markdown: "How should this be named?".into(),
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: Timestamp::from_millis(1),
+        completed_at: Some(Timestamp::from_millis(1)),
+    };
+    let attachment = ChatAttachment {
+        id: ChatAttachmentId::new(),
+        message_id: Some(message.id),
+        ordinal: Some(0),
+        kind: AttachmentKind::Image,
+        source: AttachmentSource::Clipboard,
+        file_name: "shot.png".into(),
+        media_type: "image/png".into(),
+        byte_count: 10,
+        dimensions: Some((600, 300)),
+        origin: None,
+        reference_path: None,
+        created_at: Timestamp::from_millis(1),
+    };
+    let transcript = surface.transcript.as_mut().unwrap();
+    transcript.messages.push(message);
+    transcript.attachments.push(attachment);
+    surface.messages_dirty = true;
+    surface.rebuild_messages(600.0);
+
+    let layout = &surface.message_layouts[0];
+    assert!(layout.has_user_bubble());
+    let img_h = layout.user_images_height();
+    assert_eq!(img_h, 140.0);
+    assert_eq!(layout.user_bubble_offset(), img_h + IMAGE_BUBBLE_GAP);
+
+    let area = Rect::new(0.0, 0.0, 600.0, 600.0);
+    let total_h = crate::usage::message_height(layout);
+    let bubble = crate::message_card(area, 20.0, total_h, layout);
+    assert_eq!(bubble.y, 20.0 + img_h + IMAGE_BUBBLE_GAP);
+    assert_eq!(bubble.x + bubble.w, area.x + area.w);
+    let (img_rects, _) = sent_image_tiles(&layout.attachments, layout.wrap_width, true);
+    let img_origin_x = area.x + area.w - layout.wrap_width;
+    assert_eq!(
+        img_origin_x + img_rects[0].0.x + img_rects[0].0.w,
+        area.x + area.w
+    );
 }
 
 #[test]

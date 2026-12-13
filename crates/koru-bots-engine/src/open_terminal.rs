@@ -26,8 +26,6 @@ use crate::Error;
 
 pub const TOOL: &str = "open_terminal";
 
-pub const DESCRIPTION: &str = "Open a terminal tab in the person's Koru window, in a folder on this computer, so they can run something there themselves: a shell (platform-shell is Command Prompt on Windows, powershell, bash is Git Bash on Windows) or an agent's command line (claude, codex-cli, opencode, grok, kimi, copilot, qwen, antigravity, muse, devin). Use it when the person asks you to open a terminal, command prompt, shell or an agent in a folder. You cannot type into the tab: tell them what to run. It opens by itself only in a conversation the person is in; elsewhere the answer gives you a link to write for them to click.";
-
 /// The programs a Bot may open, by the window's profile keys, and the name
 /// a person reads for each.
 pub const PROGRAMS: &[(&str, &str)] = &[
@@ -53,22 +51,6 @@ const PERSON_KINDS: &[&str] = &["main", "conversation", "branch"];
 /// The scheme of the link a Bot writes where nothing opens by itself. Not a
 /// `koru://` link: only a Koru chat follows it, so a web page cannot.
 pub const LINK_SCHEME: &str = "koru-terminal:";
-
-pub fn input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "directory": {"type": "string", "description": "The folder's absolute path on this computer."},
-            "program": {
-                "type": "string",
-                "enum": PROGRAMS.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
-                "description": "What to open. Omit for the person's usual shell."
-            }
-        },
-        "required": ["directory"],
-        "additionalProperties": false
-    })
-}
 
 /// `program` as one of [`PROGRAMS`]' keys, from what an agent may write.
 pub fn program_key(program: &str) -> Option<&'static str> {

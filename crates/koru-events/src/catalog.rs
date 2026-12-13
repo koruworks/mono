@@ -2145,29 +2145,25 @@ pub struct TerminalCodeOperation {
     pub refusal_reason: TerminalCodeRefusalReason,
 }
 
-payload!(
-    TerminalCodeOperation,
-    "terminal.code.operation",
-    |self| {
-        Draft::new(EventName::from_static(Self::NAME))
-            .attr(
-                "operation",
-                AttrValue::Token(self.operation.token().to_string()),
-            )
-            .attr(
-                "outcome",
-                AttrValue::Token(self.outcome.token().to_string()),
-            )
-            .attr(
-                "duration_ms_bucket",
-                AttrValue::Bucket(self.duration_ms_bucket),
-            )
-            .attr(
-                "refusal_reason",
-                AttrValue::Token(self.refusal_reason.token().to_string()),
-            )
-    }
-);
+payload!(TerminalCodeOperation, "terminal.code.operation", |self| {
+    Draft::new(EventName::from_static(Self::NAME))
+        .attr(
+            "operation",
+            AttrValue::Token(self.operation.token().to_string()),
+        )
+        .attr(
+            "outcome",
+            AttrValue::Token(self.outcome.token().to_string()),
+        )
+        .attr(
+            "duration_ms_bucket",
+            AttrValue::Bucket(self.duration_ms_bucket),
+        )
+        .attr(
+            "refusal_reason",
+            AttrValue::Token(self.refusal_reason.token().to_string()),
+        )
+});
 
 // ---------------------------------------------------------------- Cloud MCP
 //

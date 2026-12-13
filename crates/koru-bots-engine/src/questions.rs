@@ -306,6 +306,7 @@ impl Database {
             }
             if prompt.blocking() {
                 refresh(&tx, turn.id)?;
+                crate::routines::review::invalidate(&tx, id(row.1.clone())?, now)?;
             }
         } else {
             let resolved = match event {
@@ -345,6 +346,7 @@ impl Database {
                     }
                     tx.execute("UPDATE questions SET state=?3,delivery_state='sent',resolution=?4 WHERE id=?1 AND turn=?2 AND state<>'cancelled'",params![key.to_string(),turn.id.to_string(),if expired {"cancelled"}else{"answered"},bytes(&sanitized)?])?;
                     refresh(&tx, turn.id)?;
+                    crate::routines::review::invalidate(&tx, id(row.1.clone())?, now)?;
                 }
             }
         }
@@ -458,6 +460,7 @@ impl Database {
         } else {
             refresh(&tx, turn)?;
         }
+        crate::routines::review::invalidate(&tx, bot, now)?;
         let accepted = Accepted {
             question,
             continued,

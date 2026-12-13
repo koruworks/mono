@@ -16,6 +16,7 @@ fn item() -> wire::ReviewItem {
         revision: 3,
         shown_card: None,
         question: None,
+        failed_start: None,
     }
 }
 
@@ -1311,6 +1312,8 @@ fn waiting(options: &[&str], available: bool) -> wire::ReviewItem {
         }))
         .unwrap(),
         provider_available: available,
+        peer: None,
+        thread_kind: Some("routine".into()),
     });
     question
 }
@@ -1411,6 +1414,215 @@ fn a_question_the_card_cannot_answer_opens_its_conversation() {
     assert_eq!(
         view.take_open_bot_conversation().map(|(_, _, chat)| chat),
         Some(asked.question.unwrap().thread)
+    );
+}
+
+#[test]
+fn between_bots_approval_card_humanizes_koru_tool_and_offers_open_conversation() {
+    use koru_ai_wire::bot_threads::{Answer, ApprovalDecision, Command as C};
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let thread = ChatId::new();
+    let qid = Uuid::new_v4();
+    let once_id = Uuid::new_v4().to_string();
+    let always_id = Uuid::new_v4().to_string();
+    let no_id = Uuid::new_v4().to_string();
+    let approval = wire::ReviewItem {
+        occurrence: qid,
+        routine: Uuid::nil(),
+        name: "Chief of Staff".into(),
+        card: Uuid::nil(),
+        reply: Uuid::nil(),
+        published_at_ms: 1,
+        review: Some("question".into()),
+        preview: "mcp__koru_run__message_bot".into(),
+        truncated: false,
+        revision: 0,
+        shown_card: None,
+        question: Some(wire::WaitingQuestion {
+            id: qid,
+            thread,
+            prompt: serde_json::from_value(serde_json::json!({
+                "kind": "approval",
+                "summary": "mcp__koru_run__message_bot",
+                "choices": [
+                    { "id": once_id, "label": "Yes", "intent": "allow" },
+                    { "id": always_id, "label": "Yes, and don't ask again", "intent": "allow_remembered" },
+                    { "id": no_id, "label": "No", "intent": "reject" }
+                ]
+            }))
+            .unwrap(),
+            provider_available: true,
+            peer: Some("Chief of Staff".into()),
+            thread_kind: Some("between_bots".into()),
+        }),
+        failed_start: None,
+    };
+    view.review.pending = None;
+    view.review.items = vec![approval];
+    view.review.count = 1;
+    assert!(view.open_routine_result(bot, qid));
+    let words = view.review_words().1;
+    assert!(
+        words.contains("Waiting for you in its conversation with Chief of Staff."),
+        "body explains which conversation waits: {words}"
+    );
+    assert!(
+        words.contains("Message another Bot"),
+        "raw mcp__koru_run__message_bot is humanized: {words}"
+    );
+    assert!(!words.contains("mcp__koru_run__message_bot"));
+    assert_eq!(
+        review_item_title(view.lang, &view.review_displayed().unwrap().item),
+        "Conversation with Chief of Staff"
+    );
+    assert!(
+        view.review_edit().is_none(),
+        "not a Routine: no Edit routine"
+    );
+    let actions = view.review_actions();
+    assert_eq!(
+        actions
+            .iter()
+            .map(|(p, l, primary)| (*p, l.as_str(), *primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (Part::Action(0), "Yes", true),
+            (Part::Action(1), "Yes, and don't ask again", false),
+            (Part::Action(2), "No", false),
+            (Part::OpenConversation, "Open conversation", false),
+        ]
+    );
+    assert!(view.review_action(Part::OpenConversation));
+    assert_eq!(
+        view.take_open_bot_conversation().map(|(_, _, chat)| chat),
+        Some(thread)
+    );
+    assert!(view.review_action(Part::Action(0)));
+    let Command::Engine {
+        thread: sent_thread,
+        command:
+            C::Answer {
+                question,
+                answer:
+                    Answer::Approval {
+                        decision: ApprovalDecision::Approve,
+                        choice: Some(choice),
+                    },
+                ..
+            },
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("approval answer sent to waiting conversation")
+    };
+    assert_eq!(
+        (sent_thread, question, choice.to_string()),
+        (thread, qid, once_id)
+    );
+    assert_eq!(view.review.count, 0);
+}
+
+#[test]
+fn failed_start_card_offers_retry_open_conversation_and_stop() {
+    use koru_ai_wire::bot_threads::Command as C;
+    let (mut view, commands, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let thread = ChatId::new();
+    let turn = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    let stalled = wire::ReviewItem {
+        occurrence: turn,
+        routine: Uuid::nil(),
+        name: "Chief of Staff".into(),
+        card: Uuid::nil(),
+        reply: Uuid::nil(),
+        published_at_ms: 1,
+        review: Some("failed_start".into()),
+        preview: String::new(),
+        truncated: false,
+        revision: 0,
+        shown_card: None,
+        question: None,
+        failed_start: Some(wire::FailedStart {
+            turn,
+            generation: 1,
+            worker: Some(worker),
+            session: None,
+            thread,
+            reason: "provider".into(),
+            peer: Some("Chief of Staff".into()),
+            thread_kind: Some("between_bots".into()),
+        }),
+    };
+    view.review.pending = None;
+    view.review.items = vec![stalled];
+    view.review.count = 1;
+    assert!(view.open_routine_result(bot, turn));
+    assert_eq!(
+        view.review_words().1,
+        "This Bot couldn't start in its conversation with Chief of Staff."
+    );
+    assert_eq!(
+        view.review_actions()
+            .iter()
+            .map(|(p, _, primary)| (*p, *primary))
+            .collect::<Vec<_>>(),
+        vec![
+            (Part::Retry, true),
+            (Part::OpenConversation, false),
+            (Part::StopWaiting, false),
+        ]
+    );
+    assert!(view.review_action(Part::Retry));
+    let Command::Engine {
+        thread: sent_thread,
+        command: C::Retry { turn: retried, .. },
+    } = commands.try_recv().unwrap()
+    else {
+        panic!("Retry sent to stalled conversation")
+    };
+    assert_eq!((sent_thread, retried), (thread, turn));
+    assert_eq!(view.review.count, 0);
+}
+
+#[test]
+fn run_ended_review_card_says_stopped_unexpectedly_not_could_not_start() {
+    let (mut view, _, _) = surface();
+    let (bot, _, _) = view.review_subject().unwrap();
+    let thread = ChatId::new();
+    let turn = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    let stalled = wire::ReviewItem {
+        occurrence: turn,
+        routine: Uuid::nil(),
+        name: "Chief of Staff".into(),
+        card: Uuid::nil(),
+        reply: Uuid::nil(),
+        published_at_ms: 1,
+        review: Some("failed_start".into()),
+        preview: String::new(),
+        truncated: false,
+        revision: 0,
+        shown_card: None,
+        question: None,
+        failed_start: Some(wire::FailedStart {
+            turn,
+            generation: 1,
+            worker: Some(worker),
+            session: None,
+            thread,
+            reason: "run_ended".into(),
+            peer: Some("Chief of Staff".into()),
+            thread_kind: Some("between_bots".into()),
+        }),
+    };
+    view.review.pending = None;
+    view.review.items = vec![stalled];
+    view.review.count = 1;
+    assert!(view.open_routine_result(bot, turn));
+    assert_eq!(
+        view.review_words().1,
+        "This Bot stopped unexpectedly in its conversation with Chief of Staff."
     );
 }
 
@@ -2505,11 +2717,8 @@ fn a_press_on_the_review_page_shuts_the_permission_list() {
     view.draw_review(&mut Scene::new(), Affine::IDENTITY);
     let chip = view
         .approval_mode_button()
-        .expect("a Bot's chat shows its permission chip");
-    assert_eq!(
-        view.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0),
-        Some(true)
-    );
+        .expect("a Bot's chat exposes approval modes on send");
+    assert!(view.context_menu(chip.x + 2.0, chip.y + 2.0));
     let panel = view.approval_mode_panel().expect("the list is open");
 
     // Beside the list, on the review page's words.
@@ -2521,11 +2730,369 @@ fn a_press_on_the_review_page_shuts_the_permission_list() {
     assert!(view.review.open, "and the page stays");
 
     // A row is the list's, before the page is asked.
-    view.approval_mode_mouse_down(chip.x + 2.0, chip.y + 2.0);
+    assert!(view.context_menu(chip.x + 2.0, chip.y + 2.0));
     let row = view.approval_mode_row_rect(1).expect("a second row");
     view.mouse_down(row.x + 20.0, row.y + 10.0);
     assert!(
         view.approval_mode_panel().is_none(),
         "chosen, the list shuts"
+    );
+}
+
+/// Clicking a link, text, blank card surface, or dismissing the `1 of N` menu
+/// activates the card with Enter ready for Done (never stuck on `Part::Count`
+/// re-opening the Show dropdown).
+#[test]
+fn clicking_anywhere_on_review_card_or_link_keeps_enter_bound_to_done() {
+    let (mut view, _commands, _) = surface();
+    idle(&mut view);
+    let (bot, _, _) = view.review_subject().unwrap();
+    let first = item();
+    queued(
+        &mut view,
+        &first,
+        3,
+        vec![share(first.routine, "Showcase watch", 3, 0, 40)],
+    );
+    view.review.selected = Some(wire::ReviewDetail {
+        text: "See https://example.com/post for details.".into(),
+        ..detail(bot, &first)
+    });
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+
+    // 1. Open the `1 of 3` menu via click: focus is on review controls while open.
+    let count = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::Count)
+        .map(|(_, rect, _)| *rect)
+        .expect("count target");
+    assert_eq!(
+        view.review_press(count.x + count.w * 0.5, count.y + count.h * 0.5),
+        Some(true)
+    );
+    assert!(view.review.menu);
+    assert_eq!(view.focus, Focus::RoutineReview);
+
+    // 2. Dismiss the menu by clicking the card body: focus returns to composer.
+    let body = view.review.body.expect("body rect");
+    assert_eq!(view.review_press(body.x + 8.0, body.y + 8.0), Some(true));
+    assert!(!view.review.menu);
+    assert_eq!(view.focus, Focus::Composer);
+
+    // 3. Even if focus was previously moved to Part::Count (e.g. via keyboard),
+    //    clicking a link or clicking anywhere on the card restores Enter -> Done.
+    view.focus = Focus::RoutineReview;
+    view.review.cursor = Part::Count;
+    let words = view.review.words_at.expect("words rect");
+    let link_x = words.x + 80.0;
+    let link_y = words.y + 8.0;
+    assert_eq!(view.review_press(link_x, link_y), Some(true));
+    let _ = view.review_release();
+    assert_eq!(
+        view.focus,
+        Focus::Composer,
+        "clicking in card words/link returns keyboard focus for Enter -> Done"
+    );
+
+    let enter = Key::Named(NamedKey::Enter);
+    assert_eq!(
+        view.review_key(&enter, None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(
+        !view.review.menu,
+        "Enter must not re-open the Show dropdown modal"
+    );
+    assert!(matches!(
+        view.review.pending.as_ref().map(|(_, c)| c),
+        Some(wire::Command::SkipReview { done: true, occurrence, .. }) if *occurrence == first.occurrence
+    ));
+}
+
+/// Clicking *Clear these N* below the filter opens the confirmation without
+/// leaving a duplicate dead *Clear these N* button in the header; confirming
+/// clears that Routine, switches back to All mode, loads the next waiting card
+/// from the remaining queue, and leaves Enter bound to Done.
+#[test]
+fn clear_these_click_hides_duplicate_header_button_and_returns_to_all_queue() {
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let routine_a = Uuid::new_v4();
+    let routine_b = Uuid::new_v4();
+    let mut a1 = item();
+    a1.routine = routine_a;
+    a1.name = "Routine A".into();
+    let mut b1 = item();
+    b1.routine = routine_b;
+    b1.name = "Routine B".into();
+
+    // Start filtered on Routine A (2 cards), while Routine B still has 1 card.
+    view.review.filter = Some(routine_a);
+    view.review.routines = vec![
+        share(routine_a, "Routine A", 2, 0, 50),
+        share(routine_b, "Routine B", 1, 0, 40),
+    ];
+    view.review.items = vec![a1.clone()];
+    view.review.count = 2;
+    view.review.open = true;
+    view.review.selected = Some(detail(bot, &a1));
+    view.review.shown = view.review.selected.clone();
+    view.review.pending = None;
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+
+    // 1. Clicking the *Clear these 2* button below the filter hits Part::ClearThese.
+    let clear_these = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, enabled)| *part == Part::ClearThese && *enabled)
+        .map(|(_, rect, _)| *rect)
+        .expect("Clear these button is drawn and enabled in the filter row");
+    assert_eq!(
+        view.review_press(
+            clear_these.x + clear_these.w * 0.5,
+            clear_these.y + clear_these.h * 0.5
+        ),
+        Some(true)
+    );
+    assert_eq!(view.review.confirm, Some(Some(routine_a)));
+
+    // 2. While confirming, the duplicate header *Clear these 2* button is hidden;
+    //    only the confirmation footer button (*ConfirmClear*) is shown.
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    assert!(
+        !view
+            .review
+            .targets
+            .iter()
+            .any(|(part, _, _)| *part == Part::ClearThese),
+        "duplicate Clear these button must not stay visible during confirmation"
+    );
+    let confirm = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, enabled)| *part == Part::ConfirmClear && *enabled)
+        .map(|(_, rect, _)| *rect)
+        .expect("ConfirmClear button is drawn in the confirmation footer");
+    while commands.try_recv().is_ok() {}
+
+    // 3. Clicking the confirmation button sends ClearReviews.
+    assert_eq!(
+        view.review_press(confirm.x + confirm.w * 0.5, confirm.y + confirm.h * 0.5),
+        Some(true)
+    );
+    let Command::RoutineReview {
+        request,
+        command: wire::Command::ClearReviews { id, routine, .. },
+        ..
+    } = commands.try_recv().expect("ClearReviews command")
+    else {
+        panic!("expected ClearReviews");
+    };
+    assert_eq!(routine, Some(routine_a));
+
+    // 4. ClearedReviews resets to All mode (filter = None), returns focus to
+    //    the composer for Enter -> Done, and refreshes the All-routines queue.
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::ClearedReviews {
+            request: id,
+            cleared: 2,
+            replayed: false,
+        })
+    ));
+    assert_eq!(view.review.filter, None, "back to All mode");
+    assert_eq!(view.review.confirm, None);
+    assert_eq!(view.focus, Focus::Composer, "Enter ready for Done again");
+
+    let Command::RoutineReview {
+        request: list_req,
+        command: wire::Command::Reviews {
+            routine: list_filter,
+            ..
+        },
+        ..
+    } = commands.try_recv().expect("All-routines refresh")
+    else {
+        panic!("expected Reviews refresh");
+    };
+    assert_eq!(list_filter, None, "refresh requests All routines");
+
+    // 5. All-routines queue arrives with Routine B's card -> opens it right away.
+    assert!(view.review_response(
+        thread,
+        list_req,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                count: 1,
+                routines: vec![share(routine_b, "Routine B", 1, 0, 40)],
+                items: vec![b1.clone()],
+                next: None,
+            },
+        })
+    ));
+    assert!(view.review.open, "card stays open in All-routines queue");
+    let Command::RoutineReview {
+        command: wire::Command::Review { occurrence, .. },
+        ..
+    } = commands.try_recv().expect("opens first remaining card")
+    else {
+        panic!("expected Review load for remaining card");
+    };
+    assert_eq!(occurrence, b1.occurrence);
+}
+
+/// Web links inside Routine review cards match main-chat links: they project
+/// OG titles and icon leads, refresh when previews arrive, repaint on hover,
+/// open the OpenGraph hover card, keep the arrow cursor over the card, and
+/// hide the card on scroll.
+#[test]
+fn review_card_links_project_previews_hover_and_open_og_card() {
+    let url = "https://review-card-og.test/invitation";
+    let (mut view, _, _) = surface();
+    idle(&mut view);
+    let (bot, _, _) = view.review_subject().unwrap();
+    let entry = item();
+    let mut card = detail(bot, &entry);
+    card.text = format!("See [Curator's invitation]({url}) · {url}");
+
+    view.review.items = vec![entry.clone()];
+    view.review.count = 1;
+    view.review.open = true;
+    view.review.selected = Some(card);
+    view.review.shown = view.review.selected.clone();
+    view.review.pending = None;
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+
+    // Before the preview arrives, the bare link shows its raw address.
+    let before = view.review.words.as_ref().unwrap().text.clone();
+    assert!(before.contains(url), "before preview: {before:?}");
+
+    // Once the preview lands, maintain_link_previews invalidates the card
+    // words and the next draw projects icon room + OG title like main chat.
+    crate::link_preview::insert_for_test(
+        url,
+        crate::link_preview::Preview {
+            title: Some("Curator Showcase".into()),
+            description: Some("Annual game showcase details".into()),
+            site: "review-card-og.test".into(),
+            image: None,
+            icon: None,
+        },
+    );
+    assert!(view.maintain_link_previews(std::time::Instant::now()));
+    view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+    let after = view.review.words.as_ref().unwrap().text.clone();
+    assert!(
+        after.contains(crate::link_preview::LEAD),
+        "projected link must reserve favicon lead: {after:?}"
+    );
+    assert!(
+        after.contains("Curator Showcase"),
+        "bare link in review card must project OG title: {after:?}"
+    );
+
+    // Sweep the drawn words to locate the link point.
+    let words = view.review.words_at.expect("words rect");
+    let mut hit = None;
+    let mut y = words.y + 2.0;
+    while y < words.y + words.h && hit.is_none() {
+        let mut x = words.x + 2.0;
+        while x < words.x + words.w {
+            if view
+                .review_conversation_link_at(x, y)
+                .is_some_and(|link| link.url == url)
+            {
+                hit = Some((x, y));
+                break;
+            }
+            x += 4.0;
+        }
+        y += 4.0;
+    }
+    let (lx, ly) = hit.expect("review_conversation_link_at finds the link");
+
+    // Hovering onto the link repaints and arms the OpenGraph link card.
+    assert!(view.mouse_move(lx, ly));
+    assert!(view.link_card.deadline().is_some());
+
+    // Advance past the tooltip delay and draw the surface: the OpenGraph card
+    // appears above the review card and keeps the default arrow cursor.
+    let wait = koru_draw::theme::motion::tooltip().hover_delay;
+    let later = std::time::Instant::now() + wait + std::time::Duration::from_millis(50);
+    assert!(view.link_card.maintain(later));
+    assert_eq!(view.link_card.shown_url(later), Some(url));
+    let mut scene = Scene::new();
+    let page = crate::link_preview::lookup(url).expect("test preview");
+    view.link_card.draw(
+        &mut scene,
+        Affine::IDENTITY,
+        &mut view.engine,
+        view.viewport,
+        (lx, ly),
+        later,
+        Some(crate::link_card::PagePreview {
+            preview: &page,
+            has_image: false,
+            image: None,
+        }),
+    );
+    let card_rect = view
+        .link_card
+        .card_rect(later)
+        .expect("OG link card drawn over review card");
+    assert!(card_rect.w > 0.0 && card_rect.h > 0.0);
+
+    // Scrolling the review card hides the link card so it never floats stale.
+    view.pointer = (lx, ly);
+    assert!(view.scroll_by(winit::event::MouseScrollDelta::LineDelta(0.0, -1.0)));
+    assert_eq!(view.link_card.shown_url(later), None);
+}
+
+/// Completing a routine review response clears `waiting` so an idle Bot tab
+/// does not leave `ai:poll` waking the event loop at 62.5 Hz forever.
+#[test]
+fn review_response_clears_waiting_so_idle_bot_stops_polling() {
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let _ = commands.try_iter().count();
+    view.review.pending = None;
+    view.review.stamp = None;
+    view.refresh_reviews();
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let Command::RoutineReview { request, .. } = commands.try_recv().unwrap() else {
+        panic!("review read was queued");
+    };
+    assert!(view.waiting, "in-flight review read sets waiting");
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                count: 0,
+                items: Vec::new(),
+                next: None,
+                routines: Vec::new(),
+            },
+        }),
+    ));
+    assert!(!view.waiting, "completed review read clears waiting");
+    assert_ne!(
+        view.maintenance_clock().map(|(_, name)| name),
+        Some("ai:poll"),
+        "idle Bot tab must not stay on the 16 ms ai:poll clock"
     );
 }

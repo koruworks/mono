@@ -809,11 +809,11 @@ impl MainView {
                     matches!(
                         t.view,
                         TabView::Settings(_)
-                        | TabView::Feedback(_)
-                        | TabView::CodeHome(_)
-                        | TabView::CodeWorktree(_)
-                        | TabView::CodeFile(_)
-                        | TabView::Home(_)
+                            | TabView::Feedback(_)
+                            | TabView::CodeHome(_)
+                            | TabView::CodeWorktree(_)
+                            | TabView::CodeFile(_)
+                            | TabView::Home(_)
                     )
                     .then_some(TabRef::Welcome)
                 })?;

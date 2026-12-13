@@ -15,6 +15,7 @@ fn row(status: SubscriptionStatus, paid: bool, price: &str) -> SubscriptionSnaps
         cancel_at_period_end: false,
         cancel_at_millis: None,
         canceled_at_millis: None,
+        storage_allowance_bytes: PLUS_BYTES,
     }
 }
 fn input(rows: &[SubscriptionSnapshot], grant: Option<i64>, now: i64) -> CloudPlanInput {
@@ -55,10 +56,7 @@ fn paid_trial_grant_and_cancellation_boundaries() {
                 effective_bytes: PLUS_BYTES
             }
         );
-        assert_eq!(
-            CloudPlanPolicy::evaluate(&input, 300).tier,
-            CloudTier::Local
-        );
+        assert_eq!(CloudPlanPolicy::evaluate(&input, 300).tier, CloudTier::Free);
     }
 }
 
@@ -72,7 +70,7 @@ fn unpaid_and_expired_purchases_remain_manageable() {
     ] {
         let input = input(&[row(status, false, "year")], None, 100);
         let policy = CloudPlanPolicy::evaluate(&input, 100);
-        assert_eq!(policy.tier, CloudTier::Local);
+        assert_eq!(policy.tier, CloudTier::Free);
         assert!(matches!(
             policy.purchase,
             CloudPurchase::Known {
@@ -91,10 +89,7 @@ fn unpaid_and_expired_purchases_remain_manageable() {
         CloudPlanPolicy::evaluate(&trial, 199).reason,
         CloudAccessReason::TrialActive
     );
-    assert_eq!(
-        CloudPlanPolicy::evaluate(&trial, 200).tier,
-        CloudTier::Local
-    );
+    assert_eq!(CloudPlanPolicy::evaluate(&trial, 200).tier, CloudTier::Free);
 }
 
 #[test]
@@ -140,12 +135,9 @@ fn selection_preserves_configured_prices_and_conflicts() {
 }
 
 #[test]
-fn unavailable_local_unbilled_and_free_are_distinct() {
+fn unavailable_unbilled_and_free_are_distinct() {
     let mut input = input(&[], None, 100);
-    assert_eq!(
-        CloudPlanPolicy::evaluate(&input, 100).tier,
-        CloudTier::Local
-    );
+    assert_eq!(CloudPlanPolicy::evaluate(&input, 100).tier, CloudTier::Free);
     input.subscription = Err(PolicyUnavailable);
     let unknown = CloudPlanPolicy::evaluate(&input, 100);
     assert_eq!(unknown.tier, CloudTier::Unknown);
@@ -176,41 +168,34 @@ fn free_allowance() -> CloudAllowance {
 }
 
 #[test]
-fn an_active_place_is_free_with_one_gigabyte_and_cloud_mcp() {
-    let mut input = input(&[], None, 100);
-    input.free_place = Ok(Some(FreePlace::Active));
-    let policy = CloudPlanPolicy::evaluate(&input, 100);
-    assert_eq!(policy.tier, CloudTier::Free);
-    assert_eq!(policy.allowance, free_allowance());
-    assert_eq!(FREE_BYTES, 1_000_000_000);
-    assert_eq!(policy.access, CloudAccessState::ReadWrite);
-    assert_eq!(policy.reason, CloudAccessReason::FreeActive);
-    assert_eq!(policy.mcp_allowed, Some(true));
-    // Free has no end of its own, so there is nothing to revalidate at.
-    assert_eq!(policy.valid_until_millis, None);
-    assert!(matches!(
-        policy.mcp_entitlement(),
-        Ok(CloudEntitlement::Active { until_millis: None })
-    ));
-}
-
-#[test]
-fn only_an_active_place_grants_free() {
+fn every_active_account_gets_free_one_gigabyte_and_cloud_mcp_automatically() {
     for place in [
         None,
+        Some(FreePlace::Active),
         Some(FreePlace::Offered),
+        Some(FreePlace::HeldPlus),
         Some(FreePlace::RemovalPending),
         Some(FreePlace::Released),
     ] {
         let mut input = input(&[], None, 100);
         input.free_place = Ok(place);
         let policy = CloudPlanPolicy::evaluate(&input, 100);
-        assert_eq!(policy.tier, CloudTier::Local, "{place:?}");
-        assert_eq!(policy.access, CloudAccessState::None);
-        assert_eq!(policy.mcp_allowed, Some(false));
+        assert_eq!(policy.tier, CloudTier::Free, "{place:?}");
+        assert_eq!(policy.allowance, free_allowance());
+        assert_eq!(FREE_BYTES, 1_000_000_000);
+        assert_eq!(FREE_NOTES, 100);
+        assert_eq!(policy.note_limit, Some(FREE_NOTES));
+        assert_eq!(note_limit_for_tier(CloudTier::Free), Some(FREE_NOTES));
+        assert_eq!(note_limit_for_tier(CloudTier::Plus), None);
+        assert_eq!(note_limit_for_tier(CloudTier::Unbilled), None);
+        assert_eq!(policy.access, CloudAccessState::ReadWrite);
+        assert_eq!(policy.reason, CloudAccessReason::FreeActive);
+        assert_eq!(policy.mcp_allowed, Some(true));
+        // Free has no end of its own, so there is nothing to revalidate at.
+        assert_eq!(policy.valid_until_millis, None);
         assert!(matches!(
             policy.mcp_entitlement(),
-            Ok(CloudEntitlement::None)
+            Ok(CloudEntitlement::Active { until_millis: None })
         ));
     }
     let mut unknown = input(&[], None, 100);
@@ -222,12 +207,13 @@ fn only_an_active_place_grants_free() {
 }
 
 #[test]
-fn plus_overrides_a_place_and_a_lapse_returns_to_it() {
-    for place in [FreePlace::Active, FreePlace::HeldPlus] {
+fn plus_overrides_free_and_a_lapse_returns_to_free() {
+    for place in [None, Some(FreePlace::Active), Some(FreePlace::HeldPlus)] {
         let mut input = input(&[row(SubscriptionStatus::Active, true, "month")], None, 100);
-        input.free_place = Ok(Some(place));
+        input.free_place = Ok(place);
         let plus = CloudPlanPolicy::evaluate(&input, 100);
         assert_eq!(plus.tier, CloudTier::Plus);
+        assert_eq!(plus.note_limit, None);
         assert_eq!(
             plus.allowance,
             CloudAllowance::Finite {
@@ -236,19 +222,17 @@ fn plus_overrides_a_place_and_a_lapse_returns_to_it() {
             }
         );
         assert_eq!(plus.valid_until_millis, Some(200));
+
+        // Once the paid period ends, the account seamlessly falls back to 1 GB Free + 100 notes + MCP.
+        let lapsed = CloudPlanPolicy::evaluate(&input, 200);
+        assert_eq!(lapsed.tier, CloudTier::Free);
+        assert_eq!(lapsed.note_limit, Some(FREE_NOTES));
+        assert_eq!(lapsed.allowance, free_allowance());
+        assert!(matches!(
+            lapsed.mcp_entitlement(),
+            Ok(CloudEntitlement::Active { until_millis: None })
+        ));
     }
-    // The period ended. An active place is Free again at once; a place still
-    // marked held is neither Free nor Local until its return is committed.
-    let mut input = input(&[row(SubscriptionStatus::Active, true, "month")], None, 100);
-    input.free_place = Ok(Some(FreePlace::Active));
-    let lapsed = CloudPlanPolicy::evaluate(&input, 200);
-    assert_eq!(lapsed.tier, CloudTier::Free);
-    assert_eq!(lapsed.allowance, free_allowance());
-    input.free_place = Ok(Some(FreePlace::HeldPlus));
-    let held = CloudPlanPolicy::evaluate(&input, 200);
-    assert_eq!(held.tier, CloudTier::Unknown);
-    assert_eq!(held.access, CloudAccessState::Unavailable);
-    assert!(held.mcp_entitlement().is_err());
 }
 
 #[test]
@@ -259,4 +243,31 @@ fn an_unbilled_deployment_ignores_places() {
     let policy = CloudPlanPolicy::evaluate(&input, 100);
     assert_eq!(policy.tier, CloudTier::Unbilled);
     assert_eq!(policy.allowance, CloudAllowance::Unbounded);
+}
+
+#[test]
+fn paid_subscription_uses_its_recorded_storage_allowance() {
+    let mut pro = row(SubscriptionStatus::Active, true, "month");
+    pro.storage_allowance_bytes = PRO_BYTES;
+    let pro_policy = CloudPlanPolicy::evaluate(&input(&[pro], None, 100), 100);
+    assert_eq!(pro_policy.tier, CloudTier::Plus);
+    assert_eq!(
+        pro_policy.allowance,
+        CloudAllowance::Finite {
+            base_bytes: PRO_BYTES,
+            effective_bytes: PRO_BYTES,
+        }
+    );
+
+    let mut max_3tb = row(SubscriptionStatus::Active, true, "year");
+    max_3tb.storage_allowance_bytes = MAX_TB_BYTES * 3;
+    let max_policy = CloudPlanPolicy::evaluate(&input(&[max_3tb], None, 100), 100);
+    assert_eq!(max_policy.tier, CloudTier::Plus);
+    assert_eq!(
+        max_policy.allowance,
+        CloudAllowance::Finite {
+            base_bytes: MAX_TB_BYTES * 3,
+            effective_bytes: MAX_TB_BYTES * 3,
+        }
+    );
 }

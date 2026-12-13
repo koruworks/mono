@@ -316,6 +316,27 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         default_agent: Some("codex".into()),
         // The order is written only once moved.
         agent_order: vec!["codex".into(), "claude".into()],
+        // Per-backend text rendering overrides are written only when non-default.
+        text_rendering_backends: {
+            let mut backends = crate::TextRenderingBackends::default();
+            backends.set(
+                crate::TextRenderingBackend::Vulkan,
+                crate::TextRenderingPreferences {
+                    light: crate::TextRendering {
+                        gamma: 2.0,
+                        ..crate::TextRendering::defaults_for(
+                            crate::TextRenderingBackend::Vulkan,
+                            false,
+                        )
+                    },
+                    dark: crate::TextRendering::defaults_for(
+                        crate::TextRenderingBackend::Vulkan,
+                        true,
+                    ),
+                },
+            );
+            backends
+        },
         // Favorites are written only while there is one.
         favorite_models: vec![crate::FavoriteModel::new("claude", "opus")],
         ..GlobalSettings::default()

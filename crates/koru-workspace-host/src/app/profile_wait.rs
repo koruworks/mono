@@ -61,6 +61,16 @@ impl Waits {
             profile,
             sequence: self.sequence,
         };
+        // A window that leaves its workspace for a Profile's waiting pane
+        // says so. A customer landed in an empty Profile and nothing in the
+        // log said the window had changed Profile, or why.
+        tracing::info!(
+            target: "koru::profile_wait",
+            profile = %profile.to_storage(),
+            sequence = self.sequence,
+            switched_from_a_workspace = origin.is_some(),
+            "a window began waiting for a Profile's workspace"
+        );
         self.windows.insert(
             window,
             Waiting {
@@ -159,6 +169,15 @@ impl Waits {
                 ProfileDelivery::NotApplicable | ProfileDelivery::Delivered => unreachable!(),
             };
         }
+        // Each change asks the Store again, so each is written: a loop of
+        // requests is then a loop of these lines, naming the two readings it
+        // moves between.
+        tracing::info!(
+            target: "koru::profile_wait",
+            was = ?wait.delivery,
+            now = ?delivery,
+            "a waiting Profile's delivery reading changed"
+        );
         wait.resolve = true;
         wait.delivery = Some(delivery);
     }
@@ -230,6 +249,12 @@ impl Waits {
         wait.resolve = false;
         wait.requested_revision = self.catalog_revision;
         wait.presentation.reading = WaitReading::Preparing;
+        tracing::info!(
+            target: "koru::profile_wait",
+            sequence = wait.presentation.attempt.sequence,
+            delivery = ?wait.delivery,
+            "asking the Store for a waiting Profile's workspace"
+        );
         Some((wait.presentation.attempt, reply))
     }
 

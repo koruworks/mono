@@ -378,6 +378,61 @@ fn a_listing_comes_back_as_it_went_in() {
     assert_eq!(child.trashed_by.as_deref(), Some("Steven"));
 }
 
+/// One row a listed file, its own bin stamp only, and nothing for a page.
+#[test]
+fn file_blob_hashes_name_each_listed_file_once() {
+    let mut p = Projections::in_memory().unwrap();
+    let ws = WorkspaceId::new();
+    let (page, file, binned, under_binned) = (
+        DocumentId::new(),
+        DocumentId::new(),
+        DocumentId::new(),
+        DocumentId::new(),
+    );
+    for (document, hash) in [
+        (page, "blake3:in-a-page"),
+        (file, "blake3:file"),
+        (binned, "blake3:binned"),
+        (under_binned, "blake3:under"),
+    ] {
+        let mut projection = a_projection(ws, document, b"revision");
+        projection.nodes[0].blob = Some(hash.to_owned());
+        p.replace(&projection, 1, None).unwrap();
+    }
+    let mut file_entry = a_listed(file, "File");
+    file_entry.kind = "file".into();
+    let mut binned_entry = a_listed(binned, "Binned");
+    binned_entry.kind = "file".into();
+    binned_entry.trashed_at = Some(42);
+    let mut under_entry = a_listed(under_binned, "Under");
+    under_entry.kind = "file".into();
+    under_entry.parent = Some(binned);
+    // Listed but never projected: no row, which is not an answer.
+    let mut unprojected = a_listed(DocumentId::new(), "New");
+    unprojected.kind = "file".into();
+    p.set_listing(
+        ws,
+        "Acme",
+        &[
+            a_listed(page, "Page"),
+            file_entry,
+            binned_entry,
+            under_entry,
+            unprojected,
+        ],
+        1,
+    )
+    .unwrap();
+
+    let mut expected = vec![
+        (file, "blake3:file".to_owned()),
+        (under_binned, "blake3:under".to_owned()),
+    ];
+    expected.sort_by_key(|(document, _)| document.to_storage());
+    assert_eq!(p.file_blob_hashes(ws).unwrap(), expected);
+    assert!(p.file_blob_hashes(WorkspaceId::new()).unwrap().is_empty());
+}
+
 #[test]
 fn live_file_blob_hashes_follow_the_live_listing_tree_and_are_deduplicated() {
     let mut p = Projections::in_memory().unwrap();

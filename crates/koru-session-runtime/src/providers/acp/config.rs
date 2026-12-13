@@ -96,6 +96,9 @@ pub struct AcpConfig {
     pub(super) questions: bool,
     /// The account the agent runs on; `None` is System default.
     pub(super) account: Option<koru_agent_accounts::AccountEnv>,
+    /// The sessions directory (`<root>/agent/sessions`) for recording live
+    /// rate-limit updates into the shared usage cache.
+    pub(super) accounts_sessions_dir: Option<PathBuf>,
     /// The bound on a frame read from the agent.
     pub(super) maximum_inbound_frame_bytes: usize,
     /// The bound on a frame written to it: a prompt carries its pictures.
@@ -146,6 +149,7 @@ impl AcpConfig {
             mcp_servers: Vec::new(),
             questions: false,
             account: None,
+            accounts_sessions_dir: None,
             maximum_inbound_frame_bytes: super::super::DEFAULT_PROVIDER_FRAME_BYTES,
             maximum_prompt_frame_bytes: super::super::DEFAULT_PROVIDER_PROMPT_FRAME_BYTES,
             maximum_input_bytes: 1024 * 1024,
@@ -184,6 +188,12 @@ impl AcpConfig {
     /// The account the agent runs on (agent-accounts).
     pub fn with_account(mut self, account: Option<koru_agent_accounts::AccountEnv>) -> Self {
         self.account = account;
+        self
+    }
+
+    /// The sessions directory for recording live rate-limit updates.
+    pub fn with_accounts_sessions_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.accounts_sessions_dir = dir;
         self
     }
 

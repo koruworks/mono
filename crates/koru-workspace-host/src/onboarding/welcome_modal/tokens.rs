@@ -43,8 +43,6 @@ pub(crate) const WELCOME_OPTION_PAD_X: Tagged<Space> =
     Tagged::new("WELCOME_OPTION_PAD_X", Space::S4);
 pub(crate) const WELCOME_OPTION_PAD_Y: Tagged<Space> =
     Tagged::new("WELCOME_OPTION_PAD_Y", Space::S2);
-/// Vertical padding inside the Koru Cloud card.
-pub(crate) const WELCOME_CLOUD_PAD_Y: Tagged<Space> = Tagged::new("WELCOME_CLOUD_PAD_Y", Space::S3);
 
 /// Gap between title and subtitle inside an option card.
 pub(crate) const WELCOME_OPTION_TEXT_GAP: Tagged<Space> =
@@ -53,13 +51,9 @@ pub(crate) const WELCOME_OPTION_TEXT_GAP: Tagged<Space> =
 /// Horizontal gap inside option and plan rows.
 pub(crate) const WELCOME_ROW_GAP: Tagged<Space> = Tagged::new("WELCOME_ROW_GAP", Space::S2_5);
 
-/// Height and spacing of the Google / Apple provider buttons and Continue CTA.
+/// Height and corner radius of the Continue CTA buttons.
 pub(crate) const WELCOME_PROVIDER_H: Metric = Metric::new("WELCOME_PROVIDER_H", 38.0);
-pub(crate) const WELCOME_PROVIDER_GAP: Tagged<Space> =
-    Tagged::new("WELCOME_PROVIDER_GAP", Space::S2);
 pub(crate) const WELCOME_PROVIDER_RADIUS: Metric = Metric::new("WELCOME_PROVIDER_RADIUS", 8.0);
-pub(crate) const WELCOME_PROVIDER_MARK: Metric = Metric::new("WELCOME_PROVIDER_MARK", 18.0);
-pub(crate) const WELCOME_PROVIDER_MARK_GAP: Metric = Metric::new("WELCOME_PROVIDER_MARK_GAP", 10.0);
 
 /// Height of the inline text links ("Compare plans", "or continue with email", "Change").
 pub(crate) const WELCOME_LINK_H: Metric = Metric::new("WELCOME_LINK_H", 22.0);
@@ -106,9 +100,29 @@ pub(crate) const BROWSER_BUTTON_ICON_GAP: Metric = Metric::new("BROWSER_BUTTON_I
 pub(crate) const BROWSER_BUTTON_H: Metric = Metric::new("BROWSER_BUTTON_H", 38.0);
 pub(crate) const BROWSER_FOOTER_GAP: Tagged<Space> = Tagged::new("BROWSER_FOOTER_GAP", Space::S1);
 
-/// Thin horizontal divider above the *Already have an account? Sign in* row,
-/// and the extra vertical margin added above and below it.
-pub(crate) const WELCOME_DIVIDER_H: Metric = Metric::new("WELCOME_DIVIDER_H", 1.0);
-pub(crate) const WELCOME_DIVIDER_STROKE: Metric = Metric::new("WELCOME_DIVIDER_STROKE", 0.5);
-pub(crate) const WELCOME_DIVIDER_MARGIN: Tagged<Space> =
-    Tagged::new("WELCOME_DIVIDER_MARGIN", Space::S2);
+/// Wide plan-picker modal width (`O1 · First open: choose Free or Sprout`).
+pub(crate) const WELCOME_PLANS_MAX_W: Metric = Metric::new("WELCOME_PLANS_MAX_W", 884.0);
+/// Compact browser-wait modal width (`O2 · Plan chosen: finish in the browser`).
+pub(crate) const BROWSER_FINISH_MAX_W: Metric = Metric::new("BROWSER_FINISH_MAX_W", 440.0);
+/// Padding inside the O1 and O2 modal sheets.
+pub(crate) const WELCOME_SHEET_PAD: Tagged<Space> = Tagged::new("WELCOME_SHEET_PAD", Space::S6);
+/// Gap between the Free and Paid plan cards in O1.
+pub(crate) const WELCOME_PLANS_GAP: Tagged<Space> = Tagged::new("WELCOME_PLANS_GAP", Space::S4);
+/// Corner radius for each plan card in O1.
+pub(crate) const PLAN_CARD_RADIUS: Metric = Metric::new("PLAN_CARD_RADIUS", 14.0);
+/// Inner padding for each plan card in O1.
+pub(crate) const PLAN_CARD_PAD: Tagged<Space> = Tagged::new("PLAN_CARD_PAD", Space::S5);
+/// Height of the Monthly / Yearly pill buttons in O1.
+pub(crate) const BILLING_PILL_H: Metric = Metric::new("BILLING_PILL_H", 34.0);
+/// Height of the storage option segmented track (`1 GB`, `5 GB | 100 GB | 1 TB`).
+pub(crate) const STORAGE_TRACK_H: Metric = Metric::new("STORAGE_TRACK_H", 40.0);
+/// Height of the Forest `-` / `+` storage stepper buttons.
+pub(crate) const STEPPER_BTN_SIZE: Metric = Metric::new("STEPPER_BTN_SIZE", 30.0);
+/// Height of the primary / secondary CTA buttons inside the plan cards.
+pub(crate) const PLAN_CTA_H: Metric = Metric::new("PLAN_CTA_H", 42.0);
+/// Height of a feature row (`✓ Unlimited notes`).
+pub(crate) const PLAN_FEATURE_H: Metric = Metric::new("PLAN_FEATURE_H", 22.0);
+/// Large price display size in the plan cards (`$0`, `$4.99`).
+pub(crate) const PLAN_PRICE_FONT: Metric = Metric::new("PLAN_PRICE_FONT", 32.0);
+/// Corner radius for the Chosen Plan card in O2.
+pub(crate) const CHOSEN_PLAN_RADIUS: Metric = Metric::new("CHOSEN_PLAN_RADIUS", 10.0);

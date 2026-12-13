@@ -159,6 +159,10 @@ pub const CAPABILITIES: &[&str] = &[
     "backup-restore",
     "document-history-v1",
     "document-create-trashed-at",
+    // `POST /v1/workspaces/{id}/documents/import`: an importer asks before
+    // it sends a batch, and stores one document per call on a Store without
+    // it.
+    "documents-import-batch-v1",
     "seeded-document-create-v1",
     "profile-editing",
     "profile-units-v1",

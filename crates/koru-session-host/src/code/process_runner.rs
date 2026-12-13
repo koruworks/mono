@@ -16,9 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use koru_git::{
-    GitError, GitInvocation, GitOutput, GitRunner, MAX_CONCURRENT_GIT_PROCESSES,
-};
+use koru_git::{GitError, GitInvocation, GitOutput, GitRunner, MAX_CONCURRENT_GIT_PROCESSES};
 
 use super::CodeFs;
 
@@ -197,9 +195,7 @@ fn run_process(invocation: &GitInvocation) -> Result<GitOutput, GitError> {
         return Err(GitError::TimedOut);
     }
 
-    let code = exit_status
-        .and_then(|s| s.code())
-        .unwrap_or(-1);
+    let code = exit_status.and_then(|s| s.code()).unwrap_or(-1);
 
     Ok(GitOutput {
         status: code,
@@ -454,7 +450,8 @@ fn temp_sibling(path: &Path) -> PathBuf {
 
 fn walk_modules_dir(dir: &Path, found: &mut Vec<String>) -> std::io::Result<()> {
     let head = dir.join("HEAD");
-    let has_git_markers = head.is_file() && (dir.join("objects").is_dir() || dir.join("config").is_file());
+    let has_git_markers =
+        head.is_file() && (dir.join("objects").is_dir() || dir.join("config").is_file());
     if has_git_markers {
         found.push(dir.to_string_lossy().into_owned());
         // Nested submodules inside this submodule live under `<this>/modules/`.

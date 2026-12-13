@@ -65,8 +65,8 @@ pub const AI_GATEWAY_SCOPES: &[&str] = &[
 /// Open a scoped local API client for Koru AI operations (model discovery, chat
 /// creation, and initial turn submission). Mirrors `koru_ai_ui::reader::connect_client`.
 #[cfg(not(test))]
-pub fn connect_ai_gateway_client()
--> Result<koru_api_client::Client, koru_store_core::errors::Error> {
+pub fn connect_ai_gateway_client() -> Result<koru_api_client::Client, koru_store_core::errors::Error>
+{
     let root = koru_workspace_host::cli::root_from_args();
     match root.as_deref() {
         Some(r) => koru_api_client::Client::open_at_with_scopes(
@@ -277,9 +277,7 @@ impl AgentModelPopover {
             MouseScrollDelta::LineDelta(_, y) => y,
             MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 30.0,
         };
-        let (res, _) = self.run_picker(engine, agents, self.selected_agent, |view| {
-            view.scroll(dy)
-        });
+        let (res, _) = self.run_picker(engine, agents, self.selected_agent, |view| view.scroll(dy));
         res.unwrap_or(false)
     }
 
@@ -380,9 +378,8 @@ impl AgentModelPopover {
             for outcome in outcomes {
                 match outcome {
                     Outcome::Model { provider, model } => {
-                        if let Some(next_idx) = working
-                            .iter()
-                            .position(|a| a.id == provider.as_str())
+                        if let Some(next_idx) =
+                            working.iter().position(|a| a.id == provider.as_str())
                         {
                             let agent_changed = next_idx != cur_idx;
                             cur_idx = next_idx;
@@ -403,8 +400,7 @@ impl AgentModelPopover {
                                 working[cur_idx].fast = None;
                             }
                             working[cur_idx].model = model.clone();
-                            let label =
-                                self.resolve_model_label(&provider, &model, lang);
+                            let label = self.resolve_model_label(&provider, &model, lang);
                             emitted = Some(AgentModelChoice {
                                 agent_index: cur_idx,
                                 agent_id: working[cur_idx].id.clone(),
@@ -419,11 +415,8 @@ impl AgentModelPopover {
                         let reasoning = agent_catalog::reasoning(effort);
                         working[cur_idx].reasoning = reasoning;
                         if let Some(provider) = parse_provider(&working[cur_idx].id) {
-                            let label = self.resolve_model_label(
-                                &provider,
-                                &working[cur_idx].model,
-                                lang,
-                            );
+                            let label =
+                                self.resolve_model_label(&provider, &working[cur_idx].model, lang);
                             emitted = Some(AgentModelChoice {
                                 agent_index: cur_idx,
                                 agent_id: working[cur_idx].id.clone(),
@@ -437,11 +430,8 @@ impl AgentModelPopover {
                     Outcome::Fast(on) => {
                         working[cur_idx].fast = Some(on);
                         if let Some(provider) = parse_provider(&working[cur_idx].id) {
-                            let label = self.resolve_model_label(
-                                &provider,
-                                &working[cur_idx].model,
-                                lang,
-                            );
+                            let label =
+                                self.resolve_model_label(&provider, &working[cur_idx].model, lang);
                             emitted = Some(AgentModelChoice {
                                 agent_index: cur_idx,
                                 agent_id: working[cur_idx].id.clone(),
@@ -454,7 +444,8 @@ impl AgentModelPopover {
                     }
                     Outcome::Context(long) => {
                         if let Some(provider) = parse_provider(&working[cur_idx].id)
-                            && let Some(AgentModelsState::Listed(cat)) = self.listings.get(&provider)
+                            && let Some(AgentModelsState::Listed(cat)) =
+                                self.listings.get(&provider)
                             && let Some((listed, _)) = cat.find(&working[cur_idx].model)
                         {
                             let next_id = if long {
@@ -506,7 +497,8 @@ impl AgentModelPopover {
                     | Outcome::SignIn(_)
                     | Outcome::Compact
                     | Outcome::Switch
-                    | Outcome::SwitchNote(_) => {}
+                    | Outcome::SwitchNote(_)
+                    | Outcome::RailAgent(_) => {}
                 }
             }
 
@@ -602,9 +594,9 @@ impl AgentModelPopover {
                                 };
                                 match res {
                                     Ok(resp) => {
-                                        break AgentModelsState::Listed(agent_catalog::listing_from(
-                                            &resp,
-                                        ));
+                                        break AgentModelsState::Listed(
+                                            agent_catalog::listing_from(&resp),
+                                        );
                                     }
                                     Err(err)
                                         if agent_catalog::is_still_listing(&err)

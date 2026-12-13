@@ -188,12 +188,8 @@ pub fn project_code(input: &ProjectionInput<'_>) -> CodeProjection {
 
         let body = match input.worktrees_by_project.get(&project.id) {
             Some(WorktreeListOutcome::Worktrees { worktrees, .. }) if !worktrees.is_empty() => {
-                let projected = project_project_worktrees(
-                    project.id,
-                    worktrees,
-                    project_sessions,
-                    input,
-                );
+                let projected =
+                    project_project_worktrees(project.id, worktrees, project_sessions, input);
                 ProjectedProjectBody::Worktrees(projected)
             }
             Some(WorktreeListOutcome::GitUnavailable { found_version }) => {

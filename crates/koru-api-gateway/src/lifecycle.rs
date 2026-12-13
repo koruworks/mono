@@ -228,6 +228,7 @@ pub struct Gateway {
     listener: tokio::net::TcpListener,
     discovery: tokio::task::JoinHandle<()>,
     bots_workspace: Option<crate::bots_workspace::Server>,
+    mcp_bots: Option<crate::mcp_bots::Server>,
     bridge_forwarders: Option<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)>,
     readiness: Readiness,
 }
@@ -292,6 +293,7 @@ impl Gateway {
             listener,
             discovery,
             bots_workspace,
+            mcp_bots,
             bridge_forwarders,
             readiness: _,
         } = self;
@@ -308,6 +310,9 @@ impl Gateway {
             .await
             .map_err(|error| error.to_string());
         discovery.abort();
+        if let Some(server) = mcp_bots {
+            server.stop().await;
+        }
         if let Some(server) = bots_workspace {
             server.stop().await;
         }
@@ -397,9 +402,18 @@ pub async fn start(config: GatewayConfig) -> Result<Gateway, String> {
             .map_err(|error| error.to_string())?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let bots_workspace = crate::bots_workspace::start(&config, &state)?;
-        Ok::<_, String>((listener, address, bots_workspace))
+        let mcp_bots = match crate::mcp_bots::start(&config, &state) {
+            Ok(server) => server,
+            Err(error) => {
+                if let Some(server) = bots_workspace {
+                    server.stop().await;
+                }
+                return Err(error);
+            }
+        };
+        Ok::<_, String>((listener, address, bots_workspace, mcp_bots))
     };
-    let (listener, address, bots_workspace) = match listen.await {
+    let (listener, address, bots_workspace, mcp_bots) = match listen.await {
         Ok(listening) => listening,
         Err(error) => {
             state.stop_workers();
@@ -458,6 +472,7 @@ pub async fn start(config: GatewayConfig) -> Result<Gateway, String> {
         listener,
         discovery,
         bots_workspace,
+        mcp_bots,
         bridge_forwarders,
         readiness,
     })

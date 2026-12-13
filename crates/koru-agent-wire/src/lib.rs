@@ -317,6 +317,15 @@ pub struct SyncStatus {
     pub authorization_generation: u64,
 }
 
+/// Content-free diagnostic summary of one supervised background worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerDiagnostic {
+    pub role: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 /// Content-free current scheduler facts suitable for support output.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReminderDiagnostics {
@@ -867,6 +876,8 @@ pub enum Response {
         owns_the_machine: bool,
         sync: SyncStatus,
         reminders: ReminderDiagnostics,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workers: Vec<WorkerDiagnostic>,
     },
     Pairing {
         view: Box<PairingView>,
@@ -1330,6 +1341,8 @@ pub enum AccountCommand {
     /// Cloud access afterward.
     StartCheckout {
         plan: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantity: Option<u32>,
         locale: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ab: Option<OnboardingAb>,
@@ -1567,6 +1580,11 @@ pub struct AccountState {
     /// from an older Agent's state, which reads as not known.
     #[serde(default)]
     pub session_checked_at_millis: Option<i64>,
+    /// True while Cloud sync is paused because a Free account exceeds its
+    /// active note limit across workspaces (new notes will not sync until
+    /// under the limit or upgraded).
+    #[serde(default)]
+    pub cloud_note_limit_paused: bool,
 }
 
 /// Nonsecret process-local routing and durable account discovery. Display names
@@ -2043,6 +2061,7 @@ impl Default for AccountState {
             retry_at_millis: None,
             failure_code: None,
             session_checked_at_millis: None,
+            cloud_note_limit_paused: false,
         }
     }
 }

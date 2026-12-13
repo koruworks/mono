@@ -842,6 +842,13 @@ pub(crate) fn start_device_services(
     // it reaches. Like the gateway's, its supervision returns at once;
     // the child waits for the gateway to publish on its own thread.
     crate::bots_host::start(paths).map_err(|error| StartError::Failed(error.to_string()))?;
+    if let Err(error) = crate::mcp_host::start(paths) {
+        tracing::error!(
+            target: "koru::mcp_host",
+            %error,
+            "the MCP worker could not be supervised; local MCP relay is unavailable"
+        );
+    }
     if let Err(error) = crate::delegate_host::start(paths, local_device, run_authority) {
         tracing::error!(
             target: "koru::delegate_host",

@@ -171,6 +171,9 @@ pub struct EntityPicker {
     pub(super) headings_dirty: Option<DocumentId>,
     pub loading: bool,
     pub unavailable: bool,
+    /// Optional host explanation shown instead of "No matches" when results
+    /// were filtered out (e.g., pages already attached to a Bot).
+    pub empty_note: Option<String>,
     pub(super) dirty: bool,
     pub(super) scrollbar_drag: Option<f32>,
     /// This picker chooses where a selection **moves**, not what a pill
@@ -229,6 +232,7 @@ impl Clone for EntityPicker {
             headings_dirty: self.headings_dirty,
             loading: self.loading,
             unavailable: self.unavailable,
+            empty_note: self.empty_note.clone(),
             dirty: self.dirty,
             scrollbar_drag: self.scrollbar_drag,
             move_mode: self.move_mode,
@@ -261,6 +265,7 @@ impl EntityPicker {
             headings_dirty: None,
             loading: true,
             unavailable: false,
+            empty_note: None,
             dirty: true,
             scrollbar_drag: None,
             move_mode: false,
@@ -755,6 +760,14 @@ impl EntityPicker {
         self.ensure_selected_visible();
     }
 
+    pub fn set_empty_note(&mut self, note: Option<String>) -> bool {
+        if self.empty_note == note {
+            return false;
+        }
+        self.empty_note = note;
+        true
+    }
+
     pub fn key(&mut self, named: Option<NamedKey>) -> Outcome {
         let len = self.total_count();
         match named {
@@ -836,7 +849,8 @@ impl EntityPicker {
     }
 
     pub fn scope_label(&self) -> String {
-        if self.widened_scope || self.link_mode {
+        let single_workspace = self.selected_workspaces.len() == 1 && self.workspaces.len() <= 1;
+        if (self.widened_scope || self.link_mode) && !single_workspace {
             koru_i18n::t(koru_i18n::current(), koru_i18n::Key::EntityScopeAll).into()
         } else {
             self.current_workspace
@@ -1161,6 +1175,23 @@ mod tests {
         picker.set_context(current, vec![ours.clone(), other.clone(), another_profile]);
         assert_eq!(picker.workspaces, vec![ours, other.clone()]);
         assert_eq!(picker.selected_workspaces, vec![current, other.id]);
+        assert_eq!(
+            picker.scope_label(),
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::EntityScopeAll)
+        );
+
+        // When narrowed to a single workspace (like a Bot's home workspace),
+        // the footer names that workspace rather than "all workspaces".
+        picker.set_context(
+            current,
+            vec![WorkspaceChoice {
+                profile,
+                profile_name: "Work".into(),
+                id: current,
+                name: "Alpha".into(),
+            }],
+        );
+        assert_eq!(picker.scope_label(), "Alpha");
     }
 
     /// With nothing typed the list is the window's recents, as the move

@@ -9,7 +9,10 @@
 //! - `--config <path>`: the deployment. One TOML file (schema and defaults in
 //!   [`config`]) describing the served hostnames, ports, ACME cache and
 //!   metrics bind; one server instance, one ACME certificate carrying every
-//!   hostname as a SAN, QAD sharing that certificate on UDP.
+//!   hostname as a SAN, QAD sharing that certificate on UDP. One piece is
+//!   not the library's: port 80, the captive-portal probe, is answered by
+//!   [`koru_relay::captive`], because the library's version has no deadline
+//!   and scanners exhausted the relay's file descriptors through it.
 //! - `--local`: a developer's relay. Loopback, ephemeral ports, plain HTTP,
 //!   no QAD. Humans only — repository tests start their relay through
 //!   `koru-relay-test-support` instead.
@@ -158,8 +161,8 @@ fn raise_nofile_limit() {
 fn raise_nofile_limit() {}
 
 async fn serve(mode: Mode) -> Result<(), String> {
-    let server_config = match &mode {
-        Mode::Local => config::local_server_config(ephemeral_metrics_addr()?),
+    let (server_config, captive_portal) = match &mode {
+        Mode::Local => (config::local_server_config(ephemeral_metrics_addr()?), None),
         Mode::Config(path) => {
             let text = std::fs::read_to_string(path)
                 .map_err(|error| format!("cannot read config {}: {error}", path.display()))?;
@@ -170,19 +173,40 @@ async fn serve(mode: Mode) -> Result<(), String> {
                 acme_cache = %parsed.acme_cache_dir.display(),
                 "one certificate will carry every hostname"
             );
-            parsed.server_config()
+            (parsed.server_config(), Some(parsed.captive_portal_addr()))
         }
     };
     let metrics_addr = server_config.metrics_addr;
 
+    // Bound before the library starts, so a port already taken fails the
+    // start rather than leaving a relay that clients' portal checks miss.
+    let captive_listener = match captive_portal {
+        Some(addr) => Some(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .map_err(|error| format!("cannot bind captive-portal port {addr}: {error}"))?,
+        ),
+        None => None,
+    };
+    let captive_addr = captive_listener
+        .as_ref()
+        .and_then(|listener| listener.local_addr().ok());
+
     let mut server = Server::spawn(server_config)
         .await
         .map_err(|error| format!("failed to start relay server: {error}"))?;
+    let _captive_task = captive_listener.map(|listener| {
+        AbortOnDrop(tokio::spawn(koru_relay::captive::serve(
+            listener,
+            koru_relay::captive::Limits::default(),
+        )))
+    });
 
     // The startup summary: the one line that says where everything bound.
-    // With TLS, /healthz and the relay live on `https`; without, on `http`.
+    // With TLS, /healthz and the relay live on `https` and port 80 is ours
+    // (`captive`); without, everything is on the library's `http`.
     tracing::info!(
-        http = ?server.http_addr(),
+        http = ?captive_addr.or(server.http_addr()),
         https = ?server.https_addr(),
         quic = ?server.quic_addr(),
         metrics = ?metrics_addr,
@@ -212,6 +236,15 @@ async fn serve(mode: Mode) -> Result<(), String> {
         .map_err(|error| format!("relay server did not shut down cleanly: {error}"))?;
     tracing::info!("relay stopped");
     Ok(())
+}
+
+/// Aborts the task when dropped, so the port-80 service stops with `serve`.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// An ephemeral loopback port for `--local` metrics, chosen before spawning

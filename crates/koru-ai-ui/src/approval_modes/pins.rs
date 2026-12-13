@@ -317,8 +317,7 @@ fn keyboard_session(out: &mut String, mut surface: ChatSurface, commands: &Recei
     let plain = ModifiersState::empty();
     for named in [
         NamedKey::Tab,
-        NamedKey::Tab,
-        NamedKey::Enter,
+        NamedKey::ArrowDown,
         NamedKey::ArrowDown,
         NamedKey::ArrowDown,
         NamedKey::ArrowDown,
@@ -329,7 +328,6 @@ fn keyboard_session(out: &mut String, mut surface: ChatSurface, commands: &Recei
         NamedKey::Enter,
         NamedKey::Space,
         NamedKey::ArrowUp,
-        NamedKey::Tab,
         NamedKey::Tab,
     ] {
         key(out, &mut surface, commands, Key::Named(named), plain);
@@ -345,20 +343,34 @@ fn keyboard_session(out: &mut String, mut surface: ChatSurface, commands: &Recei
     }
     for named in [
         NamedKey::Tab,
-        NamedKey::Tab,
-        NamedKey::Space,
+        NamedKey::ArrowDown,
         NamedKey::ArrowUp,
         NamedKey::Enter,
         NamedKey::Tab,
-        NamedKey::Tab,
-        NamedKey::Enter,
+        NamedKey::ArrowDown,
         NamedKey::Escape,
-        NamedKey::Enter,
+        NamedKey::ArrowDown,
         NamedKey::Tab,
         NamedKey::Enter,
     ] {
         key(out, &mut surface, commands, Key::Named(named), plain);
     }
+}
+
+fn right_click(
+    out: &mut String,
+    surface: &mut ChatSurface,
+    commands: &Receiver<Command>,
+    what: &str,
+    (x, y): (f32, f32),
+) {
+    let handled = surface.context_menu(x, y);
+    out.push_str(&format!(
+        "{what} @{} -> {handled:?} {} | {}\n",
+        rect(Rect::new(x, y, 0.0, 0.0)),
+        drain(commands),
+        state_line(surface)
+    ));
 }
 
 fn press(
@@ -379,10 +391,10 @@ fn press(
 
 fn press_session(out: &mut String, mut surface: ChatSurface, commands: &Receiver<Command>) {
     let chip = centre(surface.approval_mode_button().expect("the chip"));
-    press(out, &mut surface, commands, "chip", chip);
+    right_click(out, &mut surface, commands, "chip", chip);
     for index in [1, 4, 0] {
         if surface.approval_mode_panel().is_none() {
-            press(out, &mut surface, commands, "chip", chip);
+            right_click(out, &mut surface, commands, "chip", chip);
         }
         let row = surface.approval_mode_row_rect(index).expect("a row");
         press(
@@ -393,9 +405,9 @@ fn press_session(out: &mut String, mut surface: ChatSurface, commands: &Receiver
             (row.x + 20.0, row.y + 10.0),
         );
     }
-    press(out, &mut surface, commands, "chip", chip);
-    press(out, &mut surface, commands, "chip again", chip);
-    press(out, &mut surface, commands, "chip", chip);
+    right_click(out, &mut surface, commands, "chip", chip);
+    right_click(out, &mut surface, commands, "chip again", chip);
+    right_click(out, &mut surface, commands, "chip", chip);
     let panel = surface.approval_mode_panel().expect("open");
     press(
         out,
@@ -404,7 +416,7 @@ fn press_session(out: &mut String, mut surface: ChatSurface, commands: &Receiver
         "outside",
         (panel.x - 40.0, panel.y + 10.0),
     );
-    press(out, &mut surface, commands, "chip", chip);
+    right_click(out, &mut surface, commands, "chip", chip);
     let button = surface.approval_mode_default_rect().expect("the footer");
     press(
         out,

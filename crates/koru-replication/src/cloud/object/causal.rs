@@ -8,8 +8,8 @@ use std::collections::HashSet;
 mod membership;
 mod references;
 pub use membership::{
-    MANIFEST_CLASSIFIER_VERSION, MAX_MANIFEST_SELECTION, ManifestClassification,
-    ManifestMembership, ManifestSelection,
+    MANIFEST_CLASSIFIER_VERSION, MAX_MANIFEST_SELECTION, MAX_WORKSPACE_NAME_CHARS,
+    ManifestClassification, ManifestMembership, ManifestSelection,
 };
 mod stage;
 pub use koru_core::schema::file_references::{ReferenceBudget, StrictReferenceError};

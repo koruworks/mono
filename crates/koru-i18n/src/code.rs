@@ -88,7 +88,10 @@ mod tests {
         for &key in Key::ALL {
             for lang in Lang::ALL {
                 let text = t(lang, key);
-                assert!(!text.trim().is_empty(), "empty translation for {key:?} in {lang:?}");
+                assert!(
+                    !text.trim().is_empty(),
+                    "empty translation for {key:?} in {lang:?}"
+                );
             }
         }
     }

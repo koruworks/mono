@@ -539,7 +539,8 @@ impl CodeState {
                     ) {
                         Ok(_) => {
                             let _ = ai.set_chat_folder(&cid, &folder_str);
-                            let mode_opt = (!picked.mode.is_empty()).then_some(picked.mode.as_str());
+                            let mode_opt =
+                                (!picked.mode.is_empty()).then_some(picked.mode.as_str());
                             if mode_opt.is_some() || picked.fast.is_some() {
                                 let _ = ai.set_chat_agent_settings(&cid, mode_opt, picked.fast);
                             }
@@ -602,11 +603,8 @@ impl CodeState {
     /// Store discovered non-live sessions for `worktree_path` in the per-worktree cache.
     pub fn cache_worktree_sessions(&mut self, worktree_path: &str, items: &[WorktreeSessionItem]) {
         let key = normalize_path_for_compare(worktree_path, platform_case_insensitive());
-        let cached: Vec<WorktreeSessionItem> = items
-            .iter()
-            .filter(|item| !item.is_live)
-            .cloned()
-            .collect();
+        let cached: Vec<WorktreeSessionItem> =
+            items.iter().filter(|item| !item.is_live).cloned().collect();
         self.worktree_sessions_cache.insert(
             key,
             CachedWorktreeSessions {
@@ -635,12 +633,8 @@ impl CodeState {
         let _ = std::thread::Builder::new()
             .name("koru-code-sessions".into())
             .spawn(move || {
-                let (items, stats) = discover_worktree_sessions(
-                    &worktree_path,
-                    live_sessions,
-                    koru_chats,
-                    gateway,
-                );
+                let (items, stats) =
+                    discover_worktree_sessions(&worktree_path, live_sessions, koru_chats, gateway);
                 let _ = tx.send(SessionDiscoveryFinished {
                     worktree_path,
                     items,
@@ -709,12 +703,7 @@ impl CodeState {
                 continue;
             };
             for wt in worktrees {
-                if wt
-                    .koru
-                    .as_ref()
-                    .and_then(|k| k.chat.as_deref())
-                    == Some(chat_id)
-                {
+                if wt.koru.as_ref().and_then(|k| k.chat.as_deref()) == Some(chat_id) {
                     return Some((project_id, wt.path.clone()));
                 }
             }
@@ -735,12 +724,7 @@ impl CodeState {
                 continue;
             };
             for wt in worktrees {
-                if wt
-                    .koru
-                    .as_ref()
-                    .and_then(|k| k.chat.as_deref())
-                    == Some(chat_id)
-                {
+                if wt.koru.as_ref().and_then(|k| k.chat.as_deref()) == Some(chat_id) {
                     let norm = normalize_path_for_compare(&wt.path, ci);
                     let status = self.statuses.get(&norm).cloned();
                     let fetch_failed = self.fetch_fallback_paths.contains(&norm);
@@ -767,8 +751,7 @@ impl CodeState {
         }
 
         if let Some((project_id, folder_path)) = self.project_chats.get(chat_id) {
-            let project_name =
-                project_name_of(*project_id).unwrap_or_else(|| "Project".to_owned());
+            let project_name = project_name_of(*project_id).unwrap_or_else(|| "Project".to_owned());
             let wt = self.find_worktree(*project_id, folder_path).cloned();
             let norm = normalize_path_for_compare(folder_path, ci);
             let status = self.statuses.get(&norm).cloned();

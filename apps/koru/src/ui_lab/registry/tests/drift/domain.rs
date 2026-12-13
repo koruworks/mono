@@ -694,6 +694,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-editor/src/clipboard.rs"),
     ),
     (
+        "crates/koru-editor/src/clipboard/lists.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/clipboard/lists.rs"),
+    ),
+    (
         "crates/koru-editor/src/components/attr_menu.rs",
         include_str!("../../../../../../../crates/koru-editor/src/components/attr_menu.rs"),
     ),
@@ -768,6 +772,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-editor/src/draw.rs"),
     ),
     (
+        "crates/koru-editor/src/draw/search.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/draw/search.rs"),
+    ),
+    (
         "crates/koru-editor/src/editor.rs",
         include_str!("../../../../../../../crates/koru-editor/src/editor.rs"),
     ),
@@ -818,6 +826,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-editor/src/rowlayout.rs",
         include_str!("../../../../../../../crates/koru-editor/src/rowlayout.rs"),
+    ),
+    (
+        "crates/koru-editor/src/rowlayout/range_geometry.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/rowlayout/range_geometry.rs"),
     ),
     (
         "crates/koru-editor/src/table/mod.rs",
@@ -1722,6 +1734,8 @@ pub(super) const CRATES: &[Crate] = &[
             ("restored_scroll", Module::Records(&["C-AI-CONVERSATION"])),
             ("skills", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("sources", Module::Records(&["C-AI-CONVERSATION"])),
+            ("stream_pacer", Module::Records(&["C-AI-CONVERSATION"])),
+            ("thinking_status", Module::Records(&["C-AI-CONVERSATION"])),
             ("tool_groups", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("tool_output", Module::Records(&["C-AI-TOOL-CALL-DETAIL"])),
             ("usage", Module::Records(&["C-AI-CONVERSATION"])),
@@ -2350,8 +2364,26 @@ pub(super) const CRATES: &[Crate] = &[
                 "images",
                 Module::Excluded("io: loads image blobs off the event loop on a worker pool"),
             ),
+            (
+                "import_failed",
+                Module::Excluded(
+                    "data: builds the FAILED note an import leaves, each note's title with what went wrong under it; draws nothing",
+                ),
+            ),
+            (
+                "import_log",
+                Module::Excluded(
+                    "io: what a content import writes to the process log, and the guard that turns a panicking import worker into an error; draws nothing",
+                ),
+            ),
             // Private: the F12 inspector panel, a private part of the host.
             ("inspector", Module::Records(&["H-VIEW-HOST"])),
+            (
+                "loop_watch",
+                Module::Excluded(
+                    "io: counts which clock woke the window's event loop and writes a log line when the loop does not rest; draws nothing",
+                ),
+            ),
             (
                 "attachdebug",
                 Module::Excluded("io: KORU_ATTACH_DEBUG attachment diagnostics to stderr"),

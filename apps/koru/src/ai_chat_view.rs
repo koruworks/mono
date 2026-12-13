@@ -130,7 +130,10 @@ impl AiChatView {
     }
 
     /// Supply the window's wake proxy so the Files pane's off-thread directory scans wake redraws.
-    pub fn set_files_wake(&mut self, wake: Option<winit::event_loop::EventLoopProxy<koru_workspace_host::app::Wake>>) {
+    pub fn set_files_wake(
+        &mut self,
+        wake: Option<winit::event_loop::EventLoopProxy<koru_workspace_host::app::Wake>>,
+    ) {
         self.files_pane.set_wake(wake);
     }
 
@@ -226,13 +229,13 @@ impl AiChatView {
     /// the service's answers, folded in without drawing — a background tab
     /// has to know its reply ended to stop its ring and mark it unread.
     pub fn drain_in_background(&mut self) -> bool {
-        self.surface.drain_updates()
+        self.surface.drain_in_background(std::time::Instant::now())
     }
 
     /// When a tab behind another should next hear its news: while a reply
     /// it sent is on its way or running, and never otherwise.
     pub fn background_deadline(&self) -> Option<std::time::Instant> {
-        self.surface.listing_deadline()
+        self.surface.background_deadline()
     }
 
     /// A reply ended, or a question came, since the window last asked.
@@ -269,6 +272,11 @@ impl AiChatView {
     #[cfg(test)]
     pub fn pretend_read(&mut self, chat: ChatId) {
         self.surface.pretend_read(chat);
+    }
+
+    /// Inform the underlying chat surface whether the hosting window has focus.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.surface.set_window_focused(focused);
     }
 
     /// Take the status the window's pass decided; `true` when the mark
@@ -770,6 +778,18 @@ impl AiChatView {
         self.surface.take_open_bot_conversation()
     }
 
+    pub(crate) fn managed_tab_title(&self) -> Option<koru_ai_ui::ManagedTabTitle> {
+        self.surface.managed_tab_title()
+    }
+
+    pub(crate) fn take_memory_trash_action(&mut self) -> Option<koru_ai_ui::MemoryTrashAction> {
+        self.surface.take_memory_trash_action()
+    }
+
+    pub(crate) fn retry_memory_in_trash(&mut self) -> bool {
+        self.surface.retry_memory_in_trash()
+    }
+
     pub(crate) fn set_bot_faces(
         &mut self,
         faces: std::collections::HashMap<uuid::Uuid, u8>,
@@ -816,14 +836,20 @@ impl AiChatView {
         self.surface.set_agent_accounts(accounts)
     }
 
+    /// Re-read cached agent readiness from the service (e.g. after a managed
+    /// provider re-probe finishes).
+    pub fn refresh_agent_status(&mut self) {
+        self.surface.refresh_agent_status();
+    }
+
     /// An account chosen or *Add account…* pressed in the picker.
     pub fn take_account_request(&mut self) -> Option<koru_ai_ui::AccountRequest> {
         self.surface.take_account_request()
     }
 
-    /// Whether the model picker is open.
-    pub fn model_picker_open(&self) -> bool {
-        self.surface.model_picker_open()
+    /// The `(agent_kind, account_id)` currently displayed in the open picker.
+    pub fn model_picker_shown_account(&self) -> Option<(String, Option<String>)> {
+        self.surface.model_picker_shown_account()
     }
 
     pub fn take_agent_settings_request(&mut self) -> bool {
@@ -847,6 +873,12 @@ impl AiChatView {
     /// it is not.
     pub fn viewer_context_menu(&mut self, x: f32, y: f32) -> bool {
         self.surface.viewer_context_menu(x, y)
+    }
+
+    /// A right-click anywhere on this chat: its composer popovers (microphone
+    /// settings, approval modes) or response-selection menu.
+    pub fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        self.surface.context_menu(x, y)
     }
 
     /// The models starred in the picker (D46), as the roaming setting holds
@@ -1111,8 +1143,8 @@ impl View for AiChatView {
             let max_w = (self.viewport.0 - 240.0)
                 .max(crate::code::files_pane::FILES_PANE_MIN_WIDTH)
                 .min(crate::code::files_pane::FILES_PANE_MAX_WIDTH);
-            let next = (self.viewport.0 - x)
-                .clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w);
+            let next =
+                (self.viewport.0 - x).clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w);
             if (next - self.files_pane_width).abs() >= 0.5 {
                 self.files_pane_width = next;
                 let (w, h) = self.viewport;
@@ -1275,6 +1307,10 @@ impl View for AiChatView {
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
         self.surface.maintenance_deadline()
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        self.surface.maintenance_clock()
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {

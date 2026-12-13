@@ -114,52 +114,112 @@ impl BotView {
             .is_some_and(|picker| picker.set_context(home, only))
     }
 
-    /// Hits as the picker may offer them: not a page already selected.
-    fn picker_hits(&self, hits: Vec<DocumentChoice>) -> Vec<DocumentChoice> {
-        let knowledge = self.picker_destination == Destination::Knowledge;
-        let pages = match self.picker_destination {
-            Destination::Knowledge => self.library.pages(),
-            Destination::Role | Destination::Memory => &[],
-            Destination::Access => self.pages_shown(),
+    /// Hits as the picker may offer them: not a page already selected, with a
+    /// concise explanation if every matching page was filtered out.
+    fn filter_picker_hits(
+        &self,
+        hits: Vec<DocumentChoice>,
+    ) -> (Vec<DocumentChoice>, Option<String>) {
+        let mut hidden_knowledge = false;
+        let mut hidden_role = false;
+        let mut hidden_memory = false;
+        let mut hidden_access = false;
+        let mut kept = Vec::with_capacity(hits.len());
+
+        let access_ids: Vec<uuid::Uuid> = match self.picker_destination {
+            Destination::Access => self
+                .pages_shown()
+                .iter()
+                .map(|page| page.document.as_uuid())
+                .collect(),
+            _ => Vec::new(),
         };
-        let listed: Vec<koru_core::DocumentId> = pages
+        let knowledge_ids: Vec<uuid::Uuid> = self
+            .library
+            .pages()
             .iter()
-            .map(|page| koru_core::DocumentId::from_uuid(page.document.as_uuid()))
+            .chain(self.library.held().iter().flat_map(|h| h.knowledge.iter()))
+            .map(|page| page.document.as_uuid())
             .collect();
-        hits.into_iter()
-            .filter(|hit| !listed.contains(&hit.target.document))
-            .filter(|hit| {
-                self.picker_destination != Destination::Memory
-                    || self.library.held().is_some_and(|held| {
-                        held.role.document.as_uuid() != hit.target.document.as_uuid()
-                            && !self
-                                .library
-                                .pages()
-                                .iter()
-                                .chain(held.knowledge.iter())
-                                .chain(held.memory.iter())
-                                .any(|page| {
-                                    page.document.as_uuid() == hit.target.document.as_uuid()
-                                })
-                    })
-            })
-            .filter(|hit| {
-                !knowledge
-                    || self
+        let role_id = self.library.held().map(|h| h.role.document.as_uuid());
+        let memory_id = self
+            .library
+            .held()
+            .and_then(|h| h.memory.as_ref())
+            .map(|p| p.document.as_uuid());
+
+        for hit in hits {
+            let id = hit.target.document.as_uuid();
+            match self.picker_destination {
+                Destination::Access => {
+                    if access_ids.contains(&id) {
+                        hidden_access = true;
+                        continue;
+                    }
+                }
+                Destination::Role => {}
+                Destination::Knowledge => {
+                    if memory_id == Some(id) {
+                        hidden_memory = true;
+                        continue;
+                    }
+                    if self
                         .library
-                        .held()
-                        .and_then(|v| v.memory.as_ref())
-                        .is_none_or(|p| p.document.as_uuid() != hit.target.document.as_uuid())
-            })
-            .collect()
+                        .pages()
+                        .iter()
+                        .any(|page| page.document.as_uuid() == id)
+                    {
+                        hidden_knowledge = true;
+                        continue;
+                    }
+                }
+                Destination::Memory => {
+                    if self.library.held().is_none() {
+                        continue;
+                    }
+                    if role_id == Some(id) {
+                        hidden_role = true;
+                        continue;
+                    }
+                    if memory_id == Some(id) {
+                        hidden_memory = true;
+                        continue;
+                    }
+                    if knowledge_ids.contains(&id) {
+                        hidden_knowledge = true;
+                        continue;
+                    }
+                }
+            }
+            kept.push(hit);
+        }
+
+        let note = if kept.is_empty() {
+            match (hidden_knowledge, hidden_role, hidden_memory, hidden_access) {
+                (true, false, false, false) if self.picker_destination == Destination::Memory => {
+                    Some("Already in Knowledge — remove it there first.".into())
+                }
+                (true, false, false, false) => Some("Already attached as Knowledge.".into()),
+                (false, true, false, false) => Some("Already this Bot's Role page.".into()),
+                (false, false, true, false) => Some("Already this Bot's Memory page.".into()),
+                (false, false, false, true) => Some("Already in selected pages.".into()),
+                (false, false, false, false) => None,
+                _ => Some("Matching pages are already attached to this Bot.".into()),
+            }
+        } else {
+            None
+        };
+        (kept, note)
     }
 
     /// The window's recents, while nothing is typed.
     pub(crate) fn feed_picker_recents(&mut self, hits: Vec<DocumentChoice>) -> bool {
-        let hits = self.picker_hits(hits);
-        self.picker
-            .as_deref_mut()
-            .is_some_and(|picker| picker.set_recent_results(hits))
+        let (hits, note) = self.filter_picker_hits(hits);
+        self.picker.as_deref_mut().is_some_and(|picker| {
+            let mut changed = picker.set_empty_note(note);
+            changed |= picker.set_recent_results(hits);
+            changed
+        })
     }
 
     /// The search the picker owes, if any.
@@ -177,9 +237,10 @@ impl BotView {
         hits: Vec<DocumentChoice>,
         unavailable: bool,
     ) -> bool {
-        let hits = self.picker_hits(hits);
+        let (hits, note) = self.filter_picker_hits(hits);
         match self.picker.as_deref_mut() {
             Some(picker) => {
+                picker.set_empty_note(note);
                 picker.set_results(hits, unavailable);
                 true
             }

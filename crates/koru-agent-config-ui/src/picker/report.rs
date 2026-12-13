@@ -277,6 +277,7 @@ impl Report {
                         label: compact.clone(),
                         style: koru_ui::button::ActionStyle::Secondary,
                         width: None,
+                        trailing_icon: None,
                     },
                 )
                 .semantic()

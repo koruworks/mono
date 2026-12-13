@@ -458,6 +458,12 @@ Register a new document in the workspace
 
 Returns: the new document id
 
+## POST `/v1/workspaces/{id}/documents/import`
+
+Register many imported documents as one change to the workspace
+
+Returns: one answer per document, in order: its id, or the code and message it was refused with
+
 ## POST `/v1/workspaces/{id}/documents/{document}/note`
 
 The one note a file carries, creating it when it has none
@@ -523,6 +529,12 @@ Returns: application/octet-stream — an immutable Loro snapshot, with its docum
 Every blob this workspace holds
 
 Returns: an array of blobs — hash, size, mime, filename, created_at
+
+## GET `/v1/workspaces/{id}/file-locality`
+
+Which of this workspace's listed files this device does not hold
+
+Returns: the files whose bytes are elsewhere, and the files the index does not describe yet, for which there is no answer
 
 ## PUT `/v1/workspaces/{id}/blobs`
 

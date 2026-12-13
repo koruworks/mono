@@ -254,7 +254,7 @@ fn check_scripted_refinement(mcp: bool) {
     use koru_ai_core::{
         AiToolExecutionContext, ChatId, InferenceAttemptId, ToolInvocationId, mini_apps,
     };
-    let (mut view, mut workspace, document, task) = fixture();
+    let (mut view, workspace, document, task) = fixture();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
         node: task,
@@ -533,7 +533,7 @@ fn collect(nodes: &[SemanticNode], ids: &mut std::collections::HashSet<accesskit
 
 #[test]
 fn task_source_lands_in_child_without_a_shell_reservation() {
-    let (mut view, mut workspace, document, task) = fixture();
+    let (mut view, workspace, document, task) = fixture();
     let count = view.tabs().len();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
@@ -566,7 +566,7 @@ fn newer_intent_and_missing_task_refuse_old_land() {
 
 #[test]
 fn full_and_delta_semantics_keep_document_and_tasks_under_one_content_parent() {
-    let (mut view, mut workspace, document, task) = fixture();
+    let (mut view, workspace, document, task) = fixture();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
         node: task,
@@ -819,7 +819,7 @@ fn ordinary_tasks_note_native_owner_can_be_canceled_after_body_focus_moves() {
 
 #[test]
 fn child_image_import_ticket_is_ended_on_the_retained_leaf() {
-    let (mut view, mut workspace, document, task) = fixture();
+    let (mut view, workspace, document, task) = fixture();
     view.handle_tasks_request_for_test(crate::tasks_view::Request::Open {
         document,
         node: task,

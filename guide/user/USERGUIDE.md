@@ -2224,17 +2224,37 @@ options are absent rather than controls that do nothing.
 After the first Profile and Workspace are durable, Koru selects the Welcome tab
 even when creation began in the Manage tab. It offers:
 
-- **Customize…** — opens Settings: theme, fonts, caret color, page width.
+- **Customize Koru** — four quick choices, applied and saved as you click:
+  **Theme** (System, Light, Dark), **Accent** (the theme's own colour and six
+  others; one pick sets the light and the dark accent together), **Font**
+  (System, Inter, Source Sans, Plex) and **Size** (14 to 18). **All
+  settings…** opens Settings for everything else.
 - **Your first five minutes** — *Make your first document* opens a new tab
-  with a page to type on straight away, as Ctrl+T does (or **set up your
-  mic**, which opens Settings at Voice input); *Bring your documents in*, one
-  button per import format; *Bring your files in* with **Choose files…**;
-  *Set up a reminder*, which opens All Reminders; and *Let us know how it
-  went* — **feedback form** opens the Feedback tab and **email** writes to
-  `support@koru.do`.
-- **Connect your devices** — *Another computer* opens **Link another device**,
-  and so does the small QR square at the row's right; the real pairing code is
-  in that window.
+  with a page to type on straight away, as Ctrl+T does. **set up your mic**
+  starts voice setup there and then: it asks before downloading whichever
+  voice model is missing, and when both are installed it says *Voice input is
+  ready* and names the dictation shortcut (⌘⇧D on a Mac, Ctrl+Shift+D
+  elsewhere). *Bring your documents in* has one button per import format.
+  *Bring your files in* has **Choose files…**, and **turn on text
+  recognition** opens that section of Settings and starts its download.
+  *Access your workspace from Claude, ChatGPT, Grok and others* is for
+  assistants outside Koru, and needs Koru Cloud: each of the three chips opens
+  that assistant's connectors page, **Copy** takes Koru's server address
+  (`https://mcp.koru.do/mcp`) for any other client, and **download the
+  plugin** opens the plugin's releases page. An assistant reaches only the
+  Cloud workspaces you approve when you sign in. *Set up a reminder* opens All
+  Reminders, and *Let us know how it went* — **feedback form** opens the
+  Feedback tab and **email** writes to `support@koru.do`.
+- **Connect your devices** — shown while this computer is not signed in to
+  Koru Cloud; once it is, Cloud keeps your devices in step and the section is
+  gone. *Sync with Koru Cloud* leads it, with **Create free account** (1 GB),
+  which opens Manage → Koru Cloud. *Another computer* opens **Link another
+  device**, and so does the small QR square at the row's right; the real
+  pairing code is in that window.
+- **Set up your agents** — *Set up your agent runtimes*; **Manage runtimes**
+  opens Settings → Agent runtimes.
+- **Work with bots** — *Create your first bot*; **New bot…** opens the New bot
+  dialog.
 - **When you're ready to go further** — *Run an agent in a terminal* opens the
   list of agents from the **+** menu; choosing one starts it in a new tab.
   *Manage documents over MCP* asks which agent you use — one chip each,
@@ -3762,7 +3782,8 @@ languages, microphones, tones, the renderer — is a dropdown showing the value
 in force, opened with a click or Enter and stepped with the arrow keys.
 
 Welcome’s **turn on text recognition** and **Customize your terminal** links
-open the relevant Settings section. Back returns to Welcome at its previous
+open the relevant Settings section; the first also starts text recognition's
+download, as **Turn on** there does. Back returns to Welcome at its previous
 scroll position; Forward returns to Settings. This also works when the
 Settings tab was already open.
 
@@ -5013,14 +5034,21 @@ Press `Ctrl+F` to open a small search panel at the top-right of the current
 document. It aligns to the page edge in Page or Narrow layout and to the window
 edge in Full width. The query is focused immediately. If text is selected it
 becomes the query; otherwise the tab remembers its last query and matching
-options. Search covers the visible title, prose, lists, tasks, quotes, code and
-rendered table-cell text. It does not search pictures, collapsed rows, or the
-labels and destinations inside atomic pills.
+options. Search covers the visible title, prose, lists, tasks, quotes, code,
+rendered table-cell text, and inline-object labels, including linked document
+titles. Each matching inline object counts once and is highlighted across its
+icon and label. Its label stays searchable
+when its title arrives or changes while Find is open. Search also includes
+words read from pictures when available; it does not open linked documents to
+search their contents or search collapsed rows. Replace skips inline objects
+and words read from pictures, preserving their references and image content.
 
 Matches update as you type and use the selected caret colour. The active match
 briefly grows by 2 px and darkens, and the document scrolls just enough to show
 it. Use `Up` / `Shift+Enter` for the previous match and `Down` / `Enter` for the
-next; the arrow buttons do the same. Stepping beyond either end wraps and says
+next; the arrow buttons do the same. Each step brings the active match into
+view, including inline objects above or below the current viewport.
+Stepping beyond either end wraps and says
 **back to top**. **Match case** and **Whole words only** are under `Aa`; this
 panel and Replace are mutually exclusive.
 
@@ -5040,9 +5068,10 @@ Each single Replace is its own ordinary document undo step. After the panel is
 closed, successive `Ctrl+Z` presses follow those replacements backwards: each
 restored word takes focus with the caret immediately before it.
 
-`Esc`, Close, or a click outside closes local search and leaves the active match
-selected. An outside click still performs its underlying action. Reopening the
-tab's search remembers the query and options but starts with Replace collapsed.
+`Esc` or Close closes local search and leaves the active match selected. A click
+outside closes Find and acts at the position you clicked, without first moving
+the page to the active result. Reopening the tab's search remembers the query
+and options but starts with Replace collapsed.
 
 To add a picture, type `/image` on its own line and pick one off disk, drag a
 file onto the window, or **copy image(s) anywhere and press `Ctrl+V`**. A paste
@@ -5522,7 +5551,21 @@ workspace you have open. The format choices are available in three places:
 You can also drag one or several supported files or packages from File Explorer
 or Finder anywhere into the Koru window. A `.zip` is sniffed: OneNote packages
 first, then Notion exports (filenames ending in a 32-character id), otherwise
-TextPack. Imported notes become ordinary Koru documents in the current
+TextPack.
+
+Adding a file through a file picker (**Choose files…** on the Welcome tab,
+**Add files** or **Import files…** in Files) or pasting copied files does the
+same for another app's
+export: an Evernote `.enex`, a OneNote file or package, a TextBundle or
+TextPack, or a `.zip` that is a OneNote or Notion export is imported, not
+stored as a file. A Markdown file and any other `.zip` added this way are kept
+as files, because adding a file means keeping it. A file attached to a document
+or a task is always kept as the file it is.
+
+A single stored file, including each attachment inside an import, can be up to
+2 GiB. The export being imported has no size limit of its own.
+
+Imported notes become ordinary Koru documents in the current
 workspace. For Markdown, the first H1 is used as the page title and is not
 repeated in the body; without an H1, the filename is the title. Headings,
 paragraphs, quotes, lists, tasks, code blocks, tables, dividers, links and
@@ -5595,7 +5638,15 @@ replace an earlier import.
 
 V1 keeps headings, paragraphs, lists, quotes, code, common formatting, links,
 simple tables, checklists, tags, images, PDFs and other attachments. Attachments
-also appear in Files. Exact Evernote GUID links between selected notes become
+also appear in Files. A picture a note holds inside its own text, instead of
+as an attachment, is imported as an image too, whatever its size. A drawing
+(SVG) held that way is kept as an attached file. A website's small icon, which
+web clips keep as an icon file, is converted so it shows as a picture. A
+picture that is only a web address is not downloaded, because import never
+goes online: its address is kept as a link where the picture was. A picture
+that pointed somewhere Koru cannot reach leaves a line saying a picture was
+not imported. Superscript and subscript are kept, and lists of terms and
+their meanings keep each term in bold. Exact Evernote GUID links between selected notes become
 Koru links; an ambiguous link stays an `evernote://` link and is reported.
 Encrypted content is not decrypted: the rest of the note imports with an
 **Imported encrypted content** placeholder. Modern Evernote Tasks keep their
@@ -5603,6 +5654,33 @@ visible text but do not become Koru tasks. Their completion status, due date,
 reminder, recurrence, flag and assignee are not imported; **FAILED** names each
 affected note. Ordinary Evernote reminders do not become due dates, and merged
 table cells are flattened while their text is kept.
+
+A note Koru cannot import is left out on its own; every other note in the
+export is still imported. **FAILED** lists each affected note by its title,
+the same title to search for in Evernote, with what went wrong for that note
+underneath: one line per reason, whether the note was left out or was
+imported with something missing. A reason met several times in one note is
+one line with a count. An
+export is refused as a whole only when the file around the notes is itself
+unsafe to read.
+
+When an import brings in nothing, Koru says so in a message that names the
+file and says nothing was added to the workspace. If the cause is in Koru, the
+message says how many notes it had read when it stopped, where it knows, and
+offers **Send report…**: that opens **Send feedback** with the failure already
+written in it and **Include recent application logs** ticked, so you can add a
+few words and send. If the computer ran out of disk space, it offers **Try
+Again** for the same files. **Details** shows the technical reason, and **Copy
+error** copies it.
+
+If Koru stays busy or slow, after a large import for example, turn on
+**Settings → System → Diagnostics → Record performance** before you send a
+report. While it is on, every part of Koru writes how much processor and
+memory it uses to a log on your computer, about every fifteen seconds while
+it is working. The log holds numbers and the names of Koru's own tasks, never
+your notes, and it goes out with **Include recent application logs**. Leave it
+on for a few minutes while the problem shows, send the report, then turn it
+off.
 
 A note Evernote marked deleted or inactive is created directly in the workspace
 Trash, using Evernote's deletion time when it is valid. It never flashes in the

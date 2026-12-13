@@ -318,12 +318,33 @@ impl EmbeddedStore for MemoryStore {
 
     fn create_document(
         &self,
-        _workspace: StoreWorkspaceId,
-        _title: String,
-        _kind: String,
+        workspace: StoreWorkspaceId,
+        title: String,
+        kind: String,
         _attribution: Option<&str>,
     ) -> Result<StoreDocumentId, ToolError> {
-        unreachable!("no test here creates a bare document, and a refused extract must not")
+        assert_eq!(workspace, self.workspace);
+        if kind != koru_core::explore::KIND_TASK_LIST && kind != koru_core::explore::KIND_SYSTEM {
+            unreachable!("no test here creates a bare page, and a refused extract must not");
+        }
+        let id = StoreDocumentId::new();
+        self.entries.lock().unwrap().push(DocumentEntry {
+            id,
+            parent: None,
+            ordinal: 0,
+            title,
+            kind,
+            mime: None,
+            note: None,
+            trashed_at: None,
+            trashed_by: None,
+        });
+        let empty = loro::LoroDoc::new();
+        self.snapshots
+            .lock()
+            .unwrap()
+            .insert(id, empty.export(loro::ExportMode::Snapshot).unwrap());
+        Ok(id)
     }
 
     fn manifest_id(&self, _workspace: StoreWorkspaceId) -> Result<StoreDocumentId, ToolError> {

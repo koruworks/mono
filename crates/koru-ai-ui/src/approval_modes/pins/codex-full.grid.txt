@@ -6,8 +6,8 @@ grid over [534.00 399.00 340.00 184.00] margin 12.00 step 6.00
 4: row 1 | hit Some(Key { object: Model(3403940223859569117), part: "approval-mode" }) | hover Some((17, 1))
 5: row 2 | hit Some(Key { object: Model(18024449775046465593), part: "approval-mode" }) | hover Some((17, 2))
 6: change-default | hit None | hover None
-y387.00 0x54 1x5 0x2
-y393.00 0x54 1x5 0x2
+y387.00 0x55 1x4 0x2
+y393.00 0x55 1x4 0x2
 y399.00 0x2 2x57 0x2
 y405.00 0x2 2x1 3x55 2x1 0x2
 y411.00 0x2 2x1 3x55 2x1 0x2

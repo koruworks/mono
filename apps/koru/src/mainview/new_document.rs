@@ -104,11 +104,7 @@ impl NewDocument {
         Self::with_purpose(engine, Purpose::RenameAgentSession(session), name)
     }
 
-    pub(super) fn rename_worktree(
-        engine: &mut TextEngine,
-        project: ProjectId,
-        name: &str,
-    ) -> Self {
+    pub(super) fn rename_worktree(engine: &mut TextEngine, project: ProjectId, name: &str) -> Self {
         Self::with_purpose(engine, Purpose::RenameWorktree(project), name)
     }
 

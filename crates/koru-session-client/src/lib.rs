@@ -1747,10 +1747,9 @@ impl SessionClient {
 
     pub fn list_worktrees(&self, project: ProjectId) -> Result<WorktreeListOutcome, ClientError> {
         self.require_code()?;
-        match self.request_with_timeout(
-            Request::ListWorktrees { project },
-            Duration::from_secs(20),
-        )? {
+        match self
+            .request_with_timeout(Request::ListWorktrees { project }, Duration::from_secs(20))?
+        {
             Response::Worktrees { outcome } => Ok(outcome),
             _ => Err(ClientError::UnexpectedResponse),
         }

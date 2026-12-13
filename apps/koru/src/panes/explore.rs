@@ -1311,6 +1311,33 @@ impl ExploreView {
         self.bots.awaiting()
     }
 
+    /// Build dirty-region GPU patches for working Bot faces in the shown Bots
+    /// sidebar, or `None` to fall back to a full frame redraw.
+    pub fn ambient_bots_face_patches(
+        &mut self,
+        area: Rect,
+        engine: &mut TextEngine,
+        scale_zoom: f64,
+        viewport_w: u32,
+        viewport_h: u32,
+    ) -> Option<Vec<koru_workspace_host::AmbientPatch>> {
+        if self.mode != NavigatorMode::Bots || self.current.is_none() || self.floating {
+            return Some(Vec::new());
+        }
+        self.bots.set_lang(crate::format::lang());
+        let band = self.above_footer(area);
+        let top = self.rows_top(area);
+        self.bots.ambient_face_patches(
+            band,
+            top,
+            pane_fill(),
+            engine,
+            scale_zoom,
+            viewport_w,
+            viewport_h,
+        )
+    }
+
     pub fn showing_socials(&self) -> bool {
         self.mode == NavigatorMode::Socials
     }
@@ -1824,7 +1851,7 @@ impl ExploreView {
         // being typed in. The container drops its field on the same press.
         self.rail.end_new_list();
         self.rail.clear_queue_focus();
-        self.rail.clear_hover();
+        self.clear_hover();
         self.rebuild_manifest_rows();
     }
 
@@ -2733,7 +2760,8 @@ impl ExploreView {
     }
 
     fn code_worktree_node(project: ProjectId, path: &str) -> NodeId {
-        let norm = koru_git::normalize_path_for_compare(path, koru_git::platform_case_insensitive());
+        let norm =
+            koru_git::normalize_path_for_compare(path, koru_git::platform_case_insensitive());
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"koru-code-wt\0");
         hasher.update(project.as_uuid().as_bytes());
@@ -3260,8 +3288,8 @@ impl ExploreView {
             .iter()
             .map(|p| (p.id.as_uuid().hyphenated().to_string(), p.name.clone()))
             .collect();
-        let projection = crate::code::projection::project_code(
-            &crate::code::projection::ProjectionInput {
+        let projection =
+            crate::code::projection::project_code(&crate::code::projection::ProjectionInput {
                 visible_projects: &visible,
                 all_known_project_ids: &known,
                 worktrees_by_project: &self.code_worktrees,
@@ -3273,8 +3301,7 @@ impl ExploreView {
                 current_profile_id: current_profile_str.as_deref(),
                 profile_names: &profile_names,
                 case_insensitive: koru_git::platform_case_insensitive(),
-            },
-        );
+            });
 
         // The *Projects* heading, first — the pane's counterpart to
         // Koru Terminal's section row, carrying the `+` that creates a project
@@ -3329,8 +3356,11 @@ impl ExploreView {
                         if wt.summary.home {
                             self.code_worktree_home_rows.insert(wt_node);
                         }
-                        if let Some(chat_id) =
-                            wt.summary.koru.as_ref().and_then(|meta| meta.chat.as_deref())
+                        if let Some(chat_id) = wt
+                            .summary
+                            .koru
+                            .as_ref()
+                            .and_then(|meta| meta.chat.as_deref())
                             && let Some(chat) = self
                                 .chats
                                 .chats()
@@ -3368,7 +3398,9 @@ impl ExploreView {
                         let mut any_needs_you = self.code_worktree_needs_you.contains(&wt_node);
                         let mut badge_providers: Vec<String> = Vec::new();
                         for chat in &open_chats {
-                            if chat.state == crate::code::worktree_view::WorktreeSessionState::NeedsYou {
+                            if chat.state
+                                == crate::code::worktree_view::WorktreeSessionState::NeedsYou
+                            {
                                 any_needs_you = true;
                             }
                             badge_providers.push(chat.provider_id.clone());
@@ -3407,8 +3439,7 @@ impl ExploreView {
                                 let row = NodeId::from_uuid(chat.chat_id.as_uuid());
                                 self.code_chat_session_ids.insert(row, chat.chat_id);
                                 self.code_session_states.insert(row, chat.state);
-                                self.code_session_providers
-                                    .insert(row, chat.provider_id);
+                                self.code_session_providers.insert(row, chat.provider_id);
                                 if chat.state
                                     == crate::code::worktree_view::WorktreeSessionState::Working
                                 {
@@ -4912,7 +4943,13 @@ impl ExploreView {
                     return Outcome::Consumed;
                 };
                 if part == PopoverPart::Gear {
-                    return Outcome::OpenProfileInNewWindow(id);
+                    // The current Profile's lane is its settings; another's
+                    // opens it beside this window.
+                    return if self.current_profile == Some(id) {
+                        Outcome::ManageProfile(id)
+                    } else {
+                        Outcome::OpenProfileInNewWindow(id)
+                    };
                 }
                 if self.current_profile == Some(id) {
                     Outcome::Consumed
@@ -5159,8 +5196,7 @@ impl ExploreView {
                 if matches!(
                     hovered,
                     Some(PopoverRow::Workspace(_) | PopoverRow::Profile(_))
-                ) && self.popover_part.is_none()
-                    && !matches!(hovered, Some(PopoverRow::Profile(i)) if self.profiles.get(i).is_some_and(|p| Some(p.id) == self.current_profile)) =>
+                ) && self.popover_part.is_none() =>
             {
                 self.popover_part = Some(PopoverPart::Gear);
                 Some(Outcome::Consumed)
@@ -5232,7 +5268,30 @@ impl ExploreView {
     /// between the tab row and the nodes content — the same gap the header and
     /// the tab row have, owned by the shell's stack and visible in the
     /// inspector as a `Gap`.
+    /// Whether the pane is currently in Bots compact avatar-rail mode (narrower
+    /// than the normal sidebar floor while showing Bots).
+    pub(crate) fn showing_bots_rail(&self, area: Rect) -> bool {
+        self.mode == NavigatorMode::Bots && area.w > 0.0 && area.w < koru_draw::theme::SIDEBAR_MIN_W
+    }
+
+    /// Tooltip target for a hovered Bot avatar in compact Bots rail mode.
+    pub(crate) fn bots_rail_tooltip(
+        &self,
+        area: Rect,
+        x: f32,
+        y: f32,
+    ) -> Option<(u64, Rect, String)> {
+        if !self.showing_bots_rail(area) {
+            return None;
+        }
+        self.bots
+            .rail_tooltip(self.above_footer(area), self.rows_top(area), x, y)
+    }
+
     fn rows_top(&self, area: Rect) -> f32 {
+        if self.showing_bots_rail(area) {
+            return area.y + self.lane_height() + HEADER_PAD;
+        }
         self.heading_band(area).y + HEADER_H + theme::NAV_PAD + self.quick_band()
     }
 
@@ -5361,13 +5420,14 @@ impl ExploreView {
     pub fn apps_rail_mouse_down(&mut self, rail: Rect, x: f32, y: f32) -> Outcome {
         let rects = self.apps_rail_rects(rail);
         match self.rail_hit(rail, x, y) {
-            // **A square switches, and can be carried** — the open one too,
-            // so the run can be put in any order. The switch happens on
-            // release, which is what lets the same press start a drag.
+            // **A square switches, and a pinned one can be carried** — the
+            // open one too, so the run can be put in any order. A pinned
+            // square switches on release so the same press can start a drag;
+            // a visiting square outside the pinned run is not carried and
+            // switches on press.
             Some(apps_rail::Hit::Workspace(id)) => {
                 self.close_popover();
-                self.begin_workspace_drag(id, &rects, y);
-                Outcome::Consumed
+                self.press_workspace_square(id, &rects, y)
             }
             // No workspace open: the waiting square still opens the menu,
             // the one way to choose one.
@@ -5718,9 +5778,11 @@ impl ExploreView {
     /// the workspace menu then dropped its row as being at the column's
     /// foot — which left the Trash with no door at all: a document, a run
     /// or a Bot in it could not be restored (the first window run of Bots,
-    /// finding 5). Not in Socials, which has no bin, as before E63.
+    /// finding 5). Not in Socials (which has no bin, as before E63), and not
+    /// in Bots (whose header `…` menu carries *Trash* so the roster uses the
+    /// full column height).
     fn footer_rows(&self) -> &'static [FooterRow] {
-        if self.showing_socials() {
+        if self.showing_socials() || self.showing_bots() {
             &[]
         } else {
             &[FooterRow::Trash]
@@ -5983,6 +6045,7 @@ impl ExploreView {
         }
 
         if self.mode == NavigatorMode::Bots
+            && !self.showing_bots_rail(area)
             && self
                 .heading_part_rect(area, heading_elements::BOTS_MORE)
                 .contains(x, y)
@@ -5990,7 +6053,7 @@ impl ExploreView {
             self.bots.request_menu((x, y));
             return Outcome::Consumed;
         }
-        if self.actions_at(area, x, y) {
+        if !self.showing_bots_rail(area) && self.actions_at(area, x, y) {
             // The Chats heading's button is *New chat* (the review's note), not
             // a menu: the row that was at the list's head moved up here.
             if self.mode == NavigatorMode::Chats {
@@ -6839,9 +6902,11 @@ impl ExploreView {
         let on_popover = self.popover_part_at(area, viewport, x, y);
         let popover = on_popover.map(|(i, _, _)| i);
         let popover_part = on_popover.map(|(_, _, part)| part);
-        let actions = popover.is_none() && self.actions_at(area, x, y);
+        let actions =
+            popover.is_none() && !self.showing_bots_rail(area) && self.actions_at(area, x, y);
         let bots_more = popover.is_none()
             && self.mode == NavigatorMode::Bots
+            && !self.showing_bots_rail(area)
             && self
                 .heading_part_rect(area, heading_elements::BOTS_MORE)
                 .contains(x, y);
@@ -7799,7 +7864,17 @@ impl ExploreView {
     pub fn clear_hover(&mut self) -> bool {
         self.help_aim = None;
         let restored_parent = self.restore_help_parent();
-        let had = self.rail.clear_hover()
+        let socials_cleared = self
+            .socials
+            .as_ref()
+            .is_some_and(|surface| surface.borrow_mut().navigation_mouse_move(-1., -1.));
+        let subview_cleared = self.rail.clear_hover()
+            | self.bots.clear_hover()
+            | self.chats.clear_hover()
+            | self.artifacts.clear_hover()
+            | self.home_nav.clear_hover()
+            | socials_cleared;
+        let had = subview_cleared
             || restored_parent
             || self.hover.is_some()
             || self.rail_hover.is_some()
@@ -8105,30 +8180,32 @@ impl ExploreView {
                 },
             );
         }
-        {
-            let band = self.heading_band(area);
-            let _section = koru_draw::inspect::scope(
-                "ExploreTabs",
-                "container",
-                root,
-                scene::rect(band.x, band.y, band.w, band.h),
-                |_| {},
-            );
-            self.paint_heading_elements(scene, root, engine, area);
-        }
-        self.draw_quick_filter(scene, root, engine, area);
-        if area.w > 0.0 {
-            let top = self.rows_top(area);
-            let _gap = koru_draw::inspect::scope(
-                "Gap",
-                "part",
-                root,
-                scene::rect(area.x, top - theme::NAV_PAD, area.w, theme::NAV_PAD),
-                |r| {
-                    r.property("height", theme::NAV_PAD, "shell section gap");
-                    r.property("separates", "ExploreTabs / ExploreNodes", "shell stack");
-                },
-            );
+        if !self.showing_bots_rail(area) {
+            {
+                let band = self.heading_band(area);
+                let _section = koru_draw::inspect::scope(
+                    "ExploreTabs",
+                    "container",
+                    root,
+                    scene::rect(band.x, band.y, band.w, band.h),
+                    |_| {},
+                );
+                self.paint_heading_elements(scene, root, engine, area);
+            }
+            self.draw_quick_filter(scene, root, engine, area);
+            if area.w > 0.0 {
+                let top = self.rows_top(area);
+                let _gap = koru_draw::inspect::scope(
+                    "Gap",
+                    "part",
+                    root,
+                    scene::rect(area.x, top - theme::NAV_PAD, area.w, theme::NAV_PAD),
+                    |r| {
+                        r.property("height", theme::NAV_PAD, "shell section gap");
+                        r.property("separates", "ExploreTabs / ExploreNodes", "shell stack");
+                    },
+                );
+            }
         }
 
         self.draw_nodes(scene, root, engine, area, p);

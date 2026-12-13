@@ -148,11 +148,7 @@ struct Lane {
 }
 
 impl Lane {
-    fn spawn<S: BackendSink>(
-        name: &'static str,
-        endpoint: koru_ipc::Endpoint,
-        sink: S,
-    ) -> Self {
+    fn spawn<S: BackendSink>(name: &'static str, endpoint: koru_ipc::Endpoint, sink: S) -> Self {
         let shared = Arc::new((Mutex::new(LaneState::default()), Condvar::new()));
         let worker = Arc::clone(&shared);
         let spawned = std::thread::Builder::new()

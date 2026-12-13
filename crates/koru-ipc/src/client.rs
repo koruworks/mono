@@ -87,7 +87,7 @@ pub fn probe(endpoint: &Endpoint) -> bool {
 /// exist, the second is a Unix socket file left behind by a crash. They are the
 /// same answer to a client and a different one to a process trying to bind,
 /// which is why [`crate::listener`] does its own probe rather than reusing this.
-fn classify(endpoint: &Endpoint, e: std::io::Error) -> IpcError {
+pub(crate) fn classify(endpoint: &Endpoint, e: std::io::Error) -> IpcError {
     use std::io::ErrorKind::*;
     match e.kind() {
         NotFound | ConnectionRefused => IpcError::NotRunning(endpoint.name().to_string()),

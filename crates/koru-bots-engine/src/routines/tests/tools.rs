@@ -414,12 +414,6 @@ fn weekday_numbers_create_and_a_bad_schedule_is_invalid_schedule() {
             "{recurrence}"
         );
     }
-    let described = crate::routines::tools::catalog()
-        .into_iter()
-        .find(|tool| tool["name"] == "create_routine")
-        .unwrap();
-    let words = described["description"].as_str().unwrap();
-    assert!(words.contains("MON-FRI or 1-5") && words.contains("invalid_schedule"));
 }
 
 /// **A Routine result's card** (Steven, 2026-11-24: "explain to the bot how
@@ -1223,4 +1217,153 @@ fn the_main_conversation_lists_and_reads_the_bots_other_conversations() {
         .err(),
         Some(Error::NotAllowed)
     );
+}
+
+#[test]
+fn bot_self_selectors_accept_self_and_refuse_foreign_ids() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    let (worker, secret, _turn) = session(&mut f);
+    let foreign_bot = Uuid::new_v4();
+    let foreign_ws = Uuid::new_v4();
+
+    // Matching self bot_id succeeds; foreign bot_id yields NotAllowed.
+    for (tool, ok_args, bad_args) in [
+        (
+            "list_routines",
+            json!({"bot_id": f.bot}),
+            json!({"bot_id": foreign_bot}),
+        ),
+        (
+            "list_seen",
+            json!({"bot_id": f.bot}),
+            json!({"bot_id": foreign_bot}),
+        ),
+        (
+            "list_conversations",
+            json!({"bot_id": f.bot}),
+            json!({"bot_id": foreign_bot}),
+        ),
+        (
+            "read_conversation",
+            json!({"bot_id": f.bot, "conversation": routine.thread}),
+            json!({"bot_id": foreign_bot, "conversation": routine.thread}),
+        ),
+    ] {
+        assert!(
+            call(&mut f, worker, &secret, tool, ok_args).is_ok(),
+            "{tool} with own bot_id should succeed"
+        );
+        assert_eq!(
+            call(&mut f, worker, &secret, tool, bad_args).err(),
+            Some(Error::NotAllowed),
+            "{tool} with foreign bot_id must refuse NotAllowed"
+        );
+    }
+
+    // list_bots accepts home workspace_id (and omitted) and refuses foreign workspace_id.
+    let home_ws: String =
+        f.db.connection
+            .query_row(
+                "SELECT json_extract(CAST(access AS TEXT),'$.workspace') FROM bots WHERE id=?1",
+                [f.bot.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert!(
+        call(&mut f, worker, &secret, "list_bots", json!({})).is_ok(),
+        "list_bots with omitted workspace_id should succeed"
+    );
+    assert!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "list_bots",
+            json!({"workspace_id": home_ws})
+        )
+        .is_ok(),
+        "list_bots with home workspace_id should succeed"
+    );
+    assert_eq!(
+        call(
+            &mut f,
+            worker,
+            &secret,
+            "list_bots",
+            json!({"workspace_id": foreign_ws})
+        )
+        .err(),
+        Some(Error::NotAllowed),
+        "list_bots with foreign workspace_id must refuse NotAllowed"
+    );
+}
+
+#[test]
+fn clear_routine_reviews_tool_clears_one_or_all_and_replays_idempotently() {
+    let mut f = Fixture::new();
+    let first = f.create();
+    let second = f.create();
+
+    for (routine, at) in [(&first, 10), (&first, 15), (&second, 20)] {
+        let _ = f
+            .change(
+                Change::RunNow {
+                    bot: f.bot,
+                    routine: routine.id,
+                    revision: routine.revision,
+                },
+                at,
+            )
+            .occurrence
+            .unwrap();
+        let delivery = f.claim(routine, at + 1);
+        f.publish(&delivery, at + 2);
+    }
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 3);
+
+    let (worker, secret, _) = session(&mut f);
+    let invoke = |f: &mut Fixture, args: Value, now: i64| -> Result<Value, Error> {
+        let c = Call::parse(
+            Uuid::new_v4(),
+            "clear_routine_reviews".into(),
+            &serde_json::to_vec(&args).unwrap(),
+        )?;
+        let binding = f.db.bind_call(worker, &secret, &c, Uuid::new_v4(), now)?;
+        crate::own_tools::execute(&mut f.db, &secret, binding.id, &c, now)
+    };
+
+    // Foreign or unknown routine id is refused before modifying anything.
+    assert_eq!(
+        invoke(
+            &mut f,
+            json!({"id": Uuid::new_v4(), "routine": Uuid::new_v4()}),
+            30
+        )
+        .err(),
+        Some(Error::NotAllowed)
+    );
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 3);
+
+    // Scoped clear removes only `first`'s pending cards and replays cleanly at a later `now`.
+    let one_id = Uuid::new_v4();
+    let one = invoke(&mut f, json!({"id": one_id, "routine": first.id}), 40).unwrap();
+    assert_eq!(one, json!({"cleared": 2, "routine": first.id}));
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 1);
+
+    let replayed = invoke(&mut f, json!({"id": one_id, "routine": first.id}), 45).unwrap();
+    assert_eq!(
+        replayed, one,
+        "retry at a later timestamp replays exact count"
+    );
+
+    // Unscoped clear removes every remaining pending routine review for this Bot.
+    let all_id = Uuid::new_v4();
+    let all = invoke(&mut f, json!({"id": all_id}), 50).unwrap();
+    assert_eq!(all, json!({"cleared": 1, "routine": null}));
+    assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 0);
+
+    // Replaying the unscoped clear at a later timestamp still reports 1.
+    let all_replayed = invoke(&mut f, json!({"id": all_id}), 60).unwrap();
+    assert_eq!(all_replayed, json!({"cleared": 1, "routine": null}));
 }

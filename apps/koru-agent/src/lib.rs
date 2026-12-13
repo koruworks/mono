@@ -76,6 +76,8 @@ pub mod handshake;
 pub mod hotkey;
 pub mod identity;
 mod launched_by;
+pub mod mcp_host;
+pub mod mcp_worker;
 pub mod network;
 pub(crate) mod notification_activation;
 pub mod paths;

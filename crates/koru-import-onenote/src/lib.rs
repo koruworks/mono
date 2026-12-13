@@ -43,7 +43,8 @@ use typed_path::{TypedComponent, TypedPath, TypedPathBuf, UnixComponent, Windows
 const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-const MAX_ATTACHMENT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// One stored attachment; the Store's ceiling, by name.
+const MAX_ATTACHMENT_BYTES: u64 = koru_import::MAX_IMPORT_BLOB_BYTES;
 
 pub static DESCRIPTOR: ImporterDescriptor = ImporterDescriptor {
     id: "onenote",
@@ -190,6 +191,7 @@ impl PreparedImport for PreparedOneNote {
                 .warnings
                 .iter()
                 .map(|message| ImportWarning {
+                    subject: None,
                     source: PathBuf::new(),
                     code: None,
                     arguments: Vec::new(),
@@ -1262,6 +1264,7 @@ impl Build<'_> {
 
     fn warn(&mut self, source: &Path, message: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: source.to_path_buf(),
             code: None,
             arguments: Vec::new(),

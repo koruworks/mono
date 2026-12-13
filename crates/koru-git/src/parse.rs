@@ -594,9 +594,7 @@ pub fn parse_github_remote_url(raw: &str) -> Option<String> {
         return None;
     };
 
-    let clean = path_part
-        .trim_start_matches('/')
-        .trim_end_matches('/');
+    let clean = path_part.trim_start_matches('/').trim_end_matches('/');
     let clean = clean.strip_suffix(".git").unwrap_or(clean);
     let mut segments = clean.split('/');
     let owner = segments.next()?;

@@ -648,6 +648,32 @@ mod tests {
         assert!(!wants_profile_picker(true), "--profile was typed; it wins");
     }
 
+    #[test]
+    fn shift_root_picker_requires_interactive_launch_without_explicit_root() {
+        assert!(wants_root_picker(false, false, true));
+        assert!(!wants_root_picker(false, false, false));
+        assert!(
+            !wants_root_picker(true, false, true),
+            "explicit --root always beats held Shift"
+        );
+        assert!(
+            !wants_root_picker(false, true, true),
+            "automated or Jump List launch never prompts for a root"
+        );
+    }
+
+    #[test]
+    fn root_picker_start_dir_prefers_parent_of_channel_root() {
+        let base = tempfile::tempdir().unwrap();
+        let channel = base.path().join("nightly");
+        assert_eq!(
+            default_root_picker_start_dir(Some(&channel)),
+            Some(base.path().to_path_buf()),
+            "uses the parent folder where stable, nightly, and test roots live"
+        );
+        assert_eq!(default_root_picker_start_dir(None), None);
+    }
+
     /// One profile has no question in it, and a dialog with one button is a
     /// dialog that only wastes a launch.
     #[test]
@@ -1664,12 +1690,73 @@ fn list_names(records: &[registry::ProfileRecord]) -> String {
         .join("\n")
 }
 
+/// Result of the optional Shift-at-startup root location prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RootPromptOutcome {
+    /// Shift was not held (or an explicit `--root` / automated launch skipped
+    /// the prompt); continue with the normal root resolution.
+    Default,
+    /// The person picked a root folder, which has been installed into
+    /// [`cli::set_selected_root`] for the rest of this process.
+    Selected(PathBuf),
+    /// The person cancelled the folder picker. Exit rather than falling back
+    /// to the default channel root they held Shift to avoid.
+    Cancelled,
+}
+
+/// Whether a launch should open the native root-folder picker before logging,
+/// the Agent, or the Store start.
+///
+/// Never over an explicit `--root` (command-line instructions always win), and
+/// never during an automated or Jump List launch (update reopen, taskbar task,
+/// or explicit `--profile` / `--pick-profile`).
+pub fn wants_root_picker(explicit_root: bool, automated_launch: bool, shift_held: bool) -> bool {
+    !explicit_root && !automated_launch && shift_held
+}
+
+/// Where the Shift-launch root picker opens first: the parent of this build's
+/// channel root (e.g. `%LOCALAPPDATA%\Koru` on Windows), where `stable`,
+/// `nightly`, and sibling test roots live, falling back to the channel root
+/// itself if only that exists.
+fn default_root_picker_start_dir(channel_root: Option<&Path>) -> Option<PathBuf> {
+    let channel_root = channel_root?;
+    if let Some(parent) = channel_root.parent().filter(|p| p.is_dir()) {
+        return Some(parent.to_path_buf());
+    }
+    channel_root.is_dir().then(|| channel_root.to_path_buf())
+}
+
+/// If Shift is held during an interactive launch with no explicit `--root`,
+/// ask for the channel root folder before anything touches disk or IPC.
+pub fn maybe_pick_root_on_startup(automated_launch: bool) -> RootPromptOutcome {
+    let explicit_root = cli::root_from(std::env::args()).is_some();
+    let legacy_profile_flag = cli::profile_from_args().is_some() || cli::pick_profile_from_args();
+    if !wants_root_picker(
+        explicit_root,
+        automated_launch || legacy_profile_flag,
+        shift_is_down(),
+    ) {
+        return RootPromptOutcome::Default;
+    }
+
+    let channel_root = koru_channel::channel_root();
+    let start_dir = default_root_picker_start_dir(channel_root.as_deref());
+    match crate::dialogs::pick_folder("Choose Koru root folder", start_dir.as_deref(), None) {
+        Some(dir) => {
+            let _ = cli::set_selected_root(dir.clone());
+            println!("[Koru] root: {}", dir.display());
+            RootPromptOutcome::Selected(dir)
+        }
+        None => RootPromptOutcome::Cancelled,
+    }
+}
+
 /// Whether this launch should ask which profile to open.
 ///
 /// Never over an explicit `--profile` (that is resolved first, in
-/// [`profile_folder`], so Shift cannot override an instruction on the command
-/// line) and only when there is a choice to make — one profile has no question
-/// in it.
+/// [`profile_folder`]) and only when `--pick-profile` was explicitly requested
+/// and there is a choice to make. Holding Shift at startup now picks the
+/// channel root folder instead (see [`maybe_pick_root_on_startup`]).
 pub fn wants_profile_picker(explicit: bool) -> bool {
     if explicit {
         return false;
@@ -1677,15 +1764,15 @@ pub fn wants_profile_picker(explicit: bool) -> bool {
     if profiles().len() < 2 {
         return false;
     }
-    cli::pick_profile_from_args() || shift_is_down()
+    cli::pick_profile_from_args()
 }
 
 /// Is Shift held right now?
 ///
 /// Asked once, before the event loop exists — winit cannot answer until it is
 /// running, so this is a direct platform query. `false` everywhere it cannot be
-/// asked, which is the safe answer: the worst case is that the last profile
-/// opens, exactly as it does today, and `--pick-profile` is always there.
+/// asked, which is the safe answer: the worst case is that the default root
+/// opens, and `--root <path>` is always there.
 #[cfg(windows)]
 fn shift_is_down() -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
@@ -1694,7 +1781,13 @@ fn shift_is_down() -> bool {
     (unsafe { GetAsyncKeyState(VK_SHIFT as i32) } as u16 & 0x8000) != 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn shift_is_down() -> bool {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Shift)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn shift_is_down() -> bool {
     false
 }

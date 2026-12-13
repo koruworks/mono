@@ -318,7 +318,10 @@ impl WorktreeOverviewView {
             root,
             p.panel_border,
             1.0,
-            &Line::new((0.0, HEADER_H as f64 - 0.5), (w as f64, HEADER_H as f64 - 0.5)),
+            &Line::new(
+                (0.0, HEADER_H as f64 - 0.5),
+                (w as f64, HEADER_H as f64 - 0.5),
+            ),
         );
 
         // Right-side controls first so left breadcrumb knows its max width.
@@ -671,7 +674,12 @@ impl WorktreeOverviewView {
                 p.close_hover
             };
             scene::draw_layout(scene_out, root, &link_l, lx, y, Some(link_color));
-            self.remove_link_rect = Rect::new(lx - 4.0, y - 3.0, link_l.width() + 8.0, link_l.height() + 6.0);
+            self.remove_link_rect = Rect::new(
+                lx - 4.0,
+                y - 3.0,
+                link_l.width() + 8.0,
+                link_l.height() + 6.0,
+            );
         }
     }
 
@@ -823,7 +831,11 @@ impl WorktreeOverviewView {
                 self.running_row_rects.push((idx, row_r));
                 let hovered = self.hover == Some(HoverTarget::RunningRow(idx));
                 if hovered {
-                    let radius = if self.data.running.len() == 1 { 8.0 } else { 0.0 };
+                    let radius = if self.data.running.len() == 1 {
+                        8.0
+                    } else {
+                        0.0
+                    };
                     scene::fill(
                         scene_out,
                         root,
@@ -879,10 +891,9 @@ impl WorktreeOverviewView {
         if !self.data.ended.is_empty() {
             let sec_l = self.engine.simple_layout("Ended", theme::role::ui());
             scene::draw_layout(scene_out, root, &sec_l, col_x, y, Some(p.text));
-            let sub_l = self.engine.simple_layout(
-                "Pick up where the agent left off",
-                theme::role::meta(),
-            );
+            let sub_l = self
+                .engine
+                .simple_layout("Pick up where the agent left off", theme::role::meta());
             scene::draw_layout(
                 scene_out,
                 root,

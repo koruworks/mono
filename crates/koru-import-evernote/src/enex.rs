@@ -173,6 +173,7 @@ impl NoteBuilder {
             }
         };
         let warning = invalid_timestamp.then(|| ImportWarning {
+            subject: None,
             source: source.to_path_buf(),
             code: Some(ImportWarningCode::InvalidSourceTimestamp),
             arguments: Vec::new(),
@@ -183,7 +184,15 @@ impl NoteBuilder {
         (
             ParsedNote {
                 ordinal,
-                title: self.title,
+                // A title is one line everywhere it is shown, and a row that
+                // holds it refuses a newline; a wrapped `<title>` is folded
+                // the way the note's own text is. A title with no line break
+                // in it is kept byte for byte.
+                title: if self.title.contains(['\n', '\r']) {
+                    crate::enml::fold_line_breaks(self.title.trim(), true).into_owned()
+                } else {
+                    self.title
+                },
                 guid: (!guid.is_empty()).then_some(guid),
                 trashed,
                 trashed_at,
@@ -311,7 +320,11 @@ where
                     });
                 }
                 if error.to_string().contains("import security limit") {
-                    return Ok(security_rejected(source));
+                    return Ok(security_rejected(
+                        source,
+                        notes.len(),
+                        "a tag is longer than the import limit",
+                    ));
                 }
                 return Err(ImportError::new(format!(
                     "could not parse {}: {error}",
@@ -321,20 +334,26 @@ where
         };
 
         let security = match &event {
-            Event::Start(element) | Event::Empty(element) => validate_attributes(element),
+            Event::Start(element) | Event::Empty(element) => {
+                validate_attributes(element, MAX_METADATA_FIELD_BYTES)
+            }
             Event::DocType(doctype) => validate_doctype(doctype.as_ref()),
             Event::GeneralRef(reference) => validate_reference(reference.as_ref()),
             _ => Ok(()),
         };
-        if security.is_err() {
-            return Ok(security_rejected(source));
+        if let Err(error) = security {
+            return Ok(security_rejected(source, notes.len(), &error.to_string()));
         }
 
         match event {
             Event::Start(element) => {
                 depth += 1;
                 if depth > MAX_XML_DEPTH {
-                    return Ok(security_rejected(source));
+                    return Ok(security_rejected(
+                        source,
+                        notes.len(),
+                        "the envelope is nested deeper than the import limit",
+                    ));
                 }
                 let name = element.local_name();
                 if name.as_ref() == b"note" && note_depth.is_none() {
@@ -407,7 +426,11 @@ where
             }
             Event::Empty(element) => {
                 if depth + 1 > MAX_XML_DEPTH {
-                    return Ok(security_rejected(source));
+                    return Ok(security_rejected(
+                        source,
+                        notes.len(),
+                        "the envelope is nested deeper than the import limit",
+                    ));
                 }
                 if note_depth.is_some_and(|at| depth + 1 == at + 1) {
                     match note_field(element.local_name().as_ref()) {
@@ -446,7 +469,11 @@ where
                         .xml10_content()
                         .map_err(|error| ImportError::new(error.to_string()))?;
                     if !append_resource_field(resource.as_mut(), active, decoded.as_ref()) {
-                        return Ok(security_rejected(source));
+                        return Ok(security_rejected(
+                            source,
+                            notes.len(),
+                            "a metadata field is longer than the import limit",
+                        ));
                     }
                     buffer.clear();
                     continue;
@@ -456,7 +483,11 @@ where
                         .xml10_content()
                         .map_err(|error| ImportError::new(error.to_string()))?;
                     if !append_field(note.as_mut(), active, decoded.as_ref()) {
-                        return Ok(security_rejected(source));
+                        return Ok(security_rejected(
+                            source,
+                            notes.len(),
+                            "a metadata field is longer than the import limit",
+                        ));
                     }
                 }
                 if application_data_depth.is_some() {
@@ -465,7 +496,11 @@ where
                         .map_err(|error| ImportError::new(error.to_string()))?;
                     let note = note.as_mut().expect("application data is inside a note");
                     if note.application_data.len() + decoded.len() > MAX_METADATA_FIELD_BYTES {
-                        return Ok(security_rejected(source));
+                        return Ok(security_rejected(
+                            source,
+                            notes.len(),
+                            "a metadata field is longer than the import limit",
+                        ));
                     }
                     note.application_data.push_str(decoded.as_ref());
                 }
@@ -476,7 +511,11 @@ where
                         .xml10_content()
                         .map_err(|error| ImportError::new(error.to_string()))?;
                     if !append_resource_field(resource.as_mut(), active, decoded.as_ref()) {
-                        return Ok(security_rejected(source));
+                        return Ok(security_rejected(
+                            source,
+                            notes.len(),
+                            "a metadata field is longer than the import limit",
+                        ));
                     }
                     buffer.clear();
                     continue;
@@ -486,7 +525,11 @@ where
                         .xml10_content()
                         .map_err(|error| ImportError::new(error.to_string()))?;
                     if !append_field(note.as_mut(), active, decoded.as_ref()) {
-                        return Ok(security_rejected(source));
+                        return Ok(security_rejected(
+                            source,
+                            notes.len(),
+                            "a metadata field is longer than the import limit",
+                        ));
                     }
                 }
                 if application_data_depth.is_some() {
@@ -495,7 +538,11 @@ where
                         .map_err(|error| ImportError::new(error.to_string()))?;
                     let note = note.as_mut().expect("application data is inside a note");
                     if note.application_data.len() + decoded.len() > MAX_METADATA_FIELD_BYTES {
-                        return Ok(security_rejected(source));
+                        return Ok(security_rejected(
+                            source,
+                            notes.len(),
+                            "a metadata field is longer than the import limit",
+                        ));
                     }
                     note.application_data.push_str(decoded.as_ref());
                 }
@@ -505,12 +552,20 @@ where
                     .ok_or_else(|| ImportError::new("invalid XML character reference"))?;
                 if let Some((active, _)) = resource_field {
                     if !append_resource_field(resource.as_mut(), active, &value) {
-                        return Ok(security_rejected(source));
+                        return Ok(security_rejected(
+                            source,
+                            notes.len(),
+                            "a metadata field is longer than the import limit",
+                        ));
                     }
                 } else if let Some((active, _)) = field
                     && !append_field(note.as_mut(), active, &value)
                 {
-                    return Ok(security_rejected(source));
+                    return Ok(security_rejected(
+                        source,
+                        notes.len(),
+                        "a metadata field is longer than the import limit",
+                    ));
                 }
             }
             Event::End(element) => {
@@ -750,6 +805,35 @@ impl<R: BufRead> Read for ElementElider<R> {
                         .unwrap_or(available.len());
                     self.tag.extend_from_slice(&available[..count]);
                     self.inner.consume(count);
+                    // Markup inside a body being left out is only ever asked
+                    // one question: is it the body's end tag. Once it cannot
+                    // be, it is not kept, so its length is not this adapter's
+                    // to judge: a note holding a picture inline as one
+                    // multi-megabyte tag used to get its whole export refused
+                    // here, before the note was ever read on its own.
+                    if from_content && !may_be_element_end(&self.tag, self.element) {
+                        let closed = self.tag.last() == Some(&b'>');
+                        self.tag.clear();
+                        if closed {
+                            self.state = ElideState::Content;
+                        } else {
+                            self.tag.extend_from_slice(NEVER_AN_END_TAG);
+                        }
+                        continue;
+                    }
+                    // Markup outside the body is passed on as it is; it is held
+                    // back only to learn whether it opens the body. A long
+                    // run that does not is handed on in pieces, so a note's
+                    // inline picture reaches the parser, whose limits are the
+                    // ones that apply to it.
+                    if !from_content
+                        && self.tag.len() > PASS_THROUGH_TAG_BYTES
+                        && !is_element_start(&self.tag, self.element)
+                    {
+                        self.pending = std::mem::take(&mut self.tag);
+                        self.state = ElideState::Text;
+                        continue;
+                    }
                     if self.tag.len() > MAX_METADATA_FIELD_BYTES {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
@@ -774,6 +858,34 @@ fn is_element_start(tag: &[u8], element: &[u8]) -> bool {
     };
     rest.first()
         .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>')
+}
+
+/// What the tag buffer holds while the rest of a tag that is not the end tag
+/// is passed over: nothing appended to it can make it look like one.
+const NEVER_AN_END_TAG: &[u8] = b"<!";
+
+/// How much of one tag outside the body is held before it is handed on.
+const PASS_THROUGH_TAG_BYTES: usize = 64 * 1024;
+
+/// Whether what has been read of a tag so far could still become the end tag
+/// of `element`: a prefix of `</element`, then nothing but whitespace and the
+/// closing bracket.
+fn may_be_element_end(tag: &[u8], element: &[u8]) -> bool {
+    let mut expected = b"</".iter().chain(element.iter());
+    let mut read = tag.iter();
+    for byte in read.by_ref() {
+        match expected.next() {
+            Some(wanted) if wanted == byte => {}
+            Some(_) => return false,
+            None => {
+                if !(byte.is_ascii_whitespace() || *byte == b'>') {
+                    return false;
+                }
+                break;
+            }
+        }
+    }
+    read.all(|byte| byte.is_ascii_whitespace() || *byte == b'>')
 }
 
 fn is_element_end(tag: &[u8], element: &[u8]) -> bool {
@@ -868,6 +980,7 @@ fn is_truncated_error(error: &quick_xml::Error) -> bool {
 
 fn warning(source: &Path, code: ImportWarningCode) -> ImportWarning {
     ImportWarning {
+        subject: None,
         source: source.to_path_buf(),
         code: Some(code),
         arguments: Vec::new(),
@@ -875,10 +988,21 @@ fn warning(source: &Path, code: ImportWarningCode) -> ImportWarning {
     }
 }
 
-fn security_rejected(source: &Path) -> ParsedSource {
+/// The whole source refused, with the reason in the warning's message.
+///
+/// The message is what the process log carries; what a person reads is the
+/// localized sentence for the code. Until the reason was recorded, a refused
+/// export said only that it was unsafe, and nothing anywhere said which of a
+/// dozen rules it had broken or how far into the file.
+fn security_rejected(source: &Path, notes_read: usize, reason: &str) -> ParsedSource {
+    let mut rejected = warning(source, ImportWarningCode::EnexSecurityRejected);
+    rejected.message = format!("enex security rejected after {notes_read} notes: {reason}");
+    // How far the reading got, for the host to tell the person. The
+    // localized sentence for this code has no placeholder, so it is unchanged.
+    rejected.arguments = vec![notes_read.to_string()];
     ParsedSource {
         notes: Vec::new(),
-        warnings: vec![warning(source, ImportWarningCode::EnexSecurityRejected)],
+        warnings: vec![rejected],
         outcome: SourceOutcome::SecurityRejected,
     }
 }
@@ -929,11 +1053,31 @@ impl std::error::Error for XmlSecurityError {}
 ///
 /// Evernote writes an external `SYSTEM` doctype into normal exports. It is
 /// accepted for the `en-export` and `en-note` roots but treated only as an XML
-/// event: `external_entities` is intentionally never invoked. Internal DTD
-/// subsets and non-built-in entity references reject the complete source.
+/// event: `external_entities` is intentionally never invoked. An internal DTD
+/// subset is refused, and so is a reference to anything but an XML built-in, a
+/// numbered character or one of the fixed named characters in `entities`.
 pub fn validate_xml<R: BufRead>(
     input: R,
     external_entities: &dyn ExternalEntityFetcher,
+) -> Result<(), XmlSecurityError> {
+    validate_xml_within(input, external_entities, MAX_METADATA_FIELD_BYTES)
+}
+
+/// One note's own markup, already whole in memory. Every rule of
+/// [`validate_xml`] holds except the length of an attribute's value: a note
+/// may carry a picture inline as one attribute of several megabytes, and a
+/// limit on it would save nothing the note has not already cost.
+pub(crate) fn validate_note_xml<R: BufRead>(
+    input: R,
+    external_entities: &dyn ExternalEntityFetcher,
+) -> Result<(), XmlSecurityError> {
+    validate_xml_within(input, external_entities, usize::MAX)
+}
+
+fn validate_xml_within<R: BufRead>(
+    input: R,
+    external_entities: &dyn ExternalEntityFetcher,
+    max_attribute_value: usize,
 ) -> Result<(), XmlSecurityError> {
     // Hold the capability at the parsing seam so tests can prove that normal
     // Evernote input never exercises it. quick-xml's event reader itself has
@@ -945,7 +1089,7 @@ pub fn validate_xml<R: BufRead>(
     loop {
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(element) | Event::Empty(element)) => {
-                validate_attributes(&element)?;
+                validate_attributes(&element, max_attribute_value)?;
             }
             Ok(Event::DocType(doctype)) => validate_doctype(doctype.as_ref())?,
             Ok(Event::GeneralRef(reference)) => validate_reference(reference.as_ref())?,
@@ -957,7 +1101,7 @@ pub fn validate_xml<R: BufRead>(
     }
 }
 
-fn validate_attributes(element: &BytesStart<'_>) -> Result<(), XmlSecurityError> {
+fn validate_attributes(element: &BytesStart<'_>, max_value: usize) -> Result<(), XmlSecurityError> {
     for (index, attribute) in element.attributes().enumerate() {
         if index >= MAX_ATTRIBUTES {
             return Err(XmlSecurityError::ForbiddenDoctype);
@@ -965,7 +1109,7 @@ fn validate_attributes(element: &BytesStart<'_>) -> Result<(), XmlSecurityError>
         let attribute =
             attribute.map_err(|error| XmlSecurityError::Malformed(error.to_string()))?;
         if attribute.key.as_ref().len() > MAX_METADATA_FIELD_BYTES
-            || attribute.value.len() > MAX_METADATA_FIELD_BYTES
+            || attribute.value.len() > max_value
         {
             return Err(XmlSecurityError::ForbiddenDoctype);
         }
@@ -1019,8 +1163,11 @@ fn validate_references(bytes: &[u8]) -> Result<(), XmlSecurityError> {
 }
 
 fn validate_reference(reference: &[u8]) -> Result<(), XmlSecurityError> {
+    // The named characters of the note format's own document type are fixed
+    // characters, not declarations: see `entities`.
     let allowed = matches!(reference, b"amp" | b"lt" | b"gt" | b"apos" | b"quot")
-        || valid_character_reference(reference);
+        || valid_character_reference(reference)
+        || crate::entities::named(reference).is_some();
     if allowed {
         return Ok(());
     }
@@ -1040,14 +1187,16 @@ fn valid_character_reference(reference: &[u8]) -> bool {
     }
 }
 
-fn reference_text(reference: &[u8]) -> Option<String> {
+/// The text one accepted reference stands for: a built-in, a named character
+/// of the note format, or a numbered one.
+pub(crate) fn reference_text(reference: &[u8]) -> Option<String> {
     let builtin = match reference {
         b"amp" => Some('&'),
         b"lt" => Some('<'),
         b"gt" => Some('>'),
         b"apos" => Some('\''),
         b"quot" => Some('"'),
-        _ => None,
+        other => crate::entities::named(other),
     };
     if let Some(character) = builtin {
         return Some(character.to_string());

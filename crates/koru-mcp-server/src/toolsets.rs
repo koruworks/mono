@@ -40,12 +40,19 @@ pub enum Toolset {
     Tasks,
     /// Koru AI chats, read-only.
     Chat,
+    /// Native Koru mini apps.
     MiniApps,
+    /// Bot routines, results and review cards.
+    Routines,
+    /// Bot memory and seen lists.
+    Memory,
+    /// Bot discovery, creation, messaging, conversations and terminals.
+    Bots,
 }
 
 impl Toolset {
     /// Every toolset, in the order they are listed and named.
-    pub const ALL: [Toolset; 7] = [
+    pub const ALL: [Toolset; 10] = [
         Toolset::Core,
         Toolset::Docs,
         Toolset::Files,
@@ -53,10 +60,13 @@ impl Toolset {
         Toolset::Tasks,
         Toolset::Chat,
         Toolset::MiniApps,
+        Toolset::Routines,
+        Toolset::Memory,
+        Toolset::Bots,
     ];
 
     /// The name `--toolsets` takes.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Toolset::Core => "core",
             Toolset::Docs => "docs",
@@ -65,6 +75,9 @@ impl Toolset {
             Toolset::Tasks => "tasks",
             Toolset::Chat => "chat",
             Toolset::MiniApps => "mini-apps",
+            Toolset::Routines => "routines",
+            Toolset::Memory => "memory",
+            Toolset::Bots => "bots",
         }
     }
 
@@ -72,7 +85,9 @@ impl Toolset {
         Self::ALL.into_iter().find(|set| set.name() == name)
     }
 
-    /// The tools this toolset serves.
+    /// The external router/mini-app tools this toolset serves (workspace, chat
+    /// and mini-app registrations). View, hosted-claim and Bot-domain tools
+    /// live in [`crate::registry::REGISTRY`] under their group as well.
     pub fn tools(self) -> &'static [&'static str] {
         match self {
             Toolset::Core => &["get_documentation", "list_workspaces"],
@@ -100,21 +115,28 @@ impl Toolset {
                 "compare_document_versions",
                 "restore_document_version",
             ],
-            Toolset::Tasks => &["list_tasks", "update_task"],
+            Toolset::Tasks => &[
+                "list_tasks",
+                "list_task_lists",
+                "create_task",
+                "update_task",
+                "delete_task",
+                "create_task_list",
+                "update_task_list",
+            ],
             Toolset::Chat => CHAT_TOOL_NAMES,
             Toolset::MiniApps => crate::mini_apps::NAMES,
+            Toolset::Routines | Toolset::Memory | Toolset::Bots => &[],
         }
     }
 
-    /// The toolset `tool` is in, if it is a published tool.
+    /// The toolset `tool` is in, if it is a registered tool.
     pub fn of(tool: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|set| set.tools().contains(&tool))
+        crate::registry::group_of(tool)
     }
 
-    fn bit(self) -> u8 {
-        1 << self as u8
+    const fn bit(self) -> u16 {
+        1 << (self as u16)
     }
 }
 
@@ -124,10 +146,10 @@ impl fmt::Display for Toolset {
     }
 }
 
-/// The toolsets one bridge serves. `core` is always among them.
+/// The toolsets one bridge or caller serves. `core` is always among them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Toolsets {
-    on: u8,
+    on: u16,
 }
 
 impl Default for Toolsets {
@@ -138,10 +160,38 @@ impl Default for Toolsets {
 
 impl Toolsets {
     /// Every toolset: what a bridge serves without `--toolsets`.
-    pub fn all() -> Self {
-        Self {
-            on: Toolset::ALL.into_iter().fold(0, |on, set| on | set.bit()),
+    pub const fn all() -> Self {
+        let mut on = 0u16;
+        let mut index = 0;
+        while index < Toolset::ALL.len() {
+            on |= Toolset::ALL[index].bit();
+            index += 1;
         }
+        Self { on }
+    }
+
+    /// Default toolset selection for native Koru Bots (Q4/Q7): eight groups
+    /// enabled; `versions` and `mini-apps` stay off.
+    pub const fn bot_defaults() -> Self {
+        Self {
+            on: Toolset::Core.bit()
+                | Toolset::Docs.bit()
+                | Toolset::Files.bit()
+                | Toolset::Tasks.bit()
+                | Toolset::Chat.bit()
+                | Toolset::Routines.bit()
+                | Toolset::Memory.bit()
+                | Toolset::Bots.bit(),
+        }
+    }
+
+    /// Build a selection from explicit toolsets; `core` is always included.
+    pub fn from_toolsets(sets: impl IntoIterator<Item = Toolset>) -> Self {
+        let mut on = Toolset::Core.bit();
+        for set in sets {
+            on |= set.bit();
+        }
+        Self { on }
     }
 
     /// `--toolsets`' value: comma-separated toolset names, `core` implied. An
@@ -257,16 +307,24 @@ impl fmt::Display for Toolsets {
 /// 2026-12-03 when every read-only tool began publishing `destructiveHint:
 /// false` for OpenAI's app directory (783 and 1,555 bytes measured).
 #[cfg(test)]
-pub(crate) const BUDGETS: [(Toolset, usize); 7] = [
+pub(crate) const BUDGETS: [(Toolset, usize); 10] = [
     (Toolset::Core, 860),
     (Toolset::Docs, 15_010),
     (Toolset::Files, 2_500),
     (Toolset::Versions, 2_250),
-    (Toolset::Tasks, 3_410),
+    // 7,810 bytes measured 2026-12-06 after adding standalone task and task-list
+    // tools (`list_task_lists`, `create_task`, `delete_task`, `create_task_list`,
+    // `update_task_list`) and extending `update_task` (+~10% headroom).
+    (Toolset::Tasks, 8_600),
     (Toolset::Chat, 1_710),
     // 11,738 bytes measured 2026-11-20, after the document mini apps; preserve
     // normative oneOf branches. The raise is recorded in MCP.md's Toolsets table.
     (Toolset::MiniApps, 12_900),
+    // Measured 2026-12-03 for the supervised M3 external Person Bot surface
+    // (`routines`: 512, `memory`: 999, `bots`: 3,201; +<=10% headroom each).
+    (Toolset::Routines, 560),
+    (Toolset::Memory, 1_095),
+    (Toolset::Bots, 3_520),
 ];
 
 /// What a `tools/list` reply line spends outside its tools: the JSON-RPC
@@ -282,6 +340,14 @@ pub(crate) const REPLY_ENVELOPE_BYTES: usize = 100;
 /// the toolsets' own headroom, which two of them had used all but 42 bytes of.
 #[cfg(test)]
 pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
+
+/// The complete Bot-default catalog (40 tools: 14 native workspace/chat reads +
+/// 2 narrowed native page writes + 5 scoped native task/list writes + 18 engine
+/// tools + `read_bot_memory`, including `operation_id` on narrowed native page
+/// writes). Updated 2026-12-06 for standalone task and task-list tools (+~10%
+/// headroom).
+#[cfg(test)]
+pub(crate) const BOT_DEFAULT_BUDGET: usize = 32_000;
 
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.

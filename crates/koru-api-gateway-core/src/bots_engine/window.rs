@@ -41,7 +41,10 @@ fn model_view(configuration: &Configuration) -> Result<ModelSelection, Error> {
     })
 }
 
-fn configured(config: &BotCreationConfig, folder: Option<String>) -> Result<Configuration, Error> {
+pub(super) fn configured(
+    config: &BotCreationConfig,
+    folder: Option<String>,
+) -> Result<Configuration, Error> {
     config.validate().map_err(authority_error)?;
     let provider = koru_ai_provider_agent::agent_kind_of(&config.model.provider)
         .ok_or(Error::InvalidRequest)?
@@ -90,7 +93,7 @@ impl Gateway {
     fn window_workspace(&self, owner: BotOwner, workspace: WorkspaceId) -> Result<(), Error> {
         self.window_profile(owner, workspace).map(|_| ())
     }
-    fn window_profile(
+    pub(super) fn window_profile(
         &self,
         owner: BotOwner,
         workspace: WorkspaceId,
@@ -177,7 +180,11 @@ impl Gateway {
             summary: bot.summary,
         })
     }
-    fn creation_view(&self, owner: BotOwner, record: Record) -> Result<BotCreation, Error> {
+    pub(super) fn creation_view(
+        &self,
+        owner: BotOwner,
+        record: Record,
+    ) -> Result<BotCreation, Error> {
         let previous = record.abandoned_from.unwrap_or(record.phase);
         let authored = record.seed.is_some();
         let phase = match previous {

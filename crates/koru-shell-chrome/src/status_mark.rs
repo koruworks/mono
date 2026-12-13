@@ -22,9 +22,11 @@ use vello::Scene;
 use vello::kurbo::{Affine, Arc, Point, Stroke, Vec2};
 use vello::peniko::Color;
 
-/// How often a turning ring is redrawn: about thirty frames a second, which
-/// a 14 px ring needs and nothing smaller does.
-pub const FRAME: Duration = Duration::from_millis(33);
+/// How often a turning ring is redrawn while focused: matches
+/// `koru_draw::anim::AMBIENT_FRAME` and `koru_draw::face::FACE_FRAME_MS`
+/// (80 ms / ~12.5 FPS) so a working ring, swaying bot face, and work-header
+/// sweep share one GPU frame instead of interleaving.
+pub const FRAME: Duration = koru_draw::anim::AMBIENT_FRAME;
 
 /// One turn of the ring.
 const TURN_MS: f32 = 1_000.0;

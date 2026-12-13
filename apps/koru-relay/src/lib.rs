@@ -13,8 +13,13 @@
 //! (Plan 1.3) and the deployment gates and external monitor (Milestone 3)
 //! run exactly this path, which is why it lives here and the tests exercise
 //! it rather than a copy.
+//!
+//! It also holds [`captive`], the relay's port-80 service, so its tests run
+//! against the shipped code too.
 
 use std::time::{Duration, Instant};
+
+pub mod captive;
 
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};

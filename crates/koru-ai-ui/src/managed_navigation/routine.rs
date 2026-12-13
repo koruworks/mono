@@ -58,6 +58,7 @@ pub(super) fn tree(
     engine: &mut TextEngine,
     faces: &HashMap<Uuid, u8>,
     width: f32,
+    links: &crate::CardLinkPaint,
 ) -> koru_draw::el::El {
     use koru_draw::el::{Action as ElAction, Key, Length, Role, col, row, spacer, text};
     use koru_draw::theme::{Ink, Profile, Space, roles};
@@ -88,7 +89,7 @@ pub(super) fn tree(
     for reply in &entry.replies {
         // Every result has one explicit thread link below. The reply's sender
         // remains a pointer shortcut; no second truncation link is needed.
-        result = result.child(reply::tree(reply, engine, faces, width, ""));
+        result = result.child(reply::tree(reply, engine, faces, width, "", links));
     }
     let link_width = engine
         .simple_layout(&entry.label, role::meta())

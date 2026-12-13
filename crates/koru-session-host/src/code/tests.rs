@@ -80,10 +80,7 @@ impl CodeFs for Arc<MemoryFs> {
         {
             return Err("simulated write failure".to_owned());
         }
-        self.files
-            .lock()
-            .unwrap()
-            .insert(key, Ok(content.to_vec()));
+        self.files.lock().unwrap().insert(key, Ok(content.to_vec()));
         Ok(())
     }
 
@@ -344,7 +341,11 @@ impl GitRunner for FakeGit {
             }
             if sub.get(2).map(String::as_str) == Some("rev-list") {
                 let norm = normalize_path_for_compare(&git_dir, true);
-                let has_unpub = st.unpublished_by_git_dir.get(&norm).copied().unwrap_or(false);
+                let has_unpub = st
+                    .unpublished_by_git_dir
+                    .get(&norm)
+                    .copied()
+                    .unwrap_or(false);
                 return if has_unpub {
                     Self::ok(b"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n".to_vec())
                 } else {
@@ -392,7 +393,9 @@ impl GitRunner for FakeGit {
             Some("check-ref-format") => Self::ok(Vec::new()),
             Some("for-each-ref") => {
                 if sub.iter().any(|a| a == "refs/remotes/*/HEAD") {
-                    return Self::ok(b"refs/remotes/origin/HEAD\0refs/remotes/origin/main\n".to_vec());
+                    return Self::ok(
+                        b"refs/remotes/origin/HEAD\0refs/remotes/origin/main\n".to_vec(),
+                    );
                 }
                 Self::ok(b"refs/heads/main\0main\nrefs/remotes/origin/main\0origin/main\n".to_vec())
             }
@@ -417,7 +420,9 @@ impl GitRunner for FakeGit {
                 let key = sub[len - 2].clone();
                 let val = sub[len - 1].clone();
                 if let Some(ref fail_key) = st.fail_config_key
-                    && key.to_ascii_lowercase().contains(&fail_key.to_ascii_lowercase())
+                    && key
+                        .to_ascii_lowercase()
+                        .contains(&fail_key.to_ascii_lowercase())
                 {
                     return Self::err("error: could not lock config file");
                 }
@@ -467,11 +472,10 @@ impl GitRunner for FakeGit {
                     let dash_idx = sub.iter().position(|a| a == "--").unwrap();
                     let wt_path = sub[dash_idx + 1].clone();
                     let base_ref = sub[dash_idx + 2].clone();
-                    let oid = st
-                        .refs
-                        .get(&base_ref)
-                        .cloned()
-                        .unwrap_or_else(|| "1111111111111111111111111111111111111111".to_owned());
+                    let oid =
+                        st.refs.get(&base_ref).cloned().unwrap_or_else(|| {
+                            "1111111111111111111111111111111111111111".to_owned()
+                        });
                     st.refs.insert(format!("refs/heads/{branch}"), oid.clone());
                     st.fs.add_dir(&wt_path);
                     st.worktrees.push(FakeWt {
@@ -520,7 +524,9 @@ impl GitRunner for FakeGit {
             }
             Some("rev-list") => {
                 let cwd = inv.cwd.as_deref().unwrap_or("");
-                if sub.iter().any(|a| a == "--branches") && sub.iter().any(|a| a.starts_with("--exclude=refs/heads/")) {
+                if sub.iter().any(|a| a == "--branches")
+                    && sub.iter().any(|a| a.starts_with("--exclude=refs/heads/"))
+                {
                     // branch_unpublished
                     let full_ref = sub.iter().find(|a| a.starts_with("refs/heads/")).unwrap();
                     let br = full_ref.strip_prefix("refs/heads/").unwrap();
@@ -602,39 +608,102 @@ fn create_replay_requires_complete_record_matching_chat_and_task() {
     // 1. Task-file write fails -> returns error, and repeating still fails (never false success).
     fs.fail_writes_containing(Some(KORU_TASK_FILE));
     let spec = sample_start("chat-1", "Fix the rail");
-    assert!(svc
-        .create_worktree(project, "D:/repo", "fix-rail", "origin/main", Some(&spec), 100, &sessions)
-        .is_err());
+    assert!(
+        svc.create_worktree(
+            project,
+            "D:/repo",
+            "fix-rail",
+            "origin/main",
+            Some(&spec),
+            100,
+            &sessions
+        )
+        .is_err()
+    );
     fs.fail_writes_containing(None);
-    assert!(svc
-        .create_worktree(project, "D:/repo", "fix-rail", "origin/main", Some(&spec), 101, &sessions)
-        .is_err());
+    assert!(
+        svc.create_worktree(
+            project,
+            "D:/repo",
+            "fix-rail",
+            "origin/main",
+            Some(&spec),
+            101,
+            &sessions
+        )
+        .is_err()
+    );
 
     // 2. Config write fails before `chat` is written -> returns error; repeat still fails.
     git.state.lock().unwrap().fail_config_key = Some("chat".to_owned());
-    assert!(svc
-        .create_worktree(project, "D:/repo", "fix-two", "origin/main", Some(&spec), 102, &sessions)
-        .is_err());
+    assert!(
+        svc.create_worktree(
+            project,
+            "D:/repo",
+            "fix-two",
+            "origin/main",
+            Some(&spec),
+            102,
+            &sessions
+        )
+        .is_err()
+    );
     git.state.lock().unwrap().fail_config_key = None;
-    assert!(svc
-        .create_worktree(project, "D:/repo", "fix-two", "origin/main", Some(&spec), 103, &sessions)
-        .is_err());
+    assert!(
+        svc.create_worktree(
+            project,
+            "D:/repo",
+            "fix-two",
+            "origin/main",
+            Some(&spec),
+            103,
+            &sessions
+        )
+        .is_err()
+    );
 
     // 3. Complete create succeeds, and exact repeat replays it; different task returns name taken.
     let created = svc
-        .create_worktree(project, "D:/repo", "fix-three", "origin/main", Some(&spec), 104, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "fix-three",
+            "origin/main",
+            Some(&spec),
+            104,
+            &sessions,
+        )
         .unwrap();
     assert_eq!(created.worktree.name, "fix-three");
-    assert_eq!(created.worktree.koru.as_ref().unwrap().task, WorktreeTaskState::Pending);
+    assert_eq!(
+        created.worktree.koru.as_ref().unwrap().task,
+        WorktreeTaskState::Pending
+    );
 
     let replayed = svc
-        .create_worktree(project, "D:/repo", "fix-three", "origin/main", Some(&spec), 105, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "fix-three",
+            "origin/main",
+            Some(&spec),
+            105,
+            &sessions,
+        )
         .unwrap();
     assert_eq!(replayed.worktree.path, created.worktree.path);
 
     let other_task = sample_start("chat-1", "Different task");
     let err = svc
-        .create_worktree(project, "D:/repo", "fix-three", "origin/main", Some(&other_task), 106, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "fix-three",
+            "origin/main",
+            Some(&other_task),
+            106,
+            &sessions,
+        )
         .unwrap_err();
     assert!(err.message.contains("name taken"));
 }
@@ -656,7 +725,15 @@ fn create_fetches_explicit_refspec_and_falls_back_when_offline() {
 
     // Online: explicit refspec updates `refs/remotes/origin/main` and new worktree starts from it.
     let created = svc
-        .create_worktree(project, "D:/repo", "online-wt", "origin/main", None, 200, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "online-wt",
+            "origin/main",
+            None,
+            200,
+            &sessions,
+        )
         .unwrap();
     assert!(!created.fetch_failed);
     assert_eq!(
@@ -672,36 +749,63 @@ fn create_fetches_explicit_refspec_and_falls_back_when_offline() {
     // Offline with local copy: creates with fetch_failed = true.
     git.state.lock().unwrap().fetch_fails = true;
     let offline = svc
-        .create_worktree(project, "D:/repo", "offline-wt", "origin/main", None, 201, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "offline-wt",
+            "origin/main",
+            None,
+            201,
+            &sessions,
+        )
         .unwrap();
     assert!(offline.fetch_failed);
 
     // Offline with NO local copy: fails.
-    assert!(svc
-        .create_worktree(project, "D:/repo", "missing-base", "origin/does-not-exist", None, 202, &sessions)
-        .is_err());
+    assert!(
+        svc.create_worktree(
+            project,
+            "D:/repo",
+            "missing-base",
+            "origin/does-not-exist",
+            None,
+            202,
+            &sessions
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn create_starts_setup_terminal_when_configured_and_records_no_task_when_start_absent() {
     let fs = Arc::new(MemoryFs::default());
     let git = FakeGit::new(Arc::clone(&fs));
-    git.state
-        .lock()
-        .unwrap()
-        .config
-        .insert("koru.setup".to_owned(), "bash scripts/setup/worktree.sh".to_owned());
+    git.state.lock().unwrap().config.insert(
+        "koru.setup".to_owned(),
+        "bash scripts/setup/worktree.sh".to_owned(),
+    );
 
     let svc = CodeService::with_case_sensitivity(git.clone(), Arc::clone(&fs), true);
     let sessions = FakeSessions::default();
     let project = ProjectId::mint();
 
     let created = svc
-        .create_worktree(project, "D:/repo", "with-setup", "origin/main", None, 300, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "with-setup",
+            "origin/main",
+            None,
+            300,
+            &sessions,
+        )
         .unwrap();
     assert!(created.setup_session.is_some());
     assert_eq!(created.worktree.koru.as_ref().unwrap().chat, None);
-    assert_eq!(created.worktree.koru.as_ref().unwrap().task, WorktreeTaskState::None);
+    assert_eq!(
+        created.worktree.koru.as_ref().unwrap().task,
+        WorktreeTaskState::None
+    );
     assert_eq!(sessions.setup_started.lock().unwrap().len(), 1);
 
     // Verify platform setup argv builders (C7).
@@ -796,20 +900,26 @@ fn remove_checks_uncommitted_detached_submodules_deinit_legacy_and_tags_without_
         panic!("expected refusal for unpublished submodule commits");
     };
     assert_eq!(check.unpublished.len(), 2);
-    assert!(check
-        .unpublished
-        .iter()
-        .any(|u| matches!(u, UnpublishedCommit::Submodule { path } if path == "docs")));
-    assert!(check
-        .unpublished
-        .iter()
-        .any(|u| matches!(u, UnpublishedCommit::Submodule { path } if path == "vendor/legacy")));
+    assert!(
+        check
+            .unpublished
+            .iter()
+            .any(|u| matches!(u, UnpublishedCommit::Submodule { path } if path == "docs"))
+    );
+    assert!(
+        check
+            .unpublished
+            .iter()
+            .any(|u| matches!(u, UnpublishedCommit::Submodule { path } if path == "vendor/legacy"))
+    );
     // Verify ZERO remote/fetch/ls-remote calls happened during removal.
     {
         let st = git.state.lock().unwrap();
-        assert!(st.calls[calls_before..]
-            .iter()
-            .all(|c| !matches!(c.first().map(String::as_str), Some("fetch" | "ls-remote"))));
+        assert!(
+            st.calls[calls_before..]
+                .iter()
+                .all(|c| !matches!(c.first().map(String::as_str), Some("fetch" | "ls-remote")))
+        );
     }
 
     // Once pushed to a remote-tracking ref, removal with `anyway = true` succeeds
@@ -895,7 +1005,10 @@ fn remove_refuses_detached_unpublished_new_findings_stuck_session_and_reports_le
         .unwrap();
     assert!(matches!(
         still_listed,
-        RemoveWorktreeOutcome::Failed { files_remain: false, .. }
+        RemoveWorktreeOutcome::Failed {
+            files_remain: false,
+            ..
+        }
     ));
     git.state.lock().unwrap().remove_fails_keep_listed = false;
 
@@ -906,7 +1019,10 @@ fn remove_refuses_detached_unpublished_new_findings_stuck_session_and_reports_le
         .unwrap();
     assert!(matches!(
         leftovers,
-        RemoveWorktreeOutcome::Failed { files_remain: true, .. }
+        RemoveWorktreeOutcome::Failed {
+            files_remain: true,
+            ..
+        }
     ));
     assert!(fs.path_exists(Path::new(wt)));
 }
@@ -920,7 +1036,15 @@ fn remove_handles_missing_folder_and_keeps_section_so_name_is_not_reused() {
     let project = ProjectId::mint();
 
     let created = svc
-        .create_worktree(project, "D:/repo", "reuse-test", "origin/main", None, 600, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "reuse-test",
+            "origin/main",
+            None,
+            600,
+            &sessions,
+        )
         .unwrap();
     // Simulate folder deleted outside Koru.
     fs.remove_dir(&created.worktree.path);
@@ -933,7 +1057,14 @@ fn remove_handles_missing_folder_and_keeps_section_so_name_is_not_reused() {
         .prunable = true;
 
     let removed = svc
-        .remove_worktree("D:/repo", &created.worktree.path, false, false, 601, &sessions)
+        .remove_worktree(
+            "D:/repo",
+            &created.worktree.path,
+            false,
+            false,
+            601,
+            &sessions,
+        )
         .unwrap();
     assert_eq!(
         removed,
@@ -944,7 +1075,15 @@ fn remove_handles_missing_folder_and_keeps_section_so_name_is_not_reused() {
 
     // Name cannot be reused (C16).
     let reuse_err = svc
-        .create_worktree(project, "D:/repo", "reuse-test", "origin/main", None, 602, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "reuse-test",
+            "origin/main",
+            None,
+            602,
+            &sessions,
+        )
         .unwrap_err();
     assert!(reuse_err.message.contains("name taken"));
 }
@@ -958,7 +1097,15 @@ fn set_worktree_chat_writes_four_keys_then_chat_and_refuses_second_call() {
     let project = ProjectId::mint();
 
     let created = svc
-        .create_worktree(project, "D:/repo", "no-task", "origin/main", None, 700, &sessions)
+        .create_worktree(
+            project,
+            "D:/repo",
+            "no-task",
+            "origin/main",
+            None,
+            700,
+            &sessions,
+        )
         .unwrap();
     svc.set_worktree_chat(
         "D:/repo",
@@ -972,8 +1119,8 @@ fn set_worktree_chat_writes_four_keys_then_chat_and_refuses_second_call() {
     .unwrap();
 
     // Second call refused because chat is already recorded (§8).
-    assert!(svc
-        .set_worktree_chat(
+    assert!(
+        svc.set_worktree_chat(
             "D:/repo",
             &created.worktree.path,
             "chat-second",
@@ -982,15 +1129,20 @@ fn set_worktree_chat_writes_four_keys_then_chat_and_refuses_second_call() {
             "gpt-5",
             "agent",
         )
-        .is_err());
+        .is_err()
+    );
 
     // Unreadable koru-task surfaces as WorktreeTaskState::Unreadable, never None (§6).
     fs.set_unreadable("D:/repo/.git/worktrees/no-task/koru-task");
-    let WorktreeListOutcome::Worktrees { worktrees, .. } = svc.list_worktrees("D:/repo").unwrap() else {
+    let WorktreeListOutcome::Worktrees { worktrees, .. } = svc.list_worktrees("D:/repo").unwrap()
+    else {
         panic!("expected worktrees");
     };
     let wt = worktrees.iter().find(|w| w.name == "no-task").unwrap();
-    assert_eq!(wt.koru.as_ref().unwrap().task, WorktreeTaskState::Unreadable);
+    assert_eq!(
+        wt.koru.as_ref().unwrap().task,
+        WorktreeTaskState::Unreadable
+    );
 }
 
 #[test]
@@ -1008,11 +1160,27 @@ fn two_concurrent_creates_serialize_on_repo_queue_and_both_succeed() {
     let svc2 = Arc::clone(&svc);
     let t1 = std::thread::spawn(move || {
         let sessions = FakeSessions::default();
-        svc1.create_worktree(project, "D:/repo", "first", "origin/main", None, 800, &sessions)
+        svc1.create_worktree(
+            project,
+            "D:/repo",
+            "first",
+            "origin/main",
+            None,
+            800,
+            &sessions,
+        )
     });
     let t2 = std::thread::spawn(move || {
         let sessions = FakeSessions::default();
-        svc2.create_worktree(project, "D:/repo", "second", "origin/main", None, 801, &sessions)
+        svc2.create_worktree(
+            project,
+            "D:/repo",
+            "second",
+            "origin/main",
+            None,
+            801,
+            &sessions,
+        )
     });
 
     assert!(t1.join().unwrap().is_ok());

@@ -150,7 +150,10 @@ fn koru_config_parses_project_settings_and_worktree_sections() {
         "koruworktree.old.name.removed\n1700000001000\0",
     );
     let parsed = parse_koru_config(raw.as_bytes());
-    assert_eq!(parsed.project.worktree_folder.as_deref(), Some(".worktrees"));
+    assert_eq!(
+        parsed.project.worktree_folder.as_deref(),
+        Some(".worktrees")
+    );
     assert_eq!(
         parsed.project.setup.as_deref(),
         Some("bash scripts/setup/worktree.sh")
@@ -190,7 +193,10 @@ fn unique_remote_default_requires_exactly_one() {
 
 #[test]
 fn slugify_and_name_validation_reject_option_like_names() {
-    assert_eq!(slugify_task("Fix the rail highlight"), "fix-the-rail-highlight");
+    assert_eq!(
+        slugify_task("Fix the rail highlight"),
+        "fix-the-rail-highlight"
+    );
     assert_eq!(
         slugify_task("One two three four five six seven"),
         "one-two-three-four-five"
@@ -222,14 +228,25 @@ fn commands_are_hardened_and_bounded() {
         "-c".to_owned(),
         "core.pager=cat".to_owned(),
     ]));
-    assert!(fetch.args.contains(&"+refs/heads/main:refs/remotes/origin/main".to_owned()));
-    assert!(fetch.env.contains(&("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())));
+    assert!(
+        fetch
+            .args
+            .contains(&"+refs/heads/main:refs/remotes/origin/main".to_owned())
+    );
+    assert!(
+        fetch
+            .env
+            .contains(&("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()))
+    );
     assert!(!fetch.env.iter().any(|(k, _)| k == "GIT_OPTIONAL_LOCKS"));
 
     let diff = cmd_diff_numstat("D:/repo", "1111111111111111111111111111111111111111").unwrap();
     assert!(diff.args.contains(&"--no-ext-diff".to_owned()));
     assert!(diff.args.contains(&"--no-textconv".to_owned()));
-    assert!(diff.env.contains(&("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())));
+    assert!(
+        diff.env
+            .contains(&("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned()))
+    );
 
     let rm_clean = cmd_worktree_remove("D:/repo", "D:/repo/.wt/a", false, false).unwrap();
     assert!(!rm_clean.args.contains(&"--force".to_owned()));

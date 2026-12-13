@@ -27,6 +27,9 @@ use koru_draw::pill::{PillCache, PillInfo, PillTextStyle, PillVisual};
 use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, Brush};
 
+mod range_geometry;
+pub(crate) use range_geometry::{visit_layout_range_rects, visit_range_rects};
+
 /// Horizontal room used by a row's authored text and trailing metadata.
 ///
 /// Reminder geometry calls this same function so Full, Narrow, and Page mode
@@ -2002,15 +2005,10 @@ mod tests {
         assert!(boxes[0].width > 0.0, "measured from its label");
     }
 
-    /// **A search hit on a pill has to highlight the pill you can see.**
-    ///
-    /// The anchor is a `Default_Ignorable_Code_Point` the shaper hides, so a
-    /// selection over its three bytes could plausibly measure nothing at all —
-    /// and the find bar's highlight band is drawn straight from that geometry
-    /// (`draw_search_range`). What gives the pill its extent is the inline box
-    /// the test above pins; this is the half that says the two agree, and it is
-    /// what makes "find a document by the name on the link to it" visible
-    /// rather than merely true.
+    /// After text, an anchor selection includes the inline box's width.
+    /// This does not hold at visual-line starts, and the height can differ
+    /// from the visible object. Find's complete bounds regressions live in
+    /// `rowlayout/range_geometry/tests.rs`; it uses `visit_pills` rather than this selection.
     #[test]
     fn a_selection_over_a_pills_anchor_measures_the_pill_not_the_hidden_character() {
         use parley::{Affinity, Cursor, Selection};

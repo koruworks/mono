@@ -318,3 +318,28 @@ fn an_expected_write_moves_the_numbers_until_the_wait_ends() {
     assert_eq!(panel.pending_for_test(), 0);
     assert_eq!(panel.counts().today, 3);
 }
+
+/// An invalidation arriving while a worker fetch is already in flight must not
+/// leave `deadline()` returning an expired `Instant` (`no_sleep` spin).
+#[test]
+fn in_flight_fetch_does_not_spin_when_invalidated() {
+    let t0 = std::time::Instant::now();
+    let workspace = WorkspaceId::new();
+    let mut panel = TaskCountsPanel::default();
+    panel.maintain(Some(workspace), true, t0);
+    let (_tx, rx) = mpsc::channel();
+    panel.receiver = Some(rx);
+    panel.poll_at = Some(t0 + IN_FLIGHT_POLL);
+    panel.invalidate_at(t0);
+    // `next_refresh` is `<= t0`, yet `deadline()` must stay strictly in the
+    // future on the bounded in-flight poll clock while the worker runs.
+    let d1 = panel.deadline().expect("in-flight poll deadline");
+    assert!(
+        d1 > t0,
+        "must not return expired next_refresh while in flight"
+    );
+    let t1 = t0 + IN_FLIGHT_POLL + Duration::from_millis(5);
+    panel.maintain(Some(workspace), true, t1);
+    let d2 = panel.deadline().expect("advanced in-flight poll deadline");
+    assert!(d2 > t1, "advances cleanly after a wake without spinning");
+}

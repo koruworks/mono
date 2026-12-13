@@ -173,6 +173,7 @@ fn clone_surface(surface: &SettingsSurface) -> SettingsSurface {
     copy.agent_providers = surface.agent_providers.clone();
     copy.ai = surface.ai.clone();
     copy.telemetry = surface.telemetry;
+    copy.profiling = surface.profiling;
     copy.sample_document = surface.sample_document;
     copy.availability = surface.availability;
     copy.notice = surface.notice.clone();
@@ -437,6 +438,7 @@ fn koru_lists_every_page_in_sidebar_order() {
         vec![
             PageId::Appearance,
             PageId::Editor,
+            PageId::Voice,
             PageId::Reminders,
             PageId::Terminal,
             PageId::System,
@@ -521,7 +523,12 @@ fn the_sidebar_switches_pages_and_starts_each_from_the_top() {
     let mut surface = koru();
     assert_eq!(surface.page(), PageId::Appearance);
     let nav = surface.nav_runs(&surface.listed())[0].area;
-    let system = NavList::row_rect(nav, 4);
+    let system_index = surface
+        .listed()
+        .iter()
+        .position(|p| *p == PageId::System)
+        .unwrap();
+    let system = NavList::row_rect(nav, system_index);
     let (x, y) = system.centre();
     surface.scroll = 30.0;
     assert!(surface.mouse_down(x, y));
@@ -567,7 +574,12 @@ fn a_narrow_window_turns_the_nav_into_chips_above_the_page() {
         assert!(chip.y >= search.y + search.h && chip.y + chip.h <= band.y + band.h);
     }
 
-    let (x, y) = surface.nav_chips[4].centre();
+    let system_index = surface
+        .listed()
+        .iter()
+        .position(|p| *p == PageId::System)
+        .unwrap();
+    let (x, y) = surface.nav_chips[system_index].centre();
     assert!(surface.mouse_down(x, y));
     assert_eq!(surface.page(), PageId::System);
 }
@@ -616,14 +628,14 @@ fn searching_narrows_the_sidebar_by_what_a_page_holds() {
             ModifiersState::empty()
         ));
     }
-    assert_eq!(surface.listed(), vec![PageId::Editor]);
+    assert_eq!(surface.listed(), vec![PageId::Voice]);
     // Enter goes to the first page it kept.
     assert!(surface.key(
         &WinitKey::Named(NamedKey::Enter),
         None,
         ModifiersState::empty()
     ));
-    assert_eq!(surface.page(), PageId::Editor);
+    assert_eq!(surface.page(), PageId::Voice);
     assert!(PageId::System.matches(koru_i18n::Lang::En, "vulkan"));
     assert!(PageId::Appearance.matches(koru_i18n::Lang::En, "  Caret color "));
     assert!(!PageId::Terminal.matches(koru_i18n::Lang::En, "dictionary"));
@@ -650,7 +662,7 @@ fn focusing_the_search_box_selects_its_query_for_the_next_one() {
         }
     };
     type_in(&mut surface, "microphone");
-    assert_eq!(surface.listed(), vec![PageId::Editor]);
+    assert_eq!(surface.listed(), vec![PageId::Voice]);
     // Focused again, the old query is selected: the new one replaces it.
     surface.focus_search();
     assert!(surface.search_focused());
@@ -707,7 +719,6 @@ fn quick_search_filters_cards_and_escape_restores_them_after_focus_moves() {
     surface.relayout();
     let lines = page_lines(&surface);
     assert!(lines.iter().any(|line| line == "Spelling"));
-    assert!(lines.iter().any(|line| line == "Voice input"));
     assert!(!lines.iter().any(|line| line == "Documents"));
     assert!(
         !lines

@@ -541,3 +541,272 @@ fn an_evernote_callout_imports_as_a_box_with_its_lines_inside() {
     assert_eq!(document.read(only_list[0]).unwrap().kind, Kind::ListBlock);
     assert!(document.effective_schema_version() >= 5);
 }
+
+/// The report this exists for: one note whose text was wrapped in the source
+/// ended the import of a 31,000-note export with "a text node holds one line".
+#[test]
+fn a_line_break_inside_text_is_a_space_and_never_a_refused_row() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div>wrapped\n   across\r\nlines</div><div>\n  <b>bold</b>\n<i>then</i> plain \n</div><div>kept  as   typed</div></en-note>",
+    );
+    assert!(warnings.is_empty());
+    row_with_text(&document, "wrapped across lines");
+    // Nothing at the start of a row, one space between the two runs, and the
+    // space the source already had is not doubled.
+    row_with_text(&document, "bold then plain ");
+    // Spaces with no line break in them are the author's.
+    row_with_text(&document, "kept  as   typed");
+}
+
+#[test]
+fn folding_line_breaks_leaves_other_text_untouched() {
+    assert!(matches!(
+        fold_line_breaks("no break  here\t", false),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert_eq!(fold_line_breaks("a\nb", false), "a b");
+    assert_eq!(fold_line_breaks("a \n\t b", false), "a b");
+    assert_eq!(fold_line_breaks("\n  lead", true), "lead");
+    assert_eq!(fold_line_breaks("\n  lead", false), " lead");
+    assert_eq!(fold_line_breaks("tail\r\n", false), "tail ");
+    assert_eq!(fold_line_breaks("\n", true), "");
+    assert_eq!(fold_line_breaks("café\nnaïve", false), "café naïve");
+}
+
+fn row_texts(document: &WorkspaceDoc) -> Vec<String> {
+    body_rows(document)
+        .into_iter()
+        .filter_map(|row| {
+            document
+                .read(row)
+                .unwrap()
+                .content
+                .as_text()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Raised and lowered text keeps its place: `x<sup>2</sup>` used to arrive
+/// as `x2`, which is a different thing to read.
+#[test]
+fn superscript_and_subscript_are_kept() {
+    let (document, warnings) =
+        convert_enml("<en-note><div>x<sup>2</sup> and H<sub>2</sub>O</div></en-note>");
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let row = body_rows(&document)[0];
+    let scripts: Vec<_> = document
+        .runs(row)
+        .unwrap()
+        .into_iter()
+        .map(|run| (run.text, run.style.script))
+        .collect();
+    assert_eq!(
+        scripts,
+        [
+            ("x".to_owned(), None),
+            ("2".to_owned(), Some(koru_core::text::Script::Super)),
+            (" and H".to_owned(), None),
+            ("2".to_owned(), Some(koru_core::text::Script::Sub)),
+            ("O".to_owned(), None),
+        ]
+    );
+}
+
+/// The elements that say what text is, drawn the way a browser draws them:
+/// a title or a variable in italic, sample output or a key in code. The ones
+/// that only change size or direction keep their words and report nothing.
+#[test]
+fn text_elements_keep_the_look_a_browser_gives_them() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div><cite>Title</cite> <var>n</var> <samp>out</samp> <kbd>Esc</kbd> <small>fine</small> <big>loud</big> <bdo dir=\"rtl\">way</bdo></div></en-note>",
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let row = body_rows(&document)[0];
+    let look = |word: &str| {
+        document
+            .runs(row)
+            .unwrap()
+            .into_iter()
+            .find(|run| run.text == word)
+            .map(|run| (run.italic, run.code))
+            .unwrap_or_else(|| panic!("{word} is in the row"))
+    };
+    assert_eq!(look("Title"), (true, false));
+    assert_eq!(look("n"), (true, false));
+    assert_eq!(look("out"), (false, true));
+    assert_eq!(look("Esc"), (false, true));
+    assert_eq!(
+        row_texts(&document),
+        ["Title n out Esc fine loud way".to_owned()]
+    );
+}
+
+/// A list of terms and meanings: each term a bold line, each meaning the line
+/// under it. They used to run together into one line of plain text.
+#[test]
+fn a_definition_list_is_a_bold_term_over_its_meaning() {
+    let (document, warnings) = convert_enml(
+        "<en-note><dl><dt>Koru</dt><dd>A fern frond</dd><dt>Second</dt><dd>Another</dd></dl></en-note>",
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        row_texts(&document),
+        ["Koru", "A fern frond", "Second", "Another"]
+    );
+    let rows = body_rows(&document);
+    assert!(document.runs(rows[0]).unwrap()[0].bold);
+    assert!(!document.runs(rows[1]).unwrap()[0].bold);
+}
+
+/// A picture the note only points at is not fetched. A web address is kept
+/// as a link at that place, so the picture can still be reached; one that
+/// leads nowhere leaves a line saying a picture was there; a one-pixel
+/// spacer leaves nothing. Each is still reported, without its address.
+#[test]
+fn a_picture_at_an_address_leaves_a_link_or_a_line() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div>see<img src=\"https://example.com/a.png\"/></div><div><img src=\"images/b.png\"/></div><div>text<img src=\"https://example.com/pixel.gif\" width=\"1\" height=\"1\"/></div></en-note>",
+    );
+
+    let rows = body_rows(&document);
+    let links: Vec<_> = document
+        .read(rows[0])
+        .unwrap()
+        .content
+        .attrs()
+        .iter()
+        .filter(|attr| attr.role == "link")
+        .cloned()
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].value,
+        AttrValue::Url("https://example.com/a.png".into())
+    );
+    assert_eq!(links[0].label.as_deref(), Some("https://example.com/a.png"));
+    let texts = row_texts(&document);
+    assert_eq!(
+        texts[1],
+        "[Picture not imported: it was not stored in the note]"
+    );
+    assert_eq!(texts[2], "text");
+    assert_eq!(warnings.len(), 3);
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| !warning.message.contains("example.com"))
+    );
+}
+
+/// A picture in the note whose data cannot be read leaves a line where it
+/// was, so the note shows that something is missing.
+#[test]
+fn an_unreadable_inline_picture_leaves_a_line() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div>before<img src=\"data:image/png;base64,bm90IGEgcGljdHVyZQ==\"/>after</div></en-note>",
+    );
+
+    assert_eq!(
+        row_texts(&document),
+        [
+            "before",
+            "[Picture not imported: its data could not be read]",
+            "after"
+        ]
+    );
+    assert_eq!(warnings.len(), 1);
+}
+
+/// A linked picture at an address is one link, the outer one. A web clip
+/// wraps most of its pictures in links, and the two overlapping spans used to
+/// fail the whole note ("Index out of bound"), which left it out of the
+/// import. Text with wider characters before the link is the case that failed
+/// as "in the middle of the codepoint".
+#[test]
+fn a_linked_picture_at_an_address_is_one_link_and_the_note_survives() {
+    let (document, _) = convert_enml(
+        "<en-note><div>caf\u{e9} \u{2014} <a href=\"https://example.com/page\">go <img src=\"https://example.com/a.png\"/> now</a> after</div></en-note>",
+    );
+
+    let rows = body_rows(&document);
+    let links: Vec<_> = document
+        .read(rows[0])
+        .unwrap()
+        .content
+        .attrs()
+        .iter()
+        .filter(|attr| attr.role == "link")
+        .cloned()
+        .collect();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].value,
+        AttrValue::Url("https://example.com/page".into())
+    );
+    assert_eq!(
+        links[0].label.as_deref(),
+        Some("go https://example.com/a.png now")
+    );
+}
+
+/// A left-out element whose reason does not say what to build says a little
+/// more in the log: the attribute names of one with no address, and what a
+/// `data:` address says it holds. Never a value or the data itself.
+#[test]
+fn a_left_out_element_says_what_it_carried() {
+    let (_, warnings) = convert_enml(
+        "<en-note><div><img alt=\"secret words\" data-src=\"https://example.com/a.png\"/></div><div><object data=\"data:image/svg+xml;base64,QUJD\"/></div></en-note>",
+    );
+    let messages: Vec<&str> = warnings
+        .iter()
+        .map(|warning| warning.message.as_str())
+        .collect();
+    assert!(
+        messages.contains(
+            &"<img> with no address was left out; nothing is fetched (attributes: alt data-src)"
+        ),
+        "{messages:?}"
+    );
+    assert!(
+        messages.contains(
+            &"<object> with a data address was left out; nothing is fetched (declared image/svg+xml, under 1 KB, in the data attribute)"
+        ),
+        "{messages:?}"
+    );
+    assert!(messages.iter().all(|message| {
+        !message.contains("secret") && !message.contains("example.com") && !message.contains("QUJD")
+    }));
+}
+
+/// The third rung of text elements: typewriter text is code, a defined term
+/// is italic, a short quotation gets its marks, and an abbreviation or an
+/// insertion keeps its words. A table's caption is a bold line above it.
+/// None of them is reported, because nothing a reader looks for is lost.
+#[test]
+fn more_text_elements_and_a_table_caption_are_kept() {
+    let (document, warnings) = convert_enml(
+        "<en-note><div><tt>mono</tt> <dfn>term</dfn> <q>said</q> <abbr title=\"long\">HTML</abbr> <acronym>NASA</acronym> <ins>added</ins></div><table><caption>Prices</caption><tr><td>a</td><td>b</td></tr></table></en-note>",
+    );
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let texts = row_texts(&document);
+    assert_eq!(texts[0], "mono term \u{201c}said\u{201d} HTML NASA added");
+    assert_eq!(texts[1], "Prices");
+    let rows = body_rows(&document);
+    let look = |word: &str| {
+        document
+            .runs(rows[0])
+            .unwrap()
+            .into_iter()
+            .find(|run| run.text == word)
+            .map(|run| (run.italic, run.code))
+            .unwrap_or_else(|| panic!("{word} is in the row"))
+    };
+    assert_eq!(look("mono"), (false, true));
+    assert_eq!(look("term"), (true, false));
+    assert!(document.runs(rows[1]).unwrap()[0].bold);
+}

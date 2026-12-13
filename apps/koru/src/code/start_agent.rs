@@ -82,26 +82,15 @@ pub enum StartAgentOutcome {
     },
     /// The chat already has other messages (e.g. typed from Chats): open the
     /// chat and show the task above the composer with *Send task* (§7 step 4).
-    NeedsManualSend {
-        chat_id: String,
-        task: String,
-    },
+    NeedsManualSend { chat_id: String, task: String },
     /// Worktree belongs to another Profile; window must ask the person to switch (Q3).
-    WrongProfile {
-        required_profile: String,
-    },
+    WrongProfile { required_profile: String },
     /// Chat already has messages and runs in another folder or none; nothing sent (§7 step 2).
-    FolderMismatch {
-        chat_id: String,
-    },
+    FolderMismatch { chat_id: String },
     /// `koru-task` exists on disk but could not be read (§6).
-    TaskUnreadable {
-        message: String,
-    },
+    TaskUnreadable { message: String },
     /// A step failed (e.g. create/folder/mode/send); task is kept untouched (§7, §9).
-    Failed {
-        message: String,
-    },
+    Failed { message: String },
 }
 
 /// Execute the 5-step **Start agent** custody procedure (§7).

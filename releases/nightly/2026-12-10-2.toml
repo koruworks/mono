@@ -1,0 +1,28 @@
+title = "Steadier GPU recovery, lower idle load, and smoother AI and Bot chats"
+
+summary = [
+  "Windows recover automatically if the GPU resets instead of freezing, and active Bots use noticeably less GPU and CPU.",
+  "Chat composers now support continuous multi-line text selection, a context-usage ring on the model button, and cleaner right-click or hover-dwell controls.",
+  "Routine and timeline cards now show link previews and favicons matching main chat, and Bots can mark pending Routine cards read when you ask.",
+  "On Windows, DirectX 12 (Auto) and Vulkan now keep separate text-rendering defaults and settings.",
+]
+
+body = """
+## Stability and performance
+
+- **Automatic GPU recovery.** If the graphics device resets or the swapchain fails, a Koru window now reconfigures or rebuilds its renderer automatically instead of freezing until restarted.
+- **Lower GPU and CPU load.** Bot working animations now share a single 20 FPS cadence, an idle chat timer spin was fixed, and Routine history lookups avoid full-table scans. Live checks on Windows showed active-Bot GPU usage dropping from roughly 24–41% to ~12%.
+
+## AI and Bot chats
+
+- **Continuous multi-line selection in the composer.** Dragging, Shift+Arrow keys, Select All, Copy/Cut, Paste, and Delete now work smoothly across multiple lines in the chat composer without switching into block selection.
+- **Cleaner composer controls and context ring.** The model button now displays a context-window progress ring around its icon. The split chevrons on Send and Microphone are gone: Send reflects the active approval mode directly, and both approval-mode and microphone menus open via right-click, resting the pointer on the button for three seconds, or Up/Down arrows when Send is focused.
+- **Quoted replies stay where you are.** Sending a quoted reply while scrolled up in chat history no longer jumps the view back to the bottom.
+- **Links and previews in Routine cards.** Links inside Routine review cards and timeline cards now match main chat with favicons, hover underlines, and OpenGraph hover previews. Resting link underlines are easier to read, loading icons reserve a fixed placeholder so text does not shift, and clicking a link beneath an upward-flipped preview opens the link cleanly.
+- **Wider Bot chat column and cleaner handoffs.** Bot conversations and their composer now use the same 900 px width as regular AI chats, and setup handoff cards stay anchored above the live thinking indicator.
+- **Ask a Bot to mark Routine cards read.** You can now ask a Bot in chat to clear or mark its pending Routine review cards read — either across all of its Routines or for one specific Routine — while open questions stay waiting for your answer.
+
+## Windows
+
+- **Separate text rendering for DirectX 12 and Vulkan.** DirectX 12 (`Auto`) and Vulkan now keep independent text-rendering defaults and overrides in Settings. DirectX 12 defaults to lighter `Area` antialiasing with balanced edge gamma, while Vulkan keeps its tuned `MSAA16` settings.
+"""

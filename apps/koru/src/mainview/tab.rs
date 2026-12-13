@@ -978,10 +978,10 @@ impl TabView {
         }
     }
 
-    pub fn maintenance_deadline(&self) -> Option<std::time::Instant> {
+    pub fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         match self {
-            Self::MiniApp(app) => View::maintenance_deadline(app.as_ref()),
-            Self::Ocr(o) => View::maintenance_deadline(o),
+            Self::MiniApp(app) => View::maintenance_clock(app.as_ref()),
+            Self::Ocr(o) => View::maintenance_clock(o),
             Self::Welcome(_)
             | Self::Trash(_)
             | Self::Diff(_)
@@ -994,27 +994,27 @@ impl TabView {
             | Self::Home(_) => None,
             // Only while typing in the note touched a task and the rows are
             // owed a re-ask once it settles; `None` otherwise.
-            Self::Tasks(t) => t.task_touch_deadline(),
+            Self::Tasks(t) => t.task_touch_deadline().map(|at| (at, "tab:tasks")),
             // Only while it has background work out: a deletion preview, or
             // the Cloud progress it is showing.
             // The snooze chooser's minute tick, asked only of the tab in
             // front — the deadline list reads the active tab alone.
-            Self::Reminders(r) => View::maintenance_deadline(r),
+            Self::Reminders(r) => View::maintenance_clock(r),
             // The Terminal section's link, and the deadline that turns silence
             // from the authority into the read-only state.
-            Self::Settings(s) => View::maintenance_deadline(s),
-            Self::AiChat(a) => View::maintenance_deadline(a),
-            Self::Bot(b) => View::maintenance_deadline(b),
-            Self::Socials(a) => View::maintenance_deadline(a),
+            Self::Settings(s) => View::maintenance_clock(s),
+            Self::AiChat(a) => View::maintenance_clock(a),
+            Self::Bot(b) => View::maintenance_clock(b),
+            Self::Socials(a) => View::maintenance_clock(a),
             // The caret's quiet interval — and `None` for every inactive
             // session tab, which is what keeps a hidden one costing no wake.
-            Self::Session(s) => View::maintenance_deadline(s),
-            Self::Feedback(f) => View::maintenance_deadline(f),
-            Self::CodeHome(c) => View::maintenance_deadline(c),
-            Self::CodeWorktree(c) => View::maintenance_deadline(c),
-            Self::CodeFile(c) => View::maintenance_deadline(c),
-            Self::Canvas(c) => View::maintenance_deadline(c),
-            Self::Leaf(l) => View::maintenance_deadline(l),
+            Self::Session(s) => View::maintenance_clock(s),
+            Self::Feedback(f) => View::maintenance_clock(f),
+            Self::CodeHome(c) => View::maintenance_clock(c),
+            Self::CodeWorktree(c) => View::maintenance_clock(c),
+            Self::CodeFile(c) => View::maintenance_clock(c),
+            Self::Canvas(c) => View::maintenance_clock(c),
+            Self::Leaf(l) => View::maintenance_clock(l),
         }
     }
 
@@ -1295,9 +1295,8 @@ impl Tab {
     pub fn code_worktree(data: crate::code::worktree_view::WorktreeOverviewData) -> Self {
         let label = data.worktree_name.clone();
         let mut tab = Self::welcome();
-        tab.view = TabView::CodeWorktree(crate::code::worktree_view::WorktreeOverviewView::new(
-            data,
-        ));
+        tab.view =
+            TabView::CodeWorktree(crate::code::worktree_view::WorktreeOverviewView::new(data));
         tab.label = label;
         tab
     }
@@ -1483,9 +1482,7 @@ impl Tab {
 
     /// A stand-in Koru Code chat tab pre-seeded with its folder, agent, model
     /// and title, persisted to `ai.db` only when the first message is sent.
-    pub fn ai_chat_seeded(
-        seed: koru_ai_ui::UnmadeChatSeed,
-    ) -> (Self, koru_ai_ui::ChatId) {
+    pub fn ai_chat_seeded(seed: koru_ai_ui::UnmadeChatSeed) -> (Self, koru_ai_ui::ChatId) {
         let initial_title = seed.title.clone();
         let (view, id) = AiChatView::new_seeded(seed);
         let mut tab = Self::ai_chat_view(view);
@@ -1532,9 +1529,10 @@ impl Tab {
         }
     }
 
-    /// **A Bot tab's label follows its Bot's name**, which the Bot service
-    /// may say after the tab was made. `true` when it moved; a comparison
-    /// and nothing more otherwise.
+    /// **A Bot tab's label follows its Bot's name** (or its conversation
+    /// participants/title for a non-main conversation tab), which the Bot
+    /// service may say after the tab was made. `true` when it moved; a
+    /// comparison and nothing more otherwise.
     pub fn refresh_bot_label(&mut self) -> bool {
         let TabView::Bot(view) = &self.view else {
             return false;
@@ -1545,6 +1543,14 @@ impl Tab {
         }
         self.label = label;
         true
+    }
+
+    /// Full title shown in the tab's hover tooltip.
+    pub fn tooltip(&self) -> String {
+        match &self.view {
+            TabView::Bot(view) => view.tab_tooltip(),
+            _ => self.label.clone(),
+        }
     }
 
     /// **An AI chat tab's label follows its chat** (D22): it starts, takes

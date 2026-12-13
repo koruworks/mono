@@ -13,7 +13,7 @@ use crate::{
 };
 use koru_session_runtime::providers::{
     ManagedProvider, ManagedProviderFactory, ManagedProviderRegistry, ManagedProviderRequest,
-    ProviderDiagnostic, ProviderFailure, ProviderStage, builtin_providers,
+    ProviderDiagnostic, ProviderFailure, ProviderStage, builtin_providers_with_accounts,
 };
 use std::{
     collections::BTreeMap,
@@ -79,6 +79,7 @@ impl ManagedProviderFactory for Factory {
 struct Entry {
     reservation: Reservation,
     port: Option<Arc<ports::Port>>,
+    account_id: Option<String>,
     finished: Option<(Option<SetupFailure>, bool)>,
     failure_recorded: bool,
     retry: Instant,
@@ -148,9 +149,16 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         {
             SetupFailure::Unsupported
         }
-        sessions::Failure::Provider(_) | sessions::Failure::ProviderEnded => SetupFailure::Provider,
+        sessions::Failure::Provider(failure)
+            if failure.diagnostic == ProviderDiagnostic::AuthenticationRequired =>
+        {
+            SetupFailure::AuthenticationRequired
+        }
+        sessions::Failure::Provider(_) => SetupFailure::Provider,
+        sessions::Failure::ProviderEnded => SetupFailure::RunEnded,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,
+        sessions::Failure::Engine(Error::MemoryInTrash) => SetupFailure::MemoryInTrash,
         sessions::Failure::Engine(_) => SetupFailure::Context,
     }
 }
@@ -189,7 +197,10 @@ pub(super) fn run(
         })
         .unwrap_or_default();
     let factory: Arc<dyn ManagedProviderFactory> = Arc::new(Factory {
-        registry: builtin_providers(paths.clone()),
+        registry: builtin_providers_with_accounts(
+            paths.clone(),
+            koru_agent_accounts::Accounts::in_root(&bootstrap.root),
+        ),
         root: bootstrap.root.clone(),
         bot: bootstrap.bot,
     });
@@ -212,10 +223,14 @@ pub(super) fn run(
             }
             for finished in pool.finished() {
                 if let Some(entry) = entries.get_mut(&finished.thread) {
-                    entry.finished = Some((
-                        finished.result.as_ref().err().map(failure),
-                        finished.retired,
-                    ));
+                    let mapped = finished.result.as_ref().err().map(failure);
+                    if matches!(mapped, Some(SetupFailure::AuthenticationRequired))
+                        && let Some(id) = entry.account_id.as_deref()
+                    {
+                        let _ = koru_agent_accounts::Accounts::in_root(&bootstrap.root)
+                            .mark_needs_sign_in(id);
+                    }
+                    entry.finished = Some((mapped, finished.retired));
                 }
             }
             let now = Instant::now();
@@ -261,6 +276,7 @@ pub(super) fn run(
                                 Entry {
                                     reservation,
                                     port: None,
+                                    account_id: None,
                                     finished: Some((Some(SetupFailure::Configuration), true)),
                                     failure_recorded: false,
                                     retry: now,
@@ -289,12 +305,21 @@ pub(super) fn run(
                         Ok(account) => account,
                         Err(refusal) => {
                             tracing::warn!(target: "koru::bots", event = "turn.account_refused", thread = %reservation.key.thread, %refusal);
+                            let code = match refusal {
+                                koru_agent_accounts::LaunchRefusal::NeedsSignIn => {
+                                    SetupFailure::AuthenticationRequired
+                                }
+                                koru_agent_accounts::LaunchRefusal::Unavailable => {
+                                    SetupFailure::Provider
+                                }
+                            };
                             entries.insert(
                                 reservation.key.thread,
                                 Entry {
                                     reservation,
                                     port: None,
-                                    finished: Some((Some(SetupFailure::Provider), true)),
+                                    account_id: None,
+                                    finished: Some((Some(code), true)),
                                     failure_recorded: false,
                                     retry: now,
                                 },
@@ -312,7 +337,6 @@ pub(super) fn run(
                         ports::Port::new(
                             client.clone(),
                             reservation,
-                            configuration.selection.clone(),
                             workspace.clone(),
                             server.endpoint(),
                             Arc::clone(&registry),
@@ -321,6 +345,7 @@ pub(super) fn run(
                         )
                         .with_instructions(instructions.clone()),
                     );
+                    let account_id = account.as_ref().map(|env| env.account.clone());
                     let request = ManagedProviderRequest {
                         provider: configuration.provider,
                         executable: Default::default(),
@@ -366,6 +391,7 @@ pub(super) fn run(
                         Entry {
                             reservation,
                             port: Some(port),
+                            account_id,
                             finished: started.err().map(|_| (Some(SetupFailure::Provider), true)),
                             failure_recorded: false,
                             retry: now,

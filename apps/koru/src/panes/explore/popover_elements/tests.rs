@@ -903,14 +903,13 @@ fn the_profiles_page_puts_each_gear_beside_its_profile_and_lists_fixed_actions()
         .pop()
         .unwrap();
     assert_eq!(menu.role, AkRole::Menu);
-    assert_eq!(menu.size_of_set, Some(9));
+    assert_eq!(menu.size_of_set, Some(10));
     v.with_page(a, VIEW, |frame| {
         for profile in &v.profiles {
             assert!(frame.node(profiles::primary(profile.id)).is_some());
-            assert_eq!(
-                frame.node(profiles::manage(profile.id)).is_none(),
-                Some(profile.id) == v.current_profile
-            );
+            let manage = frame.node(profiles::manage(profile.id)).unwrap();
+            let (x, y) = manage.rect.centre();
+            assert_eq!(frame.hit_at(x, y), Some(profiles::manage(profile.id)));
         }
         for action in [
             profiles::MenuAction::New,
@@ -1193,7 +1192,7 @@ fn the_unassigned_group_leads_the_menu_and_is_absent_without_anything_unassigned
         "a heading, like this Profile's own"
     );
     assert_eq!(labels[at + 1], "Orphan, Unassigned (from deleted Profile)");
-    assert_eq!(labels[at + 2], "Move to…: Orphan");
+    assert_eq!(labels[at + 2], "Move to: Orphan");
     assert_eq!(labels[at + 3], "Restore Profile: Orphan");
     for child in &menu.children[at + 1..at + 4] {
         assert_eq!(child.role, AkRole::MenuItem);

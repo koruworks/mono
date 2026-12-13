@@ -39,6 +39,7 @@ koru-api-wire = { path = "../koru-api-wire" }
 koru-channel = { path = "../koru-channel" }
 koru-network-bridge = { path = "../koru-network-bridge" }
 koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
+koru-mcp-server = { path = "../koru-mcp-server" }
 koru-store-server = { path = "../../apps/koru-store-server" }
 koru-session-protocol = { path = "../koru-session-protocol" }
 # The settings authority. This process hosts it: it resolves the locations and

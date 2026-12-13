@@ -48,6 +48,16 @@ pub struct Items {
     pub items: Vec<String>,
 }
 
+/// One lexicographic page of items from a seen list, shared by Bot and Person
+/// `list_seen` queries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Page {
+    pub list: String,
+    pub items: Vec<String>,
+    pub next: Option<String>,
+}
+
 /// What the person's edit did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -58,16 +68,6 @@ pub struct Edited {
 
 pub fn handles(name: &str) -> bool {
     matches!(name, "mark_seen" | "list_seen" | "forget_seen")
-}
-
-pub fn catalog() -> Vec<Value> {
-    let list = json!({"type":"string","minLength":1,"maxLength":NAME_MAX});
-    let items = json!({"type":"array","minItems":1,"maxItems":ITEMS_PER_CALL,"items":{"type":"string","minLength":1,"maxLength":ITEM_MAX}});
-    vec![
-        json!({"name":"mark_seen","description":format!("Record items in one of your seen lists and get back only those that were not already there: report those, skip the rest. One step, so two overlapping runs never both report an item. Use it for what a Routine must not report twice (handles, post ids, links). A list is yours by name, shared by all your Routines; name it after what it holds, e.g. reported-handles. Up to {ITEMS_PER_CALL} items of up to {ITEM_MAX} characters per call; a list keeps the newest {LIST_CAP} and you have at most {LISTS_PER_BOT} lists. The person can read and change these lists. Not for facts to remember: those are Memory. Reuse id and identical arguments after uncertainty."),"inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"list":list,"items":items},"required":["id","list","items"],"additionalProperties":false}}),
-        json!({"name":"list_seen","description":"Without list: your seen lists, each with how many items it holds. With list: its items in order, optionally only those starting with prefix; pass next as after for the next page.","inputSchema":{"type":"object","properties":{"list":list,"prefix":{"type":"string","maxLength":ITEM_MAX},"after":{"type":"string"}},"additionalProperties":false}}),
-        json!({"name":"forget_seen","description":"Remove items from one of your seen lists, so they count as new again. Reuse id and identical arguments after uncertainty.","inputSchema":{"type":"object","properties":{"id":{"type":"string","format":"uuid"},"list":list,"items":items},"required":["id","list","items"],"additionalProperties":false}}),
-    ]
 }
 
 fn name(list: &str) -> Result<&str, Error> {
@@ -166,6 +166,41 @@ fn lists(c: &Connection, bot: Uuid) -> Result<Vec<List>, Error> {
     .collect::<Result<_, _>>()?)
 }
 
+pub(crate) fn bot_lists(c: &Connection, bot: Uuid) -> Result<Vec<List>, Error> {
+    lists(c, bot)
+}
+
+fn paged(
+    c: &Connection,
+    bot: Uuid,
+    list: &str,
+    prefix: &str,
+    after: Option<&str>,
+) -> Result<Page, Error> {
+    let list = name(list)?;
+    if prefix.chars().count() > ITEM_MAX || prefix.chars().any(char::is_control) {
+        return Err(Error::InvalidRequest);
+    }
+    let mut page: Vec<String> = c
+        .prepare(
+            "SELECT item FROM seen_items WHERE bot=?1 AND list=?2 AND substr(item,1,length(?3))=?3
+             AND (?4 IS NULL OR item>?4) ORDER BY item LIMIT ?5",
+        )?
+        .query_map(
+            params![bot.to_string(), list, prefix, after, PAGE as i64 + 1],
+            |r| r.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    let more = page.len() > PAGE;
+    page.truncate(PAGE);
+    let next = more.then(|| page.last().cloned()).flatten();
+    Ok(Page {
+        list: list.to_owned(),
+        items: page,
+        next,
+    })
+}
+
 /// Every item of a list, oldest first.
 fn all(c: &Connection, bot: Uuid, list: &str) -> Result<Vec<String>, Error> {
     Ok(c.prepare(
@@ -194,6 +229,8 @@ pub(crate) fn execute(
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Arguments {
+            #[serde(default)]
+            bot_id: Option<Uuid>,
             list: Option<String>,
             #[serde(default)]
             prefix: String,
@@ -201,28 +238,23 @@ pub(crate) fn execute(
         }
         let args: Arguments =
             serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
+        if args.bot_id.is_some_and(|id| id != bot) {
+            return Err(Error::NotAllowed);
+        }
         let Some(list) = args.list else {
             let lists = lists(&db.connection, bot)?;
             return Ok(
                 json!({"lists":lists.iter().map(|l| json!({"list":l.name,"count":l.count})).collect::<Vec<_>>()}),
             );
         };
-        let list = name(&list)?;
-        let mut page: Vec<String> = db
-            .connection
-            .prepare(
-                "SELECT item FROM seen_items WHERE bot=?1 AND list=?2 AND substr(item,1,length(?3))=?3
-                 AND (?4 IS NULL OR item>?4) ORDER BY item LIMIT ?5",
-            )?
-            .query_map(
-                params![bot.to_string(), list, args.prefix, args.after, PAGE as i64 + 1],
-                |r| r.get(0),
-            )?
-            .collect::<Result<_, _>>()?;
-        let more = page.len() > PAGE;
-        page.truncate(PAGE);
-        let next = more.then(|| page.last().cloned()).flatten();
-        return Ok(json!({"list":list,"items":page,"next":next}));
+        let page = paged(
+            &db.connection,
+            bot,
+            &list,
+            &args.prefix,
+            args.after.as_deref(),
+        )?;
+        return Ok(json!({"list": page.list, "items": page.items, "next": page.next}));
     }
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -283,6 +315,20 @@ impl Database {
             list: list.to_owned(),
             items: all(&self.connection, bot, list)?,
         })
+    }
+
+    /// Bounded lexicographic page of one seen list with optional literal prefix
+    /// and `after` cursor — the same contract Bots use in `list_seen`.
+    pub fn seen_page(
+        &self,
+        who: &Person,
+        bot: Uuid,
+        list: &str,
+        prefix: &str,
+        after: Option<&str>,
+    ) -> Result<Page, Error> {
+        owner(&self.connection, who, bot)?;
+        paged(&self.connection, bot, list, prefix, after)
     }
 
     /// **The person's edit of a list**: what they removed goes, what they

@@ -38,6 +38,7 @@ const HEADER: f32 = 34.0;
 const BODY_TOP: f32 = HEADER + 36.0;
 const TREE_TOP: f32 = BODY_TOP + 30.0;
 const DETAILS_TOP: f32 = BODY_TOP + 114.0;
+const DETAILS_TOP_PADDED: f32 = BODY_TOP + 162.0;
 const PICK: usize = 0;
 const COPY: usize = 1;
 const REFRESH: usize = 2;
@@ -94,6 +95,9 @@ pub(crate) struct Inspector {
     notes_open: bool,
     /// The box's labels and what each says on hover.
     box_tips: Vec<(Rect, String)>,
+    /// Interactive regions of the Details box-model diagram, mapped to the
+    /// matching on-canvas overlay band.
+    box_targets: Vec<(Rect, details::BoxPart)>,
     engine: Option<TextEngine>,
     lines: Vec<String>,
     status: Option<CopyKey>,
@@ -142,6 +146,7 @@ impl Inspector {
             details_lines: Vec::new(),
             notes_open: false,
             box_tips: Vec::new(),
+            box_targets: Vec::new(),
             engine: None,
             lines: Vec::new(),
             status: None,
@@ -274,6 +279,10 @@ impl Inspector {
         let mut result = EventResult::default();
         let previous_tab = self.show_hierarchy;
         match event {
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer = (-1.0, -1.0);
+                result.redraw = !self.show_hierarchy && !self.box_targets.is_empty();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = (
                     (position.x / scale) as f32 / zoom,
@@ -403,7 +412,7 @@ impl Inspector {
                                     .click_hierarchy_row(tree_row.index, std::time::Instant::now());
                             }
                         }
-                    } else if !self.show_hierarchy && y >= DETAILS_TOP {
+                    } else if !self.show_hierarchy && y >= self.details_top() {
                         self.focus_index = 5;
                         match self.details_hit() {
                             Some(details::Hit::Crumb(index)) => self.go_to(index),
@@ -774,16 +783,53 @@ impl Inspector {
             .map(|record| (index, record))
     }
 
+    fn details_top(&self) -> f32 {
+        let padded = self
+            .selected
+            .is_some_and(|index| details::padding(&self.snapshot, index).is_some());
+        if padded {
+            DETAILS_TOP_PADDED
+        } else {
+            DETAILS_TOP
+        }
+    }
+
+    fn hovered_box_part(&self) -> Option<details::BoxPart> {
+        if self.show_hierarchy {
+            return None;
+        }
+        // Check innermost regions first (content before padding bands).
+        self.box_targets
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(self.pointer.0, self.pointer.1))
+            .map(|(_, part)| *part)
+    }
+
     pub fn draw_overlay(&mut self, canvas: &mut Scene, root: Affine) {
         if self.spacing_rays {
             self.draw_spacing_rays(canvas, root);
         }
         let p = theme::p();
+        let hovered_part = self.hovered_box_part();
         if let Some((index, record)) = self.highlighted_record() {
             let r = record.visible();
-            scene::fill(canvas, root, p.accent.multiply_alpha(0.12), &r);
-            scene::stroke(canvas, root, p.accent, 1.5, &r);
-            if let Some(owner) = self.snapshot.owner(index) {
+            let font = font_hint(record);
+            let label = format!(
+                "{} · {:7.1} × {:7.1}",
+                selection_name(&self.snapshot, index),
+                r.width(),
+                r.height()
+            );
+            let padding = details::padding(&self.snapshot, index);
+            let owner = self.snapshot.owner(index);
+            if let Some(pad) = &padding {
+                self.draw_padding_overlay(canvas, root, r, pad, hovered_part);
+            } else {
+                scene::fill(canvas, root, p.accent.multiply_alpha(0.12), &r);
+                scene::stroke(canvas, root, p.accent, 1.5, &r);
+            }
+            if let Some(owner) = owner {
                 scene::stroke(
                     canvas,
                     root,
@@ -792,15 +838,10 @@ impl Inspector {
                     &self.snapshot.records[owner].visible(),
                 );
             }
-            let font = font_hint(record);
-            let label = format!(
-                "{} · {:7.1} × {:7.1}",
-                selection_name(&self.snapshot, index),
-                r.width(),
-                r.height()
-            );
+            let pad_line = padding.as_ref().map(details::PaddingBox::summary);
+            let extra_lines = usize::from(pad_line.is_some()) + usize::from(font.is_some());
             let width = self.viewport.0.min(440.0);
-            let height = ROW * if font.is_some() { 2.0 } else { 1.0 } + 4.0;
+            let height = ROW * (1 + extra_lines) as f32 + 4.0;
             if let Some(hint) = hint_bounds(r, self.viewport, width, height) {
                 let (x, y) = (hint.x, hint.y);
                 scene::floating_panel(
@@ -814,22 +855,36 @@ impl Inspector {
                 );
                 // Tooltip surfaces stay dark in both themes. Pair their background
                 // with bubble_fg, rather than the normal panel text foreground.
+                let mut line_y = y + 2.0;
                 self.diagnostic_text(
                     canvas,
                     root,
                     &label,
                     x + 6.0,
-                    y + 2.0,
+                    line_y,
                     width - 12.0,
                     p.bubble_fg,
                 );
+                line_y += ROW;
+                if let Some(pad_line) = &pad_line {
+                    self.diagnostic_text(
+                        canvas,
+                        root,
+                        pad_line,
+                        x + 6.0,
+                        line_y,
+                        width - 12.0,
+                        vello::peniko::Color::from_rgba8(0xD8, 0xB4, 0xFE, 0xFF),
+                    );
+                    line_y += ROW;
+                }
                 if let Some(font) = font {
                     self.diagnostic_text(
                         canvas,
                         root,
                         &font,
                         x + 6.0,
-                        y + ROW + 2.0,
+                        line_y,
                         width - 12.0,
                         p.bubble_fg,
                     );
@@ -1019,9 +1074,12 @@ impl Inspector {
 
     /// The selected element inside its parent: each edge names the
     /// padding, gap and siblings that make it, or says it was measured; the
-    /// numbers are on hover.
+    /// numbers are on hover. When the selected element itself has inner
+    /// padding (declared or measured), draws a nested DevTools-style
+    /// Parent → Padding → Content diagram whose bands highlight on canvas.
     fn draw_box(&mut self, canvas: &mut Scene, root: Affine) {
         self.box_tips.clear();
+        self.box_targets.clear();
         let Some(index) = self.selected else {
             return;
         };
@@ -1035,8 +1093,261 @@ impl Inspector {
             .and_then(|i| self.snapshot.records.get(i))
             .map(|r| display_name(r).to_string());
         let edges = details::edges(&self.snapshot, index);
+        let padding = details::padding(&self.snapshot, index);
         let p = theme::p();
         let b = self.bounds;
+        if let Some(pad) = padding {
+            const SIDE: f32 = 96.0;
+            const PAD_SIDE: f32 = 48.0;
+            const PAD_TOP_H: f32 = 22.0;
+            let outer_x = b.x + PAD;
+            let outer_y = b.y + BODY_TOP;
+            let outer_w = (b.w - PAD * 2.0).max(1.0);
+            let outer_h = 150.0_f32;
+            let outer = scene::rect(outer_x, outer_y, outer_w, outer_h);
+            scene::fill(canvas, root, p.hover_tint, &outer);
+            scene::stroke(canvas, root, p.text_dim, 1.0, &outer);
+
+            let pad_rect = Rect::new(
+                outer_x + SIDE,
+                outer_y + 22.0,
+                (outer_w - SIDE * 2.0).max(120.0),
+                104.0,
+            );
+            let content_rect = Rect::new(
+                pad_rect.x + PAD_SIDE,
+                pad_rect.y + PAD_TOP_H,
+                (pad_rect.w - PAD_SIDE * 2.0).max(40.0),
+                (pad_rect.h - PAD_TOP_H * 2.0).max(24.0),
+            );
+
+            // Interactive padding bands + content region (pushed in paint order,
+            // queried in reverse so content wins over outer padding box).
+            let top_band = Rect::new(pad_rect.x, pad_rect.y, pad_rect.w, PAD_TOP_H);
+            let bottom_band = Rect::new(
+                pad_rect.x,
+                content_rect.y + content_rect.h,
+                pad_rect.w,
+                PAD_TOP_H,
+            );
+            let left_band = Rect::new(pad_rect.x, content_rect.y, PAD_SIDE, content_rect.h);
+            let right_band = Rect::new(
+                content_rect.x + content_rect.w,
+                content_rect.y,
+                PAD_SIDE,
+                content_rect.h,
+            );
+            self.box_targets
+                .push((top_band, details::BoxPart::PaddingTop));
+            self.box_targets
+                .push((right_band, details::BoxPart::PaddingRight));
+            self.box_targets
+                .push((bottom_band, details::BoxPart::PaddingBottom));
+            self.box_targets
+                .push((left_band, details::BoxPart::PaddingLeft));
+            self.box_targets
+                .push((content_rect, details::BoxPart::Content));
+            let hovered = self.hovered_box_part();
+
+            // Paint the violet padding box and brighten whichever side is hovered.
+            let pad_shape = scene::rect(pad_rect.x, pad_rect.y, pad_rect.w, pad_rect.h);
+            scene::fill(
+                canvas,
+                root,
+                spacing::PAD_FILL.multiply_alpha(0.65),
+                &pad_shape,
+            );
+            for (band, part) in [
+                (top_band, details::BoxPart::PaddingTop),
+                (right_band, details::BoxPart::PaddingRight),
+                (bottom_band, details::BoxPart::PaddingBottom),
+                (left_band, details::BoxPart::PaddingLeft),
+            ] {
+                if hovered == Some(part) {
+                    scene::fill(
+                        canvas,
+                        root,
+                        spacing::PAD_FILL_HOT,
+                        &scene::rect(band.x, band.y, band.w, band.h),
+                    );
+                }
+            }
+            scene::stroke(canvas, root, spacing::PAD_STROKE, 1.0, &pad_shape);
+
+            // Paint the blue content box inside the padding box.
+            let content_shape = scene::rect(
+                content_rect.x,
+                content_rect.y,
+                content_rect.w,
+                content_rect.h,
+            );
+            scene::fill(
+                canvas,
+                root,
+                if hovered == Some(details::BoxPart::Content) {
+                    spacing::CONTENT_FILL_HOT
+                } else {
+                    spacing::CONTENT_FILL
+                },
+                &content_shape,
+            );
+            scene::stroke(canvas, root, spacing::CONTENT_STROKE, 1.0, &content_shape);
+
+            // Corner "padding" tag + 4 side values inside the violet layer.
+            self.diagnostic_text(
+                canvas,
+                root,
+                if pad.declared { "pad" } else { "pad*" },
+                pad_rect.x + 5.0,
+                pad_rect.y + 3.0,
+                PAD_SIDE - 6.0,
+                spacing::PAD_STROKE,
+            );
+            let pad_ink = |side: &details::PaddingSide| {
+                if side.token {
+                    spacing::PAD_STROKE
+                } else {
+                    p.text
+                }
+            };
+            self.diagnostic_text(
+                canvas,
+                root,
+                &pad.top.short,
+                content_rect.x + 4.0,
+                pad_rect.y + 3.0,
+                content_rect.w - 8.0,
+                pad_ink(&pad.top),
+            );
+            self.diagnostic_text(
+                canvas,
+                root,
+                &pad.bottom.short,
+                content_rect.x + 4.0,
+                content_rect.y + content_rect.h + 3.0,
+                content_rect.w - 8.0,
+                pad_ink(&pad.bottom),
+            );
+            self.diagnostic_text(
+                canvas,
+                root,
+                &pad.left.short,
+                pad_rect.x + 5.0,
+                content_rect.y + (content_rect.h - 16.0) * 0.5,
+                PAD_SIDE - 8.0,
+                pad_ink(&pad.left),
+            );
+            self.diagnostic_text(
+                canvas,
+                root,
+                &pad.right.short,
+                content_rect.x + content_rect.w + 5.0,
+                content_rect.y + (content_rect.h - 16.0) * 0.5,
+                PAD_SIDE - 8.0,
+                pad_ink(&pad.right),
+            );
+
+            // Content dimensions + total outer size inside the inner blue box.
+            let inner_box = pad.content_rect(selected);
+            let inner_size = format!("{:.1} × {:.1}", inner_box.width(), inner_box.height());
+            let outer_size = format!("{:.1} × {:.1} px", selected.width(), selected.height());
+            self.measurement_text(
+                canvas,
+                root,
+                &inner_size,
+                content_rect.x + 6.0,
+                content_rect.y + 10.0,
+                content_rect.w - 12.0,
+            );
+            self.diagnostic_text(
+                canvas,
+                root,
+                rule.as_deref().unwrap_or(&outer_size),
+                content_rect.x + 6.0,
+                content_rect.y + 28.0,
+                content_rect.w - 12.0,
+                p.text_dim,
+            );
+
+            // Push tooltips (innermost first so content/padding beat outer).
+            self.box_tips.push((
+                content_rect,
+                format!("content: {inner_size} px\nouter: {outer_size}"),
+            ));
+            self.box_tips
+                .push((top_band, format!("padding top\n{}", pad.top.full)));
+            self.box_tips
+                .push((right_band, format!("padding right\n{}", pad.right.full)));
+            self.box_tips
+                .push((bottom_band, format!("padding bottom\n{}", pad.bottom.full)));
+            self.box_tips
+                .push((left_band, format!("padding left\n{}", pad.left.full)));
+
+            // Outer parent edge distances around the violet padding box.
+            let (Some(parent_name), Some([left, top, right, bottom])) = (parent_name, edges) else {
+                self.text(
+                    canvas,
+                    root,
+                    "Parent: unavailable",
+                    pad_rect.x,
+                    outer_y + 3.0,
+                    pad_rect.w,
+                );
+                return;
+            };
+            let ink = |edge: &details::Edge| if edge.token { p.accent } else { p.text_dim };
+            let top_line = Rect::new(pad_rect.x, outer_y + 1.0, pad_rect.w, 20.0);
+            self.diagnostic_text(
+                canvas,
+                root,
+                &format!("{parent_name} · top {}", top.short),
+                top_line.x,
+                top_line.y + 2.0,
+                top_line.w,
+                ink(&top),
+            );
+            self.box_tips
+                .push((top_line, format!("parent top\n{}", top.full)));
+            let bot_line = Rect::new(pad_rect.x, pad_rect.y + pad_rect.h + 2.0, pad_rect.w, 20.0);
+            self.diagnostic_text(
+                canvas,
+                root,
+                &format!("bottom {}", bottom.short),
+                bot_line.x,
+                bot_line.y + 2.0,
+                bot_line.w,
+                ink(&bottom),
+            );
+            self.box_tips
+                .push((bot_line, format!("parent bottom\n{}", bottom.full)));
+            for (edge, x, name) in [
+                (&left, outer_x, "parent left"),
+                (&right, outer_x + outer_w - SIDE, "parent right"),
+            ] {
+                let parts: Vec<&str> = edge.short.split(" + ").collect();
+                for (n, part) in parts.iter().take(3).enumerate() {
+                    let text = match n {
+                        0 => (*part).to_string(),
+                        2 if parts.len() > 3 => "+ …".to_string(),
+                        _ => format!("+ {part}"),
+                    };
+                    self.diagnostic_text(
+                        canvas,
+                        root,
+                        &text,
+                        x + 6.0,
+                        outer_y + 44.0 + n as f32 * 16.0,
+                        SIDE - 10.0,
+                        ink(edge),
+                    );
+                }
+                self.box_tips.push((
+                    Rect::new(x, outer_y + 26.0, SIDE, 96.0),
+                    format!("{name}\n{}", edge.full),
+                ));
+            }
+            return;
+        }
         const SIDE: f32 = 112.0;
         let outer = scene::rect(b.x + PAD, b.y + BODY_TOP, b.w - PAD * 2.0, 102.0);
         let inner = Rect::new(
@@ -1185,12 +1496,15 @@ impl Inspector {
                 b.w - PAD * 2.0,
                 (b.h - TREE_TOP - PAD).max(0.0),
             ),
-            5 => Rect::new(
-                b.x + PAD,
-                b.y + DETAILS_TOP,
-                b.w - PAD * 2.0,
-                (b.h - DETAILS_TOP - PAD).max(0.0),
-            ),
+            5 => {
+                let top = self.details_top();
+                Rect::new(
+                    b.x + PAD,
+                    b.y + top,
+                    b.w - PAD * 2.0,
+                    (b.h - top - PAD).max(0.0),
+                )
+            }
             7 | 8 => Rect::new(
                 b.x + PAD + (8 - index) as f32 * (b.w - 2.0 * PAD) / 2.0,
                 b.y + HEADER,

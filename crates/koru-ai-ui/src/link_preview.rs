@@ -61,10 +61,27 @@ pub(crate) struct Preview {
     pub icon: Option<String>,
 }
 
+/// Result of looking up a web address in the preview cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    /// Page `<head>` fetch is in flight: reserve the icon slot with a
+    /// placeholder so the link does not jump when metadata arrives.
+    Pending,
+    /// Page metadata arrived.
+    Ready(Preview),
+    /// Public page fetch failed: keep the reserved icon slot and show the
+    /// default globe icon instead of jumping the link back.
+    Failed,
+    /// Not fetched (non-web, local/private address, or uncached under test):
+    /// leave the link as written.
+    Skipped,
+}
+
 enum Entry {
     Pending,
     Ready(Preview),
     Failed,
+    Skipped,
 }
 
 fn cache() -> &'static Mutex<HashMap<String, Entry>> {
@@ -80,20 +97,33 @@ pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-/// **The page's preview, once it has arrived** — and the first time it is
-/// asked for, the fetch starts. `None` while it is on its way, and for a
-/// page that has none or could not be read.
-pub(crate) fn lookup(url: &str) -> Option<Preview> {
-    let mut entries = cache().lock().ok()?;
+/// **The page's preview status**, starting the background fetch on first sight
+/// of a public web address.
+pub(crate) fn lookup_status(url: &str) -> Lookup {
+    let Ok(mut entries) = cache().lock() else {
+        return Lookup::Skipped;
+    };
     match entries.get(url) {
-        Some(Entry::Ready(preview)) => return Some(preview.clone()),
-        Some(Entry::Pending | Entry::Failed) => return None,
+        Some(Entry::Ready(preview)) => return Lookup::Ready(preview.clone()),
+        Some(Entry::Pending) => return Lookup::Pending,
+        Some(Entry::Failed) => return Lookup::Failed,
+        Some(Entry::Skipped) => return Lookup::Skipped,
         None => {}
     }
     // Under test nothing goes on the network: what a test wants is put in
-    // the cache ([`insert_for_test`]).
+    // the cache ([`insert_for_test`], [`insert_pending_for_test`],
+    // [`insert_failed_for_test`]).
     if cfg!(test) || !is_web(url) {
-        return None;
+        return Lookup::Skipped;
+    }
+    // Private, local and malformed addresses are never probed and never get a
+    // placeholder icon slot.
+    if !reqwest::Url::parse(url).is_ok_and(|parsed| allowed(&parsed)) {
+        if entries.len() >= MAX_ENTRIES {
+            entries.retain(|_, entry| matches!(entry, Entry::Pending));
+        }
+        entries.insert(url.to_owned(), Entry::Skipped);
+        return Lookup::Skipped;
     }
     if entries.len() >= MAX_ENTRIES {
         entries.retain(|_, entry| matches!(entry, Entry::Pending));
@@ -116,12 +146,23 @@ pub(crate) fn lookup(url: &str) -> Option<Preview> {
             }
             GENERATION.fetch_add(1, Ordering::AcqRel);
         });
-    if spawned.is_err()
-        && let Ok(mut cache) = cache().lock()
-    {
-        cache.insert(url.to_owned(), Entry::Failed);
+    if spawned.is_err() {
+        if let Ok(mut cache) = cache().lock() {
+            cache.insert(url.to_owned(), Entry::Failed);
+        }
+        return Lookup::Failed;
     }
-    None
+    Lookup::Pending
+}
+
+/// **The page's preview, once it has arrived** — and the first time it is
+/// asked for, the fetch starts. `None` while it is on its way, and for a
+/// page that has none or could not be read.
+pub(crate) fn lookup(url: &str) -> Option<Preview> {
+    match lookup_status(url) {
+        Lookup::Ready(preview) => Some(preview),
+        Lookup::Pending | Lookup::Failed | Lookup::Skipped => None,
+    }
 }
 
 /// Whether a page is on its way.
@@ -139,6 +180,24 @@ pub(crate) fn insert_for_test(url: &str, preview: Preview) {
         .lock()
         .unwrap()
         .insert(url.to_owned(), Entry::Ready(preview));
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(test)]
+pub(crate) fn insert_pending_for_test(url: &str) {
+    cache()
+        .lock()
+        .unwrap()
+        .insert(url.to_owned(), Entry::Pending);
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(test)]
+pub(crate) fn insert_failed_for_test(url: &str) {
+    cache()
+        .lock()
+        .unwrap()
+        .insert(url.to_owned(), Entry::Failed);
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -505,12 +564,13 @@ fn clean(text: &str, limit: usize) -> String {
 
 /// **A finished reply's Markdown with its web links titled.** A bare
 /// address whose page has a title becomes a link reading as that title; a
-/// link already written in words (or as `<…>`) keeps them; each gains
-/// [`LEAD`], the room its icon is drawn in. Code is left alone, as is any
-/// address whose page has not answered.
+/// link already written in words (or as `<…>`) keeps them; each public web
+/// link reserves [`LEAD`], the room its icon (or loading placeholder /
+/// fallback globe) is drawn in, as soon as the fetch starts so text does
+/// not shift when the icon loads. Code and skipped addresses are left alone.
 pub(crate) fn project<'a>(
     markdown: &'a str,
-    lookup: &mut dyn FnMut(&str) -> Option<Preview>,
+    lookup: &mut dyn FnMut(&str) -> Lookup,
 ) -> Cow<'a, str> {
     if !markdown.contains("http://") && !markdown.contains("https://") {
         return Cow::Borrowed(markdown);
@@ -545,7 +605,7 @@ fn reference_definition(line: &str) -> bool {
 }
 
 /// A line outside code blocks: its code spans copied, its prose titled.
-fn project_line(line: &str, lookup: &mut dyn FnMut(&str) -> Option<Preview>, out: &mut String) {
+fn project_line(line: &str, lookup: &mut dyn FnMut(&str) -> Lookup, out: &mut String) {
     let mut rest = line;
     while let Some(tick) = rest.find('`') {
         project_prose(&rest[..tick], lookup, out);
@@ -568,7 +628,7 @@ fn project_line(line: &str, lookup: &mut dyn FnMut(&str) -> Option<Preview>, out
 }
 
 /// Prose: written links gain their icon's room, bare addresses their title.
-fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Option<Preview>, out: &mut String) {
+fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Lookup, out: &mut String) {
     let mut at = 0;
     let mut copied = 0;
     while at < text.len() {
@@ -582,7 +642,7 @@ fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Option<Preview>, ou
                 && is_web(url)
                 && !words.trim_start().starts_with("![")
                 && !words.starts_with(LEAD)
-                && lookup(url).is_some()
+                && !matches!(lookup(url), Lookup::Skipped)
             {
                 out.push_str(&text[copied..at]);
                 out.push('[');
@@ -600,10 +660,18 @@ fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Option<Preview>, ou
             && !rest[1..end].contains(char::is_whitespace)
         {
             let url = &rest[1..end];
-            if let Some(preview) = lookup(url) {
-                out.push_str(&text[copied..at]);
-                push_link(out, preview.title.as_deref().unwrap_or(url), url);
-                copied = at + end + 1;
+            match lookup(url) {
+                Lookup::Ready(preview) => {
+                    out.push_str(&text[copied..at]);
+                    push_link(out, preview.title.as_deref().unwrap_or(url), url);
+                    copied = at + end + 1;
+                }
+                Lookup::Pending | Lookup::Failed => {
+                    out.push_str(&text[copied..at]);
+                    push_link(out, url, url);
+                    copied = at + end + 1;
+                }
+                Lookup::Skipped => {}
             }
             at += end + 1;
             continue;
@@ -619,10 +687,22 @@ fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Option<Preview>, ou
             && found.range.start == 0
         {
             let len = found.range.end;
-            if let Some(title) = lookup(&found.url).and_then(|preview| preview.title) {
-                out.push_str(&text[copied..at]);
-                push_link(out, &title, &found.url);
-                copied = at + len;
+            match lookup(&found.url) {
+                Lookup::Ready(preview) => {
+                    out.push_str(&text[copied..at]);
+                    push_link(
+                        out,
+                        preview.title.as_deref().unwrap_or(&found.url),
+                        &found.url,
+                    );
+                    copied = at + len;
+                }
+                Lookup::Pending | Lookup::Failed => {
+                    out.push_str(&text[copied..at]);
+                    push_link(out, &found.url, &found.url);
+                    copied = at + len;
+                }
+                Lookup::Skipped => {}
             }
             at += len;
             continue;

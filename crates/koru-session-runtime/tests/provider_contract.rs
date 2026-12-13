@@ -416,6 +416,18 @@ fn malformed_and_oversized_frames_fail_without_echoing_payloads() {
     let failure = oversized.next_frame().unwrap_err();
     assert_eq!(failure.diagnostic, ProviderDiagnostic::FrameTooLarge);
 
+    // Base64-encoded images returned in Read tool outputs routinely exceed
+    // 1 MiB once ACP includes both `content` and `rawOutput`; the default
+    // inbound bound must accommodate them without rejecting the session.
+    let large_payload = format!("{{\"image\":\"{}\"}}\n", "A".repeat(2 * 1024 * 1024));
+    let mut large = JsonLineReader::new(
+        Cursor::new(large_payload.as_bytes()),
+        koru_session_runtime::providers::DEFAULT_PROVIDER_FRAME_BYTES,
+    )
+    .unwrap();
+    let frame = large.next_frame().unwrap().unwrap();
+    assert!(frame.byte_count() > 2 * 1024 * 1024);
+
     let split_cr = Fragmented::new([
         br#"{"text":"value""#.to_vec(),
         b"\r".to_vec(),

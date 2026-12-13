@@ -34,13 +34,8 @@ const MAX_PREVIEW_BYTES: usize = 512 * 1024;
 
 enum LoadedFile {
     Loading,
-    Text {
-        lines: Vec<String>,
-        truncated: bool,
-    },
-    Binary {
-        size_bytes: u64,
-    },
+    Text { lines: Vec<String>, truncated: bool },
+    Binary { size_bytes: u64 },
     Error(String),
 }
 
@@ -273,9 +268,9 @@ impl View for CodeFileView {
         x += title.width() + 10.0;
 
         if !self.parent_label.is_empty() && x + 40.0 < max_x {
-            let elided =
-                self.engine
-                    .elided(&self.parent_label, theme::role::meta(), max_x - x);
+            let elided = self
+                .engine
+                .elided(&self.parent_label, theme::role::meta(), max_x - x);
             let parent = self.engine.simple_layout(&elided, theme::role::meta());
             let py = scene::centre_y_in(&parent, header);
             scene::draw_layout(scene_out, root, &parent, x, py, Some(p.text_dim));
@@ -301,12 +296,13 @@ impl View for CodeFileView {
             }
             LoadedFile::Binary { size_bytes } => {
                 let kb = (*size_bytes as f64 / 1024.0).max(0.1);
-                let msg = format!(
-                    "Binary file ({kb:.1} KB) — preview is only shown for text files."
+                let msg =
+                    format!("Binary file ({kb:.1} KB) — preview is only shown for text files.");
+                let lbl = self.engine.simple_layout_wrapped(
+                    &msg,
+                    theme::role::row(),
+                    (body.w - 48.0).max(120.0),
                 );
-                let lbl = self
-                    .engine
-                    .simple_layout_wrapped(&msg, theme::role::row(), (body.w - 48.0).max(120.0));
                 scene::draw_layout(
                     scene_out,
                     root,
@@ -397,23 +393,15 @@ impl View for CodeFileView {
                             None,
                         );
                         let ty = scene::centre_y_in(&line_layout, row_rect);
-                        scene::draw_layout(
-                            scene_out,
-                            root,
-                            &line_layout,
-                            code_x,
-                            ty,
-                            Some(p.text),
-                        );
+                        scene::draw_layout(scene_out, root, &line_layout, code_x, ty, Some(p.text));
                     }
                 }
 
                 if truncated {
                     let ny = body.y + top_pad + lines_len as f32 * LINE_H - self.scroll_y + 8.0;
-                    let note = self.engine.simple_layout(
-                        "Preview truncated at 512 KB.",
-                        theme::role::meta(),
-                    );
+                    let note = self
+                        .engine
+                        .simple_layout("Preview truncated at 512 KB.", theme::role::meta());
                     scene::draw_layout(scene_out, root, &note, code_x, ny, Some(p.text_dim));
                 }
 

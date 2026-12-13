@@ -56,7 +56,10 @@ pub use sections::{
     TerminalSettings,
 };
 pub mod text_rendering;
-pub use text_rendering::{TextAntialiasing, TextRendering, TextRenderingPreferences};
+pub use text_rendering::{
+    TextAntialiasing, TextRendering, TextRenderingBackend, TextRenderingBackendPrefs,
+    TextRenderingBackends, TextRenderingPreferences,
+};
 pub use values::{
     AgentPermission, AiProvider, AppTextSize, AppTextSizeSetting, CanvasBackground,
     CaretColorChoice, CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice,

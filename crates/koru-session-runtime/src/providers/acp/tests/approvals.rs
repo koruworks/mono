@@ -402,3 +402,89 @@ fn malformed_option_structure_is_a_protocol_failure_without_a_fabricated_offer()
         assert!(h.control.submit(input(AgentTurnId::mint())).is_err());
     }
 }
+
+#[test]
+fn koru_read_only_mcp_tools_auto_approve_while_mutations_and_other_servers_prompt() {
+    let options = json!([
+        {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
+    ]);
+    let mut h = harness(FakeAcpConfig::default(), None, None);
+    start(&mut h.control);
+    h.control.submit(input(AgentTurnId::mint())).unwrap();
+    drain(&mut h.control);
+
+    for (id, tool_name, title) in [
+        (
+            "ro-1",
+            "mcp__koru_run__list_routines",
+            "mcp__koru_run__list_routines",
+        ),
+        ("ro-2", "mcp__koru_run__list_seen", "List Seen"),
+        ("ro-3", "mcp__koru__read_document", "Read Document"),
+        (
+            "ro-4",
+            "mcp__koru_desktop__read_bot_memory",
+            "Read Bot Memory",
+        ),
+    ] {
+        h.injected.lock().unwrap().push_back(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": SESSION,
+                "toolCall": {
+                    "toolCallId": format!("call-{id}"),
+                    "title": title,
+                    "kind": "other",
+                    "_meta": { "claudeCode": { "toolName": tool_name } }
+                },
+                "options": options
+            }
+        }));
+        let events = drain(&mut h.control);
+        assert!(
+            events.is_empty(),
+            "read-only Koru tool {tool_name} must not emit ApprovalRequired: {events:?}"
+        );
+        assert_eq!(
+            answers(&h, id)[0]["result"]["outcome"],
+            json!({"outcome": "selected", "optionId": "allow_once"}),
+            "read-only Koru tool {tool_name} must auto-select allow_once"
+        );
+    }
+
+    for (id, tool_name) in [
+        ("mut-1", "mcp__koru_run__mark_seen"),
+        ("mut-2", "mcp__koru__edit_document"),
+        ("ext-1", "mcp__other__list_routines"),
+    ] {
+        h.injected.lock().unwrap().push_back(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": SESSION,
+                "toolCall": {
+                    "toolCallId": format!("call-{id}"),
+                    "title": tool_name,
+                    "kind": "other",
+                    "_meta": { "claudeCode": { "toolName": tool_name } }
+                },
+                "options": options
+            }
+        }));
+        let events = drain(&mut h.control);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ApprovalRequired { .. })),
+            "tool {tool_name} must still prompt for approval"
+        );
+        assert!(
+            answers(&h, id).is_empty(),
+            "tool {tool_name} must not auto-reply before the user decides"
+        );
+    }
+}

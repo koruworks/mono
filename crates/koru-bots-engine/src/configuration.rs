@@ -166,6 +166,18 @@ pub enum SetupFailure {
     /// sub-agents Koru cannot switch off (2026-11-24), which Bots now run
     /// (2026-12-01). No retry changes it; another model or agent can.
     Unsupported,
+    /// **The Bot's bound Memory page is in the Trash.** The Bot stops rather
+    /// than running without memory, so the person can restore the page or
+    /// choose another.
+    MemoryInTrash,
+    /// **The Bot's selected account needs sign-in** (either cleared/expired
+    /// credentials locally or `AuthenticationRequired` from the provider).
+    AuthenticationRequired,
+    /// **The agent started the turn and then ended unexpectedly before
+    /// answering** (e.g. a transport error, crash, or failed turn after the
+    /// session was already running). Retry or Stop still recover, but the UI
+    /// should not claim the Bot could not start.
+    RunEnded,
 }
 impl Database {
     pub fn configuration(&self, who: Worker, thread: uuid::Uuid) -> Result<Configuration, Error> {
@@ -238,6 +250,7 @@ impl Database {
         // A Routine's own run that could not start fails and lets the next
         // firing try, instead of waiting for a person (routines::fail_setup).
         crate::routines::schedule::fail_setup(&tx, thread, &turn, now)?;
+        crate::routines::review::invalidate(&tx, who.bot, now)?;
         tx.execute(
             "UPDATE credentials SET revoked=1 WHERE bot=?1 AND thread=?2 AND worker_incarnation=?3",
             params![

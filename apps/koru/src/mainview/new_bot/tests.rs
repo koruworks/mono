@@ -24,6 +24,7 @@ use crate::bots::link::{Answer, BotsLink, Command};
 use crate::bots::roster::RosterBot;
 use crate::bots::view::new_bot::NewBotDialog;
 use crate::mainview::harness::*;
+use crate::mainview::{MenuAction, MenuSubject};
 
 const WINDOW: WindowSlot = WindowSlot::from_raw(1);
 const VIEW: ViewSlot = ViewSlot::from_raw(1);
@@ -415,6 +416,10 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
         .map(RosterBot::from)
         .collect();
     listed(&mut v, rows.clone());
+    // The grid starts at the first instant anything in the process asks it
+    // about. Ask before taking `now`, so `now` is never before the grid.
+    let step = Duration::from_millis(koru_draw::face::FACE_FRAME_MS);
+    koru_draw::anim::next_cadence_step(Instant::now(), step);
     let now = Instant::now();
 
     assert!(!v.sync_bot_faces(now), "nothing works: nothing to repaint");
@@ -441,13 +446,12 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
     let clock = v.bot_faces().clone();
     assert!(clock.animating());
     let due = clock.deadline(now).expect("a deadline while faces move");
+    // The step is on the process's one cadence grid, so it starts after
+    // `now` and no more than one step later; where inside that it falls
+    // depends on what else in the process has used the grid.
+    assert!(due > now && due <= now + step, "the start of the next step");
     assert_eq!(
-        due,
-        now + Duration::from_millis(koru_draw::face::FACE_FRAME_MS),
-        "the start of the next step"
-    );
-    assert_eq!(
-        clock.deadline(now + Duration::from_millis(20)),
+        clock.deadline(due - Duration::from_nanos(1)),
         Some(due),
         "one deadline for the step, whenever it is asked"
     );
@@ -467,7 +471,7 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
     }
     assert_eq!(clock.pose(rows[2].avatar, false, later), FacePose::STILL);
     // A pass at the deadline owes a repaint; one before it does not.
-    assert!(!v.sync_bot_faces(now + Duration::from_millis(10)));
+    assert!(!v.sync_bot_faces(due - Duration::from_nanos(1)));
     assert!(v.sync_bot_faces(due));
 
     // A Bot tab in front wears the same clock's pose: moving for Ada.
@@ -556,9 +560,10 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
         !v.sync_bot_faces(later),
         "the same step: nothing to repaint"
     );
+    let next = v.bot_faces().deadline(later).expect("a deadline");
     assert_eq!(
-        v.bot_faces().deadline(later),
-        v.bot_faces().deadline(later + Duration::from_millis(1))
+        v.bot_faces().deadline(next - Duration::from_nanos(1)),
+        Some(next)
     );
 
     // Reduced motion: no deadline, and the picked face rests.
@@ -580,13 +585,13 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
     assert!(!v.sync_bot_faces(later + Duration::from_secs(1)));
 }
 
-/// **The pinned Trash opens the Trash from the Bots column too**, where
-/// trashed Bots are listed with their Restore (2026-11-23: "trash under
-/// bots is not … opening the trash page").
+/// **The Bots header `…` menu opens the Trash**, where trashed Bots are listed
+/// with their Restore, and no Trash row is pinned at the foot of the Bots
+/// column.
 #[test]
-fn the_trash_row_opens_the_trash_from_the_bots_column() {
+fn the_bots_menu_opens_the_trash_from_the_bots_column() {
     for empty in [false, true] {
-        let (mut v, mut w) = on_bots();
+        let (mut v, w) = on_bots();
         // With Bots listed, and with none left — every one trashed.
         let bots = if empty {
             vec![]
@@ -597,15 +602,24 @@ fn the_trash_row_opens_the_trash_from_the_bots_column() {
         v.refresh_explore(&w.ws, true);
         assert_eq!(v.bots_empty_visible(), empty, "the empty Bots view is up");
         let area = v.explore_area();
-        let (_, trash) = v
-            .explore
-            .footer_rects(area)
-            .into_iter()
-            .find(|(row, _)| *row == crate::panes::explore::FooterRow::Trash)
-            .expect("the Trash row is drawn");
-        let (x, y) = (trash.x + trash.w * 0.5, trash.y + trash.h * 0.5);
-        View::mouse_down(&mut v, &mut w.ws, x, y, false);
-        View::mouse_up(&mut v, &mut w.ws);
+        assert!(
+            v.explore.footer_rects(area).is_empty(),
+            "no pinned Trash footer in the Bots column (empty roster: {empty})"
+        );
+        // Open the Bots `…` menu and choose Trash.
+        let anchor = v.explore.bots_menu_anchor(area, None);
+        v.explore.bots_mut().request_menu(anchor);
+        v.maintain_bot_roster_actions();
+        let menu = v.menu.as_ref().expect("the Bots header menu is open");
+        assert!(
+            menu.items().contains(&MenuAction::OpenTrash),
+            "Trash is offered in the Bots menu (empty roster: {empty})"
+        );
+        assert!(
+            v.item_is_enabled(menu, MenuAction::OpenTrash),
+            "Trash is enabled in the Bots menu (empty roster: {empty})"
+        );
+        assert!(v.run_menu_action(MenuSubject::BotRoster { bot: None }, MenuAction::OpenTrash));
         assert!(
             matches!(v.tabs().active_tab().view, TabView::Trash(_)),
             "the Trash is in front (empty roster: {empty})"
@@ -615,4 +629,136 @@ fn the_trash_row_opens_the_trash_from_the_bots_column() {
             "and not hidden under the empty Bots view (empty roster: {empty})"
         );
     }
+}
+
+/// **Bots compact avatar-rail mode**: dragging the sidebar narrower than 300 px
+/// snaps into a narrow avatar rail in Bots mode only, dragging back out jumps
+/// to full width, switching to another view restores full width, and avatar
+/// tiles still open, right-click and show hover tooltips.
+#[test]
+fn bots_pane_snaps_to_avatar_rail_below_300_and_expands_back() {
+    use crate::mainview::layout::{
+        BOTS_RAIL_EXPAND_W, BOTS_RAIL_PANE_W, BOTS_RAIL_SNAP_W, BOTS_RAIL_W, SIDEBAR_MIN_W,
+    };
+
+    let (mut v, mut w) = on_bots();
+    v.sidebar.set_immediately(true);
+    v.relayout();
+    let scout = a_bot(&v, "Scout");
+    let writer = a_bot(&v, "Writer");
+    listed(
+        &mut v,
+        vec![RosterBot::from(scout.clone()), RosterBot::from(writer)],
+    );
+    v.refresh_explore(&w.ws, true);
+
+    // Dragging below 300 px in Bots mode snaps to the compact avatar rail.
+    let grip = v.sidebar_grip();
+    View::mouse_down(
+        &mut v,
+        &mut w.ws,
+        grip.x + grip.w * 0.5,
+        grip.y + 80.0,
+        false,
+    );
+    assert!(v.set_sidebar_width(BOTS_RAIL_SNAP_W - 10.0));
+    assert_eq!(v.sidebar_full_width(), BOTS_RAIL_W);
+    assert_eq!(v.sidebar_rect().w, BOTS_RAIL_W);
+    View::mouse_up(&mut v, &mut w.ws);
+    assert_eq!(v.regions.sidebar.w, BOTS_RAIL_W);
+    assert_eq!(v.explore_area().w, BOTS_RAIL_PANE_W);
+    assert!(v.explore.showing_bots_rail(v.explore_area()));
+
+    // Hovering and clicking an avatar tile in rail mode works and shows a tooltip.
+    let area = v.explore_area();
+    let tile = v
+        .explore
+        .bots()
+        .with_input_frame(
+            v.explore.above_footer(area),
+            area.y + koru_draw::theme::CAPTION_H + crate::panes::sidebar::apps_rail::PAD_TOP,
+            |_, frame| {
+                frame
+                    .node(crate::bots::roster::row_key(scout.id))
+                    .map(|n| n.rect)
+            },
+        )
+        .expect("Scout avatar tile is laid out in rail mode");
+    let (tx, ty) = (tile.x + tile.w * 0.5, tile.y + tile.h * 0.5);
+    let tip = v
+        .explore
+        .bots_rail_tooltip(area, tx, ty)
+        .expect("hovering an avatar in rail mode produces a tooltip");
+    assert_eq!(tip.2, "Scout");
+
+    // The `+` button sits at the bottom of the rail, shows a tooltip, and
+    // triggers bot creation on click.
+    let add_rect = v
+        .explore
+        .bots()
+        .with_input_frame(
+            v.explore.above_footer(area),
+            area.y + koru_draw::theme::CAPTION_H + crate::panes::sidebar::apps_rail::PAD_TOP,
+            |_, frame| frame.node(crate::bots::roster::CREATE).map(|n| n.rect),
+        )
+        .expect("add-bot `+` button is laid out at the bottom of the rail");
+    assert!(
+        add_rect.y > tile.y + tile.h,
+        "add button sits below the avatar list: {add_rect:?} vs {tile:?}"
+    );
+    let (ax, ay) = (add_rect.x + add_rect.w * 0.5, add_rect.y + add_rect.h * 0.5);
+    let add_tip = v
+        .explore
+        .bots_rail_tooltip(area, ax, ay)
+        .expect("hovering the rail `+` button produces a tooltip");
+    assert_eq!(
+        add_tip.2,
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::BotsCreate)
+    );
+    assert!(
+        v.explore
+            .bots_mut()
+            .press_unfinished(crate::bots::roster::CREATE)
+    );
+    assert!(v.explore.bots_mut().take_wants_create());
+
+    // Switching to Documents restores the full sidebar width; returning to Bots
+    // restores the rail width.
+    v.show_navigator(crate::panes::explore::NavigatorMode::Documents);
+    assert_eq!(v.regions.sidebar.w, SIDEBAR_MIN_W);
+    assert!(!v.explore.showing_bots_rail(v.explore_area()));
+    // In Documents mode, dragging below 300 px stays clamped at SIDEBAR_MIN_W.
+    v.set_sidebar_width(200.0);
+    v.commit_sidebar_width();
+    assert_eq!(v.regions.sidebar.w, SIDEBAR_MIN_W);
+
+    v.show_navigator(crate::panes::explore::NavigatorMode::Bots);
+    assert_eq!(v.regions.sidebar.w, BOTS_RAIL_W);
+    assert!(v.explore.showing_bots_rail(v.explore_area()));
+
+    // Expanding out of rail mode jumps back to SIDEBAR_MIN_W once past the
+    // expand threshold, without snapping before it.
+    let rail_grip = v.sidebar_grip();
+    View::mouse_down(
+        &mut v,
+        &mut w.ws,
+        rail_grip.x + rail_grip.w * 0.5,
+        rail_grip.y + 80.0,
+        false,
+    );
+    v.set_sidebar_width(BOTS_RAIL_EXPAND_W - 10.0);
+    assert_eq!(
+        v.sidebar_full_width(),
+        BOTS_RAIL_W,
+        "small wiggle stays in rail"
+    );
+    assert!(v.set_sidebar_width(BOTS_RAIL_EXPAND_W + 5.0));
+    assert_eq!(
+        v.sidebar_full_width(),
+        SIDEBAR_MIN_W,
+        "expanding past threshold jumps back to full minimum width"
+    );
+    View::mouse_up(&mut v, &mut w.ws);
+    assert_eq!(v.regions.sidebar.w, SIDEBAR_MIN_W);
+    assert!(!v.explore.showing_bots_rail(v.explore_area()));
 }

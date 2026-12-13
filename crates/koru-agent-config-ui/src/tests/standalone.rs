@@ -215,6 +215,7 @@ impl Host {
             | Outcome::Account { .. }
             | Outcome::AddAccount(_)
             | Outcome::SignIn(_)
+            | Outcome::RailAgent(_)
             | Outcome::Compact => {}
         }
     }
@@ -1028,16 +1029,17 @@ fn a_rail_mark_names_an_agent_that_is_not_ready() {
     );
 }
 
-/// **The accounts, listed above the models** (Steven, 2026-12-02; the
-/// board *koru-bots-model-picker*): a row an account in the order given,
-/// the one in use ticked, each with its tightest limit — the window with
-/// the least left — and when that resets under its plan. A click on
-/// another switches the chat, a click on the one in use does nothing, and
-/// *Add account* adds one. The list sits above the search field and makes
-/// the panel taller.
+/// **The compact account strip sits in the provider header above the
+/// models** (koru-ux.pen, Composer → *Agent Picker · Account strip*):
+/// initial tiles in the order given, the active one ringed, with a single
+/// caption line underneath showing *Name · Plan* and its tightest limit —
+/// the window with the least left — and when that resets. A click on
+/// another emits `Outcome::Account`, a click on the active one does
+/// nothing, `+` emits `Outcome::AddAccount`, and the settings icon opens
+/// setup.
 #[test]
 fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
-    use crate::picker::accounts::{ADD_KEY, SECTION, row_key};
+    use crate::picker::accounts::{ADD_KEY, SECTION, SETTINGS_KEY, row_key};
     use crate::picker::{AccountChoice, AccountLimit, AgentAccounts};
     let (mut host, mut lent) = (Host::new(), Lent::new());
     let limit = |label: &str, left: f32, resets: &str| AccountLimit {
@@ -1082,6 +1084,7 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
         )
     });
     assert!(with > without, "{with} > {without}");
+    assert_eq!(list.provider_name, "Claude");
     let rows: Vec<_> = list
         .rows
         .iter()
@@ -1091,6 +1094,7 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
                 row.selected,
                 row.detail.as_deref(),
                 row.limit.as_ref().map(|(_, amount)| amount.as_str()),
+                row.usage_note.as_deref(),
                 row.low,
             )
         })
@@ -1102,28 +1106,32 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
             (
                 "Work",
                 true,
-                Some("Max · resets in 4d"),
-                Some("46% left"),
+                Some("Max"),
+                Some("46% left · resets in 4d"),
+                None,
                 false
             ),
             // Here the 5 hours is, and it warns.
             (
                 "Personal",
                 false,
-                Some("Max · resets in 2h"),
-                Some("10% left"),
+                Some("Max"),
+                Some("10% left · resets in 2h"),
+                None,
                 true
             ),
-            // No reading: why, in its place, and no bar.
+            // No reading: why, in its place.
             (
                 "Own login",
                 false,
-                Some("Max · Reading usage…"),
+                Some("Max"),
                 None,
+                Some("Reading usage…"),
                 false
             ),
         ]
     );
+    assert_eq!(list.active_row().map(|row| row.name.as_str()), Some("Work"));
     // Above the search field.
     let (section, field) = read(&host, &lent, |picker| {
         let (geometry, _, frame) = picker.frame().unwrap();
@@ -1147,6 +1155,10 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
     );
     let (_, outcomes) = press(&mut host, &mut lent, ADD_KEY);
     assert_eq!(outcomes, [Outcome::AddAccount("claude".into())]);
+    // Header settings icon emits Setup and closes the picker.
+    let (_, outcomes) = press(&mut host, &mut lent, SETTINGS_KEY);
+    assert_eq!(outcomes, [Outcome::Setup]);
+    assert!(!lent.open);
 }
 
 /// **An agent with no account shows how to sign in** (Steven, 2026-12-02;
@@ -1267,4 +1279,22 @@ fn the_handoff_notes_info_explains_it() {
     assert_eq!(tip.label, "Opus writes a note for the next agent.");
     assert!(tip.wrap, "a sentence wraps");
     assert!(ticked, "the box and its words: one ticked button");
+    // Pressing Enter while the switch footer is offered confirms the switch.
+    let (_, outcomes) = key(&mut host, &mut lent, Key::Named(NamedKey::Enter));
+    assert_eq!(outcomes, [Outcome::Switch]);
+    assert!(host.switched);
+}
+
+#[test]
+fn pressing_a_provider_on_the_rail_emits_rail_agent() {
+    use crate::picker::RailEntry;
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.handoff = true;
+    open(&mut host, &mut lent);
+    let codex = crate::picker::elements::mark_key(&RailEntry::Agent("codex".to_owned()));
+    let (_, outcomes) = press(&mut host, &mut lent, codex);
+    assert!(
+        outcomes.contains(&Outcome::RailAgent(Some("codex".into()))),
+        "expected RailAgent(Some(\"codex\")), got {outcomes:?}"
+    );
 }

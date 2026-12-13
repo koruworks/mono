@@ -1042,6 +1042,9 @@ struct Words {
     height: f32,
     /// In bytes of the blocks' joined text.
     selected: Option<std::ops::Range<usize>>,
+    pointer: std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>,
+    link_previews: bool,
+    icons: std::rc::Rc<HashMap<String, crate::IconSlot>>,
 }
 
 impl koru_draw::el::Leaf for Words {
@@ -1052,19 +1055,38 @@ impl koru_draw::el::Leaf for Words {
         &self,
         canvas: &mut Scene,
         root: Affine,
-        _: &mut TextEngine,
+        engine: &mut TextEngine,
         at: Rect,
         _: &FrameCx,
         _: koru_draw::el::ElState,
     ) {
         use parley::editing::{Cursor, Selection};
         use parley::layout::Affinity;
+        let pointer = self.pointer.get();
         for card in self.blocks.iter() {
             let (block, y) = (&card.block, at.y + card.top);
             if let Some(table) = &block.table {
-                koru_markdown::table::draw_grid(canvas, root, table, at.x, y, 0.0, None);
+                koru_markdown::table::draw_grid_styled(
+                    canvas,
+                    root,
+                    table,
+                    at.x,
+                    y,
+                    0.0,
+                    None,
+                    koru_markdown::table::TableStyle::HorizontalRules,
+                );
+                crate::draw_block_link_hover_underline(canvas, root, block, at.x, y, pointer);
                 continue;
             }
+            if block.rule {
+                crate::draw_chat_rule(canvas, root, at.x, y, block.wrap_width, block.height());
+                continue;
+            }
+            if block.code {
+                crate::draw_code_panel(canvas, root, at.x, y, block.wrap_width, block.height());
+            }
+            let (dx, dy) = block.text_offset();
             let len = block.text.len();
             if let Some(range) = self.selected.clone()
                 && block.image.is_none()
@@ -1083,8 +1105,8 @@ impl koru_draw::el::Leaf for Words {
                         root,
                         theme::selection_color(),
                         &scene::rect(
-                            at.x + bb.x0 as f32,
-                            y + bb.y0 as f32,
+                            at.x + dx + bb.x0 as f32,
+                            y + dy + bb.y0 as f32,
                             (bb.x1 - bb.x0) as f32,
                             (bb.y1 - bb.y0) as f32,
                         ),
@@ -1093,12 +1115,40 @@ impl koru_draw::el::Leaf for Words {
             }
             // A picture's alt text stands in for it, dimmed, as it does
             // while a reply's picture loads.
-            let ink = if block.image.is_some() {
-                theme::p().text_dim
+            let ink = if block.code {
+                None
+            } else if block.image.is_some() || block.quote {
+                Some(theme::p().text_dim)
             } else {
-                theme::p().text
+                Some(theme::p().text)
             };
-            scene::draw_layout(canvas, root, &block.layout, at.x, y, Some(ink));
+            scene::draw_layout(canvas, root, &block.layout, at.x + dx, y + dy, ink);
+            if !block.code {
+                crate::draw_block_link_hover_underline(
+                    canvas,
+                    root,
+                    block,
+                    at.x + dx,
+                    y + dy,
+                    pointer,
+                );
+                if self.link_previews {
+                    crate::draw_link_icons_with(
+                        canvas,
+                        root,
+                        engine,
+                        block,
+                        at.x + dx,
+                        y + dy,
+                        |url| {
+                            self.icons
+                                .get(url)
+                                .cloned()
+                                .unwrap_or(crate::IconSlot::Fallback)
+                        },
+                    );
+                }
+            }
         }
     }
 }
@@ -1233,10 +1283,14 @@ impl koru_draw::el::Leaf for Pill {
 }
 
 /// The result's words, under the header.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn body(
     blocks: std::rc::Rc<Vec<super::card::CardBlock>>,
     height: f32,
     selected: Option<std::ops::Range<usize>>,
+    pointer: std::rc::Rc<std::cell::Cell<Option<(f32, f32)>>>,
+    link_previews: bool,
+    icons: std::rc::Rc<HashMap<String, crate::IconSlot>>,
     inset: bool,
     details: Option<El>,
 ) -> El {
@@ -1260,6 +1314,9 @@ pub(super) fn body(
                         blocks,
                         height,
                         selected,
+                        pointer,
+                        link_previews,
+                        icons,
                     },
                 )
                 .semantic()

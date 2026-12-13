@@ -98,6 +98,13 @@ pub trait Launcher: Send {
     /// it go. The next [`read`](Self::read) starts one again.
     fn idle(&mut self) {}
 
+    /// Called after every step of the coordinator, busy or not: a reader
+    /// that holds a process nothing has asked for a while may let it go.
+    /// A coordinator can be busy for an hour with work that needs no reader
+    /// (copying text that is already known), and [`idle`](Self::idle) is not
+    /// called in that hour.
+    fn unused(&mut self) {}
+
     /// For the debug route.
     fn report(&self) -> WorkerReport;
 

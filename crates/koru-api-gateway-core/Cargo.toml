@@ -13,6 +13,7 @@ base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+koru-agent-accounts = { path = "../koru-agent-accounts" }
 koru-ai-api = { path = "../koru-ai-api" }
 koru-ai-client = { path = "../koru-ai-client" }
 koru-ai-core = { path = "../koru-ai-core" }
@@ -22,6 +23,7 @@ koru-ai-wire = { path = "../koru-ai-wire" }
 koru-api-wire = { path = "../koru-api-wire" }
 koru-bots-engine = { path = "../koru-bots-engine", features = ["schema"] }
 koru-core = { path = "../koru-core" }
+koru-i18n = { path = "../koru-i18n" }
 koru-import-markdown = { path = "../koru-import-markdown" }
 # The Artifact Store's typed port, model and wire. The store itself
 # (`koru-artifact-sqlite`) is opened by the host and handed down, so this

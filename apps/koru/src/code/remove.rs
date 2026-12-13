@@ -15,8 +15,8 @@ use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::{inspect, scene, theme};
 use koru_session_protocol::{ProjectId, RemovalCheck, UnpublishedCommit};
-use koru_ui::button::{self, ButtonRole, draw_button_enabled};
 use koru_ui::Toggle;
+use koru_ui::button::{self, ButtonRole, draw_button_enabled};
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -230,7 +230,11 @@ impl RemoveWorktreeDialog {
     fn panel_rect(&self, viewport: (f32, f32)) -> Rect {
         let w = 500.0_f32.min((viewport.0 - 32.0).max(300.0));
         let lines = self.body_lines().len() as f32;
-        let extra = if self.check.as_ref().is_some_and(|c| c.branch_deletable && c.unpublished.is_empty()) {
+        let extra = if self
+            .check
+            .as_ref()
+            .is_some_and(|c| c.branch_deletable && c.unpublished.is_empty())
+        {
             34.0
         } else {
             0.0
@@ -279,7 +283,8 @@ impl RemoveWorktreeDialog {
             for item in &check.unpublished {
                 let text = match item {
                     UnpublishedCommit::DetachedHead => {
-                        koru_i18n::code::t(lang, koru_i18n::code::Key::RefusedDetachedHead).to_owned()
+                        koru_i18n::code::t(lang, koru_i18n::code::Key::RefusedDetachedHead)
+                            .to_owned()
                     }
                     UnpublishedCommit::Submodule { path } => format!(
                         "{} ({path})",
@@ -293,7 +298,11 @@ impl RemoveWorktreeDialog {
         }
 
         if !check.stops.is_empty() {
-            let names: Vec<&str> = check.stops.iter().map(|s| s.display_name.as_str()).collect();
+            let names: Vec<&str> = check
+                .stops
+                .iter()
+                .map(|s| s.display_name.as_str())
+                .collect();
             lines.push((
                 format!(
                     "{}: {}",
@@ -317,15 +326,14 @@ impl RemoveWorktreeDialog {
                 lines.push((format!("  {f}"), false));
             }
             if check.uncommitted.len() > 6 {
-                lines.push((
-                    format!("  and {} more", check.uncommitted.len() - 6),
-                    false,
-                ));
+                lines.push((format!("  and {} more", check.uncommitted.len() - 6), false));
             }
         }
 
         if !check.ignored.is_empty() {
-            let more = check.ignored_total.saturating_sub(check.ignored.len() as u32);
+            let more = check
+                .ignored_total
+                .saturating_sub(check.ignored.len() as u32);
             let mut summary = check.ignored.join(", ");
             if more > 0 {
                 summary.push_str(&format!(", and {more} more"));
@@ -427,7 +435,9 @@ impl RemoveWorktreeDialog {
                         "{} ({br})",
                         koru_i18n::code::t(lang, koru_i18n::code::Key::DeleteBranchToo)
                     ),
-                    None => koru_i18n::code::t(lang, koru_i18n::code::Key::DeleteBranchToo).to_owned(),
+                    None => {
+                        koru_i18n::code::t(lang, koru_i18n::code::Key::DeleteBranchToo).to_owned()
+                    }
                 };
                 let bl = engine.simple_layout(&label, theme::role::row());
                 let ty = scene::centre_y_in(&bl, self.toggle_rect);

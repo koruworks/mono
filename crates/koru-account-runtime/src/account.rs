@@ -63,6 +63,39 @@ const MAX_PASSWORD_BYTES: usize = 512;
 const COMMAND_CAPACITY: usize = 8;
 const DURABILITY_RETRY: Duration = Duration::from_secs(1);
 const HOSTED_RETRY_MIN: Duration = Duration::from_secs(60);
+
+/// The server stores `"Koru user"` as the unset-name sentinel (D17) so a
+/// later provider link can adopt a real name over it. When onboarding asks
+/// for a suggested name before the person has chosen one, prefer the prefix
+/// before `@` of their verified email address rather than pre-filling the
+/// sentinel.
+const UNSET_DISPLAY_NAME: &str = "Koru user";
+
+fn suggested_owner_display_name(account: &koru_account_wire::AccountSummaryV1) -> String {
+    let trimmed = account.display_name.trim();
+    if !trimmed.is_empty() && trimmed != UNSET_DISPLAY_NAME {
+        return trimmed.to_owned();
+    }
+    let email = account
+        .auth_identities
+        .iter()
+        .filter(|id| id.provider == koru_account_core::AuthProvider::Email)
+        .chain(account.auth_identities.iter())
+        .find_map(|id| id.verified_email_snapshot.as_deref());
+    email
+        .and_then(email_local_prefix)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn email_local_prefix(email: &str) -> Option<&str> {
+    let (local, domain) = email.trim().split_once('@')?;
+    let local = local.trim();
+    if local.is_empty() || domain.trim().is_empty() {
+        return None;
+    }
+    Some(local)
+}
 const HOSTED_RETRY_MAX: Duration = Duration::from_secs(4 * 60);
 const HOSTED_RECOVERY_LIMIT: Duration = Duration::from_secs(10 * 60);
 
@@ -1654,7 +1687,7 @@ impl ProductionAccountService {
                 }
             })
             .collect();
-        Ok((account.display_name, choices))
+        Ok((suggested_owner_display_name(&account), choices))
     }
     fn inspect_signed_in_identity(&self) -> Result<(String, String), ServiceError> {
         let session = self
@@ -2069,6 +2102,7 @@ impl ProductionAccountService {
         &mut self,
         generation: u64,
         plan: &str,
+        quantity: Option<u32>,
         locale: &str,
         ab: Option<&koru_agent_wire::OnboardingAb>,
         cancel: &Cancel,
@@ -2106,6 +2140,7 @@ impl ProductionAccountService {
             .create_checkout_handoff(
                 &auth,
                 plan,
+                quantity,
                 locale,
                 listener.callback_port(),
                 &client_state,
@@ -2142,7 +2177,10 @@ impl ProductionAccountService {
             return Ok(incomplete(self, true));
         }
         // Reconcile ran synchronously on /thank-you, but allow brief retries if
-        // replication or webhook processing is still settling.
+        // replication or webhook processing is still settling. Check
+        // `has_cloud_subscription` (paid Stripe subscription) rather than
+        // `cloud_subscription_access`, since free accounts already have 1 GB
+        // cloud access.
         let mut active = false;
         for attempt in 0..4 {
             if cancel.cancelled() {
@@ -2150,7 +2188,7 @@ impl ProductionAccountService {
             }
             if matches!(
                 self.client
-                    .cloud_subscription_access(&self.authorization()?, &|| cancel.cancelled()),
+                    .has_cloud_subscription(&self.authorization()?, &|| cancel.cancelled()),
                 Ok(true)
             ) {
                 active = true;
@@ -2886,9 +2924,20 @@ impl AccountService for ProductionAccountService {
                     follow_up: None,
                 })
             }
-            AccountCommand::StartCheckout { plan, locale, ab } => {
-                self.start_checkout(generation, &plan, &locale, ab.as_ref(), cancel, progress)
-            }
+            AccountCommand::StartCheckout {
+                plan,
+                quantity,
+                locale,
+                ab,
+            } => self.start_checkout(
+                generation,
+                &plan,
+                quantity,
+                &locale,
+                ab.as_ref(),
+                cancel,
+                progress,
+            ),
             AccountCommand::ConfirmAccountCreation => {
                 self.finish_creation(generation, Some(true), cancel, progress)
             }
@@ -3843,9 +3892,22 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
                 .map(|_| ())
                 .map_err(|_| ServiceError::terminal("invalid_request"))
         }
-        AccountCommand::StartCheckout { plan, locale, ab } => {
-            if !matches!(plan.as_str(), "s1" | "y1") {
+        AccountCommand::StartCheckout {
+            plan,
+            quantity,
+            locale,
+            ab,
+        } => {
+            if !matches!(
+                plan.as_str(),
+                "pro" | "pro_yearly" | "s1" | "y1" | "max" | "max_yearly"
+            ) {
                 return Err(ServiceError::terminal("invalid_request"));
+            }
+            match quantity {
+                None | Some(1) => {}
+                Some(2..=10) if matches!(plan.as_str(), "max" | "max_yearly") => {}
+                Some(_) => return Err(ServiceError::terminal("invalid_request")),
             }
             validate_locale(locale)?;
             validate_onboarding_ab(ab.as_ref())

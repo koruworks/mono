@@ -10,7 +10,7 @@
 //! the same way.
 
 use crate::{MessageBlock, MessageBlockId, MessageBlockKind, MessageId};
-use pulldown_cmark::{Event, Parser};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 
 pub fn finalize_markdown(message_id: MessageId, markdown: &str) -> Vec<MessageBlock> {
     let lines = texts(&split_lines(markdown));
@@ -181,9 +181,22 @@ fn paragraph_end(lines: &[&str], start: usize) -> usize {
 }
 
 fn inline_plain_text(markdown: &str) -> String {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_OLD_FOOTNOTES);
     let mut plain = String::new();
-    for event in Parser::new(markdown) {
+    for event in Parser::new_ext(markdown, options) {
         match event {
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                plain.push('[');
+                plain.push_str(&label);
+                plain.push_str("] ");
+            }
+            Event::FootnoteReference(label) => {
+                plain.push('[');
+                plain.push_str(&label);
+                plain.push(']');
+            }
             Event::Text(text) | Event::Code(text) => plain.push_str(&text),
             Event::SoftBreak | Event::HardBreak => plain.push(' '),
             _ => {}

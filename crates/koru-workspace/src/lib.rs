@@ -245,6 +245,13 @@ pub struct Workspace {
     /// rail redraws on a list rename, and the tag chooser does not. One flag
     /// would make each of them repaint for the other's news.
     lists_changed: bool,
+    /// Cached `KIND_SYSTEM` document IDs from `self.manifest`, keyed by
+    /// workspace + Loro frontiers so unchanged ticks skip a full tree walk.
+    system_ids_cache: Option<(
+        Option<koru_core::WorkspaceId>,
+        loro::Frontiers,
+        Vec<koru_core::DocumentId>,
+    )>,
     /// The page documents of Tasks pages this process is making exist, and
     /// the writing on disk the store has not confirmed for them. See
     /// [`pages`].
@@ -386,6 +393,7 @@ impl Workspace {
             pages: pages::PageRegistry::default(),
             document_purges: document_purge::Reconciliation::default(),
             system: None,
+            system_ids_cache: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -436,6 +444,7 @@ impl Workspace {
             pages: pages::PageRegistry::default(),
             document_purges: document_purge::Reconciliation::default(),
             system: None,
+            system_ids_cache: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -2174,6 +2183,63 @@ impl Workspace {
         Ok(())
     }
 
+    /// Restore a trashed document in `workspace` (which may differ from the
+    /// window's currently open workspace) and wait until the Store confirms
+    /// the manifest write on disk.
+    pub fn restore_document_in(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        id: koru_core::DocumentId,
+    ) -> Result<(), koru_store_core::errors::Error> {
+        if self.current == Some(workspace) {
+            if self.is_document_purged(id) {
+                return Err(koru_store_core::errors::Error::bare(
+                    koru_store_core::errors::Code::InvalidRequest,
+                ));
+            }
+            let manifest = self.manifest.as_mut().ok_or_else(|| {
+                koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::InvalidRequest,
+                    "this workspace is not open on a store",
+                )
+            })?;
+            manifest.restore_document(explore::store_document(id))?;
+            if let Some(session) = &mut self.manifest_session
+                && let Some(batch) = session.publish(manifest)?
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !session.is_durable(batch) && std::time::Instant::now() < deadline {
+                    session.drain(manifest)?;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            self.recover_on_restore(id);
+            return Ok(());
+        }
+        let (segment, root) = self.store.as_ref().ok_or_else(|| {
+            koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::InvalidRequest,
+                "this workspace is not open on a store",
+            )
+        })?;
+        let (mut session, snapshot) = store::StoreSession::join_manifest(
+            segment,
+            root.as_deref(),
+            explore::store_workspace(workspace),
+        )?;
+        let mut manifest = koru_store_core::manifest::Manifest::from_snapshot(&snapshot)?;
+        manifest.restore_document(explore::store_document(id))?;
+        if let Some(batch) = session.publish(&manifest)? {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !session.is_durable(batch) && std::time::Instant::now() < deadline {
+                session.drain(&mut manifest)?;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        session.leave();
+        Ok(())
+    }
+
     /// **Destroy every trashed document.** The one irreversible operation in the
     /// product, and the only caller of `Manifest::remove_document`.
     ///
@@ -2392,10 +2458,16 @@ impl Workspace {
     /// One turn of the sync loop. Returns true if a remote change arrived, in
     /// which case every view over this document has to rebuild.
     pub fn tick(&mut self) -> bool {
-        self.poll_document_retirements();
-        let folder = match &mut self.session {
-            Some(s) => s.tick(&mut self.ws),
-            None => false,
+        {
+            let _w = koru_core::timing::Watch::start("tick.retirements");
+            self.poll_document_retirements();
+        }
+        let folder = {
+            let _w = koru_core::timing::Watch::start("tick.folder");
+            match &mut self.session {
+                Some(s) => s.tick(&mut self.ws),
+                None => false,
+            }
         };
         folder | self.tick_store()
     }
@@ -2448,11 +2520,7 @@ impl Workspace {
         let Some(manifest) = &mut self.manifest else {
             return changed;
         };
-        let listed = manifest
-            .entries()
-            .into_iter()
-            .find(|e| explore::koru_document(e.id) == active)
-            .map(|e| e.title);
+        let listed = manifest.title_of(explore::store_document(active));
         if listed.as_deref() == Some(title.as_str()) {
             return changed;
         }
@@ -2491,7 +2559,13 @@ impl Workspace {
     /// Only the active document publishes, because it is the only one being
     /// typed into.
     fn tick_store(&mut self) -> bool {
-        let mut changed = self.tick_document_purges();
+        // Each part is watched by name. A customer's window spent 170 ms of
+        // every pass in this function, all day, and the log could say only
+        // that it was this function.
+        let mut changed = {
+            let _w = koru_core::timing::Watch::start("tick.purges");
+            self.tick_document_purges()
+        };
         // Accumulated rather than bracketed, because the two halves interleave:
         // the active document publishes and drains, then the background ones
         // drain, then the manifest does both. A single span around the whole
@@ -2504,11 +2578,16 @@ impl Workspace {
         // was in flight. Re-present the current in-memory id set every turn;
         // `SystemSession` only starts work when that set has not been
         // reconciled, and all blocking work stays on its worker.
-        let system_ids = self.system_ids();
+        // The cached ids: reading them from the manifest walks every
+        // document's row, which at ten thousand documents is milliseconds a
+        // pass for an answer that changes when the manifest does.
+        let system_ids = self.cached_system_ids();
         if let Some(system) = &mut self.system {
+            let _w = koru_core::timing::Watch::start("tick.system_reconcile");
             system.reconcile(system_ids, false);
         }
 
+        let _active_watch = koru_core::timing::Watch::start("tick.active");
         if let Some(active) = self.active
             && let Some(session) = self.doc_sessions.get_mut(&active)
         {
@@ -2528,7 +2607,9 @@ impl Workspace {
 
             self.entries_changed |= self.reconcile_title(active);
         }
+        drop(_active_watch);
 
+        let _others_watch = koru_core::timing::Watch::start("tick.others");
         for (id, doc) in self.others.iter_mut() {
             if let Some(session) = self.doc_sessions.get_mut(id) {
                 let d = syncstats::Phase::start();
@@ -2538,8 +2619,10 @@ impl Workspace {
                 draining += d.stop();
             }
         }
+        drop(_others_watch);
 
         if let Some(system) = &mut self.system {
+            let _w = koru_core::timing::Watch::start("tick.system");
             let d = syncstats::Phase::start();
             if system.tick() {
                 // A peer created, renamed or merged a tag, or made a list: the
@@ -2553,10 +2636,19 @@ impl Workspace {
             draining += d.stop();
         }
 
-        changed |= self.tick_pages();
-        self.tick_held_pages();
+        {
+            let _w = koru_core::timing::Watch::start("tick.pages");
+            changed |= self.tick_pages();
+        }
+        {
+            let _w = koru_core::timing::Watch::start("tick.held_pages");
+            self.tick_held_pages();
+        }
 
-        let (_, p, d) = self.sync_manifest();
+        let (_, p, d) = {
+            let _w = koru_core::timing::Watch::start("tick.manifest");
+            self.sync_manifest()
+        };
         publishing += p;
         draining += d;
 
@@ -2578,7 +2670,10 @@ impl Workspace {
             syncstats::turn(publishing, draining, sessions);
         }
 
-        self.buffer_what_is_owed();
+        {
+            let _w = koru_core::timing::Watch::start("tick.buffer");
+            self.buffer_what_is_owed();
+        }
 
         changed
     }

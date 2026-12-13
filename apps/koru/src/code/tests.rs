@@ -187,7 +187,13 @@ fn projection_places_sessions_most_specifically_hides_chat_and_run_sessions_and_
             unpushed: Some(2),
         },
     )]);
-    let sessions = vec![term_home, term_feat, run_session, chat_session, other_session];
+    let sessions = vec![
+        term_home,
+        term_feat,
+        run_session,
+        chat_session,
+        other_session,
+    ];
     let visible = vec![&proj];
     let chat_act = HashMap::new();
     let row_errors = HashMap::new();
@@ -539,7 +545,13 @@ fn start_agent_handles_folder_and_mode_setter_failures_and_interrupted_create() 
     assert!(matches!(out2, StartAgentOutcome::Failed { .. }));
     assert!(ai.sent_calls.lock().unwrap().is_empty());
     assert_eq!(
-        ai.chats.lock().unwrap().get("chat-2").unwrap().agent_working_folder.as_deref(),
+        ai.chats
+            .lock()
+            .unwrap()
+            .get("chat-2")
+            .unwrap()
+            .agent_working_folder
+            .as_deref(),
         Some("D:/repo/.wt/fix-rail")
     );
 
@@ -935,7 +947,10 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
         None,
         ModifiersState::empty(),
     );
-    match home.take_action().expect("expected CreateWorktree with custom folder") {
+    match home
+        .take_action()
+        .expect("expected CreateWorktree with custom folder")
+    {
         CodeHomeAction::CreateWorktree { folder, .. } => {
             assert_eq!(folder, Some(PathBuf::from("D:/custom-wt")));
         }
@@ -998,14 +1013,20 @@ fn worktree_session_discovery_helpers_and_cache() {
         ])
     );
     assert_eq!(
-        resume_session_arguments(ProfileLabel::CodexCli, "01a23e12-3575-7e80-b778-e6ff3c68b194"),
+        resume_session_arguments(
+            ProfileLabel::CodexCli,
+            "01a23e12-3575-7e80-b778-e6ff3c68b194"
+        ),
         Some(vec![
             "resume".into(),
             "01a23e12-3575-7e80-b778-e6ff3c68b194".into()
         ])
     );
     assert_eq!(
-        resume_session_arguments(ProfileLabel::Antigravity, "c0a54371-dae7-414b-b7d5-191dc61cc732"),
+        resume_session_arguments(
+            ProfileLabel::Antigravity,
+            "c0a54371-dae7-414b-b7d5-191dc61cc732"
+        ),
         Some(vec![
             "--resume".into(),
             "c0a54371-dae7-414b-b7d5-191dc61cc732".into()
@@ -1149,7 +1170,13 @@ fn files_pane_tree_expand_collapse_filtering_and_skip_rules() {
     pane.set_filter_for_test(&mut engine, "");
     let mut scene = vello::Scene::new();
     let pane_rect = koru_draw::geometry::Rect::new(600.0, 0.0, 300.0, 500.0);
-    pane.draw(&mut scene, vello::kurbo::Affine::IDENTITY, &mut engine, pane_rect, true);
+    pane.draw(
+        &mut scene,
+        vello::kurbo::Affine::IDENTITY,
+        &mut engine,
+        pane_rect,
+        true,
+    );
 
     // Row 2 (index 2, after `src` and `main.rs`) is `Cargo.toml`.
     // List starts at y = 44 (header) + 10 + 30 (search) + 8 = 92.
@@ -1182,7 +1209,9 @@ fn files_pane_tree_expand_collapse_filtering_and_skip_rules() {
     assert!(enter_handled);
     assert_eq!(
         enter_act,
-        Some(super::files_pane::FilesPaneAction::OpenFile(main_rs.clone()))
+        Some(super::files_pane::FilesPaneAction::OpenFile(
+            main_rs.clone()
+        ))
     );
 
     // Double-click opens the file under the pointer.
@@ -1284,7 +1313,10 @@ fn footer_folder_path_abbreviates_in_middle_to_20_chars() {
     assert_eq!(short.chars().count(), 20);
     assert!(short.starts_with("D:/pro"), "{short}");
     assert!(short.contains('…'), "{short}");
-    assert!(short.ends_with("koru-mono/bots") || short.ends_with("oru-mono/bots"), "{short}");
+    assert!(
+        short.ends_with("koru-mono/bots") || short.ends_with("oru-mono/bots"),
+        "{short}"
+    );
 }
 
 #[test]
@@ -1469,14 +1501,19 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
     let geom = popover
         .geometry_for_test(&agents, 0)
         .expect("open picker computes geometry");
-    let strip = geom.strip.expect("effort strip present for model with levels");
+    let strip = geom
+        .strip
+        .expect("effort strip present for model with levels");
     let high_x = strip.x + strip.w * 0.85;
     let effort_y = strip.y + strip.h * 0.5;
     let (consumed, choice) = popover.pointer_press(&mut engine, &agents, 0, high_x, effort_y);
     assert!(consumed);
     assert!(popover.is_open(), "adjusting effort keeps popover open");
     let picked = choice.expect("clicking High effort emits updated choice");
-    assert_eq!(picked.reasoning, ReasoningChoice::Level(ReasoningLevel::High));
+    assert_eq!(
+        picked.reasoning,
+        ReasoningChoice::Level(ReasoningLevel::High)
+    );
     agents[0].reasoning = picked.reasoning;
 
     // Click the Fast toggle pill in the second footer row.
@@ -1494,7 +1531,9 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
     let geom = popover
         .geometry_for_test(&agents, 0)
         .expect("open picker computes geometry");
-    let fast = geom.fast.expect("fast pill present for model offering fast");
+    let fast = geom
+        .fast
+        .expect("fast pill present for model offering fast");
     let (consumed, choice) = popover.pointer_press(
         &mut engine,
         &agents,
@@ -1505,7 +1544,10 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
     assert!(consumed);
     assert!(popover.is_open(), "toggling fast keeps popover open");
     let picked = choice.expect("clicking Fast toggles fast mode on");
-    assert_eq!(picked.reasoning, ReasoningChoice::Level(ReasoningLevel::High));
+    assert_eq!(
+        picked.reasoning,
+        ReasoningChoice::Level(ReasoningLevel::High)
+    );
     assert_eq!(picked.fast, Some(true));
 }
 
@@ -1677,7 +1719,14 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
     let ws = Workspace::new(WorkspaceDoc::create(koru_core::WorkspaceId::new(), "test").unwrap());
     let images = koru_draw::ImageCache::new();
     let mut scene = Scene::new();
-    view.draw(&mut scene, &ws, &images, Affine::IDENTITY, false, (0.0, 0.0));
+    view.draw(
+        &mut scene,
+        &ws,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
+    );
 
     // Clicking the header menu button (top-right 28×28) emits OpenMenu.
     assert!(view.mouse_down(&mut doc, 1100.0 - 20.0, 22.0, false));
@@ -1714,5 +1763,12 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
     });
     assert!(view.update_data(with_sessions));
     let mut scene2 = Scene::new();
-    view.draw(&mut scene2, &ws, &images, Affine::IDENTITY, false, (0.0, 0.0));
+    view.draw(
+        &mut scene2,
+        &ws,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
+    );
 }

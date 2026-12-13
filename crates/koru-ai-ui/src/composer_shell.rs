@@ -11,34 +11,19 @@ use koru_draw::el::{
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::tokens::{Profile, Space};
-use koru_ui::split_button::SplitButton;
 
 use crate::{BUTTON_H, COMPOSER_PAD_TOP, COMPOSER_TEXT_GAP};
 
 const CONTROL_GAP: f32 = Space::S2.px(Profile::Desktop);
 
-pub(crate) fn controls_width(mode: bool, mic: bool, choice: bool) -> f32 {
-    BUTTON_H
-        + BUTTON_H
-        + CONTROL_GAP
-        + if mode {
-            SplitButton::ACTION_W + SplitButton::RESTING_MENU_W
-        } else {
-            BUTTON_H
-        }
-        + if mic {
-            BUTTON_H + CONTROL_GAP + if choice { BUTTON_H } else { 0.0 }
-        } else {
-            0.0
-        }
+pub(crate) fn controls_width(mic: bool) -> f32 {
+    BUTTON_H + BUTTON_H + CONTROL_GAP + BUTTON_H + if mic { BUTTON_H + CONTROL_GAP } else { 0.0 }
 }
 
 pub(crate) const PLUS: Key = Key::surface("KoruComposer", "add-context");
 pub(crate) const REVIEW: Key = Key::surface("KoruComposer", "routine-review");
 pub(crate) const SEND: Key = Key::surface("KoruComposer", "send");
-pub(crate) const MODE: Key = Key::surface("KoruComposer", "mode");
 pub(crate) const MICROPHONE: Key = Key::surface("KoruComposer", "microphone");
-pub(crate) const MICROPHONE_CHOICE: Key = Key::surface("KoruComposer", "microphone-choice");
 
 pub(crate) struct Shell {
     pub(crate) tree: El,
@@ -79,16 +64,8 @@ impl Shell {
         self.frame.rect_of("ComposerSend").expect("composer send")
     }
 
-    pub(crate) fn mode(&self) -> Option<Rect> {
-        self.frame.rect_of("ComposerModeChevron")
-    }
-
     pub(crate) fn microphone(&self) -> Option<Rect> {
         self.frame.rect_of("ComposerMicrophone")
-    }
-
-    pub(crate) fn microphone_choice(&self) -> Option<Rect> {
-        self.frame.rect_of("ComposerMicrophoneChoice")
     }
 }
 
@@ -103,9 +80,7 @@ pub(crate) fn layout_with_review(
     inline: bool,
     plus_name: &str,
     send_name: &str,
-    mode_name: Option<&str>,
     microphone_name: Option<&str>,
-    microphone_choice_name: Option<&str>,
     review: Option<(&str, f32)>,
 ) -> Shell {
     let text_region = COMPOSER_PAD_TOP + text_height + COMPOSER_TEXT_GAP;
@@ -167,32 +142,13 @@ pub(crate) fn layout_with_review(
                 .semantics(Role::Button)
                 .name_text(name),
         );
-        if let Some(choice_name) = microphone_choice_name {
-            toolbar = toolbar.child(
-                boxed("ComposerMicrophoneChoice")
-                    .w(Length::Runtime(BUTTON_H, "microphone choice width"))
-                    .h(Length::Runtime(BUTTON_H, "action button height"))
-                    .id(MICROPHONE_CHOICE)
-                    .hit()
-                    .action(Action::Click)
-                    .semantics(Role::Button)
-                    .name_text(choice_name),
-            );
-        }
         toolbar = toolbar.child(
             boxed("ComposerMicrophoneGap")
                 .w(Length::Runtime(Space::S2.px(Profile::Desktop), "send gap")),
         );
     }
     let send = boxed("ComposerSend")
-        .w(Length::Runtime(
-            if mode_name.is_some() {
-                SplitButton::ACTION_W
-            } else {
-                BUTTON_H
-            },
-            "send action width",
-        ))
+        .w(Length::Runtime(BUTTON_H, "send action width"))
         .h(Length::Runtime(BUTTON_H, "action button height"))
         .id(SEND)
         .hit()
@@ -200,32 +156,7 @@ pub(crate) fn layout_with_review(
         .action(Action::Click)
         .semantics(Role::Button)
         .name_text(send_name);
-    toolbar = if let Some(mode_name) = mode_name {
-        toolbar.child(
-            row("ComposerSplitButton")
-                .w(Length::Runtime(
-                    SplitButton::ACTION_W + SplitButton::RESTING_MENU_W,
-                    "split button width",
-                ))
-                .child(send)
-                .child(
-                    boxed("ComposerModeChevron")
-                        .w(Length::Runtime(
-                            SplitButton::RESTING_MENU_W,
-                            "mode menu target width",
-                        ))
-                        .h(Length::Runtime(BUTTON_H, "action button height"))
-                        .id(MODE)
-                        .hit()
-                        .focusable()
-                        .action(Action::Click)
-                        .semantics(Role::Button)
-                        .name_text(mode_name),
-                ),
-        )
-    } else {
-        toolbar.child(send)
-    };
+    toolbar = toolbar.child(send);
     let mut body = col("ComposerBox")
         .pad_top(if inline { Space::S1 } else { Space::S0 })
         .pad_bottom(if inline { Space::S1 } else { Space::S2 })
@@ -251,9 +182,7 @@ pub(crate) fn layout(
     inline: bool,
     plus_name: &str,
     send_name: &str,
-    mode_name: Option<&str>,
     microphone_name: Option<&str>,
-    microphone_choice_name: Option<&str>,
 ) -> Shell {
     layout_with_review(
         rect,
@@ -262,9 +191,7 @@ pub(crate) fn layout(
         inline,
         plus_name,
         send_name,
-        mode_name,
         microphone_name,
-        microphone_choice_name,
         None,
     )
 }
@@ -283,8 +210,6 @@ mod tests {
                 false,
                 "Add",
                 "Send",
-                None,
-                None,
                 None,
                 Some(("Needs you: 8", 58.0)),
             );
@@ -308,9 +233,7 @@ mod tests {
             true,
             "Add context",
             "Send",
-            Some("Mode"),
             Some("Dictate"),
-            Some("Microphone"),
         );
         let text = shell.text();
         assert!(shell.plus().x + shell.plus().w <= text.x);
@@ -327,24 +250,16 @@ mod tests {
         assert!(text.x + text.w <= shell.model().x);
         assert!(shell.model().x + shell.model().w <= shell.microphone().unwrap().x);
         assert_eq!(shell.microphone().unwrap().h, shell.send().h);
-        assert_eq!(shell.microphone_choice().unwrap().h, shell.send().h);
+        assert!(shell.frame.rect_of("ComposerMicrophoneChoice").is_none());
+        assert!(shell.frame.rect_of("ComposerModeChevron").is_none());
+        assert!(shell.frame.rect_of("ComposerSplitButton").is_none());
         assert!(shell.frame.diagnostics.is_empty());
     }
 
     #[test]
     fn shell_parts_share_frame_geometry_and_ancestry() {
         let rect = Rect::new(10.0, 20.0, 360.0, 130.0);
-        let shell = layout(
-            rect,
-            46.0,
-            28.0,
-            false,
-            "Add context",
-            "Send",
-            None,
-            None,
-            None,
-        );
+        let shell = layout(rect, 46.0, 28.0, false, "Add context", "Send", None);
         assert!(
             shell.frame.diagnostics.is_empty(),
             "{:?}",
@@ -384,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn split_send_keeps_the_menu_target_after_the_action() {
+    fn microphone_sits_directly_before_single_send_button() {
         let shell = layout(
             Rect::new(10.0, 20.0, 360.0, 130.0),
             0.0,
@@ -392,47 +307,20 @@ mod tests {
             false,
             "Add context",
             "Send",
-            Some("Approval mode"),
-            None,
-            None,
+            Some("Dictate"),
         );
         assert!(shell.frame.diagnostics.is_empty());
-        let send = shell.send();
-        let mode = shell.mode().expect("mode menu target");
-        let group = shell.frame.rect_of("ComposerSplitButton").unwrap();
-        assert_eq!(group.w, SplitButton::ACTION_W + SplitButton::RESTING_MENU_W);
-        assert_eq!(send.x, group.x);
-        assert_eq!(send.w, SplitButton::ACTION_W);
-        assert_eq!(send.x + send.w, mode.x);
-        assert_eq!(shell.frame.hit_at(mode.x + 1.0, mode.y + 1.0), Some(MODE));
-    }
-
-    #[test]
-    fn microphone_and_chooser_have_their_own_space_before_send() {
-        let shell = layout(
-            Rect::new(10.0, 20.0, 360.0, 130.0),
-            0.0,
-            74.0,
-            false,
-            "Add context",
-            "Send",
-            Some("Approval mode"),
-            Some("Dictate"),
-            Some("Choose microphone"),
-        );
-        let chooser = shell.microphone_choice().unwrap();
         let microphone = shell.microphone().unwrap();
         let send = shell.send();
-        assert_eq!(microphone.x + microphone.w, chooser.x);
-        assert_eq!(send.x - chooser.x - chooser.w, 8.0);
+        assert_eq!(send.w, BUTTON_H);
+        assert_eq!(send.x - microphone.x - microphone.w, 8.0);
         assert_eq!(microphone.x - shell.model().x - shell.model().w, 8.0);
         assert_eq!(
             shell.frame.hit_at(microphone.x + 1.0, microphone.y + 1.0),
             Some(MICROPHONE)
         );
-        assert_eq!(
-            shell.frame.hit_at(chooser.x + 1.0, chooser.y + 1.0),
-            Some(MICROPHONE_CHOICE)
-        );
+        assert!(shell.frame.rect_of("ComposerMicrophoneChoice").is_none());
+        assert!(shell.frame.rect_of("ComposerModeChevron").is_none());
+        assert!(shell.frame.rect_of("ComposerSplitButton").is_none());
     }
 }

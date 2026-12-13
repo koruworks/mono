@@ -1,0 +1,24 @@
+[package]
+rust-version.workspace = true
+name = "koru-process-stats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "What this process is using: memory, processor time and its threads."
+
+# A leaf: the operating system's own calls and nothing else, so a library that
+# only wants one number for a log line does not inherit a logging framework.
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+    # The working set (`GetProcessMemoryInfo`).
+    "Win32_System_ProcessStatus",
+] }

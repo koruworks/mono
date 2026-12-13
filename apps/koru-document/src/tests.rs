@@ -15,6 +15,7 @@ use koru_workspace_host::{
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+mod find;
 mod ime_tests;
 mod resident;
 
@@ -4090,7 +4091,7 @@ fn right_clicking_a_chip_offers_that_chip_and_not_the_paragraph() {
         vec![
             "Go to task".to_owned(),
             "Complete".to_owned(),
-            "Edit due date\u{2026}".to_owned(),
+            "Edit due date".to_owned(),
             "Clear due date".to_owned(),
             "-".to_owned(),
             "Remove from Tasks".to_owned(),
@@ -4099,7 +4100,7 @@ fn right_clicking_a_chip_offers_that_chip_and_not_the_paragraph() {
         "the chip's own rows, and nothing about the paragraph"
     );
     assert!(
-        !labels.iter().any(|l| l == "Paste" || l == "Color\u{2026}"),
+        !labels.iter().any(|l| l == "Paste" || l == "Color"),
         "no clipboard rows and no block attribute rows: {labels:?}"
     );
 
@@ -5854,5 +5855,105 @@ fn a_failed_image_leaves_nothing_behind() {
     assert!(
         !View::end_image_import(&mut view, ImageTicket(2)),
         "a ticket this tab never drew is not its business"
+    );
+}
+
+/// External rich paste of a same-style nested bullet list (e.g., from HTML or
+/// Markdown) builds ADR-45's single-ListBlock shape with direct-child nesting,
+/// so `Shift+Tab` outdents a nested item in one keypress instead of getting
+/// caught on a phantom inner `ListBlock`.
+#[test]
+fn rich_paste_same_style_nested_bullets_use_one_list_block_and_outdent_cleanly() {
+    use koru_editor::Editing;
+    let (mut ws, mut view) = document();
+    view.editor.view.active = true;
+    let list = |text: &str, depth| {
+        RichBlock::Text(RichTextBlock {
+            text: text.into(),
+            list: Some(RichListSpec {
+                style: koru_core::ListStyle::Bullet,
+                depth,
+            }),
+            heading: None,
+            kind: RichTextKind::Paragraph,
+            runs: Vec::new(),
+            links: Vec::new(),
+        })
+    };
+    let blocks = vec![
+        list("Databases", 0),
+        list("Hosted or local", 1),
+        list("Notion doing it", 1),
+        list("Calendar", 0),
+        list("Long term", 1),
+    ];
+
+    View::paste_rich(&mut view, &mut ws, None, &blocks);
+
+    let root = view.editor.body.root.expect("document root");
+    let list_blocks = ws
+        .walk_under(root)
+        .unwrap()
+        .into_iter()
+        .filter(|(id, _)| ws.kind_of(*id) == Some(Kind::ListBlock))
+        .count();
+    assert_eq!(
+        list_blocks, 1,
+        "same-style nested bullets must share one ListBlock container"
+    );
+
+    let rows: Vec<_> = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .filter(|row| !row.is_title)
+        .map(|row| (row.text.as_str(), row.list_style, row.depth))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("", None, 0),
+            ("Databases", Some(koru_core::ListStyle::Bullet), 1),
+            ("Hosted or local", Some(koru_core::ListStyle::Bullet), 2),
+            ("Notion doing it", Some(koru_core::ListStyle::Bullet), 2),
+            ("Calendar", Some(koru_core::ListStyle::Bullet), 1),
+            ("Long term", Some(koru_core::ListStyle::Bullet), 2),
+        ]
+    );
+
+    // One Shift+Tab on "Hosted or local" promotes it to depth 1 and keeps its
+    // following sibling ("Notion doing it") nested beneath it in document order.
+    let hosted = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .find(|row| row.text == "Hosted or local")
+        .unwrap()
+        .id;
+    view.editor.body.focus_on(hosted);
+    view.editor.place_caret(0);
+    view.editor.reflow();
+    assert!(view.key(&mut ws, &named(NamedKey::Tab), None, ModifiersState::SHIFT));
+
+    let after: Vec<_> = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .filter(|row| !row.is_title)
+        .map(|row| (row.text.as_str(), row.list_style, row.depth))
+        .collect();
+    assert_eq!(
+        after,
+        vec![
+            ("", None, 0),
+            ("Databases", Some(koru_core::ListStyle::Bullet), 1),
+            ("Hosted or local", Some(koru_core::ListStyle::Bullet), 1),
+            ("Notion doing it", Some(koru_core::ListStyle::Bullet), 2),
+            ("Calendar", Some(koru_core::ListStyle::Bullet), 1),
+            ("Long term", Some(koru_core::ListStyle::Bullet), 2),
+        ]
     );
 }

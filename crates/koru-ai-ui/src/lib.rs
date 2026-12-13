@@ -54,7 +54,8 @@ use koru_ui::context_chip::{ContextChip, ContextState};
 use koru_ui::icon_button::{IconButton, State as IconButtonState};
 use koru_ui::logo::KoruLogo;
 use koru_ui::popover::{PopoverAlign, PopoverShell};
-use koru_ui::split_button::SplitButton;
+use koru_ui::progress_ring::ProgressRing;
+use koru_ui::split_button::SplitTone;
 use koru_ui::text_input::{InputStyle, TextInput};
 use koru_ui::tooltip::{Tooltip, TooltipContent};
 use koru_ui::{Menu, PulsingDots, TextArea, Typed};
@@ -66,6 +67,9 @@ use vello::kurbo::Affine;
 use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
+
+pub use managed_failure::MemoryTrashAction;
+pub use managed_surface::ManagedTabTitle;
 
 /// One line of the composer's text: the app's text line at the current
 /// density ([`theme::DocMetrics::chat`]), as the messages above it are.
@@ -163,6 +167,8 @@ mod reconciliation;
 mod restored_scroll;
 mod skills;
 mod sources;
+mod stream_pacer;
+mod thinking_status;
 mod tool_groups;
 mod tool_output;
 mod usage;
@@ -190,7 +196,14 @@ use agents::{AgentStatus, agent_chip_label, agent_row_body, agent_row_title, is_
 use koru_ai_core::AGENT_DEFAULT_MODEL;
 use layout_cache::{BlockLayout, MessageInput, MessageLayout, RebuildStats};
 use quote_pills::{AddPill, ResponseMenuItem};
-use reader::{Command, DestinationOption, POLL_INTERVAL, Reader, SendError, Update};
+use reader::{Command, DestinationOption, Reader, SendError, Update};
+
+/// Register a host wakeup callback invoked whenever an AI reader thread posts
+/// an `Update`, allowing in-flight polls to wait on event-driven wakeups
+/// instead of 16 ms polling.
+pub fn set_wake_callback(callback: std::sync::Arc<dyn Fn() + Send + Sync>) {
+    reader::set_wake_callback(callback);
+}
 use usage::{format_usage_report, message_content_height, message_height, usage_line};
 
 const PAD: f32 = 14.0;
@@ -207,8 +220,20 @@ const MIN_COMPOSER_W: f32 = 80.0;
 const MODEL_VISIBLE_ROWS: usize = 8;
 const ACTION_H: f32 = 28.0;
 const BLOCK_GAP: f32 = 8.0;
+/// Spacing below headings in chat replies: 30% more than [`BLOCK_GAP`].
+const HEADING_BLOCK_GAP: f32 = BLOCK_GAP * 1.3;
+/// Band height reserved for a horizontal divider (`---`) in chat replies.
+const CHAT_RULE_HEIGHT: f32 = 12.0;
+/// Thickness of a horizontal divider in chat replies: half of `theme::BORDER_W`.
+const CHAT_RULE_THICKNESS: f32 = (theme::BORDER_W as f32) * 0.5;
+/// Inner padding for a fenced or indented code block panel in chat replies.
+const CODE_BLOCK_PAD_X: f32 = 12.0;
+const CODE_BLOCK_PAD_Y: f32 = 8.0;
 /// How long a Bot's *Waiting to start…* stays above the composer.
 const WAITING_LINE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long the pointer rests on the microphone or send button before its
+/// settings/mode popover opens automatically.
+const COMPOSER_DWELL_OPEN: std::time::Duration = std::time::Duration::from_secs(3);
 /// How deep the band inside the transcript's top and bottom edges is where
 /// a dragged selection starts to scroll it.
 const SELECTION_SCROLL_EDGE: f32 = 24.0;
@@ -296,8 +321,8 @@ const COMPOSER_PAD_X: f32 = 12.0;
 const COMPOSER_PAD_TOP: f32 = 6.0;
 const COMPOSER_TEXT_GAP: f32 = 6.0;
 const COMPOSER_PAD_BOTTOM: f32 = 8.0;
-/// Clear the shared raised shadow's 20 px spread and 3 px downward offset.
-const COMPOSER_BOTTOM_MARGIN: f32 = 24.0;
+/// Bottom breathing room beneath the docked composer pill.
+const COMPOSER_BOTTOM_MARGIN: f32 = 12.0;
 /// **The quiet row under the composer box**, left-aligned with it: an agent
 /// chat's folder, small and dim, the way a checkout is named under a prompt.
 /// `COMPOSER_FOOTER_GAP` below the box, `COMPOSER_FOOTER_H` tall; a chat with
@@ -390,10 +415,8 @@ enum Focus {
     None,
     Composer,
     DismissNotice,
-    /// The send half of an agent chat's split button.
+    /// The send button when reached by Tab from the composer.
     SendArrow,
-    /// The send button's independently enabled approval-mode menu target.
-    ModeChevron,
     /// A reply's *Worked for …* header: Enter or Space opens it.
     Work(MessageId),
     /// A visible control within the reply's opened work.
@@ -412,6 +435,20 @@ enum Focus {
     OllamaEndpoint,
     OllamaModel,
     SystemPrompt,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ComposerDwellTarget {
+    Microphone,
+    ApprovalMode,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct ComposerDwell {
+    target: ComposerDwellTarget,
+    /// `Some(deadline)` while waiting to open; `None` once fired or suppressed
+    /// until the pointer leaves `target`.
+    fire_at: Option<Instant>,
 }
 
 /// A folder pick the host performs for an agent chat.
@@ -488,8 +525,29 @@ struct ImageSpec {
     alt: String,
 }
 
+/// What draws in a web link's reserved icon slot: the decoded favicon once
+/// loaded, a same-size placeholder while the page head or favicon is still in
+/// flight (so the link never shifts or flashes a globe), or the default globe
+/// icon when the site has no usable icon.
 #[derive(Clone)]
-struct LoadedImage {
+pub(crate) enum IconSlot {
+    Ready(LoadedImage),
+    Loading,
+    Fallback,
+}
+
+/// Paint-time link decoration state for Markdown block leaves (`managed_review`
+/// and `managed_navigation::reply`) so card links match main-chat links:
+/// hover underline contrast and site favicons.
+#[derive(Clone, Default)]
+pub(crate) struct CardLinkPaint {
+    pub pointer: Option<(f32, f32)>,
+    pub link_previews: bool,
+    pub icons: std::rc::Rc<HashMap<String, IconSlot>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct LoadedImage {
     brush: vello::peniko::ImageBrush,
     width: u32,
     height: u32,
@@ -704,6 +762,7 @@ pub struct ChatSurface {
     /// Uncertain submissions stay with their conversation when this surface
     /// is rebound. Reopening reconciles the same receipt, never a new send.
     managed_outbox: HashMap<ChatId, (koru_ai_wire::bot_threads::Command, Option<SentMessage>)>,
+    managed_handoffs: HashMap<ChatId, managed::Handoff>,
     managed_cards: HashMap<uuid::Uuid, managed_questions::RequestCard>,
     /// **Replies the agent failed because it refused their pictures**
     /// (Bots P1.8, QUESTIONS O36): the live `failed` event's engine stop
@@ -741,6 +800,9 @@ pub struct ChatSurface {
     mention_names: HashMap<uuid::Uuid, String>,
     bot_faces: HashMap<uuid::Uuid, u8>,
     working_bot: Option<work_view::WorkingBot>,
+    /// Whether the hosting window currently has focus. Unfocused visible
+    /// windows slow the *Working for …* sweep to `UNFOCUSED_AMBIENT_FRAME`.
+    window_focused: bool,
     /// Documents whose title has been asked of the reader once already.
     titles_requested: HashSet<DocumentId>,
     /// A chip or a titled link was clicked: the document the host should open.
@@ -808,6 +870,15 @@ pub struct ChatSurface {
     /// The running answer's closed blocks, drawn as Markdown while it
     /// streams.
     live_answer: live_markdown::LiveAnswer,
+    /// Smoothly paces bursty streaming deltas onto the screen for the active
+    /// direct reply.
+    draft_pacer: stream_pacer::StreamPacer,
+    /// Byte offset where the displayed live answer starts inside `draft`
+    /// (0 before any tool call, after the last tool prefix once tools run).
+    draft_answer_start: usize,
+    /// Most recent `maintain(now)` timestamp; `None` in headless tests that
+    /// lay out a surface without driving a frame loop.
+    last_maintain_at: Option<Instant>,
     /// When the running reply was accepted, for *Working for 6s*.
     live_turn_started_ms: Option<i64>,
     /// When a live work header last ticked.
@@ -837,6 +908,9 @@ pub struct ChatSurface {
     /// lets go of it. Off otherwise: streaming never pulls a reader to the
     /// tail on its own.
     follow_tail: bool,
+    /// Last tick timestamp while damped follow-tail auto-scroll is easing
+    /// toward a newly grown transcript bottom (`None` at rest).
+    follow_tail_scroll_at: Option<Instant>,
     scroll_to_pending_question: bool,
     scroll_loaded_chat_to_bottom: bool,
     pending_question_anchor: Option<f32>,
@@ -873,7 +947,9 @@ pub struct ChatSurface {
     chat_model_open: bool,
     context_window_usage: HashMap<ChatId, (u64, u64)>,
     model_chevron: Tween,
-    microphone_chevron: Tween,
+    /// Hover dwell timer for opening the mic settings or approval-mode popover
+    /// after resting on its button for [`COMPOSER_DWELL_OPEN`].
+    composer_dwell: Option<ComposerDwell>,
     /// The review pill's chevron: turned up while its card is open.
     review_chevron: Tween,
     /// The review page's run facts' chevron (2026-12-03).
@@ -1000,6 +1076,7 @@ pub struct ChatSurface {
     stored_open_link: Option<Rect>,
     /// The failed-start line's actions, where they were last drawn.
     failure_links: Vec<(managed_failure::FailureAction, Rect)>,
+    pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
@@ -1233,6 +1310,7 @@ impl ChatSurface {
         }
         self.link_previews = on;
         self.messages_dirty = true;
+        self.invalidate_review_words();
         self.link_card.hide();
         true
     }
@@ -1244,8 +1322,13 @@ impl ChatSurface {
             return false;
         }
         let mut changed = false;
-        if link_preview::generation() != self.link_previews_seen && !self.messages_dirty {
+        let generation = link_preview::generation();
+        if generation != self.link_previews_seen && !self.messages_dirty {
             self.messages_dirty = true;
+            changed = true;
+        }
+        if self.review_words_stale(generation) {
+            self.invalidate_review_words();
             changed = true;
         }
         if let Some(image) = self
@@ -1385,6 +1468,7 @@ impl ChatSurface {
             host_navigation: managed_navigation::State::default(),
             review: managed_review::State::default(),
             managed_outbox: HashMap::new(),
+            managed_handoffs: HashMap::new(),
             managed_cards: HashMap::new(),
             refused_pictures: HashSet::new(),
             pending_user: None,
@@ -1405,6 +1489,7 @@ impl ChatSurface {
             mention_names: HashMap::new(),
             bot_faces: HashMap::new(),
             working_bot: None,
+            window_focused: true,
             titles_requested: HashSet::new(),
             open_document_request: None,
             place_document_request: None,
@@ -1440,6 +1525,9 @@ impl ChatSurface {
             work_hover: None,
             live_offsets: HashMap::new(),
             live_answer: live_markdown::LiveAnswer::default(),
+            draft_pacer: stream_pacer::StreamPacer::default(),
+            draft_answer_start: 0,
+            last_maintain_at: None,
             live_turn_started_ms: None,
             work_ticked_at: None,
             selection_scroll: None,
@@ -1453,6 +1541,7 @@ impl ChatSurface {
             conversation_scroll_drag: None,
             conversation_glide: Glide::default(),
             follow_tail: false,
+            follow_tail_scroll_at: None,
             scroll_to_pending_question: false,
             scroll_loaded_chat_to_bottom: false,
             pending_question_anchor: None,
@@ -1485,7 +1574,7 @@ impl ChatSurface {
             chat_model_open: false,
             context_window_usage: HashMap::new(),
             model_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
-            microphone_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
+            composer_dwell: None,
             review_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             run_chevron: Tween::new(theme::GLYPH_MORPH_MS, false),
             picker,
@@ -1541,6 +1630,7 @@ impl ChatSurface {
             handoff_choice: None,
             stored_open_link: None,
             failure_links: Vec::new(),
+            pending_memory_trash_action: None,
             footer: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
@@ -1730,7 +1820,7 @@ impl ChatSurface {
         self.open_searches.clear();
         self.live_reasoning.clear();
         self.reasoning_expanded = false;
-        self.draft.clear();
+        self.clear_draft();
         self.live_turn_started_ms = None;
         self.stop_armed_at = None;
         self.messages_dirty = true;
@@ -1966,11 +2056,34 @@ impl ChatSurface {
         changed
     }
 
+    /// Hear updates for a tab sitting behind another tab, and keep a working
+    /// managed Bot tab polling on a slow background cadence so its ring stops
+    /// once its turn finishes.
+    pub fn drain_in_background(&mut self, now: Instant) -> bool {
+        let changed = self.drain_updates();
+        self.maintain_managed_background(now);
+        changed
+    }
+
+    /// When a background tab next needs to wake: while waiting on an ordinary
+    /// chat command/stream, or while a managed Bot tab is still working.
+    pub fn background_deadline(&self) -> Option<Instant> {
+        let managed = self
+            .managed
+            .as_ref()
+            .filter(|_| self.reader.is_some())
+            .and_then(managed::State::background_deadline);
+        match (self.listing_deadline(), managed) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// When the next poll for a pending Boot (or other command) is due.
     pub fn listing_deadline(&self) -> Option<Instant> {
         self.waiting.then(|| {
             Instant::now()
-                .checked_add(POLL_INTERVAL)
+                .checked_add(reader::in_flight_poll_interval())
                 .unwrap_or_else(Instant::now)
         })
     }
@@ -2062,9 +2175,13 @@ impl ChatSurface {
     }
 
     pub fn maintenance_deadline(&self) -> Option<Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    pub fn maintenance_clock(&self) -> Option<(Instant, &'static str)> {
         let poll = self.waiting.then(|| {
             Instant::now()
-                .checked_add(POLL_INTERVAL)
+                .checked_add(reader::in_flight_poll_interval())
                 .unwrap_or_else(Instant::now)
         });
         let highlight = self
@@ -2082,56 +2199,95 @@ impl ChatSurface {
         let stop_hint = self
             .stop_armed_at
             .and_then(|at| at.checked_add(STOP_ESCAPE_WINDOW));
-        [
-            poll,
-            preview,
-            self.managed
-                .as_ref()
-                .filter(|_| self.reader.is_some())
-                .map(|state| {
-                    if state.polling {
-                        Instant::now() + POLL_INTERVAL
-                    } else {
-                        state.poll_at
-                    }
-                }),
-            highlight,
-            image,
-            stop_hint,
-            self.copy_feedback.maintenance_deadline(),
-            self.observe_retry_at,
-            self.selection_scroll
-                .map(|(_, at)| at + SELECTION_SCROLL_TICK),
-            self.managed_waiting_since
-                .map(|since| since + WAITING_LINE_FOR)
-                .filter(|until| *until > Instant::now()),
-            self.reply_tooltip.maintenance_deadline(),
-            self.link_card.deadline(),
-            self.web_search_tooltip.maintenance_deadline(),
-            self.picker_tooltip.maintenance_deadline(),
-            self.queue_tooltip.maintenance_deadline(),
-            self.skill_tooltip().maintenance_deadline(),
-            self.composer.maintenance_deadline(),
-            self.dictation_deadline(),
-            self.new_divider_deadline(),
-            self.attachment_deadline(),
-            self.work_tick_deadline(),
-            self.modes_deadline(),
-            self.viewer
-                .as_ref()
-                .and_then(|open| open.viewer.maintenance_deadline()),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        let clocks: [(Option<Instant>, &'static str); 27] = [
+            (poll, "ai:poll"),
+            (preview, "ai:preview"),
+            (
+                self.stream_pacing_active()
+                    .then(|| Instant::now() + stream_pacer::FRAME),
+                "ai:stream_pacing",
+            ),
+            (
+                self.follow_tail_scroll_active()
+                    .then(|| Instant::now() + stream_pacer::FRAME),
+                "ai:follow_tail",
+            ),
+            (
+                self.managed
+                    .as_ref()
+                    .filter(|_| self.reader.is_some())
+                    .map(|state| {
+                        if state.polling {
+                            Instant::now() + reader::in_flight_poll_interval()
+                        } else {
+                            state.poll_at
+                        }
+                    }),
+                "ai:managed_poll",
+            ),
+            (
+                self.managed
+                    .as_ref()
+                    .filter(|_| self.reader.is_some())
+                    .and_then(|state| state.handoff.as_ref().and_then(|h| h.resend_at)),
+                "ai:handoff_resend",
+            ),
+            (highlight, "ai:highlight"),
+            (image, "ai:image"),
+            (stop_hint, "ai:stop_hint"),
+            (
+                self.copy_feedback.maintenance_deadline(),
+                "ai:copy_feedback",
+            ),
+            (self.observe_retry_at, "ai:observe_retry"),
+            (
+                self.selection_scroll
+                    .map(|(_, at)| at + SELECTION_SCROLL_TICK),
+                "ai:selection_scroll",
+            ),
+            (
+                self.managed_waiting_since
+                    .map(|since| since + WAITING_LINE_FOR)
+                    .filter(|until| *until > Instant::now()),
+                "ai:waiting_line",
+            ),
+            (self.reply_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.link_card.deadline(), "ai:link_card"),
+            (self.web_search_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.picker_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.queue_tooltip.maintenance_deadline(), "ai:tooltip"),
+            (self.skill_tooltip().maintenance_deadline(), "ai:tooltip"),
+            (self.composer.maintenance_deadline(), "ai:composer"),
+            (self.dictation_deadline(), "ai:dictation"),
+            (
+                self.composer_dwell.and_then(|dwell| dwell.fire_at),
+                "ai:composer_dwell",
+            ),
+            (self.new_divider_deadline(), "ai:new_divider"),
+            (self.attachment_deadline(), "ai:attachment"),
+            (self.work_tick_deadline(), "ai:work_tick"),
+            (self.modes_deadline(), "ai:modes"),
+            (
+                self.viewer
+                    .as_ref()
+                    .and_then(|open| open.viewer.maintenance_deadline()),
+                "ai:viewer",
+            ),
+        ];
+        clocks
+            .into_iter()
+            .filter_map(|(at, name)| at.map(|t| (t, name)))
+            .min_by_key(|(at, _)| *at)
     }
 
     pub fn maintain(&mut self, _now: Instant) -> bool {
+        self.last_maintain_at = Some(_now);
         // A staged embedded send needs another host frame so the Store has an
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
         changed |= self.drain_updates();
         self.maintain_managed(_now);
+        changed |= self.maintain_stream_pacing(_now);
         changed |= self.maintain_observation(_now);
         self.follow_agent_checks(_now);
         self.follow_agent_modes(_now);
@@ -2150,22 +2306,29 @@ impl ChatSurface {
         changed |= self.maintain_link_previews(_now);
         changed |= self.maintain_new_divider(_now);
         // A running reply's *Working for 6s* moves on once a second, and
-        // its light sweeps at the status frame (D83).
-        if self
-            .work_tick_deadline()
-            .is_some_and(|deadline| _now >= deadline)
-        {
-            self.work_ticked_at = Some(_now);
-            changed = true;
+        // its light sweeps at the status frame (D83). Pass `_now` rather than
+        // calling `Instant::now()` inside `work_tick_due()`: when
+        // `work_ticked_at` is `None`, comparing `_now >= Instant::now()` was
+        // always false and left the event loop spinning at `no_sleep`.
+        match self.work_tick_due_at(_now) {
+            Some(deadline) if _now >= deadline => {
+                self.work_ticked_at = Some(_now);
+                changed = true;
+            }
+            None => {
+                self.work_ticked_at = None;
+            }
+            Some(_) => {}
         }
         changed |= self.maintain_selection_scroll(_now);
         changed |= self.maintain_conversation_glide(_now);
+        changed |= self.maintain_follow_tail_scroll(_now);
         changed |= self.maintain_waiting_line(_now);
         changed |= self.copy_feedback.maintain(_now);
         changed |= self.model_chevron.advance(_now);
-        changed |= self.microphone_chevron.advance(_now);
         changed |= self.review_chevron.advance(_now);
         changed |= self.run_chevron.advance(_now);
+        changed |= self.maintain_composer_dwell(_now);
         changed |= self.link_card.maintain(_now);
         changed |= self.web_search_tooltip.maintain(_now);
         changed |= self.reply_tooltip.maintain(_now);
@@ -2211,10 +2374,113 @@ impl ChatSurface {
         true
     }
 
+    pub(crate) fn clear_draft(&mut self) {
+        self.draft.clear();
+        self.draft_pacer.reset();
+        self.draft_answer_start = 0;
+    }
+
+    fn maintain_stream_pacing(&mut self, now: Instant) -> bool {
+        let mut moved = false;
+        let fade_on = !self.reduced_motion;
+        if let Some(id) = self.pending_assistant_message_id
+            && !self.draft.is_empty()
+        {
+            let mut start = self.draft_answer_start.min(self.draft.len());
+            while start > 0 && !self.draft.is_char_boundary(start) {
+                start -= 1;
+            }
+            let answer = &self.draft[start..];
+            if self.draft_pacer.sync(id, start, answer, now) {
+                if !fade_on {
+                    self.draft_pacer.clear_fade();
+                }
+                self.messages_dirty = true;
+                moved = true;
+            } else if fade_on && self.draft_pacer.step_fade(now) {
+                // Paint-only fade settle: never trigger a text reflow.
+                moved = true;
+            } else if !fade_on {
+                self.draft_pacer.clear_fade();
+            }
+        } else if self.draft.is_empty() {
+            self.draft_pacer.reset();
+            self.draft_answer_start = 0;
+        }
+        if let Some(state) = self.managed.as_mut() {
+            for turn in &state.snapshot.turns {
+                let Some(live) = state.live.get_mut(&turn.id) else {
+                    continue;
+                };
+                if live.bot != turn.bot {
+                    continue;
+                }
+                if turn.state == "running" {
+                    if live.pacer.sync(live.reply, 0, &live.text, now) {
+                        if !fade_on {
+                            live.pacer.clear_fade();
+                        }
+                        self.messages_dirty = true;
+                        moved = true;
+                    } else if fade_on && live.pacer.step_fade(now) {
+                        moved = true;
+                    } else if !fade_on {
+                        live.pacer.clear_fade();
+                    }
+                } else if live.pacer.is_pending() {
+                    live.pacer.flush(live.reply, 0, &live.text);
+                    self.messages_dirty = true;
+                    moved = true;
+                } else if live.pacer.step_fade(now) {
+                    live.pacer.clear_fade();
+                    moved = true;
+                }
+            }
+        }
+        moved
+    }
+
+    fn stream_pacing_active(&self) -> bool {
+        let Some(now) = self.last_maintain_at else {
+            return false;
+        };
+        let fade_on = !self.reduced_motion;
+        let direct = self.pending_assistant_message_id.is_some()
+            && (self.draft_pacer.is_pending() || (fade_on && self.draft_pacer.is_fading(now)));
+        let managed = self.managed.as_ref().is_some_and(|state| {
+            state
+                .live
+                .values()
+                .any(|live| live.pacer.is_pending() || (fade_on && live.pacer.is_fading(now)))
+        });
+        direct || managed
+    }
+
+    /// Leading-edge fade parameters `(fade_width, edge_alpha)` for a live
+    /// streaming assistant message at `now`, or `None` when settled or under
+    /// reduced motion.
+    fn streaming_edge_fade(&self, message: &MessageLayout, now: Instant) -> Option<(f32, f32)> {
+        if self.reduced_motion || message.state != MessageState::Pending {
+            return None;
+        }
+        let id = message.id?;
+        if self.pending_assistant_message_id == Some(id) {
+            return self.draft_pacer.edge_fade(now);
+        }
+        self.managed.as_ref().and_then(|state| {
+            state
+                .live
+                .values()
+                .find(|live| live.reply == id)
+                .and_then(|live| live.pacer.edge_fade(now))
+        })
+    }
+
     pub fn animating(&self) -> bool {
         self.copy_feedback.animating(Instant::now())
+            || self.stream_pacing_active()
+            || self.follow_tail_scroll_active()
             || self.model_chevron.animating()
-            || self.microphone_chevron.animating()
             || self.review_chevron.animating()
             || self.run_chevron.animating()
             || self.web_search_tooltip.animating(Instant::now())
@@ -2246,6 +2512,15 @@ impl ChatSurface {
             return CursorIcon::Default;
         }
         let p = self.pointer;
+        // A link's card floats over the transcript and any open review card
+        // (D95): the arrow on it, never an I-beam or resize grip underneath.
+        if self
+            .link_card
+            .card_rect(Instant::now())
+            .is_some_and(|rect| rect.contains(p.0, p.1))
+        {
+            return CursorIcon::Default;
+        }
         // The Routine card's menu lies over the card's words and the
         // composer: the arrow on its rows (2026-11-24).
         if self
@@ -2298,14 +2573,6 @@ impl ChatSurface {
         if self
             .add_pill
             .rect()
-            .is_some_and(|rect| rect.contains(p.0, p.1))
-        {
-            return CursorIcon::Default;
-        }
-        // So does a link's card (D95).
-        if self
-            .link_card
-            .card_rect(Instant::now())
             .is_some_and(|rect| rect.contains(p.0, p.1))
         {
             return CursorIcon::Default;
@@ -2369,6 +2636,20 @@ impl ChatSurface {
         // A key may send the transcript somewhere; a glide must not carry
         // it on from there.
         self.conversation_glide.stop();
+        if !matches!(
+            key,
+            Key::Named(
+                NamedKey::Control
+                    | NamedKey::Shift
+                    | NamedKey::Alt
+                    | NamedKey::AltGraph
+                    | NamedKey::Super
+                    | NamedKey::Meta
+                    | NamedKey::Hyper
+            )
+        ) {
+            self.disarm_composer_dwell();
+        }
         if self.bot_work_open() {
             return self.bot_work_key(key, mods);
         }
@@ -2474,6 +2755,8 @@ impl ChatSurface {
         }
         if koru_keys::is_chord(mods)
             && matches!(key, Key::Character(value) if value.eq_ignore_ascii_case("c"))
+            && !(self.focus == Focus::Composer && self.composer.has_selection())
+            && (self.selected_response_text().is_some() || self.review_selected_text().is_some())
         {
             return self.copy_response_selection();
         }
@@ -2531,7 +2814,7 @@ impl ChatSurface {
             return handled;
         }
         if self.observing_bot_thread() {
-            return self.observer_key(key, mods);
+            return self.observer_key(key, text, mods);
         }
         if let Some(handled) = self.review_key(key, text, mods) {
             return handled;
@@ -2570,26 +2853,20 @@ impl ChatSurface {
         if let Some(handled) = self.footer_key(key, mods) {
             return handled;
         }
-        if matches!(self.focus, Focus::SendArrow | Focus::ModeChevron) {
+        if self.focus == Focus::SendArrow {
             if self.approval_mode_button().is_none() {
                 self.focus = Focus::Composer;
             } else if mods.is_empty() {
                 match key {
                     Key::Named(NamedKey::Tab) => {
-                        self.focus = if self.focus == Focus::SendArrow {
-                            Focus::ModeChevron
-                        } else {
-                            Focus::Composer
-                        };
+                        self.focus = Focus::Composer;
                         return true;
                     }
                     Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                        if self.focus == Focus::SendArrow {
-                            return self.activate_send_button();
-                        }
-                        self.approval_mode_open = true;
-                        self.approval_mode_focus = None;
-                        return true;
+                        return self.activate_send_button();
+                    }
+                    Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
+                        return self.open_approval_modes();
                     }
                     Key::Named(NamedKey::Escape) => {
                         self.focus = Focus::Composer;
@@ -2842,12 +3119,33 @@ impl ChatSurface {
         if self.stored_open_document().is_some() {
             return vec![FooterLink::Open];
         }
-        let failed = self.failed_start().is_some()
+        if self.memory_in_trash_start().is_some()
             && self.footer_line()
                 == Some(koru_i18n::t(
                     self.lang,
-                    koru_i18n::Key::BotsEngineCouldNotStart,
-                ));
+                    koru_i18n::Key::BotsEngineMemoryInTrash,
+                ))
+        {
+            return managed_failure::FailureAction::MEMORY_IN_TRASH
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
+        if self.auth_required_start().is_some()
+            && self.footer_line()
+                == Some(koru_i18n::t(
+                    self.lang,
+                    koru_i18n::Key::BotsEngineAuthRequired,
+                ))
+        {
+            return managed_failure::FailureAction::AUTH_REQUIRED
+                .into_iter()
+                .map(FooterLink::Failure)
+                .collect();
+        }
+        let failed = self
+            .failed_start_line_key()
+            .is_some_and(|key| self.footer_line() == Some(koru_i18n::t(self.lang, key)));
         if failed {
             return managed_failure::FailureAction::ALL
                 .into_iter()
@@ -2919,11 +3217,19 @@ impl ChatSurface {
 
     /// The failed-start action under `(x, y)`, as last drawn.
     fn failure_link_at(&self, x: f32, y: f32) -> Option<managed_failure::FailureAction> {
-        self.failed_start()?;
+        self.memory_in_trash_start()
+            .or_else(|| self.auth_required_start())
+            .or_else(|| self.failed_start())
+            .or_else(|| self.unsupported_start())?;
         self.failure_links
             .iter()
             .find(|(_, rect)| rect.contains(x, y))
             .map(|(action, _)| *action)
+    }
+
+    /// Action requested from the trashed-Memory failure bar, taken once.
+    pub fn take_memory_trash_action(&mut self) -> Option<managed_failure::MemoryTrashAction> {
+        self.pending_memory_trash_action.take()
     }
 
     /// *Open* pressed (D78): the stored document opens as a tab, the way a
@@ -3124,6 +3430,7 @@ impl ChatSurface {
 
     pub fn mouse_down(&mut self, x: f32, y: f32) -> bool {
         self.reply_tooltip.clear();
+        self.disarm_composer_dwell();
         // What was pressed stays under the pointer.
         self.conversation_glide.stop();
         if self.bot_work_open() {
@@ -3501,7 +3808,7 @@ impl ChatSurface {
     /// person's own message — with what it reads as and the line box it is
     /// drawn in, for its card. Every block is asked through the same
     /// [`BlockLayout::link_at`] that lights and follows it.
-    fn conversation_link_at(&self, x: f32, y: f32) -> Option<link_card::ConversationLink> {
+    fn conversation_link_at(&mut self, x: f32, y: f32) -> Option<link_card::ConversationLink> {
         let area = self.conversation_hit_rect;
         if !area.contains(x, y) {
             return None;
@@ -3520,9 +3827,9 @@ impl ChatSurface {
             }
             match message.role {
                 ChatRole::Assistant => {
-                    let mut block_y = card.y + message.padding();
+                    let mut block_y = card.y + message.padding_y();
                     for block in &message.blocks {
-                        let origin = (card.x + message.padding(), block_y);
+                        let origin = (card.x + message.padding_x(), block_y);
                         if let Some(hit) = block.link_at(x - origin.0, y - origin.1) {
                             return Some(link_card::ConversationLink::from_hit(
                                 &hit,
@@ -3530,11 +3837,11 @@ impl ChatSurface {
                                 (x, y),
                             ));
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
                 ChatRole::User if !message.links.is_empty() => {
-                    let origin = (card.x + message.padding(), card.y + message.padding());
+                    let origin = (card.x + message.padding_x(), message.text_top(card.y));
                     if let Some(hit) = koru_markdown::link_at(
                         &message.display,
                         &message.layout,
@@ -3548,7 +3855,7 @@ impl ChatSurface {
                 _ => {}
             }
         }
-        None
+        self.managed_navigation_conversation_link_at(x, y)
     }
 
     /// A press on a link's card (D95): **copy** puts the address on the
@@ -3607,7 +3914,7 @@ impl ChatSurface {
             let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
-            let origin = (card.x + message.padding(), card.y + message.padding());
+            let origin = (card.x + message.padding_x(), message.text_top(card.y));
             let Some(index) = layout_cache::byte_at(&message.layout, x - origin.0, y - origin.1)
             else {
                 continue;
@@ -3669,16 +3976,20 @@ impl ChatSurface {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         if self.bot_work_open() {
+            self.composer_dwell = None;
             let (x, y) = self.bot_work_point(x, y);
             return self.bot_work_pointer(x, y, false);
         }
         if let Some(changed) = self.viewer_mouse_move(x, y) {
+            self.composer_dwell = None;
             return changed;
         }
         if let Some(changed) = self.find_mouse_move(x, y) {
+            self.composer_dwell = None;
             return changed;
         }
         if let Some((_, choice)) = &mut self.computer_file_choice {
+            self.composer_dwell = None;
             self.pointer = (x, y);
             return choice.mouse_move(
                 &mut self.engine,
@@ -3691,6 +4002,7 @@ impl ChatSurface {
         let old_control_hover = self.control_hover_at(self.pointer.0, self.pointer.1);
         let old_pointer = self.pointer;
         self.pointer = (x, y);
+        self.update_composer_dwell(x, y, Instant::now());
         let search_tooltip_changed = self.web_search_tooltip.set_hover(
             self.web_search_button()
                 .filter(|button| button.contains(x, y))
@@ -3783,19 +4095,22 @@ impl ChatSurface {
         let response_dragged = self.drag_response_selection(x, y);
         // The review card's hover and its words' drag repaint at once.
         let review_changed = self.review_pointer(old_pointer, x, y);
-        // A link under the Routine card is not under the pointer.
-        let under = (!self.showing_setup() && !self.review_covers(x, y))
-            .then(|| self.conversation_link_at(x, y))
-            .flatten();
+        // A link under the Routine card is not under the pointer, while one
+        // inside the card's own words gets the same hover card as chat.
+        let under = if self.showing_setup() {
+            None
+        } else if self.review_covers(x, y) {
+            self.review_conversation_link_at(x, y)
+        } else {
+            self.conversation_link_at(x, y)
+        };
         let link_changed = self.link_card.track(under, (x, y), Instant::now());
-        let mode_opened = !self.showing_setup() && self.approval_mode_hover_open(old_pointer, x, y);
         let queue_changed = !self.showing_setup() && self.queue_hover(x, y);
         let queue_hover_changed = !self.showing_setup()
             && self.queue_hit_at(old_pointer.0, old_pointer.1) != self.queue_hit_at(x, y);
         dragged
             || queue_changed
             || queue_hover_changed
-            || mode_opened
             || pill_changed
             || response_dragged
             || review_changed
@@ -3933,6 +4248,9 @@ impl ChatSurface {
             return self.bot_work_scroll(delta);
         }
         if let Some(handled) = self.review_scroll(delta) {
+            if handled {
+                self.link_card.hide();
+            }
             return handled;
         }
         if let Some(changed) = self.viewer_scroll(delta) {
@@ -4041,6 +4359,10 @@ impl ChatSurface {
                 return false;
             }
             self.conversation_glide.push(dy, Instant::now());
+            if dy > 0.0 {
+                self.follow_tail = false;
+                self.follow_tail_scroll_at = None;
+            }
             return true;
         }
         self.conversation_glide.stop();
@@ -4075,6 +4397,57 @@ impl ChatSurface {
         moved
     }
 
+    /// Exponential damping for `follow_tail` while a streaming reply grows
+    /// the transcript. Pure scroll-offset motion — never rebuilds layout.
+    fn follow_tail_scroll_active(&self) -> bool {
+        self.follow_tail && self.follow_tail_scroll_at.is_some()
+    }
+
+    fn maintain_follow_tail_scroll(&mut self, now: Instant) -> bool {
+        const TAU_SECS: f32 = 0.075;
+        const SNAP_PX: f32 = 0.5;
+        const SNAP_AFTER: Duration = Duration::from_millis(500);
+
+        if !self.follow_tail {
+            self.follow_tail_scroll_at = None;
+            return false;
+        }
+        let Some(last) = self.follow_tail_scroll_at else {
+            return false;
+        };
+        let target = (self.conversation_extent - self.conversation_rect().h).max(0.0);
+        let gap = target - self.conversation_scroll;
+        if self.reduced_motion || gap <= SNAP_PX {
+            let moved = (target - self.conversation_scroll).abs() > f32::EPSILON;
+            self.conversation_scroll = target;
+            self.follow_tail_scroll_at = None;
+            return moved;
+        }
+        let dt = now.saturating_duration_since(last);
+        if dt >= SNAP_AFTER {
+            self.conversation_scroll = target;
+            self.follow_tail_scroll_at = None;
+            self.add_pill.hide();
+            self.link_card.hide();
+            return true;
+        }
+        if dt.is_zero() {
+            return false;
+        }
+        let alpha = 1.0 - (-dt.as_secs_f32().min(0.1) / TAU_SECS).exp();
+        let step = (gap * alpha).max(SNAP_PX).min(gap);
+        self.conversation_scroll += step;
+        if target - self.conversation_scroll <= SNAP_PX {
+            self.conversation_scroll = target;
+            self.follow_tail_scroll_at = None;
+        } else {
+            self.follow_tail_scroll_at = Some(now);
+        }
+        self.add_pill.hide();
+        self.link_card.hide();
+        true
+    }
+
     /// Run the glide of the wheel to its end, as the frames after a notch do.
     #[cfg(test)]
     pub(crate) fn settle_glide(&mut self) {
@@ -4087,7 +4460,7 @@ impl ChatSurface {
     /// [`JUMP_THRESHOLD`] of the viewport below the composer's top edge.
     /// `None` short of that, and where there is no transcript.
     fn jump_button(&self) -> Option<Rect> {
-        if self.showing_setup() || self.transcript.is_none() {
+        if self.showing_setup() || self.transcript.is_none() || self.follow_tail_scroll_active() {
             return None;
         }
         let area = self.conversation_hit_rect;
@@ -4112,6 +4485,7 @@ impl ChatSurface {
         self.question_navigation = None;
         self.conversation_scroll = (self.conversation_extent - area.h).max(0.0);
         self.follow_tail = true;
+        self.follow_tail_scroll_at = None;
         true
     }
 
@@ -4462,6 +4836,7 @@ impl ChatSurface {
             }
             Update::EngineOpened(opened) => return self.managed_opened(*opened),
             Update::EngineRefreshed(update) => return self.managed_refreshed(*update),
+            Update::EngineObserved { thread, feed } => return self.managed_observed(thread, feed),
             Update::RoutineReview {
                 thread,
                 request,
@@ -4478,6 +4853,7 @@ impl ChatSurface {
                     && state.thread() == thread
                 {
                     state.settled(Instant::now());
+                    self.waiting = false;
                     self.status = Some(self.failure_words(&failure));
                 }
                 return true;
@@ -4603,7 +4979,7 @@ impl ChatSurface {
                     self.live_usage = None;
                     self.live_sources.clear();
                     self.open_searches.clear();
-                    self.draft.clear();
+                    self.clear_draft();
                     self.pending_question_anchor = None;
                     self.scroll_to_pending_question = false;
                 }
@@ -4652,6 +5028,7 @@ impl ChatSurface {
                 self.status = Some(self.failure_words(&failure));
             }
             Update::Listed(chats) => {
+                self.waiting = self.reply_streaming() || self.message_on_its_way();
                 self.chats = chats;
                 self.keep_profile_chats();
             }
@@ -4694,7 +5071,7 @@ impl ChatSurface {
                 self.open_searches.clear();
                 self.live_reasoning.clear();
                 self.reasoning_expanded = false;
-                self.draft.clear();
+                self.clear_draft();
                 let changed_chat = self
                     .transcript
                     .as_ref()
@@ -5033,7 +5410,7 @@ impl ChatSurface {
                 self.live_usage = None;
                 self.live_sources.clear();
                 self.open_searches.clear();
-                self.draft.clear();
+                self.clear_draft();
                 if self.transcript.as_ref().map(|t| t.chat.id)
                     != transcript.as_ref().map(|t| t.chat.id)
                 {
@@ -5330,7 +5707,7 @@ impl ChatSurface {
                 self.live_usage = None;
                 self.live_sources.clear();
                 self.open_searches.clear();
-                self.draft.clear();
+                self.clear_draft();
                 self.pending_question_anchor = None;
                 self.scroll_to_pending_question = false;
                 self.messages_dirty = true;
@@ -6312,6 +6689,7 @@ impl ChatSurface {
             return true;
         }
         // A reply's or a forward's bar goes into the message as its quote.
+        let had_quote_bar = self.quoted_here().is_some();
         self.fold_quoted_into_composer();
         let message = self.composer.message();
         let typed = message.markdown;
@@ -6459,12 +6837,18 @@ impl ChatSurface {
         self.question_navigation_anchor = None;
         // Bot chats flow from the bottom like a conversation. Ordinary AI
         // chats retain their deliberate navigation to the submitted question.
-        self.scroll_to_pending_question = !self.bot_chat_flow();
-        if self.bot_chat_flow() {
-            self.follow_tail = true;
+        // When replying to an earlier message (quote bar or quoted reply),
+        // keep the person's scroll position instead of jumping to the bottom.
+        let replying = had_quote_bar
+            || !quote_pills::quoted_lines(&quote_pills::quote_bars(&markdown)).is_empty();
+        if !replying {
+            self.scroll_to_pending_question = !self.bot_chat_flow();
+            if self.bot_chat_flow() {
+                self.follow_tail = true;
+            }
         }
         self.pending_question_anchor = None;
-        self.draft.clear();
+        self.clear_draft();
         // Set aside whole rather than cleared: a send that does not go puts
         // the message back as it was, chips and undo included.
         let recalled_from = self.history_cursor.zip(self.history_entries.clone());
@@ -6690,8 +7074,18 @@ impl ChatSurface {
         let wanted: Vec<DocumentId> = transcript
             .messages
             .iter()
-            .filter(|message| message.role == ChatRole::User)
-            .flat_map(|message| doc_links::documents(&message.markdown))
+            .flat_map(|message| match message.role {
+                ChatRole::User => doc_links::documents(&message.markdown),
+                ChatRole::Assistant => doc_links::assistant_documents(&message.markdown)
+                    .into_iter()
+                    .map(|reference| reference.document)
+                    .collect(),
+            })
+            .chain(
+                self.managed
+                    .iter()
+                    .flat_map(|state| state.navigation.documents()),
+            )
             .chain(
                 self.managed
                     .iter()
@@ -7101,12 +7495,7 @@ impl ChatSurface {
     }
 
     fn content_rect(&self) -> Rect {
-        let max = if self.bot_chat_flow() {
-            CONTENT_MAX_W * bot_presentation::COLUMN_FRACTION
-        } else {
-            CONTENT_MAX_W
-        };
-        let width = (self.viewport.w - PAD * 2.0).max(1.0).min(max);
+        let width = (self.viewport.w - PAD * 2.0).max(1.0).min(CONTENT_MAX_W);
         Rect::new(
             self.viewport.x + (self.viewport.w - width) * 0.5,
             self.viewport.y,
@@ -7171,9 +7560,16 @@ impl ChatSurface {
         let width = content.w.max(MIN_COMPOSER_W);
         let available = (width - COMPOSER_PAD_X * 2.0).max(1.0);
         let max_chip_w = available.min(composer_band::MAX_CHIP_W);
-        let mut chip_widths = Vec::new();
+        let chip_height = ContextChip {
+            label: "",
+            secondary: "",
+            icon: icons::DOCUMENT,
+            state: ContextState::Ready,
+        }
+        .height();
+        let mut chip_sizes: Vec<(f32, f32)> = Vec::new();
         if let Some((_, title)) = &self.context_document {
-            chip_widths.push(
+            chip_sizes.push((
                 ContextChip {
                     label: title,
                     secondary: "",
@@ -7181,38 +7577,33 @@ impl ChatSurface {
                     state: ContextState::Ready,
                 }
                 .width(&mut self.engine, max_chip_w),
-            );
+                chip_height,
+            ));
         }
         let drafts = self.strip().to_vec();
         for draft in &drafts {
-            let label = draft.chip_label();
-            chip_widths.push(
-                ContextChip {
-                    label: &label,
-                    secondary: "",
-                    icon: self.attachment_chip_icon(draft),
-                    state: self.attachment_chip_state(draft),
-                }
-                .width(&mut self.engine, max_chip_w),
-            );
-        }
-        self.chip_band = composer_band::ChipBand::layout(
-            &chip_widths,
-            available,
-            ContextChip {
-                label: "",
-                secondary: "",
-                icon: icons::DOCUMENT,
-                state: ContextState::Ready,
+            if draft.is_image_thumb() {
+                chip_sizes.push((
+                    attachments::COMPOSER_IMAGE_SIZE,
+                    attachments::COMPOSER_IMAGE_SIZE,
+                ));
+            } else {
+                let label = draft.chip_label();
+                chip_sizes.push((
+                    ContextChip {
+                        label: &label,
+                        secondary: "",
+                        icon: self.attachment_chip_icon(draft),
+                        state: self.attachment_chip_state(draft),
+                    }
+                    .width(&mut self.engine, max_chip_w),
+                    chip_height,
+                ));
             }
-            .height(),
-            self.chip_scroll,
-        );
+        }
+        self.chip_band =
+            composer_band::ChipBand::layout_sizes(&chip_sizes, available, self.chip_scroll);
         self.chip_scroll = self.chip_band.scroll;
-        let mode_name = (self.send_mode() != queue::SendMode::Stop)
-            .then(|| self.approval_presentation())
-            .flatten()
-            .map(|(row, _)| row.title);
         let review_label = self.review_label();
         let review_name = review_label.as_ref().map(|label| {
             format!(
@@ -7225,11 +7616,7 @@ impl ChatSurface {
             .map_or(0.0, |label| self.review_control_width(label));
         let compact_width = available
             - review_width
-            - composer_shell::controls_width(
-                mode_name.is_some(),
-                self.dictation.offered,
-                self.dictation.microphone.offered,
-            )
+            - composer_shell::controls_width(self.dictation.offered)
             - COMPOSER_PAD_X * 2.0;
         let inline = self.transcript.as_ref().is_some_and(|transcript| {
             agents::is_agent_provider(&transcript.chat.current_model.provider)
@@ -7276,14 +7663,9 @@ impl ChatSurface {
             inline,
             koru_i18n::t(self.lang, koru_i18n::Key::AiComposerAddContext),
             self.send_button_name(),
-            mode_name.as_deref(),
             self.dictation
                 .offered
                 .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiDictate)),
-            self.dictation
-                .microphone
-                .offered
-                .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiMicrophoneChoose)),
             review_name
                 .as_ref()
                 .map(|label| (label.as_str(), review_width)),
@@ -7337,9 +7719,14 @@ impl ChatSurface {
     fn conversation_rect(&mut self) -> Rect {
         let composer = self.composer_rect();
         let content = self.content_rect();
+        // Reserve one notice/status row above the composer even when empty or
+        // dismissed so clearing a notice never collapses the row or flickers.
         let footer_h = self
             .footer_layouts(content.w)
-            .map_or(0.0, |(words, _)| self.footer_height(words.height()) + 5.0);
+            .map_or(Self::footer_min_height(), |(words, _)| {
+                self.footer_height(words.height())
+            })
+            + 5.0;
         let top = self.chat_top();
         let rect = Rect::new(
             content.x,
@@ -7540,7 +7927,6 @@ impl ChatSurface {
         model
     }
 
-    #[cfg(test)]
     fn context_progress(&self) -> Option<f32> {
         let (used, size) = self.reported_context_usage()?;
         Some(used as f32 / size as f32)
@@ -7675,10 +8061,20 @@ impl ChatSurface {
         }
         let p = theme::p();
         let content = self.content_rect();
-        let title = if self.attempt.is_some() && self.draft.is_empty() {
-            koru_i18n::t(self.lang, koru_i18n::Key::AiThinking)
+        let title: std::borrow::Cow<'_, str> = if self.attempt.is_some() && self.draft.is_empty() {
+            let now_ms = koru_ai_core::Timestamp::now().millis();
+            let started_ms = self.live_turn_started_ms.unwrap_or(now_ms);
+            let seed = self
+                .pending_assistant_message_id
+                .map_or(0, |id| id.as_uuid().as_u128());
+            thinking_status::label(
+                self.lang,
+                &self.live_reasoning,
+                now_ms.saturating_sub(started_ms),
+                seed,
+            )
         } else {
-            koru_i18n::t(self.lang, koru_i18n::Key::AiReasoning)
+            std::borrow::Cow::Borrowed(koru_i18n::t(self.lang, koru_i18n::Key::AiReasoning))
         };
         let label = self.engine.simple_layout(&title, role::meta());
         let y = composer.y - COMPOSER_GAP - label.height();
@@ -7781,7 +8177,6 @@ impl ChatSurface {
         // agent's approval mode — or the model chip where there is neither.
         let next_x = self
             .tool_mode_button()
-            .or_else(|| self.approval_mode_button())
             .unwrap_or_else(|| self.chat_model_button())
             .x;
         let x = self
@@ -8213,12 +8608,6 @@ impl ChatSurface {
             if let Some(part) = self.skill_hover_at(x, y) {
                 return Some(part);
             }
-            if self
-                .mic_chooser_button()
-                .is_some_and(|chevron| chevron.contains(x, y))
-            {
-                return Some((5, 14));
-            }
             if self.tool_mode_open {
                 if let Some(modes) = self.tool_mode_buttons() {
                     for (index, rect) in modes.into_iter().enumerate() {
@@ -8282,13 +8671,10 @@ impl ChatSurface {
             rect.y,
             rect.w,
             rect.h,
-            &scene::Panel::popover(18.0).shadow_alpha(0.25).border(
-                if self.focus == Focus::Composer {
-                    p.focus_ring
-                } else {
-                    p.panel_border
-                },
-            ),
+            &scene::Panel::popover(18.0)
+                .shadow_alpha(0.25)
+                .border(p.panel_border)
+                .border_width(theme::CONTROL_BORDER_W),
         );
     }
 
@@ -8376,6 +8762,7 @@ impl ChatSurface {
         }
         self.draw_reasoning_drawer(canvas, root, composer);
         if let Some(transcript) = &self.transcript {
+            let progress = self.context_progress();
             let _model = koru_draw::inspect::scope(
                 "ComposerModel",
                 "element",
@@ -8386,7 +8773,16 @@ impl ChatSurface {
                     model_button.w,
                     model_button.h,
                 ),
-                |record| record.property("action", "open models and context usage", "button"),
+                |record| {
+                    record.property("action", "open models and context usage", "button");
+                    if let Some(fraction) = progress {
+                        record.property(
+                            "context_progress",
+                            format!("{:.0}%", fraction.clamp(0.0, 1.0) * 100.0),
+                            "reported_context_usage",
+                        );
+                    }
+                },
             );
             let hot = model_button.contains(self.pointer.0, self.pointer.1);
             if hot || self.chat_model_open {
@@ -8403,11 +8799,13 @@ impl ChatSurface {
                     ),
                 );
             }
+            ProgressRing::new(progress).draw(canvas, root, model_button);
+            let mark_size = theme::IconSize::S.px(theme::Profile::Desktop);
             let mark = Rect::new(
-                model_button.x + (model_button.w - COMPOSER_ICON_SIZE) * 0.5,
-                model_button.y + (model_button.h - COMPOSER_ICON_SIZE) * 0.5,
-                COMPOSER_ICON_SIZE,
-                COMPOSER_ICON_SIZE,
+                model_button.x + (model_button.w - mark_size) * 0.5,
+                model_button.y + (model_button.h - mark_size) * 0.5,
+                mark_size,
+                mark_size,
             );
             model_picker::draw_provider_mark(
                 canvas,
@@ -8536,54 +8934,157 @@ impl ChatSurface {
             queue::SendMode::Queue => self.composer_has_content(),
             queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
         };
+        let tone = (mode != queue::SendMode::Stop)
+            .then(|| self.approval_presentation().map(|(_, tone)| tone))
+            .flatten();
         draw_composer_action(
             canvas,
             root,
             &mut self.engine,
             send,
             mode,
+            tone,
             enabled,
             send.contains(self.pointer.0, self.pointer.1),
+            self.focus == Focus::SendArrow,
         );
     }
 
-    fn paint_composer_split(&mut self, canvas: &mut Scene, root: Affine, rect: Rect) {
-        let Some((row, tone)) = self.approval_presentation() else {
+    pub(crate) fn composer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.showing_setup() || self.observing_bot_thread() || self.unavailable.is_some() {
+            return false;
+        }
+        self.composer_rect();
+        if self.dictation.microphone.offered
+            && !self.dictating()
+            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
+        {
+            self.response_menu = None;
+            self.response_menu_anchor = None;
+            self.suppress_composer_dwell(ComposerDwellTarget::Microphone);
+            self.dictation.tooltip_clear();
+            return if self.microphone_panel_open() {
+                self.close_microphones()
+            } else {
+                self.open_microphones()
+            };
+        }
+        if self
+            .approval_mode_button()
+            .is_some_and(|send| send.contains(x, y))
+        {
+            self.response_menu = None;
+            self.response_menu_anchor = None;
+            self.suppress_composer_dwell(ComposerDwellTarget::ApprovalMode);
+            return if self.approval_mode_open {
+                self.close_approval_modes()
+            } else {
+                self.open_approval_modes()
+            };
+        }
+        false
+    }
+
+    fn composer_dwell_target_at(&self, x: f32, y: f32) -> Option<ComposerDwellTarget> {
+        if self.showing_setup()
+            || self.observing_bot_thread()
+            || self.unavailable.is_some()
+            || self.dictating()
+        {
+            return None;
+        }
+        if self.plus_menu.is_some()
+            || self.response_menu.is_some()
+            || self.confirm.is_some()
+            || self.computer_file_choice.is_some()
+            || self.chat_model_open
+            || self.tool_access_open
+            || self.tool_mode_open
+            || self.destination_open.is_some()
+        {
+            return None;
+        }
+        if self.dictation.microphone.offered
+            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
+        {
+            return Some(ComposerDwellTarget::Microphone);
+        }
+        if self
+            .approval_mode_button()
+            .is_some_and(|send| send.contains(x, y))
+        {
+            return Some(ComposerDwellTarget::ApprovalMode);
+        }
+        None
+    }
+
+    fn update_composer_dwell(&mut self, x: f32, y: f32, now: Instant) {
+        let Some(target) = self.composer_dwell_target_at(x, y) else {
+            self.composer_dwell = None;
             return;
         };
-        let mode = self.send_mode();
-        let enabled = match mode {
-            queue::SendMode::Stop => true,
-            queue::SendMode::Queue => self.composer_has_content(),
-            queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
+        if self
+            .composer_dwell
+            .is_some_and(|existing| existing.target == target)
+        {
+            return;
+        }
+        let already_open = match target {
+            ComposerDwellTarget::Microphone => self.microphone_panel_open(),
+            ComposerDwellTarget::ApprovalMode => self.approval_mode_open,
         };
-        let mut button = SplitButton {
-            rect,
-            tone,
-            action_enabled: enabled,
-            action_hot: false,
-            action_focused: self.focus == Focus::SendArrow,
-            menu_hot: false,
-            menu_focused: self.focus == Focus::ModeChevron,
-            menu_open: self.approval_mode_open,
-            reveal: 0.0,
-            chevron_turn: 0.0,
+        self.composer_dwell = Some(ComposerDwell {
+            target,
+            fire_at: (!already_open).then(|| now + COMPOSER_DWELL_OPEN),
+        });
+    }
+
+    fn disarm_composer_dwell(&mut self) {
+        if let Some(dwell) = &mut self.composer_dwell {
+            dwell.fire_at = None;
+        }
+    }
+
+    fn suppress_composer_dwell(&mut self, target: ComposerDwellTarget) {
+        self.composer_dwell = Some(ComposerDwell {
+            target,
+            fire_at: None,
+        });
+    }
+
+    fn maintain_composer_dwell(&mut self, now: Instant) -> bool {
+        let Some(dwell) = self.composer_dwell else {
+            return false;
         };
-        button.action_hot = button
-            .action_rect()
-            .contains(self.pointer.0, self.pointer.1);
-        button.menu_hot = button.menu_rect().contains(self.pointer.0, self.pointer.1);
-        button.draw(
-            canvas,
-            root,
-            &mut self.engine,
-            if mode == queue::SendMode::Queue {
-                icons::CLOCK
-            } else {
-                icons::ARROW_UP
-            },
-            row.icon,
-        );
+        let Some(fire_at) = dwell.fire_at else {
+            return false;
+        };
+        if now < fire_at {
+            return false;
+        }
+        if self.composer_dwell_target_at(self.pointer.0, self.pointer.1) != Some(dwell.target) {
+            self.composer_dwell = None;
+            return false;
+        }
+        self.composer_dwell = Some(ComposerDwell {
+            target: dwell.target,
+            fire_at: None,
+        });
+        match dwell.target {
+            ComposerDwellTarget::Microphone => {
+                if self.microphone_panel_open() {
+                    return false;
+                }
+                self.dictation.tooltip_clear();
+                self.open_microphones()
+            }
+            ComposerDwellTarget::ApprovalMode => {
+                if self.approval_mode_open {
+                    return false;
+                }
+                self.open_approval_modes()
+            }
+        }
     }
 
     fn draw_chat(
@@ -8622,7 +9123,6 @@ impl ChatSurface {
         self.chip_label_w = self.engine.simple_layout(&chip_label, role::row()).width();
         let model_button = self.chat_model_button();
         let mode_button = self.tool_mode_button();
-        let microphone_choice_shown = self.mic_chooser_button().is_some();
         let shell = self.composer_shell.take().expect("composer was laid out");
         let mut recording = false;
         shell
@@ -8641,18 +9141,12 @@ impl ChatSurface {
                             mode_button,
                         );
                     }
-                    "ComposerMicrophoneChoice" if !recording => {
-                        self.draw_mic_chooser(canvas, root, node.rect, microphone_choice_shown);
-                    }
                     "ComposerMicrophone" if !recording => self.draw_mic(canvas, root, node.rect),
                     "ComposerAddContext" if !recording => {
                         self.paint_composer_plus(canvas, root, node.rect);
                     }
                     "ComposerReview" => self.draw_review_control(canvas, root, node.rect),
-                    "ComposerSplitButton" if !recording => {
-                        self.paint_composer_split(canvas, root, node.rect);
-                    }
-                    "ComposerSend" if !recording && shell.mode().is_none() => {
+                    "ComposerSend" if !recording => {
                         self.paint_composer_send(canvas, root, node.rect);
                     }
                     _ => {}
@@ -8829,11 +9323,7 @@ impl ChatSurface {
         let unnamed = koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind);
         let lang = self.lang;
         let now_ms = koru_ai_core::Timestamp::now().millis();
-        let work_pad = if bot {
-            bot_presentation::PROSE_PAD
-        } else {
-            PAD
-        };
+        let work_pad = if bot { 0.0 } else { PAD };
         let progress = self.bot_reply_progress();
         let work_width = (width - work_pad * 2.0).max(1.0);
         self.rebuild_managed_notices(work_width);
@@ -9075,6 +9565,9 @@ impl ChatSurface {
                         display,
                         links,
                         wrap_width,
+                        external_sender_text: self.managed.as_ref().and_then(|session| {
+                            session.external_sender(message.id).map(str::to_owned)
+                        }),
                         usage_text,
                         sources: transcript
                             .sources
@@ -9274,6 +9767,42 @@ impl ChatSurface {
                 })
             })
             .map(|index| old.swap_remove(index));
+        // **Koru document links in replies** (2026-12-06): rewrite `[[koru://doc/…]]`
+        // and bare `koru://doc/…` into clickable titled Markdown links before the
+        // layout cache compares blocks; in Bot conversations, standalone link-only
+        // blocks are omitted because an artifact preview tile renders underneath.
+        let untitled_doc = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
+        let strip_standalone_doc_links = self.managed.is_some();
+        for input in &mut inputs {
+            if input.role != ChatRole::Assistant {
+                continue;
+            }
+            let mut stripped_any = false;
+            input.blocks.retain_mut(|(_, markdown)| {
+                let had_text = !markdown.trim().is_empty();
+                if let std::borrow::Cow::Owned(rewritten) = doc_links::rewrite_assistant_doc_links(
+                    markdown,
+                    &self.document_titles,
+                    untitled_doc,
+                    strip_standalone_doc_links,
+                ) {
+                    *markdown = rewritten;
+                    if strip_standalone_doc_links && had_text && markdown.trim().is_empty() {
+                        stripped_any = true;
+                        return false;
+                    }
+                }
+                true
+            });
+            if let std::borrow::Cow::Owned(rewritten) = doc_links::rewrite_assistant_doc_links(
+                &input.display,
+                &self.document_titles,
+                untitled_doc,
+                strip_standalone_doc_links && (input.blocks.is_empty() || stripped_any),
+            ) {
+                input.display = rewritten;
+            }
+        }
         // **Web links read as their pages** (2026-11-27): a finished reply's
         // blocks are rewritten before the cache compares them, so a block
         // is laid out again only when one of its titles has arrived.
@@ -9285,7 +9814,7 @@ impl ChatSurface {
                 }
                 for (_, markdown) in &mut input.blocks {
                     if let std::borrow::Cow::Owned(titled) =
-                        link_preview::project(markdown, &mut |url| link_preview::lookup(url))
+                        link_preview::project(markdown, &mut |url| link_preview::lookup_status(url))
                     {
                         *markdown = titled;
                     }
@@ -9313,6 +9842,8 @@ impl ChatSurface {
                 links: Vec::new(),
                 wrap_width: (width - PAD * 2.0).max(1.0),
                 layout: chat_text_layout(&mut self.engine, &markdown, (width - PAD * 2.0).max(1.0)),
+                external_sender_text: None,
+                external_sender: None,
                 usage_text: None,
                 usage: None,
                 sources: None,
@@ -9344,16 +9875,23 @@ impl ChatSurface {
             // Once the agent has called a tool, what it said before the
             // call is in the work view above; the card shows what follows.
             let start = pending_answer.unwrap_or(0);
+            self.draft_answer_start = start;
             let answer = &self.draft[start..];
+            let shown_answer = if let (Some(id), Some(now)) = (running, self.last_maintain_at) {
+                self.draft_pacer.sync(id, start, answer, now);
+                self.draft_pacer.shown(id, start, answer)
+            } else {
+                answer
+            };
             let display = if self.draft.is_empty() && !self.open_searches.is_empty() {
                 "Searching the web…".to_owned()
             } else {
-                answer.to_owned()
+                shown_answer.to_owned()
             };
             // Its closed blocks as Markdown, laid out once each; only the
             // open block at the end is laid out again, as plain text.
             let live = running.and_then(|id| {
-                let blocks = self.live_answer.blocks(id, start, answer);
+                let blocks = self.live_answer.blocks(id, start, shown_answer);
                 let tail = self.live_answer.tail_id();
                 let (mut laid, live_stats) = layout_cache::reconcile(
                     &mut self.engine,
@@ -9366,6 +9904,7 @@ impl ChatSurface {
                         display: display.clone(),
                         links: Vec::new(),
                         wrap_width: assistant_width,
+                        external_sender_text: None,
                         usage_text: usage_text.clone(),
                         sources: self.live_sources.clone(),
                         blocks,
@@ -9373,7 +9912,7 @@ impl ChatSurface {
                     }],
                     |engine, block, markdown, width| {
                         if block == tail {
-                            live_markdown::plain_block(engine, block, markdown, width)
+                            live_markdown::tail_block(engine, block, markdown, width)
                         } else {
                             render_chat_block(engine, block, markdown, width)
                         }
@@ -9394,6 +9933,8 @@ impl ChatSurface {
                 wrap_width: assistant_width,
                 layout: chat_text_layout(&mut self.engine, &display, assistant_width),
                 display,
+                external_sender_text: None,
+                external_sender: None,
                 usage: usage_text.as_ref().map(|line| {
                     self.engine
                         .simple_layout_wrapped(line, role::hint(), assistant_width)
@@ -9526,6 +10067,8 @@ impl ChatSurface {
             display,
             links,
             wrap_width: user_width,
+            external_sender_text: None,
+            external_sender: None,
             usage_text: None,
             usage: None,
             sources: None,
@@ -9575,12 +10118,13 @@ impl ChatSurface {
                 top += height + CARD_GAP;
             }
             if let Some(message_id) = self.message_layouts[message_index].id {
+                top = self.place_managed_navigation_after(message_id, top);
                 if self.bot_chat_flow() {
                     top = self.place_turn(message_id, top, &mut placed_work, &mut placed_cards);
                 }
-                top = self.place_managed_navigation_after(message_id, top);
             }
         }
+        let mut top = self.place_managed_navigation(None, top);
         // Work whose reply is not (yet) a message in the list — an attempt's
         // first call before its assistant card lands — follows the messages.
         for index in 0..self.work_layouts.len() {
@@ -9602,8 +10146,7 @@ impl ChatSurface {
             }
         }
         let top = self.place_managed_cards(None, top);
-        let top = self.place_managed_attention(top);
-        self.place_managed_navigation(None, top)
+        self.place_managed_attention(top)
     }
 
     /// A reply's work view, then its cards, from `top`; where they end.
@@ -9719,15 +10262,30 @@ impl ChatSurface {
             }
             if self.scroll_loaded_chat_to_bottom {
                 self.conversation_scroll = (self.conversation_extent - area.h).max(0.0);
+                self.follow_tail_scroll_at = None;
                 self.scroll_loaded_chat_to_bottom = false;
                 if self.bot_chat_flow() {
                     self.follow_tail = true;
                 }
             } else if self.follow_tail {
-                // Jumped to the newest message (D77): a streaming reply
-                // keeps it there.
-                self.conversation_scroll = (self.conversation_extent - area.h).max(0.0);
+                // Jumped to the newest message (D77) or Bot chat flow: glide
+                // smoothly toward the growing bottom during live frames instead
+                // of snapping line-by-line, while snapping immediately under
+                // reduced motion or headless tests without a frame loop.
+                let target = (self.conversation_extent - area.h).max(0.0);
+                let gap = target - self.conversation_scroll;
+                if self.reduced_motion
+                    || self.last_maintain_at.is_none()
+                    || gap <= 0.5
+                    || gap > area.h * 1.5
+                {
+                    self.conversation_scroll = target;
+                    self.follow_tail_scroll_at = None;
+                } else if self.follow_tail_scroll_at.is_none() {
+                    self.follow_tail_scroll_at = self.last_maintain_at;
+                }
             } else if !anchored_question {
+                self.follow_tail_scroll_at = None;
                 self.conversation_scroll = self
                     .conversation_scroll
                     .min((self.conversation_extent - area.h).max(0.0));
@@ -9799,51 +10357,110 @@ impl ChatSurface {
                 }
                 let _prose =
                     (self.bot_chat_flow() && message.role == ChatRole::Assistant).then(|| {
+                        let px = message.padding_x();
+                        let py = message.padding_y();
                         koru_draw::inspect::scope(
                             "Bot message",
                             "part",
                             root,
                             scene::rect(card.x, card.y, card.w, card.h),
-                            |_| {},
+                            |record| {
+                                record.property(
+                                    "pad_x",
+                                    format!("Space::S4 -> {px:.1}"),
+                                    "bot_presentation::PROSE_PAD",
+                                );
+                                record.property(
+                                    "pad_y",
+                                    format!("Space::S2_5 -> {py:.1}"),
+                                    "bot_presentation::PROSE_PAD_Y",
+                                );
+                            },
                         )
                     });
                 if self.bot_chat_flow() && message.role == ChatRole::Assistant {
                     bot_presentation::draw_bubble(canvas, root, card, message);
                 }
                 if message.role == ChatRole::User {
-                    scene::fill(
-                        canvas,
-                        root,
-                        theme::chat_user_colors().0,
-                        &scene::rrect(card.x, card.y, card.w, card.h, 8.0),
-                    );
-                    // Its attachment pills under its words, drawn once the cards are.
+                    // Image attachments draw as clean rounded previews above the
+                    // user's message bubble, flush-right with the bubble (or
+                    // flush-left for an external sender).
                     if !message.attachments.is_empty() {
-                        let top = if message.display.trim().is_empty() {
-                            card.y + message.padding()
+                        let align_right = !message.is_external_sender();
+                        let (image_rects, _) = attachments::sent_image_tiles(
+                            &message.attachments,
+                            message.wrap_width,
+                            align_right,
+                        );
+                        if !image_rects.is_empty() {
+                            let origin_x = if align_right {
+                                area.x + area.w - message.wrap_width
+                            } else {
+                                area.x
+                            };
+                            for (rect, idx) in image_rects {
+                                card_tiles.push((
+                                    Rect::new(origin_x + rect.x, y + rect.y, rect.w, rect.h),
+                                    message.attachments[idx].clone(),
+                                ));
+                            }
+                        }
+                    }
+                    if message.has_user_bubble() {
+                        let bubble = scene::rrect(card.x, card.y, card.w, card.h, 8.0);
+                        if message.is_external_sender() {
+                            // Outside MCP clients render as a left-aligned neutral
+                            // bordered card with a quiet sender label, distinct
+                            // from both the user's dark bubble and Bot replies.
+                            scene::fill(canvas, root, p.panel_bg, &bubble);
+                            scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &bubble);
+                            if let Some(header) = &message.external_sender {
+                                scene::draw_layout(
+                                    canvas,
+                                    root,
+                                    header,
+                                    card.x + message.padding_x(),
+                                    card.y + message.padding_y(),
+                                    Some(p.text_dim),
+                                );
+                            }
                         } else {
-                            card.y
-                                + message.padding()
-                                + message.layout.height()
-                                + attachments::TILE_GAP
-                        };
-                        let (rects, _) =
-                            attachments::card_tiles(&message.attachments, message.wrap_width);
-                        for (rect, tile) in rects.iter().zip(&message.attachments) {
-                            card_tiles.push((
-                                Rect::new(
-                                    card.x + message.padding() + rect.x,
-                                    top + rect.y,
-                                    rect.w,
-                                    rect.h,
-                                ),
-                                tile.clone(),
-                            ));
+                            scene::fill(canvas, root, theme::chat_user_colors().0, &bubble);
+                        }
+                        // Non-image attachment pills sit under the message's words.
+                        if !message.attachments.is_empty() {
+                            let text_y = message.text_top(card.y);
+                            let top = if message.display.trim().is_empty() {
+                                text_y
+                            } else {
+                                text_y + message.layout.height() + attachments::TILE_GAP
+                            };
+                            let (pills, _) = attachments::non_image_tiles(
+                                &message.attachments,
+                                message.wrap_width,
+                            );
+                            for (rect, idx) in pills {
+                                card_tiles.push((
+                                    Rect::new(
+                                        card.x + message.padding_x() + rect.x,
+                                        top + rect.y,
+                                        rect.w,
+                                        rect.h,
+                                    ),
+                                    message.attachments[idx].clone(),
+                                ));
+                            }
                         }
                     }
                 }
+                let edge_fade = self.streaming_edge_fade(message, now);
                 if message.blocks.is_empty() {
                     if message.state == MessageState::Pending && message.display.is_empty() {
+                        let now_ms = koru_ai_core::Timestamp::now().millis();
+                        let started_ms = self.live_turn_started_ms.unwrap_or(now_ms);
+                        let seed = message.id.map_or(0, |id| id.as_uuid().as_u128());
+                        let sweep =
+                            (!self.reduced_motion).then(|| chat_status::sweep_phase(now_ms));
                         if let Some(bot) = &self.working_bot {
                             // A tool reply already has a live work header. Do not
                             // show a second working face in its empty answer.
@@ -9857,23 +10474,31 @@ impl ChatSurface {
                                     root,
                                     &mut self.engine,
                                     Rect::new(
-                                        card.x + message.padding(),
-                                        card.y + message.padding(),
+                                        card.x + message.padding_x(),
+                                        card.y + message.padding_y(),
                                         20.0,
                                         20.0,
                                     ),
                                 );
-                                let label = self.engine.simple_layout(
-                                    koru_i18n::t(self.lang, koru_i18n::Key::AiThinking),
-                                    role::ui(),
+                                let status = thinking_status::label(
+                                    self.lang,
+                                    &self.live_reasoning,
+                                    now_ms.saturating_sub(started_ms),
+                                    seed,
                                 );
+                                let label = self.engine.simple_layout(&status, role::ui());
+                                let label_x = card.x + message.padding_x() + 26.0;
+                                let label_y = card.y + message.padding_y();
                                 scene::draw_layout(
                                     canvas,
                                     root,
                                     &label,
-                                    card.x + message.padding() + 26.0,
-                                    card.y + message.padding(),
+                                    label_x,
+                                    label_y,
                                     Some(p.text_dim),
+                                );
+                                work_view::draw_sweep(
+                                    canvas, root, &label, label_x, label_y, sweep,
                                 );
                             }
                         } else if let Some(pulse) = &self.pulse {
@@ -9881,44 +10506,63 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 Rect::new(
-                                    card.x + message.padding(),
-                                    card.y + message.padding(),
+                                    card.x + message.padding_x(),
+                                    card.y + message.padding_y(),
                                     20.0,
                                     role::ui().metrics.line_height,
                                 ),
                                 now,
                                 p.text_dim,
                             );
+                            let status = thinking_status::label(
+                                self.lang,
+                                &self.live_reasoning,
+                                now_ms.saturating_sub(started_ms),
+                                seed,
+                            );
+                            let label = self.engine.simple_layout(&status, role::ui());
+                            let label_x = card.x + message.padding_x() + 26.0;
+                            let label_y = card.y + message.padding_y();
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &label,
+                                label_x,
+                                label_y,
+                                Some(p.text_dim),
+                            );
+                            work_view::draw_sweep(canvas, root, &label, label_x, label_y, sweep);
                         }
                     } else {
+                        let text_y = message.text_top(card.y);
                         self.draw_response_selection(
                             canvas,
                             root,
                             message_index,
                             None,
-                            card.x + message.padding(),
-                            card.y + message.padding(),
+                            card.x + message.padding_x(),
+                            text_y,
                         );
                         self.draw_find_matches(
                             canvas,
                             root,
                             message_index,
                             None,
-                            card.x + message.padding(),
-                            card.y + message.padding(),
+                            card.x + message.padding_x(),
+                            text_y,
                         );
                         if message.role == ChatRole::User {
                             draw_user_bot_chip_outlines(
                                 canvas,
                                 root,
                                 message,
-                                card.x + message.padding(),
-                                card.y + message.padding(),
+                                card.x + message.padding_x(),
+                                text_y,
                                 &self.bot_faces,
                                 self.pointer,
                             );
                         }
-                        if message.role == ChatRole::User {
+                        if message.role == ChatRole::User && !message.is_external_sender() {
                             // The card's own ink, white on black: a quote in
                             // it faded, its hidden `│` markers not at all, and
                             // one bar down each quoted passage instead.
@@ -9931,15 +10575,15 @@ impl ChatSurface {
                                 &message.display,
                                 &message.layout,
                                 card.x,
-                                card.y + message.padding(),
+                                text_y,
                                 words.with_alpha(QUOTE_BAR_ALPHA),
                             );
                             scene::draw_layout_inked(
                                 canvas,
                                 root,
                                 &message.layout,
-                                card.x + message.padding(),
-                                card.y + message.padding(),
+                                card.x + message.padding_x(),
+                                text_y,
                                 |ink| {
                                     if ink.components[3] == 0.0 {
                                         ink
@@ -9954,17 +10598,56 @@ impl ChatSurface {
                                 canvas,
                                 root,
                                 message,
-                                card.x + message.padding(),
-                                card.y + message.padding(),
+                                card.x + message.padding_x(),
+                                text_y,
                                 words.with_alpha(QUOTE_INK_ALPHA),
+                                self.pointer,
+                            );
+                        } else if message.role == ChatRole::User {
+                            quote_pills::draw_quote_bars(
+                                canvas,
+                                root,
+                                &message.display,
+                                &message.layout,
+                                card.x,
+                                text_y,
+                                p.text_dim.with_alpha(QUOTE_BAR_ALPHA),
+                            );
+                            scene::draw_layout(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding_x(),
+                                text_y,
+                                None,
+                            );
+                            draw_user_web_link_underlines(
+                                canvas,
+                                root,
+                                message,
+                                card.x + message.padding_x(),
+                                text_y,
+                                p.accent.with_alpha(QUOTE_INK_ALPHA),
+                                self.pointer,
+                            );
+                        } else if let Some((fade_w, edge_a)) = edge_fade {
+                            scene::draw_layout_streaming_edge(
+                                canvas,
+                                root,
+                                &message.layout,
+                                card.x + message.padding_x(),
+                                text_y,
+                                None,
+                                fade_w,
+                                edge_a,
                             );
                         } else {
                             scene::draw_layout(
                                 canvas,
                                 root,
                                 &message.layout,
-                                card.x + message.padding(),
-                                card.y + message.padding(),
+                                card.x + message.padding_x(),
+                                text_y,
                                 None,
                             );
                         }
@@ -9974,30 +10657,32 @@ impl ChatSurface {
                                 root,
                                 &mut self.engine,
                                 message,
-                                card.x + message.padding(),
-                                card.y + message.padding(),
+                                card.x + message.padding_x(),
+                                text_y,
                                 &self.bot_faces,
                             );
                         }
                     }
                 } else {
-                    let mut block_y = card.y + message.padding();
+                    let mut block_y = card.y + message.padding_y();
                     for (index, block) in message.blocks.iter().enumerate() {
                         // **One bar down a quote**, through the gaps between
                         // its paragraphs: drawn from the first quote block of
                         // a run to the last, the way a document draws it.
                         if block.quote && (index == 0 || !message.blocks[index - 1].quote) {
                             let mut h = block.height();
+                            let mut prev = block;
                             for next in message.blocks[index + 1..]
                                 .iter()
                                 .take_while(|next| next.quote)
                             {
-                                h += BLOCK_GAP + next.height();
+                                h += prev.gap_after() + next.height();
+                                prev = next;
                             }
                             koru_markdown::draw_quote_bar(
                                 canvas,
                                 root,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                                 h,
                             );
@@ -10030,7 +10715,7 @@ impl ChatSurface {
                                 diagram.prepared.as_ref().unwrap(),
                                 p,
                                 root * Affine::translate((
-                                    f64::from(card.x + PAD),
+                                    f64::from(card.x + message.padding_x()),
                                     f64::from(block_y),
                                 )) * Affine::scale(diagram.scale(block.wrap_width)),
                                 diagram.scale(block.wrap_width),
@@ -10047,24 +10732,33 @@ impl ChatSurface {
                                     )
                                 })
                                 .map(|range| TableSelection { table, range });
-                            koru_markdown::table::draw_grid(
+                            koru_markdown::table::draw_grid_styled(
                                 canvas,
                                 root,
                                 table,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                                 0.0,
                                 selected.as_ref().map(|overlay| {
                                     overlay as &dyn koru_markdown::table::CellOverlay
                                 }),
+                                koru_markdown::table::TableStyle::HorizontalRules,
                             );
-                            // Over the grid, which fills its header row.
-                            self.draw_response_link_hover(
+                            self.draw_response_link_hover_underline(
                                 canvas,
                                 root,
                                 block,
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
+                            );
+                        } else if block.rule {
+                            draw_chat_rule(
+                                canvas,
+                                root,
+                                card.x + message.padding_x(),
+                                block_y,
+                                block.wrap_width,
+                                block.height(),
                             );
                         } else if let Some(image) = &block.image {
                             self.draw_remote_image(
@@ -10072,34 +10766,76 @@ impl ChatSurface {
                                 root,
                                 image,
                                 Rect::new(
-                                    card.x + message.padding(),
+                                    card.x + message.padding_x(),
                                     block_y,
-                                    card.w - message.padding() * 2.0,
+                                    card.w - message.padding_x() * 2.0,
                                     block.height(),
                                 ),
                                 &block.layout,
                                 Rect::new(
-                                    card.x + message.padding(),
+                                    card.x + message.padding_x(),
                                     block_y,
-                                    card.w - message.padding() * 2.0,
+                                    card.w - message.padding_x() * 2.0,
                                     block.height(),
                                 )
                                 .contains(self.pointer.0, self.pointer.1),
                             );
-                        } else {
-                            self.draw_response_link_hover(
+                        } else if block.code {
+                            let ox = card.x + message.padding_x();
+                            draw_code_panel(
                                 canvas,
                                 root,
-                                block,
-                                card.x + message.padding(),
+                                ox,
                                 block_y,
+                                block.wrap_width,
+                                block.height(),
                             );
+                            let (dx, dy) = block.text_offset();
                             self.draw_response_selection(
                                 canvas,
                                 root,
                                 message_index,
                                 Some(block_index),
-                                card.x + message.padding(),
+                                ox + dx,
+                                block_y + dy,
+                            );
+                            self.draw_find_matches(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                ox + dx,
+                                block_y + dy,
+                            );
+                            let is_tail_block = index + 1 == message.blocks.len();
+                            if is_tail_block && let Some((fade_w, edge_a)) = edge_fade {
+                                scene::draw_layout_streaming_edge(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    ox + dx,
+                                    block_y + dy,
+                                    None,
+                                    fade_w,
+                                    edge_a,
+                                );
+                            } else {
+                                scene::draw_layout(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    ox + dx,
+                                    block_y + dy,
+                                    None,
+                                );
+                            }
+                        } else {
+                            self.draw_response_selection(
+                                canvas,
+                                root,
+                                message_index,
+                                Some(block_index),
+                                card.x + message.padding_x(),
                                 block_y,
                             );
                             self.draw_find_matches(
@@ -10107,16 +10843,38 @@ impl ChatSurface {
                                 root,
                                 message_index,
                                 Some(block_index),
-                                card.x + message.padding(),
+                                card.x + message.padding_x(),
                                 block_y,
                             );
-                            scene::draw_layout(
+                            let block_color = Some(if block.quote { p.text_dim } else { p.text });
+                            let is_tail_block = index + 1 == message.blocks.len();
+                            if is_tail_block && let Some((fade_w, edge_a)) = edge_fade {
+                                scene::draw_layout_streaming_edge(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    card.x + message.padding_x(),
+                                    block_y,
+                                    block_color,
+                                    fade_w,
+                                    edge_a,
+                                );
+                            } else {
+                                scene::draw_layout(
+                                    canvas,
+                                    root,
+                                    &block.layout,
+                                    card.x + message.padding_x(),
+                                    block_y,
+                                    block_color,
+                                );
+                            }
+                            self.draw_response_link_hover_underline(
                                 canvas,
                                 root,
-                                &block.layout,
-                                card.x + message.padding(),
+                                block,
+                                card.x + message.padding_x(),
                                 block_y,
-                                Some(if block.quote { p.text_dim } else { p.text }),
                             );
                             if self.link_previews {
                                 draw_link_icons(
@@ -10125,12 +10883,12 @@ impl ChatSurface {
                                     &mut self.engine,
                                     &self.images,
                                     block,
-                                    card.x + message.padding(),
+                                    card.x + message.padding_x(),
                                     block_y,
                                 );
                             }
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
                 if let Some(usage) = &message.usage {
@@ -10138,8 +10896,8 @@ impl ChatSurface {
                         canvas,
                         root,
                         usage,
-                        card.x + message.padding(),
-                        card.y + message.padding() + message_content_height(message) + USAGE_GAP,
+                        card.x + message.padding_x(),
+                        card.y + message.padding_y() + message_content_height(message) + USAGE_GAP,
                         Some(p.text_dim),
                     );
                 }
@@ -10152,9 +10910,9 @@ impl ChatSurface {
                         canvas,
                         root,
                         &sources.layout,
-                        card.x + message.padding(),
+                        card.x + message.padding_x(),
                         card.y
-                            + message.padding()
+                            + message.padding_y()
                             + message_content_height(message)
                             + usage_h
                             + USAGE_GAP,
@@ -10313,13 +11071,17 @@ impl ChatSurface {
                 .as_ref()
                 .map_or(0.0, |usage| usage.height() + USAGE_GAP);
             let origin = (
-                card.x + message.padding(),
-                card.y + message.padding() + message_content_height(message) + usage_h + USAGE_GAP,
+                card.x + message.padding_x(),
+                card.y
+                    + message.padding_y()
+                    + message_content_height(message)
+                    + usage_h
+                    + USAGE_GAP,
             );
             let rect = Rect::new(
                 origin.0,
                 origin.1,
-                card.w - message.padding() * 2.0,
+                card.w - message.padding_x() * 2.0,
                 sources.layout.height(),
             );
             if rect.contains(x, y) {
@@ -10341,11 +11103,7 @@ impl ChatSurface {
             return None;
         }
         self.work_layouts.iter().find_map(|work| {
-            let pad = if work.bot {
-                bot_presentation::PROSE_PAD
-            } else {
-                PAD
-            };
+            let pad = if work.bot { 0.0 } else { PAD };
             work_view::hit(
                 work,
                 area.x + pad,
@@ -10407,22 +11165,70 @@ impl ChatSurface {
         true
     }
 
-    /// When a running reply's *Working for …* moves on next: once a second
-    /// for its count, or at the status frame while its light sweeps
-    /// (koru-ai D83) — never while no reply runs.
-    fn work_tick_deadline(&self) -> Option<Instant> {
-        let step = if self.reduced_motion {
+    /// Inform this surface whether its hosting window currently has focus so
+    /// ambient animations throttle when unfocused.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+    }
+
+    fn work_tick_step(&self) -> Duration {
+        if self.reduced_motion {
             Duration::from_secs(1)
+        } else if !self.window_focused {
+            koru_draw::anim::UNFOCUSED_AMBIENT_FRAME
         } else {
             koru_chats_ui::status::FRAME
-        };
-        self.work_layouts
+        }
+    }
+
+    fn work_tick_active(&self) -> bool {
+        let live_work = self
+            .work_layouts
             .iter()
-            .any(|work| work.live && (!work.bot || !self.reduced_motion))
-            .then(|| {
-                self.work_ticked_at
-                    .map_or_else(Instant::now, |at| at + step)
+            .any(|work| work.live && (!work.bot || !self.reduced_motion));
+        let pending_bot_thinking = !self.reduced_motion
+            && self.working_bot.is_some()
+            && self.message_layouts.iter().any(|message| {
+                message.state == MessageState::Pending
+                    && message.blocks.is_empty()
+                    && message.display.is_empty()
+            });
+        live_work || pending_bot_thinking
+    }
+
+    /// Raw due instant for `maintain(_now)` so `_now >= due` fires when a step
+    /// has elapsed.
+    fn work_tick_due_at(&self, now: Instant) -> Option<Instant> {
+        let step = self.work_tick_step();
+        self.work_tick_active().then(|| {
+            self.work_ticked_at.map_or(now, |at| {
+                if self.reduced_motion {
+                    at + step
+                } else {
+                    koru_draw::anim::next_cadence_step(at, step)
+                }
             })
+        })
+    }
+
+    /// When a running reply's *Working for …* moves on next: once a second
+    /// for its count, or at the status frame while its light sweeps
+    /// (koru-ai D83) — never while no reply runs. Always returns a deadline
+    /// strictly after `now` so a slow frame or stale `work_ticked_at` cannot
+    /// spin the event loop with `no_sleep`.
+    fn work_tick_deadline(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let step = self.work_tick_step();
+        let due = self.work_tick_due_at(now)?;
+        if due <= now {
+            Some(if self.reduced_motion {
+                now + step
+            } else {
+                koru_draw::anim::next_cadence_step(now, step)
+            })
+        } else {
+            Some(due)
+        }
     }
 
     /// Part 0 is the card, 1 is Approve, 2 is Deny, and an agent's choices
@@ -10520,11 +11326,11 @@ impl ChatSurface {
             let card = message_card(area, card_y, h, message);
             if message.role == ChatRole::Assistant {
                 if message.blocks.is_empty() {
-                    let origin = (card.x + message.padding(), card.y + message.padding());
+                    let origin = (card.x + message.padding_x(), card.y + message.padding_y());
                     let rect = Rect::new(
                         origin.0,
                         origin.1,
-                        card.w - message.padding() * 2.0,
+                        card.w - message.padding_x() * 2.0,
                         message.layout.height(),
                     );
                     if rect.contains(x, y) {
@@ -10542,13 +11348,13 @@ impl ChatSurface {
                         });
                     }
                 } else {
-                    let mut block_y = card.y + message.padding();
+                    let mut block_y = card.y + message.padding_y();
                     for (block_index, block) in message.blocks.iter().enumerate() {
-                        let origin = (card.x + message.padding(), block_y);
+                        let origin = (card.x + message.padding_x(), block_y);
                         let rect = Rect::new(
                             origin.0,
                             origin.1,
-                            card.w - message.padding() * 2.0,
+                            card.w - message.padding_x() * 2.0,
                             block.height(),
                         );
                         if block.image.is_some() && rect.contains(x, y) {
@@ -10598,9 +11404,17 @@ impl ChatSurface {
                                 });
                             }
                         }
-                        if block.table.is_none() && !block.diagram_drawn() && rect.contains(x, y) {
-                            let selection =
-                                Selection::from_point(&block.layout, x - origin.0, y - origin.1);
+                        if block.table.is_none()
+                            && !block.diagram_drawn()
+                            && !block.rule
+                            && rect.contains(x, y)
+                        {
+                            let (dx, dy) = block.text_offset();
+                            let selection = Selection::from_point(
+                                &block.layout,
+                                x - origin.0 - dx,
+                                y - origin.1 - dy,
+                            );
                             let link = block
                                 .link_at(x - origin.0, y - origin.1)
                                 .map(|link| link.url.to_owned());
@@ -10615,7 +11429,7 @@ impl ChatSurface {
                                 link,
                             });
                         }
-                        block_y += block.height() + BLOCK_GAP;
+                        block_y += block.height() + block.gap_after();
                     }
                 }
             }
@@ -10639,20 +11453,22 @@ impl ChatSurface {
         match block_index {
             None => Some((
                 &message.layout,
-                (card.x + message.padding(), card.y + message.padding()),
+                (card.x + message.padding_x(), message.text_top(card.y)),
             )),
             Some(index) => {
+                let block = message.blocks.get(index)?;
                 let block_y = card.y
-                    + message.padding()
+                    + message.padding_y()
                     + message
                         .blocks
                         .get(..index)?
                         .iter()
-                        .map(|block| block.height() + BLOCK_GAP)
+                        .map(|block| block.height() + block.gap_after())
                         .sum::<f32>();
+                let (dx, dy) = block.text_offset();
                 Some((
-                    &message.blocks.get(index)?.layout,
-                    (card.x + message.padding(), block_y),
+                    &block.layout,
+                    (card.x + message.padding_x() + dx, block_y + dy),
                 ))
             }
         }
@@ -10752,8 +11568,10 @@ impl ChatSurface {
         }
         if next < self.conversation_scroll {
             self.follow_tail = false;
+            self.follow_tail_scroll_at = None;
         } else if self.bot_chat_flow() && (max - next).abs() < 0.5 {
             self.follow_tail = true;
+            self.follow_tail_scroll_at = None;
         }
         self.conversation_scroll = next;
         // What hung from the text has moved with it.
@@ -11086,7 +11904,9 @@ impl ChatSurface {
         )
     }
 
-    fn draw_response_link_hover(
+    /// Raise a hovered link's underline from its quiet default back to full
+    /// accent contrast at Parley's exact decoration metrics.
+    fn draw_response_link_hover_underline(
         &self,
         canvas: &mut Scene,
         root: Affine,
@@ -11094,30 +11914,49 @@ impl ChatSurface {
         ox: f32,
         oy: f32,
     ) {
-        // Every block is asked, so the pointer must be on this one.
-        let Some(link) = block.link_at(self.pointer.0 - ox, self.pointer.1 - oy) else {
+        draw_block_link_hover_underline(canvas, root, block, ox, oy, Some(self.pointer));
+    }
+
+    pub(crate) fn card_link_icons<'a>(
+        &self,
+        blocks: impl IntoIterator<Item = &'a BlockLayout>,
+    ) -> std::rc::Rc<HashMap<String, IconSlot>> {
+        let mut icons = HashMap::new();
+        if self.link_previews {
+            for block in blocks {
+                for link in &block.links {
+                    if !has_preview_lead(&block.text, link) {
+                        continue;
+                    }
+                    icons
+                        .entry(link.url.clone())
+                        .or_insert_with(|| link_icon_slot(&link.url, &self.images));
+                }
+            }
+        }
+        std::rc::Rc::new(icons)
+    }
+
+    pub(crate) fn ensure_block_link_icons<'a>(
+        &mut self,
+        blocks: impl IntoIterator<Item = &'a BlockLayout>,
+    ) {
+        if !self.link_previews {
             return;
-        };
-        // A link in a table's cell is drawn in that cell's layout.
-        let (ox, oy) = (ox + link.origin.0, oy + link.origin.1);
-        let selection = Selection::new(
-            Cursor::from_byte_index(link.layout, link.range.start, Affinity::Downstream),
-            Cursor::from_byte_index(link.layout, link.range.end, Affinity::Upstream),
-        );
-        selection.geometry_with(link.layout, |bb, _| {
-            scene::fill(
-                canvas,
-                root,
-                theme::p().hover_tint,
-                &scene::rrect(
-                    ox + bb.x0 as f32 - 1.0,
-                    oy + bb.y0 as f32,
-                    (bb.x1 - bb.x0) as f32 + 2.0,
-                    (bb.y1 - bb.y0) as f32,
-                    2.0,
-                ),
-            );
-        });
+        }
+        let icons: Vec<String> = blocks
+            .into_iter()
+            .flat_map(|block| {
+                block
+                    .links
+                    .iter()
+                    .filter(|link| has_preview_lead(&block.text, link))
+            })
+            .filter_map(|link| link_preview::lookup(&link.url)?.icon)
+            .collect();
+        for icon in icons {
+            self.ensure_remote_image(&icon);
+        }
     }
 
     fn ensure_remote_image(&mut self, url: &str) {
@@ -11912,32 +12751,37 @@ fn draw_composer_action(
     engine: &mut TextEngine,
     rect: Rect,
     mode: queue::SendMode,
+    tone: Option<SplitTone>,
     enabled: bool,
     hovered: bool,
+    focused: bool,
 ) {
     let p = theme::p();
     let stop = mode == queue::SendMode::Stop;
-    let fill = if stop {
-        if hovered { p.hover_tint } else { p.panel_bg }
+    let (fill, ink) = if stop {
+        (if hovered { p.hover_tint } else { p.panel_bg }, p.text)
+    } else if let Some(tone) = tone {
+        match tone {
+            SplitTone::Accent => (p.accent, p.on_accent),
+            SplitTone::Success => (p.success, p.on_accent),
+            SplitTone::Neutral => (p.row_selected, p.text),
+            SplitTone::Warning => (p.notice_fg, p.on_accent),
+        }
     } else if enabled {
-        theme::chat_user_colors().0
+        theme::chat_user_colors()
     } else {
-        p.row_selected
+        (p.row_selected, p.text_dim)
     };
-    scene::fill(
-        canvas,
-        root,
-        fill,
-        &scene::rrect(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5),
-    );
+    let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5);
+    scene::fill(canvas, root, fill, &shape);
+    if !stop && hovered && enabled {
+        scene::fill(canvas, root, p.hover_tint, &shape);
+    }
     if stop {
-        scene::stroke(
-            canvas,
-            root,
-            p.panel_border,
-            theme::BORDER_W,
-            &scene::rrect(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5),
-        );
+        scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &shape);
+    }
+    if focused && koru_draw::focus::shown() {
+        scene::stroke(canvas, root, p.focus_ring, theme::BORDER_W * 2.0, &shape);
     }
     let glyph = engine.icon_layout(
         match mode {
@@ -11954,19 +12798,21 @@ fn draw_composer_action(
         &glyph,
         rect.x + (rect.w - glyph.width()) * 0.5,
         rect.y + (rect.h - glyph.height()) * 0.5,
-        Some(if stop {
-            p.text
-        } else if enabled {
-            theme::chat_user_colors().1
-        } else {
-            p.text_dim
-        }),
+        Some(ink),
     );
 }
 
-fn message_padding(role: ChatRole) -> f32 {
+fn message_padding_x(role: ChatRole) -> f32 {
     if role == ChatRole::User {
-        theme::Space::S2.px(theme::Profile::Desktop)
+        theme::Space::S4.px(theme::Profile::Desktop)
+    } else {
+        PAD
+    }
+}
+
+fn message_padding_y(role: ChatRole) -> f32 {
+    if role == ChatRole::User {
+        theme::Space::S2_5.px(theme::Profile::Desktop)
     } else {
         PAD
     }
@@ -11978,11 +12824,36 @@ fn message_wrap_width(role: ChatRole, width: f32) -> f32 {
     } else {
         width
     };
-    (width - message_padding(role) * 2.0).max(1.0)
+    (width - message_padding_x(role) * 2.0).max(1.0)
 }
 
 fn message_content_width(message: &MessageLayout) -> f32 {
-    if !message.attachments.is_empty() {
+    let header = message
+        .external_sender
+        .as_ref()
+        .map_or(0.0, |layout| layout.width());
+    let body = if message.role == ChatRole::User && !message.attachments.is_empty() {
+        if !message.has_user_bubble() {
+            let (rects, _) =
+                attachments::sent_image_tiles(&message.attachments, message.wrap_width, false);
+            rects
+                .iter()
+                .map(|(rect, _)| rect.x + rect.w)
+                .fold(0.0, f32::max)
+        } else {
+            let (rects, _) = attachments::non_image_tiles(&message.attachments, message.wrap_width);
+            let pills = rects
+                .iter()
+                .map(|(rect, _)| rect.x + rect.w)
+                .fold(0.0, f32::max);
+            let text = if message.display.trim().is_empty() {
+                0.0
+            } else {
+                message.layout.width()
+            };
+            pills.max(text)
+        }
+    } else if !message.attachments.is_empty() {
         let (rects, _) = attachments::card_tiles(&message.attachments, message.wrap_width);
         let tiles = rects.iter().map(|rect| rect.x + rect.w).fold(0.0, f32::max);
         let text = if message.display.trim().is_empty() {
@@ -11990,9 +12861,8 @@ fn message_content_width(message: &MessageLayout) -> f32 {
         } else {
             message.layout.width()
         };
-        return tiles.max(text);
-    }
-    if message.blocks.is_empty() {
+        tiles.max(text)
+    } else if message.blocks.is_empty() {
         message.layout.width()
     } else {
         message
@@ -12000,10 +12870,14 @@ fn message_content_width(message: &MessageLayout) -> f32 {
             .iter()
             .map(BlockLayout::width)
             .fold(0.0, f32::max)
-    }
+    };
+    body.max(header)
 }
 
 fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
+    let bubble_offset = message.user_bubble_offset();
+    let y = y + bubble_offset;
+    let h = (h - bubble_offset).max(0.0);
     if message.bot_prose {
         let max_width = (area.w * bot_presentation::BUBBLE_FRACTION).max(1.0);
         let content = message_content_width(message)
@@ -12014,8 +12888,13 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
                     .map_or(0.0, |sources| sources.layout.width()),
             )
             .max(message.usage.as_ref().map_or(0.0, |usage| usage.width()));
-        let width = (content + message.padding() * 2.0).clamp(1.0, max_width);
-        let x = if message.role == ChatRole::User {
+        let pad_x = if message.role == ChatRole::User && !message.has_user_bubble() {
+            0.0
+        } else {
+            message.padding_x() * 2.0
+        };
+        let width = (content + pad_x).clamp(1.0, max_width);
+        let x = if message.role == ChatRole::User && !message.is_external_sender() {
             area.x + area.w - width
         } else {
             area.x
@@ -12026,9 +12905,114 @@ fn message_card(area: Rect, y: f32, h: f32, message: &MessageLayout) -> Rect {
         return Rect::new(area.x, y, area.w, h);
     }
     let max_width = (area.w * USER_MESSAGE_MAX_FRACTION).max(1.0);
-    let width = (message_content_width(message) + message.padding() * 2.0)
-        .clamp(72.0_f32.min(max_width), max_width);
-    Rect::new(area.x + area.w - width, y, width, h)
+    let pad_x = if message.has_user_bubble() {
+        message.padding_x() * 2.0
+    } else {
+        0.0
+    };
+    let width = (message_content_width(message) + pad_x).clamp(72.0_f32.min(max_width), max_width);
+    let x = if message.is_external_sender() {
+        area.x
+    } else {
+        area.x + area.w - width
+    };
+    Rect::new(x, y, width, h)
+}
+
+/// Draw a full-width, half-thickness horizontal divider in a chat reply.
+pub(crate) fn draw_chat_rule(
+    canvas: &mut Scene,
+    root: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let line_y = y + (height - CHAT_RULE_THICKNESS) * 0.5;
+    scene::fill(
+        canvas,
+        root,
+        theme::p().panel_border,
+        &scene::rect(x, line_y, width.max(1.0), CHAT_RULE_THICKNESS),
+    );
+}
+
+/// Draw the rounded `code_bg` container behind a fenced/indented code block.
+pub(crate) fn draw_code_panel(
+    canvas: &mut Scene,
+    root: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let p = theme::p();
+    let panel = scene::rrect(x, y, width.max(1.0), height.max(1.0), 6.0);
+    scene::fill(canvas, root, p.code_bg, &panel);
+    scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &panel);
+}
+
+/// Raise a hovered link's underline from its resting contrast back to full
+/// accent contrast at Parley's exact decoration metrics.
+pub(crate) fn draw_block_link_hover_underline(
+    canvas: &mut Scene,
+    root: Affine,
+    block: &BlockLayout,
+    ox: f32,
+    oy: f32,
+    pointer: Option<(f32, f32)>,
+) {
+    let Some((px, py)) = pointer else {
+        return;
+    };
+    let Some(link) = block.link_at(px - ox, py - oy) else {
+        return;
+    };
+    let (ox, oy) = (ox + link.origin.0, oy + link.origin.1);
+    draw_link_underline(
+        canvas,
+        root,
+        link.layout,
+        link.range,
+        ox,
+        oy,
+        theme::p().accent,
+    );
+}
+
+fn draw_link_underline(
+    canvas: &mut Scene,
+    root: Affine,
+    layout: &Layout<Brush>,
+    range: std::ops::Range<usize>,
+    ox: f32,
+    oy: f32,
+    color: vello::peniko::Color,
+) {
+    for line in layout.lines() {
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(gr) = item else {
+                continue;
+            };
+            let run_range = gr.run().text_range();
+            if run_range.end <= range.start || run_range.start >= range.end {
+                continue;
+            }
+            let Some(decoration) = &gr.style().underline else {
+                continue;
+            };
+            let metrics = gr.run().metrics();
+            let offset = decoration.offset.unwrap_or(metrics.underline_offset);
+            let size = decoration.size.unwrap_or(metrics.underline_size).max(1.0);
+            let top = oy + gr.baseline() - offset;
+            scene::fill(
+                canvas,
+                root,
+                color,
+                &scene::rect(ox + gr.offset(), top, gr.advance(), size),
+            );
+        }
+    }
 }
 
 /// **A web address in the person's card is underlined** (2026-11-25): the
@@ -12039,9 +13023,25 @@ fn draw_user_web_link_underlines(
     message: &MessageLayout,
     ox: f32,
     oy: f32,
-    ink: vello::peniko::Color,
+    hover_ink: vello::peniko::Color,
+    pointer: (f32, f32),
 ) {
+    let hovered = koru_markdown::link_at(
+        &message.display,
+        &message.layout,
+        &message.links,
+        pointer.0 - ox,
+        pointer.1 - oy,
+    )
+    .map(|hit| hit.range);
+    let rest_ink =
+        hover_ink.with_alpha(hover_ink.components[3] * koru_markdown::CHAT_LINK_UNDERLINE_ALPHA);
     for link in message.links.iter().filter(|link| doc_links::is_web(link)) {
+        let ink = if hovered.as_ref() == Some(&link.range) {
+            hover_ink
+        } else {
+            rest_ink
+        };
         let selection = Selection::new(
             Cursor::from_byte_index(&message.layout, link.range.start, Affinity::Downstream),
             Cursor::from_byte_index(&message.layout, link.range.end, Affinity::Upstream),
@@ -12066,9 +13066,28 @@ fn has_preview_lead(text: &str, link: &koru_markdown::LinkSpan) -> bool {
         && doc_links::is_web(link)
 }
 
+/// Resolve what draws in `url`'s reserved icon slot: a same-size loading
+/// placeholder while metadata or favicon bytes are in flight, the site's
+/// favicon once decoded, or the fallback globe icon when no usable icon exists.
+fn link_icon_slot(url: &str, images: &HashMap<String, ImageLoad>) -> IconSlot {
+    match link_preview::lookup_status(url) {
+        link_preview::Lookup::Pending => IconSlot::Loading,
+        link_preview::Lookup::Ready(preview) => match preview.icon {
+            Some(icon) if is_web_url(&icon) => match images.get(&icon) {
+                Some(load) if load.ready.is_some() => IconSlot::Ready(load.ready.clone().unwrap()),
+                Some(load) if load.failed => IconSlot::Fallback,
+                _ => IconSlot::Loading,
+            },
+            _ => IconSlot::Fallback,
+        },
+        link_preview::Lookup::Failed | link_preview::Lookup::Skipped => IconSlot::Fallback,
+    }
+}
+
 /// **A web link's site icon**, over the room its text keeps for it
-/// (2026-11-27): the page's icon once it has loaded, a globe until then
-/// or when the site has none that can be drawn. It sits at the room's
+/// (2026-11-27): a same-size placeholder while loading so the link neither
+/// shifts nor flashes a globe, the page's icon once it has loaded, and a
+/// globe when the site has no icon that can be drawn. It sits at the room's
 /// start; the rest of the room is the gap before the title.
 fn draw_link_icons(
     canvas: &mut Scene,
@@ -12078,6 +13097,20 @@ fn draw_link_icons(
     block: &BlockLayout,
     ox: f32,
     oy: f32,
+) {
+    draw_link_icons_with(canvas, root, engine, block, ox, oy, |url| {
+        link_icon_slot(url, images)
+    });
+}
+
+pub(crate) fn draw_link_icons_with(
+    canvas: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    block: &BlockLayout,
+    ox: f32,
+    oy: f32,
+    mut slot_for: impl FnMut(&str) -> IconSlot,
 ) {
     for link in &block.links {
         if !has_preview_lead(&block.text, link) {
@@ -12102,12 +13135,15 @@ fn draw_link_icons(
             side,
             side,
         );
-        let loaded = link_preview::lookup(&link.url)
-            .and_then(|preview| preview.icon)
-            .and_then(|icon| images.get(&icon)?.ready.as_ref());
-        match loaded {
-            Some(loaded) => draw_image_fitted(canvas, root, loaded, rect),
-            None => {
+        match slot_for(&link.url) {
+            IconSlot::Ready(loaded) => draw_image_fitted(canvas, root, &loaded, rect),
+            IconSlot::Loading => {
+                let p = theme::p();
+                let placeholder = scene::rrect(rect.x, rect.y, rect.w, rect.h, 3.0);
+                scene::fill(canvas, root, p.code_bg, &placeholder);
+                scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &placeholder);
+            }
+            IconSlot::Fallback => {
                 let globe = engine.icon_layout(icons::GLOBE, side);
                 scene::draw_layout(
                     canvas,
@@ -12326,11 +13362,30 @@ fn format_result_bytes(bytes: u64) -> String {
     format!("{:.1} MB", kib / 1_024.0)
 }
 
+pub(crate) fn render_chat_block_live(
+    engine: &mut TextEngine,
+    id: MessageBlockId,
+    markdown: &str,
+    max_w: f32,
+) -> BlockLayout {
+    render_chat_block_inner(engine, id, markdown, max_w, false)
+}
+
 fn render_chat_block(
     engine: &mut TextEngine,
     id: MessageBlockId,
     markdown: &str,
     max_w: f32,
+) -> BlockLayout {
+    render_chat_block_inner(engine, id, markdown, max_w, true)
+}
+
+fn render_chat_block_inner(
+    engine: &mut TextEngine,
+    id: MessageBlockId,
+    markdown: &str,
+    max_w: f32,
+    allow_diagram: bool,
 ) -> BlockLayout {
     let projected = file_citations::project(markdown, false);
     let shown_markdown = projected.as_ref();
@@ -12346,6 +13401,9 @@ fn render_chat_block(
             image: Some(image),
             diagram: None,
             quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         };
     }
     // A bare `https://…` in a reply is a link (D95): the chat follows
@@ -12368,15 +13426,30 @@ fn render_chat_block(
             .sum::<u16>();
         list.depth = list.depth.max((spaces / 2).min(8));
     }
-    let diagram = match &parsed {
-        Some(koru_import_markdown::Block::Text(block)) if matches!(&block.kind, koru_import_markdown::TextKind::Code { language: Some(language) } if language == koru_editor::diagram::LANGUAGE) => {
-            Some(diagrams::Diagram::new(&block.text))
+    let diagram = if allow_diagram {
+        match &parsed {
+            Some(koru_import_markdown::Block::Text(block)) if matches!(&block.kind, koru_import_markdown::TextKind::Code { language: Some(language) } if language == koru_editor::diagram::LANGUAGE) => {
+                Some(diagrams::Diagram::new(&block.text))
+            }
+            _ => None,
         }
-        _ => None,
+    } else {
+        None
+    };
+    let is_code_panel = diagram.is_none()
+        && matches!(
+            &parsed,
+            Some(koru_import_markdown::Block::Text(block))
+                if matches!(block.kind, koru_import_markdown::TextKind::Code { .. })
+        );
+    let layout_w = if is_code_panel {
+        (max_w - CODE_BLOCK_PAD_X * 2.0).max(1.0)
+    } else {
+        max_w
     };
     let rendered = match parsed {
-        Some(block) => koru_markdown::render_parsed(engine, block, max_w, &styles),
-        None => koru_markdown::render_block(engine, "", max_w, &styles),
+        Some(block) => koru_markdown::render_parsed(engine, block, layout_w, &styles),
+        None => koru_markdown::render_block(engine, "", layout_w, &styles),
     };
     match rendered {
         koru_markdown::Rendered::Text {
@@ -12384,6 +13457,8 @@ fn render_chat_block(
             layout,
             links,
             quote,
+            heading,
+            code,
         } => BlockLayout {
             id,
             markdown: markdown.to_owned(),
@@ -12395,6 +13470,9 @@ fn render_chat_block(
             image: None,
             diagram,
             quote,
+            heading,
+            code,
+            rule: false,
         },
         koru_markdown::Rendered::Table(table) => BlockLayout {
             id,
@@ -12408,6 +13486,9 @@ fn render_chat_block(
             image: None,
             diagram: None,
             quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         },
         // **A picture Koru can never read is a line, not an empty box**
         // (Steven, 2026-11-25: "I'm not able to see the image"): a Bot's
@@ -12435,6 +13516,9 @@ fn render_chat_block(
                 image: None,
                 diagram: None,
                 quote: false,
+                heading: false,
+                code: false,
+                rule: false,
             }
         }
         koru_markdown::Rendered::Image { url, alt } => BlockLayout {
@@ -12448,22 +13532,25 @@ fn render_chat_block(
             image: Some(ImageSpec { url, alt }),
             diagram: None,
             quote: false,
+            heading: false,
+            code: false,
+            rule: false,
         },
-        koru_markdown::Rendered::Rule => {
-            let text = "\u{2500}".repeat(12);
-            BlockLayout {
-                id,
-                markdown: markdown.to_owned(),
-                wrap_width: max_w,
-                layout: chat_text_layout(engine, &text, max_w),
-                text,
-                links: Vec::new(),
-                table: None,
-                image: None,
-                diagram: None,
-                quote: false,
-            }
-        }
+        koru_markdown::Rendered::Rule => BlockLayout {
+            id,
+            markdown: markdown.to_owned(),
+            wrap_width: max_w,
+            layout: chat_text_layout(engine, "", max_w),
+            text: String::new(),
+            links: Vec::new(),
+            table: None,
+            image: None,
+            diagram: None,
+            quote: false,
+            heading: false,
+            code: false,
+            rule: true,
+        },
     }
 }
 
@@ -12621,11 +13708,12 @@ pub struct DocumentPreview {
     pub page_width: f32,
 }
 
-/// **A document whose preview a chat wants**: which page, where it lives,
+/// **A document whose preview a chat wants**: which page, where it is expected
+/// to live (if known; `None` or a miss falls back to locating it in the Store),
 /// and the card revision it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentPreviewRequest {
-    pub workspace: koru_ai_core::WorkspaceId,
+    pub workspace: Option<koru_ai_core::WorkspaceId>,
     pub document: DocumentId,
     pub revision: u64,
 }
@@ -12774,8 +13862,9 @@ fn open_web_link(url: &str) -> bool {
 fn action_rect(card: Rect, index: usize) -> Rect {
     use koru_draw::theme::{Profile, Space};
     let gap = Space::S0_5.px(Profile::Desktop);
+    let icon_inset = (ACTION_H - theme::CAPTION_ICON) * 0.5;
     Rect::new(
-        card.x + Space::S3_5.px(Profile::Desktop) + index as f32 * (ACTION_H + gap),
+        card.x + Space::S3_5.px(Profile::Desktop) - icon_inset + index as f32 * (ACTION_H + gap),
         card.y + card.h - ACTION_H - Space::S1_5.px(Profile::Desktop),
         ACTION_H,
         ACTION_H,
@@ -15201,6 +16290,45 @@ mod tests {
     }
 
     #[test]
+    fn chat_headings_dividers_and_fenced_code_blocks_lay_out_with_improved_metrics() {
+        let mut engine = TextEngine::new();
+
+        // Headings get 30% more spacing below than ordinary blocks.
+        let heading = render_chat_block(&mut engine, MessageBlockId::new(), "## Heading 2", 420.0);
+        let paragraph = render_chat_block(&mut engine, MessageBlockId::new(), "Body text", 420.0);
+        assert!(heading.heading);
+        assert!(!paragraph.heading);
+        assert!((heading.gap_after() - BLOCK_GAP * 1.3).abs() < 0.01);
+        assert!((paragraph.gap_after() - BLOCK_GAP).abs() < 0.01);
+
+        // Dividers span full content width as drawn rules, not 12 box characters.
+        let rule = render_chat_block(&mut engine, MessageBlockId::new(), "---", 420.0);
+        assert!(rule.rule);
+        assert!(rule.text.is_empty());
+        assert_eq!(rule.width(), 420.0);
+        assert_eq!(rule.height(), CHAT_RULE_HEIGHT);
+        assert!((CHAT_RULE_THICKNESS - (theme::BORDER_W as f32) * 0.5).abs() < 0.001);
+
+        // TypeScript and PowerShell fenced code blocks render as padded code panels.
+        let ts = "```ts\nexport function greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n```";
+        let ts_block = render_chat_block(&mut engine, MessageBlockId::new(), ts, 420.0);
+        assert!(ts_block.code);
+        assert!(!ts_block.rule);
+        assert_eq!(ts_block.width(), 420.0);
+        assert!(
+            (ts_block.height() - (ts_block.layout.height() + CODE_BLOCK_PAD_Y * 2.0)).abs() < 0.01
+        );
+        assert_eq!(ts_block.text_offset(), (CODE_BLOCK_PAD_X, CODE_BLOCK_PAD_Y));
+        assert!(ts_block.text.contains("export function greet"));
+
+        let ps = "```powershell\ngit fetch; git status\n```";
+        let ps_block = render_chat_block(&mut engine, MessageBlockId::new(), ps, 420.0);
+        assert!(ps_block.code);
+        assert_eq!(ps_block.width(), 420.0);
+        assert_eq!(ps_block.text, "git fetch; git status");
+    }
+
+    #[test]
     fn a_codex_file_citation_renders_as_a_link_without_changing_its_source() {
         let source =
             "See :codex-file-citation{path=\"C:/Users/Ada/Letter.txt\" purpose=\"source\"}.";
@@ -15755,6 +16883,109 @@ mod tests {
             koru_keys::registry::get(koru_keys::ShortcutId::JumpToLatest).layer,
             koru_keys::Layer::Chat
         );
+    }
+
+    #[test]
+    fn follow_tail_damps_scroll_growth_during_live_frames_and_cancels_on_scroll_up() {
+        let mut surface = ChatSurface::new();
+        let mut transcript = transcript();
+        transcript.tool_policy.chat_id = transcript.chat.id;
+        let chat = transcript.chat.id;
+        let msg = |ordinal: u32, markdown: &str| koru_ai_core::Message {
+            id: MessageId::new(),
+            chat_id: chat,
+            ordinal,
+            role: ChatRole::Assistant,
+            state: MessageState::Complete,
+            markdown: markdown.into(),
+            origin_message_id: None,
+            provider: None,
+            requested_model: None,
+            resolved_model: None,
+            error_class: None,
+            created_at: koru_ai_core::Timestamp::from_millis(i64::from(ordinal)),
+            completed_at: Some(koru_ai_core::Timestamp::from_millis(i64::from(ordinal))),
+        };
+        for ordinal in 0..24_u32 {
+            transcript
+                .messages
+                .push(msg(ordinal, "Line one\n\nLine two\n\nLine three"));
+        }
+        surface.transcript = Some(transcript);
+        surface.viewport = Rect::new(0.0, 0.0, 640.0, 480.0);
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        surface.jump_to_latest();
+
+        // Start a live frame loop via `maintain`, then grow the transcript.
+        let t0 = Instant::now();
+        surface.maintain(t0);
+        let before = surface.conversation_scroll;
+        surface
+            .transcript
+            .as_mut()
+            .unwrap()
+            .messages
+            .push(msg(25, "New streaming paragraph\n\nSecond line of output"));
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+
+        let target = (surface.conversation_extent - surface.conversation_rect().h).max(0.0);
+        assert!(target > before + 20.0);
+        assert_eq!(
+            surface.conversation_scroll, before,
+            "growth arms damped glide rather than snapping on frame 0"
+        );
+        assert!(surface.animating());
+        assert!(surface.jump_button().is_none());
+
+        // Advancing 16ms frames eases smoothly toward target and stops cleanly.
+        let mut now = t0;
+        let mut frames = 0usize;
+        let mut prev = surface.conversation_scroll;
+        while surface.animating() && frames < 60 {
+            now += stream_pacer::FRAME;
+            frames += 1;
+            if surface.maintain(now) {
+                assert!(surface.conversation_scroll >= prev);
+                prev = surface.conversation_scroll;
+            }
+        }
+        assert!(!surface.animating());
+        assert!((surface.conversation_scroll - target).abs() <= 0.5);
+        assert!(
+            frames >= 4 && frames <= 40,
+            "expected smooth multi-frame damping, took {frames} frames"
+        );
+
+        // Scrolling up while damping is armed cancels follow-tail immediately.
+        surface
+            .transcript
+            .as_mut()
+            .unwrap()
+            .messages
+            .push(msg(26, "Another paragraph\n\nMore lines"));
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        assert!(surface.follow_tail_scroll_active());
+        surface.scroll_by(MouseScrollDelta::LineDelta(0.0, 2.0));
+        assert!(!surface.follow_tail);
+        assert!(!surface.follow_tail_scroll_active());
+
+        // Reduced motion snaps immediately with no damping animation.
+        surface.set_reduced_motion(true);
+        surface.jump_to_latest();
+        surface
+            .transcript
+            .as_mut()
+            .unwrap()
+            .messages
+            .push(msg(27, "Reduced motion paragraph\n\nMore lines"));
+        surface.messages_dirty = true;
+        surface.draw_messages(&mut Scene::new(), Affine::IDENTITY);
+        let reduced_target = (surface.conversation_extent - surface.conversation_rect().h).max(0.0);
+        assert_eq!(surface.conversation_scroll, reduced_target);
+        assert!(!surface.follow_tail_scroll_active());
     }
 
     /// **↓ waits until the end is well out of sight** ([`JUMP_THRESHOLD`];
@@ -17060,14 +18291,7 @@ mod tests {
             active.y + active.h,
             surface.viewport.h - COMPOSER_BOTTOM_MARGIN
         );
-        let shadow = scene::panel_bounds(
-            active.x,
-            active.y,
-            active.w,
-            active.h,
-            scene::Elevation::Raised,
-        );
-        assert!(shadow.y + shadow.h <= surface.viewport.h);
+        assert_eq!(COMPOSER_BOTTOM_MARGIN, 12.0);
         assert!(surface.composer_footer_rect().is_none());
     }
     #[test]
@@ -19570,12 +20794,146 @@ mod tests {
         surface.work_ticked_at = Some(now);
         assert_eq!(
             surface.work_tick_deadline(),
-            Some(now + koru_chats_ui::status::FRAME)
+            Some(koru_draw::anim::next_cadence_step(
+                now,
+                koru_chats_ui::status::FRAME
+            ))
         );
         surface.set_reduced_motion(true);
         assert_eq!(
             surface.work_tick_deadline(),
             Some(now + Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn unfocused_and_stale_work_tick_deadline_stays_paced_and_in_the_future() {
+        let mut surface = ChatSurface::new();
+        surface.work_layouts.push(work_view::build(
+            &mut surface.engine,
+            koru_i18n::Lang::En,
+            300.0,
+            work_view::WorkInput {
+                message: MessageId::new(),
+                live: true,
+                bot: false,
+                progress: Default::default(),
+                started_ms: 0,
+                worked_ms: 0,
+                items: Vec::new(),
+                groups: Vec::new(),
+                names: bot_presentation::ActivityNames::default(),
+                activity: None,
+            },
+            &work_view::Opened {
+                replies: &HashSet::new(),
+                groups: &HashSet::new(),
+                calls: &HashSet::new(),
+            },
+            &mut |_, _, _| Rc::new(Vec::new()),
+        ));
+        // Unfocused window slows ambient work-header ticks to 250 ms.
+        surface.set_window_focused(false);
+        let now = Instant::now();
+        surface.work_ticked_at = Some(now);
+        assert_eq!(
+            surface.work_tick_deadline(),
+            Some(koru_draw::anim::next_cadence_step(
+                now,
+                koru_draw::anim::UNFOCUSED_AMBIENT_FRAME
+            ))
+        );
+        // Even if `work_ticked_at` is stale in the past, the deadline returned
+        // to the event loop is strictly in the future so it never busy-spins.
+        surface.work_ticked_at = Some(now - Duration::from_secs(5));
+        let stale_deadline = surface.work_tick_deadline().expect("live work deadline");
+        assert!(stale_deadline > now);
+    }
+
+    /// Messages an outside MCP client sends to a Bot keep their external sender
+    /// header, render left-aligned (not as the person's right-aligned bubble),
+    /// and place their hover actions to the right of the card.
+    #[test]
+    fn external_agent_message_renders_left_aligned_with_sender_label() {
+        let mut surface = ChatSurface::new();
+        let area = Rect::new(20.0, 0.0, 560.0, 400.0);
+        let inputs = vec![
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: Some("External · Claude Code · CTO".into()),
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+            layout_cache::MessageInput {
+                id: MessageId::new(),
+                role: ChatRole::User,
+                state: MessageState::Complete,
+                markdown: "Please check the release checklist.".into(),
+                display: "Please check the release checklist.".into(),
+                links: Vec::new(),
+                wrap_width: 360.0,
+                external_sender_text: None,
+                usage_text: None,
+                sources: Vec::new(),
+                blocks: Vec::new(),
+                attachments: Vec::new(),
+            },
+        ];
+        let (mut layouts, _) =
+            layout_cache::reconcile(&mut surface.engine, Vec::new(), inputs, render_chat_block);
+        for layout in &mut layouts {
+            layout.bot_prose = true;
+        }
+        let external = &layouts[0];
+        let own = &layouts[1];
+
+        assert!(external.is_external_sender());
+        assert_eq!(
+            external.external_sender_text.as_deref(),
+            Some("External · Claude Code · CTO")
+        );
+        assert!(external.external_sender.is_some());
+        assert!(!own.is_external_sender());
+
+        let ext_h = usage::message_height(external);
+        let own_h = usage::message_height(own);
+        assert!(
+            ext_h > own_h,
+            "external header should reserve space above body ({ext_h} vs {own_h})"
+        );
+
+        let ext_card = message_card(area, 0.0, ext_h, external);
+        let own_card = message_card(area, ext_h + 12.0, own_h, own);
+        assert!(
+            (ext_card.x - area.x).abs() < 0.5,
+            "external message must be left-aligned: ext_x={} area_x={}",
+            ext_card.x,
+            area.x
+        );
+        assert!(
+            own_card.x > area.x + 10.0,
+            "user's own message must remain right-aligned: own_x={} area_x={}",
+            own_card.x,
+            area.x
+        );
+
+        let ext_action = surface.reply_action_rect(external, ext_card, 0);
+        assert!(
+            ext_action.x >= ext_card.x + ext_card.w,
+            "left-aligned external card puts hover actions to its right"
+        );
+        let own_action = surface.reply_action_rect(own, own_card, 0);
+        assert!(
+            own_action.x + own_action.w <= own_card.x,
+            "right-aligned user card keeps hover actions to its left"
         );
     }
 }

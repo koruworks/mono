@@ -336,6 +336,7 @@ fn parts(
         progress: |_| {},
         uploads: None,
         interest: None,
+        pause_gate: None,
     }
 }
 

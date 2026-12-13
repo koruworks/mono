@@ -126,8 +126,7 @@ impl RefreshCoordinator {
         if !self.visible || self.active_epoch.is_some() {
             return None;
         }
-        self.last_completed
-            .map(|t| t + VISIBLE_REFRESH_INTERVAL)
+        self.last_completed.map(|t| t + VISIBLE_REFRESH_INTERVAL)
     }
 
     /// Whether a project id is still valid for accepting status/list answers.

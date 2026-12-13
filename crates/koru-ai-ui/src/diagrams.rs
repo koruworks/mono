@@ -144,7 +144,7 @@ impl ChatSurface {
                 {
                     return diagram.prepared.clone();
                 }
-                block_y += block.height() + crate::BLOCK_GAP;
+                block_y += block.height() + block.gap_after();
             }
         }
         None

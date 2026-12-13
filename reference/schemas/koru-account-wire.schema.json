@@ -6980,6 +6980,11 @@
         "const": 1,
         "type": "integer"
       },
+      "AuthFlowId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
       "OAuthState": {
         "description": "OAuth correlation state.",
         "type": "string"
@@ -7003,6 +7008,17 @@
       },
       "locale": {
         "type": "string"
+      },
+      "native_flow_id": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AuthFlowId"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional native browser flow opened by the desktop or phone app\n(`/login?flow=<id>`). When present, Google/Apple OAuth attaches to that\nflow's device registration, PKCE challenge, and loopback return so the\nwaiting app completes sign-in directly after provider callback."
       },
       "return_target": {
         "$ref": "#/$defs/SymbolicReturnTarget"

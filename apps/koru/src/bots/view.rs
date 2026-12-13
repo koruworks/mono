@@ -321,7 +321,7 @@ pub(crate) struct BotView {
     lang: Lang,
     work: Cell<Work>,
     // Boxed: the tab moves by value on the window thread (`tab.rs`).
-    cache: Box<RefCell<TextCache>>,
+    cache: Box<RefCell<ViewLayoutCache>>,
     /// The tab was hidden after it had been shown: the next showing reads
     /// the Bot once.
     stale: bool,
@@ -488,6 +488,18 @@ pub(crate) struct BotView {
     /// are.
     mentions: Box<crate::bots::mentions::Mentions>,
     here: Option<koru_ai_core::bots::DeviceId>,
+    /// Recovery state when the Bot stopped because its Memory page is in Trash.
+    memory_recovery: Option<Box<MemoryRecovery>>,
+    /// A non-main conversation the tab's list asked to open in its own tab.
+    pending_conversation_open: Option<ConversationTarget>,
+}
+
+#[derive(Default)]
+struct MemoryRecovery {
+    restore_pending_library: bool,
+    choose_pending_library: bool,
+    restore_request: Option<(koru_core::WorkspaceId, koru_core::DocumentId)>,
+    retry_after_restore: bool,
 }
 
 pub(crate) struct ConversationTarget {
@@ -524,6 +536,7 @@ impl BotView {
             listed_face: None,
             pending_block: None,
             pending_routine_result: None,
+            pending_conversation_open: None,
             chat,
             facts: None,
             home_name: None,
@@ -538,7 +551,7 @@ impl BotView {
             size: (0.0, 0.0),
             lang: crate::format::lang(),
             work: Cell::new(Work::default()),
-            cache: Box::new(RefCell::new(TextCache::default())),
+            cache: Box::new(RefCell::new(ViewLayoutCache::default())),
             stale: false,
             header_bottom: Cell::new(f32::INFINITY),
             settings: Box::default(),
@@ -599,6 +612,7 @@ impl BotView {
             card: Box::default(),
             mentions: Box::default(),
             here: None,
+            memory_recovery: None,
         }
     }
 
@@ -971,12 +985,8 @@ impl BotView {
             && live
     }
 
-    /// What the tab strip calls it: the Bot's name, or *Bot* until the Bot
-    /// service has said.
-    pub(crate) fn label(&self) -> String {
-        if let Some(label) = self.create_label() {
-            return label;
-        }
+    /// The Bot's full display name, or its placeholder before the service answers.
+    fn bot_display_name(&self) -> String {
         match (&self.facts, &self.label_name) {
             (Some(facts), _) if !facts.name.trim().is_empty() => facts.name.trim().to_owned(),
             (None, Some(name)) => name.trim().to_owned(),
@@ -985,6 +995,79 @@ impl BotView {
             _ if self.bot.is_none() => t(self.lang, Words::ChatsTabNew).to_owned(),
             _ => t(self.lang, Words::BotsTabUnnamed).to_owned(),
         }
+    }
+
+    /// Whether this tab shows a non-main conversation of its Bot.
+    pub(crate) fn is_non_main_conversation(&self) -> bool {
+        if self.create.is_some() {
+            return false;
+        }
+        if let Some(info) = self
+            .conversation
+            .as_ref()
+            .and_then(|view| view.managed_tab_title())
+        {
+            return !info.is_main;
+        }
+        self.facts
+            .as_ref()
+            .is_some_and(|facts| facts.main_chat != self.chat)
+    }
+
+    /// What the tab strip calls it: the Bot's name for its main chat, or a
+    /// short participant / conversation label for a non-main conversation tab
+    /// (e.g. `"CTO, Mina"`, `"CTO, Mina, you"`).
+    pub(crate) fn label(&self) -> String {
+        if let Some(label) = self.create_label() {
+            return label;
+        }
+        let base = self.bot_display_name();
+        if !self.is_non_main_conversation() {
+            return base;
+        }
+        if let Some(info) = self
+            .conversation
+            .as_ref()
+            .and_then(|view| view.managed_tab_title())
+        {
+            return short_conversation_tab_label(&info, self.lang, &base);
+        }
+        // Before the conversation snapshot loads, reuse any non-placeholder
+        // title already listed for this chat by the Bot's conversation list.
+        if let Some(listed) = self
+            .conversations
+            .listed()
+            .iter()
+            .find(|chat| chat.id == self.chat)
+        {
+            let title = listed.title.trim();
+            if !title.is_empty()
+                && title != koru_ai_core::NEW_CHAT_TITLE
+                && !title.eq_ignore_ascii_case(&base)
+            {
+                return title.to_owned();
+            }
+        }
+        base
+    }
+
+    /// Full title shown in the tab's hover tooltip (wrapped at max 400 px).
+    pub(crate) fn tab_tooltip(&self) -> String {
+        if let Some(label) = self.create_label() {
+            return label;
+        }
+        let base = self.bot_display_name();
+        if !self.is_non_main_conversation() {
+            return base;
+        }
+        if let Some(info) = self
+            .conversation
+            .as_ref()
+            .and_then(|view| view.managed_tab_title())
+        {
+            return full_conversation_tab_tooltip(&info, self.lang, &base);
+        }
+        self.label()
     }
 
     /// The home workspace's name as the window's catalog last gave it.
@@ -1064,12 +1147,21 @@ impl BotView {
             offers: BOT_OFFERS,
             refusals: BOT_REFUSALS,
         };
+        let bot_accounts = (!cfg!(test)).then(|| {
+            crate::agent_accounts::bot_chat_views(&facts.id.as_uuid().hyphenated().to_string())
+        });
         match &mut self.conversation {
             Some(view) => {
                 view.bind_owned(conversation);
+                if let Some(accounts) = bot_accounts {
+                    view.set_agent_accounts(accounts);
+                }
             }
             None => {
                 let mut view = AiChatView::owned(conversation);
+                if let Some(accounts) = bot_accounts {
+                    view.set_agent_accounts(accounts);
+                }
                 if let Some(block) = self.pending_block.take() {
                     view.open_link(self.chat, Some(block));
                 }
@@ -1251,6 +1343,9 @@ impl BotView {
     }
 
     pub(crate) fn take_open_request(&mut self) -> Option<OpenRequest> {
+        if let Some(request) = self.pending_conversation_open.take() {
+            return Some(OpenRequest::Conversation(request));
+        }
         if let Some(request) = self.routine_result_target() {
             return Some(OpenRequest::Conversation(request));
         }
@@ -1268,6 +1363,13 @@ impl BotView {
                     result: None,
                 })
             })
+    }
+
+    /// Inform this Bot tab's conversation whether its hosting window has focus.
+    pub(crate) fn set_window_focused(&mut self, focused: bool) {
+        if let Some(conversation) = self.conversation.as_mut() {
+            conversation.set_window_focused(focused);
+        }
     }
 
     /// **The faces the window's roster lists**, for the request cards'
@@ -1422,6 +1524,7 @@ impl BotView {
                         if self.library.known_revision() > bot.revision {
                             self.asked = false;
                         }
+                        changed |= self.complete_memory_recovery_after_library();
                     }
                 }
                 // Why a write was refused for its agent: noted before its
@@ -1510,8 +1613,12 @@ impl BotView {
         now: std::time::Instant,
     ) -> bool {
         if self.library.owns(request) {
+            let ok = result.is_ok();
             self.library.answer_save(request, result);
             self.asked = false;
+            if ok && let Some(chat) = self.conversation.as_mut() {
+                chat.retry_memory_in_trash();
+            }
             return true;
         }
         // A lifecycle operation's answer is the lifecycle's (S14).
@@ -1812,7 +1919,12 @@ impl BotView {
                     .wrap(),
             );
         }
-        if self.create.is_none() && self.facts.as_ref().is_some_and(|f| !f.trashed) {
+        if self.create.is_none()
+            && self
+                .facts
+                .as_ref()
+                .is_some_and(|f| !f.trashed && !f.archived)
+        {
             header = header.child(self.button(
                 engine,
                 "Bot conversations button",
@@ -1864,11 +1976,125 @@ impl BotView {
         }
     }
 
+    fn chrome_layout_key(&self) -> BotChromeKey {
+        use std::hash::{Hash, Hasher};
+        let area = self.area();
+        let cx = FrameCx::root();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.lang as u8).hash(&mut h);
+        (self.load as u8).hash(&mut h);
+        self.bot.map(|id| id.as_uuid()).hash(&mut h);
+        (self.opening as u8).hash(&mut h);
+        self.chat.as_uuid().hash(&mut h);
+        self.home_name.hash(&mut h);
+        if let Some(facts) = &self.facts {
+            facts.id.as_uuid().hash(&mut h);
+            facts.name.hash(&mut h);
+            facts.paused.hash(&mut h);
+            facts.archived.hash(&mut h);
+            facts.trashed.hash(&mut h);
+            facts.home.as_uuid().hash(&mut h);
+            facts.provider.as_str().hash(&mut h);
+            facts.main_chat.as_uuid().hash(&mut h);
+            facts.avatar.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        self.notice().map(|w| w as usize).hash(&mut h);
+        if let Some(said) = self.lifecycle_said() {
+            (said.words as usize).hash(&mut h);
+            said.refused.hash(&mut h);
+        }
+        self.lifecycle.op().is_some().hash(&mut h);
+        let buttons = self.lifecycle_buttons();
+        buttons.len().hash(&mut h);
+        for (key, words) in buttons {
+            key.part.hash(&mut h);
+            (words as usize).hash(&mut h);
+        }
+        self.list_covers().hash(&mut h);
+        (self.conversations.load() as u8).hash(&mut h);
+        self.conversations.has_more().hash(&mut h);
+        self.conversations.creating().hash(&mut h);
+        self.conversations
+            .create_refused()
+            .map(|w| w as usize)
+            .hash(&mut h);
+        self.list_notice().map(|w| w as usize).hash(&mut h);
+        self.conversations.listed().len().hash(&mut h);
+        for chat in self.conversations.listed() {
+            chat.id.as_uuid().hash(&mut h);
+            chat.title.hash(&mut h);
+            (self.conversations.surface.status(chat.id) as u8).hash(&mut h);
+        }
+        self.conversations
+            .surface
+            .focused_chat()
+            .map(|id| id.as_uuid())
+            .hash(&mut h);
+        BotChromeKey {
+            area: [
+                area.x.to_bits(),
+                area.y.to_bits(),
+                area.w.to_bits(),
+                area.h.to_bits(),
+            ],
+            interaction: self.interaction(),
+            theme: cx.theme.key,
+            contrast: cx.contrast,
+            profile: cx.profile,
+            font: koru_draw::theme::ui_font(),
+            density: koru_draw::theme::density(),
+            palette_ptr: koru_draw::theme::p() as *const _ as usize,
+            content_hash: h.finish(),
+        }
+    }
+
+    fn ensure_chrome_cache(&self, engine: &mut koru_draw::text::TextEngine) {
+        let key = self.chrome_layout_key();
+        let mut cache = self.cache.borrow_mut();
+        if cache.chrome.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let cx = FrameCx::root().with_interaction(key.interaction);
+        let outer_tree = self.tree(engine);
+        let outer_frame = outer_tree.layout(engine, &mut cache.text, self.area(), cx);
+        let header_rect = outer_frame
+            .node(HEADER)
+            .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |node| node.rect);
+        let header_bottom = header_rect.y + header_rect.h;
+        let conversation_area = self.conversation_area(&outer_frame);
+        let column_rect = outer_frame.node(list::CONVERSATIONS).map(|node| node.rect);
+        let column_right = column_rect.map_or(f32::NEG_INFINITY, |rect| rect.x + rect.w);
+        let list_area = Self::list_area(&outer_frame);
+        let header_tree = self.header(engine);
+        let header_frame = header_tree.layout(engine, &mut cache.text, header_rect, cx);
+        let column = column_rect.map(|rect| {
+            let tree = self.conversation_column(engine);
+            let laid = tree.layout(engine, &mut cache.text, rect, cx);
+            (tree, laid, list_area)
+        });
+        let mut work = self.work.get();
+        work.layouts += 1;
+        self.work.set(work);
+        cache.chrome = Some(CachedBotChrome {
+            key,
+            outer_tree,
+            outer_frame,
+            header_tree,
+            header_frame,
+            header_bottom,
+            column_right,
+            conversation_area,
+            column,
+        });
+    }
+
     fn layout_with(&self, engine: &mut koru_draw::text::TextEngine) -> (El, Frame) {
         let tree = self.tree(engine);
         let frame = tree.layout(
             engine,
-            &mut self.cache.borrow_mut(),
+            &mut self.cache.borrow_mut().text,
             self.area(),
             FrameCx::root().with_interaction(self.interaction()),
         );
@@ -1881,6 +2107,12 @@ impl BotView {
     /// The frame as input and accessibility read it, laid out with the
     /// thread's input engine.
     pub(crate) fn with_frame<R>(&self, read: impl FnOnce(&El, &Frame) -> R) -> R {
+        if !self.form_open() {
+            crate::input_engine::with(|engine| self.ensure_chrome_cache(engine));
+            let cache = self.cache.borrow();
+            let chrome = cache.chrome.as_ref().expect("bot chrome cache populated");
+            return read(&chrome.outer_tree, &chrome.outer_frame);
+        }
         let (tree, frame) = crate::input_engine::with(|engine| self.layout_with(engine));
         read(&tree, &frame)
     }
@@ -2361,6 +2593,7 @@ impl View for BotView {
     fn reseat(&mut self, _ws: &WorkspaceDoc) {}
 
     fn invalidate(&mut self) {
+        self.cache.borrow_mut().chrome = None;
         if let Some(conversation) = self.conversation_mut() {
             View::invalidate(conversation);
         }
@@ -2380,49 +2613,69 @@ impl View for BotView {
         let bounds = self.area();
         // **One frame for the tab**: the header's place and the
         // conversation's come from it, as input and accessibility read them.
-        let (header, header_frame, region, column, conversation_area) =
-            crate::input_engine::with(|engine| {
-                let (_, frame) = self.layout_with(engine);
-                let header_rect = frame
-                    .node(HEADER)
-                    .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |node| node.rect);
-                self.header_bottom.set(header_rect.y + header_rect.h);
-                let conversation_area = self.conversation_area(&frame);
-                let column_rect = frame.node(list::CONVERSATIONS).map(|node| node.rect);
-                self.column_right
-                    .set(column_rect.map_or(f32::NEG_INFINITY, |rect| rect.x + rect.w));
-                let list_area = Self::list_area(&frame);
-                let cx = FrameCx::root().with_interaction(self.interaction());
-                // The header painted from a frame of its own at its own rect,
-                // so its inspector record is the header's size, inside the
-                // tab's; the region likewise, at the conversation's place.
-                let header = self.header(engine);
-                let header_frame =
-                    header.layout(engine, &mut self.cache.borrow_mut(), header_rect, cx);
-                let region = self.form_open().then(|| {
-                    let area = frame
-                        .node(region::SETTINGS)
-                        .map_or(conversation_area, |node| node.rect);
-                    let tree = if self.create.is_some() {
-                        self.create_region(engine)
-                    } else {
-                        self.region(engine)
-                    };
-                    let laid = tree.layout(engine, &mut self.cache.borrow_mut(), area, cx);
-                    (tree, laid)
+        let (uncached_draw, conversation_area) = if !self.form_open() {
+            crate::input_engine::with(|engine| self.ensure_chrome_cache(engine));
+            let (header_bottom, column_right, conversation_area) = {
+                let cache = self.cache.borrow();
+                let chrome = cache.chrome.as_ref().expect("bot chrome cache populated");
+                (
+                    chrome.header_bottom,
+                    chrome.column_right,
+                    chrome.conversation_area,
+                )
+            };
+            self.header_bottom.set(header_bottom);
+            self.column_right.set(column_right);
+            (None, conversation_area)
+        } else {
+            let (header, header_frame, region, column, conversation_area) =
+                crate::input_engine::with(|engine| {
+                    let (_, frame) = self.layout_with(engine);
+                    let header_rect = frame
+                        .node(HEADER)
+                        .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |node| node.rect);
+                    self.header_bottom.set(header_rect.y + header_rect.h);
+                    let conversation_area = self.conversation_area(&frame);
+                    let column_rect = frame.node(list::CONVERSATIONS).map(|node| node.rect);
+                    self.column_right
+                        .set(column_rect.map_or(f32::NEG_INFINITY, |rect| rect.x + rect.w));
+                    let list_area = Self::list_area(&frame);
+                    let cx = FrameCx::root().with_interaction(self.interaction());
+                    // The header painted from a frame of its own at its own rect,
+                    // so its inspector record is the header's size, inside the
+                    // tab's; the region likewise, at the conversation's place.
+                    let header = self.header(engine);
+                    let header_frame =
+                        header.layout(engine, &mut self.cache.borrow_mut().text, header_rect, cx);
+                    let region = self.form_open().then(|| {
+                        let area = frame
+                            .node(region::SETTINGS)
+                            .map_or(conversation_area, |node| node.rect);
+                        let tree = if self.create.is_some() {
+                            self.create_region(engine)
+                        } else {
+                            self.region(engine)
+                        };
+                        let laid = tree.layout(engine, &mut self.cache.borrow_mut().text, area, cx);
+                        (tree, laid)
+                    });
+                    // The column likewise, at its own rect, and the list's rows
+                    // at the place the tab's frame gives them.
+                    let column = column_rect.map(|rect| {
+                        let tree = self.conversation_column(engine);
+                        let laid = tree.layout(engine, &mut self.cache.borrow_mut().text, rect, cx);
+                        (tree, laid, list_area)
+                    });
+                    let mut work = self.work.get();
+                    work.layouts += 1;
+                    self.work.set(work);
+                    (header, header_frame, region, column, conversation_area)
                 });
-                // The column likewise, at its own rect, and the list's rows
-                // at the place the tab's frame gives them.
-                let column = column_rect.map(|rect| {
-                    let tree = self.conversation_column(engine);
-                    let laid = tree.layout(engine, &mut self.cache.borrow_mut(), rect, cx);
-                    (tree, laid, list_area)
-                });
-                let mut work = self.work.get();
-                work.layouts += 1;
-                self.work.set(work);
-                (header, header_frame, region, column, conversation_area)
-            });
+            (
+                Some((header, header_frame, region, column)),
+                conversation_area,
+            )
+        };
         self.place_conversation(conversation_area);
         // The room the chat gives the quick setup, now the chat is placed.
         self.place_setup();
@@ -2451,19 +2704,39 @@ impl View for BotView {
                 );
             },
         );
-        crate::input_engine::with(|engine| header_frame.paint(&header, scene_out, root, engine));
-        if let Some((tree, frame, list_area)) = &column {
-            crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
-            if let Some(area) = list_area {
-                self.paint_list(scene_out, root, *area);
+        if let Some((header, header_frame, region, column)) = uncached_draw {
+            crate::input_engine::with(|engine| {
+                header_frame.paint(&header, scene_out, root, engine)
+            });
+            if let Some((tree, frame, list_area)) = &column {
+                crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
+                if let Some(area) = list_area {
+                    self.paint_list(scene_out, root, *area);
+                }
             }
-        }
-
-        if let Some((tree, frame)) = &region {
-            crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
-            self.paint_picker(scene_out, root);
-            self.paint_agent_popover(scene_out, root);
-            return;
+            if let Some((tree, frame)) = &region {
+                crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
+                self.paint_picker(scene_out, root);
+                self.paint_agent_popover(scene_out, root);
+                return;
+            }
+        } else {
+            let list_area = {
+                let cache = self.cache.borrow();
+                let chrome = cache.chrome.as_ref().expect("bot chrome cache populated");
+                crate::input_engine::with(|engine| {
+                    chrome
+                        .header_frame
+                        .paint(&chrome.header_tree, scene_out, root, engine);
+                    if let Some((tree, frame, _)) = &chrome.column {
+                        frame.paint(tree, scene_out, root, engine);
+                    }
+                });
+                chrome.column.as_ref().and_then(|(_, _, area)| *area)
+            };
+            if let Some(area) = list_area {
+                self.paint_list(scene_out, root, area);
+            }
         }
         // Nothing of a conversation the tab cannot show: a trashed Bot's, or
         // one that went to Trash with nothing to take its place (S14) — nor
@@ -2534,15 +2807,22 @@ impl View for BotView {
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         let now = std::time::Instant::now();
-        let read = self.in_flight.then(|| {
-            now.checked_add(std::time::Duration::from_millis(50))
-                .unwrap_or(now)
+        let in_flight = self.in_flight.then(|| {
+            (
+                now.checked_add(std::time::Duration::from_millis(50))
+                    .unwrap_or(now),
+                "bot:in_flight",
+            )
         });
         // A change on its way, or an operation the owner holds as pending:
         // asked about only while the tab is shown, which is the only time the
         // window asks this. The list's page on its way too (S8).
-        let read = read.or_else(|| {
+        let read = in_flight.or_else(|| {
             (self.conversations.awaiting()
                 || self.trash_awaiting()
                 || (!self.stale
@@ -2559,41 +2839,57 @@ impl View for BotView {
                         || self.routines.detail.loading()
                         || self.routines.control_busy())))
             .then(|| {
-                now.checked_add(std::time::Duration::from_millis(50))
-                    .unwrap_or(now)
+                (
+                    now.checked_add(std::time::Duration::from_millis(50))
+                        .unwrap_or(now),
+                    "bot:read",
+                )
             })
         });
         // A create tab's creation, moving and shown (S8).
-        let creating = (!self.stale).then(|| self.create_deadline(now)).flatten();
+        let creating = (!self.stale)
+            .then(|| self.create_deadline(now))
+            .flatten()
+            .map(|at| (at, "bot:create"));
         // A Bot read owed again on its clock, shown only.
-        let reread = self.bot_read_next.filter(|_| !self.stale);
+        let reread = self
+            .bot_read_next
+            .filter(|_| !self.stale)
+            .map(|at| (at, "bot:reread"));
         // An agent's readiness still being checked, asked again on its
         // clock while the form that shows it is (S6, finding 3).
         let checking = (!self.stale && self.form_open())
             .then(|| self.catalog.deadline())
-            .flatten();
+            .flatten()
+            .map(|at| (at, "bot:catalog"));
         let mine = [
             read,
             // A Test's wait or minute ending, while its Routines are shown.
-            (!self.stale).then(|| self.routines_deadline(now)).flatten(),
+            (!self.stale)
+                .then(|| self.routines_deadline(now))
+                .flatten()
+                .map(|at| (at, "bot:routines")),
             // A request read on its way, owed, or come due (M6), shown only.
-            self.settings.deadline(now),
-            self.lifecycle_deadline(now),
+            self.settings.deadline(now).map(|at| (at, "bot:settings")),
+            self.lifecycle_deadline(now).map(|at| (at, "bot:lifecycle")),
             creating,
             reread,
             checking,
             // The Bots the `@` offers, asked for and not answered yet.
             (!self.stale && self.mentions.waiting(now)).then(|| {
-                now.checked_add(std::time::Duration::from_millis(50))
-                    .unwrap_or(now)
+                (
+                    now.checked_add(std::time::Duration::from_millis(50))
+                        .unwrap_or(now),
+                    "bot:mentions",
+                )
             }),
         ]
         .into_iter()
         .flatten()
-        .min();
-        let chat = self.conversation().and_then(View::maintenance_deadline);
+        .min_by_key(|(at, _)| *at);
+        let chat = self.conversation().and_then(View::maintenance_clock);
         match (mine, chat) {
-            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
             (a, b) => a.or(b),
         }
     }
@@ -2635,8 +2931,262 @@ impl View for BotView {
         let chat = self
             .conversation_mut()
             .is_some_and(|conversation| View::maintain(conversation, ws, now));
-        folded || chat
+        let recovery = !self.stale && self.memory_recovery_pass();
+        folded || chat || recovery
     }
+}
+
+impl BotView {
+    pub(super) fn memory_recovery_needs_library(&self) -> bool {
+        self.memory_recovery
+            .as_deref()
+            .is_some_and(|r| r.restore_pending_library || r.choose_pending_library)
+    }
+
+    pub(crate) fn take_restore_memory_request(
+        &mut self,
+    ) -> Option<(koru_core::WorkspaceId, koru_core::DocumentId)> {
+        self.memory_recovery
+            .as_deref_mut()
+            .and_then(|r| r.restore_request.take())
+    }
+
+    fn memory_recovery_pass(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(recovery) = self.memory_recovery.as_deref_mut()
+            && recovery.retry_after_restore
+            && recovery.restore_request.is_none()
+        {
+            recovery.retry_after_restore = false;
+            if let Some(chat) = self.conversation.as_mut() {
+                changed |= chat.retry_memory_in_trash();
+            }
+        }
+        let action = self
+            .conversation
+            .as_mut()
+            .and_then(|chat| chat.take_memory_trash_action());
+        let Some(action) = action else {
+            if self.memory_recovery.as_deref().is_some_and(|r| {
+                !r.restore_pending_library
+                    && !r.choose_pending_library
+                    && r.restore_request.is_none()
+                    && !r.retry_after_restore
+            }) {
+                self.memory_recovery = None;
+            }
+            return changed;
+        };
+        match action {
+            koru_ai_ui::MemoryTrashAction::Restore => {
+                if let Some(page) = self.library.held().and_then(|h| h.memory.as_ref()) {
+                    let ws = koru_core::WorkspaceId::from_uuid(page.workspace.as_uuid());
+                    let doc = koru_core::DocumentId::from_uuid(page.document.as_uuid());
+                    let recovery = self.memory_recovery.get_or_insert_with(Box::default);
+                    recovery.restore_request = Some((ws, doc));
+                    recovery.retry_after_restore = true;
+                } else {
+                    let recovery = self.memory_recovery.get_or_insert_with(Box::default);
+                    recovery.restore_pending_library = true;
+                }
+                changed = true;
+            }
+            koru_ai_ui::MemoryTrashAction::ChooseAnother => {
+                self.set_settings_open(true);
+                let editable = self
+                    .settings
+                    .bot()
+                    .is_some_and(|bot| self.library.can_edit(bot))
+                    && !self.settings.delivering();
+                if self.library.held().is_some() && editable {
+                    self.open_memory_picker();
+                } else {
+                    let recovery = self.memory_recovery.get_or_insert_with(Box::default);
+                    recovery.choose_pending_library = true;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn complete_memory_recovery_after_library(&mut self) -> bool {
+        let Some(recovery) = self.memory_recovery.as_deref_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        if recovery.restore_pending_library {
+            recovery.restore_pending_library = false;
+            if let Some(page) = self.library.held().and_then(|h| h.memory.as_ref()) {
+                let ws = koru_core::WorkspaceId::from_uuid(page.workspace.as_uuid());
+                let doc = koru_core::DocumentId::from_uuid(page.document.as_uuid());
+                recovery.restore_request = Some((ws, doc));
+                recovery.retry_after_restore = true;
+                changed = true;
+            }
+        }
+        let open_picker = if recovery.choose_pending_library {
+            recovery.choose_pending_library = false;
+            true
+        } else {
+            false
+        };
+        if open_picker
+            && self.settings_open
+            && !self.settings.delivering()
+            && self
+                .settings
+                .bot()
+                .is_some_and(|bot| self.library.can_edit(bot))
+        {
+            self.open_memory_picker();
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// Strip a trailing parenthetical role from a Bot name for compact tab labels:
+/// `"Mina (Bookkeeper)"` -> `"Mina"`, `"CTO"` -> `"CTO"`.
+fn short_bot_name(name: &str) -> &str {
+    let trimmed = name.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(" (")
+        && tail.ends_with(')')
+        && !head.trim().is_empty()
+    {
+        return head.trim();
+    }
+    trimmed
+}
+
+fn has_meaningful_thread_title(title: &str, bot_name: &str) -> bool {
+    let trimmed = title.trim();
+    !trimmed.is_empty()
+        && trimmed != koru_ai_core::NEW_CHAT_TITLE
+        && !trimmed.eq_ignore_ascii_case(bot_name.trim())
+}
+
+/// Short tab label for a non-main Bot conversation tab.
+///
+/// - Bot-to-Bot: comma-separated short participant names, plus localized *"you"*
+///   when the person joined (e.g. `"CTO, Mina"` or `"CTO, Mina, you"`).
+/// - Private / branched conversation: its thread title when it has one, else
+///   `"<short Bot>, you"`.
+fn short_conversation_tab_label(
+    info: &koru_ai_ui::ManagedTabTitle,
+    lang: Lang,
+    fallback_bot: &str,
+) -> String {
+    let you = t(lang, Words::BotsTabYou);
+    let bot = if info.bot_name.is_empty() {
+        fallback_bot
+    } else {
+        info.bot_name.as_str()
+    };
+    if info.participants.len() >= 2 {
+        let mut names: Vec<&str> = info
+            .participants
+            .iter()
+            .map(|p| short_bot_name(p))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if info.joined {
+            names.push(you);
+        }
+        if !names.is_empty() {
+            return names.join(", ");
+        }
+    }
+    if has_meaningful_thread_title(&info.thread_title, bot) {
+        return info.thread_title.clone();
+    }
+    let short = short_bot_name(bot);
+    if short.is_empty() {
+        t(lang, Words::BotsOtherConversation).to_owned()
+    } else {
+        format!("{short}, {you}")
+    }
+}
+
+/// Full tooltip shown when hovering a non-main Bot conversation tab.
+fn full_conversation_tab_tooltip(
+    info: &koru_ai_ui::ManagedTabTitle,
+    lang: Lang,
+    fallback_bot: &str,
+) -> String {
+    let you = t(lang, Words::BotsTabYou);
+    let bot = if info.bot_name.is_empty() {
+        fallback_bot
+    } else {
+        info.bot_name.as_str()
+    };
+    if info.participants.len() >= 2 {
+        let mut names: Vec<&str> = info
+            .participants
+            .iter()
+            .map(|p| p.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if info.joined {
+            names.push(you);
+        }
+        let header = names.join(", ");
+        let detail = if has_meaningful_thread_title(&info.thread_title, bot) {
+            Some(info.thread_title.clone())
+        } else {
+            info.origin_title
+                .as_deref()
+                .map(|origin| format!("{}: {}", t(lang, Words::BotsEngineOrigin), origin))
+        };
+        return match detail {
+            Some(detail) if !header.is_empty() => format!("{header}\n{detail}"),
+            Some(detail) => detail,
+            None => header,
+        };
+    }
+    if has_meaningful_thread_title(&info.thread_title, bot) {
+        return if bot.is_empty() {
+            info.thread_title.clone()
+        } else {
+            format!("{bot} · {}", info.thread_title)
+        };
+    }
+    if bot.is_empty() {
+        t(lang, Words::BotsOtherConversation).to_owned()
+    } else {
+        format!("{bot}, {you}")
+    }
+}
+
+#[derive(Default)]
+struct ViewLayoutCache {
+    text: TextCache,
+    chrome: Option<CachedBotChrome>,
+}
+
+#[derive(Clone, PartialEq)]
+struct BotChromeKey {
+    area: [u32; 4],
+    interaction: koru_draw::el::Interaction,
+    theme: &'static str,
+    contrast: koru_draw::theme::Contrast,
+    profile: koru_draw::theme::tokens::Profile,
+    font: koru_draw::theme::FontChoice,
+    density: koru_draw::theme::Density,
+    palette_ptr: usize,
+    content_hash: u64,
+}
+
+struct CachedBotChrome {
+    key: BotChromeKey,
+    outer_tree: El,
+    outer_frame: Frame,
+    header_tree: El,
+    header_frame: Frame,
+    header_bottom: f32,
+    column_right: f32,
+    conversation_area: Rect,
+    column: Option<(El, Frame, Option<Rect>)>,
 }
 
 #[cfg(test)]

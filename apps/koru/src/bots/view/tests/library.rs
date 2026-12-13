@@ -373,3 +373,49 @@ fn switch_model_waits_for_the_conversation() {
     let mut f = Fixture::opened(unpaused());
     assert!(!f.view.switch_model());
 }
+
+#[test]
+fn memory_picker_explains_hidden_knowledge_page_and_names_home_workspace() {
+    let bot = unpaused();
+    let home = koru_core::WorkspaceId::from_uuid(bot.home_workspace.as_uuid());
+    let mem_candidate = page(&bot);
+    let mut f = ready(bot, vec![mem_candidate.clone()]);
+
+    f.view.open_memory_picker();
+    f.view.set_picker_context(vec![
+        koru_editor::components::entity_picker::WorkspaceChoice {
+            profile: koru_core::ProfileId::new(),
+            profile_name: "Profile".into(),
+            id: home,
+            name: "Alpha".into(),
+        },
+        koru_editor::components::entity_picker::WorkspaceChoice {
+            profile: koru_core::ProfileId::new(),
+            profile_name: "Profile".into(),
+            id: koru_core::WorkspaceId::new(),
+            name: "Personal".into(),
+        },
+    ]);
+    assert_eq!(f.view.picker.as_deref().unwrap().scope_label(), "Alpha");
+
+    let hit = koru_editor::components::entity_picker::DocumentChoice {
+        target: koru_editor::trigger::DocumentTarget {
+            document: koru_core::DocumentId::from_uuid(mem_candidate.document.as_uuid()),
+            node: None,
+        },
+        title: "Memory Page".into(),
+        breadcrumb: "Alpha".into(),
+        is_file: false,
+    };
+    f.view.set_picker_results(vec![hit], false);
+    let picker = f.view.picker.as_deref().unwrap();
+    assert!(picker.hits.is_empty());
+    assert!(
+        picker
+            .empty_note
+            .as_deref()
+            .is_some_and(|note| note.contains("Knowledge")),
+        "expected explanation naming Knowledge, got {:?}",
+        picker.empty_note
+    );
+}

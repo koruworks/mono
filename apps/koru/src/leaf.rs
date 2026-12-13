@@ -780,6 +780,26 @@ impl Editing for Leaf {
             Self::Document(d) => d.view_mut(),
         }
     }
+
+    fn set_entity_titles(
+        &mut self,
+        titles: &std::collections::HashMap<String, String>,
+        trashed: &std::collections::HashSet<String>,
+        live: &std::collections::HashSet<String>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => d.set_entity_titles(titles, trashed, live),
+        }
+    }
+
+    fn set_schedule_pills(
+        &mut self,
+        schedules: &std::collections::HashMap<String, (String, bool)>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => d.set_schedule_pills(schedules),
+        }
+    }
 }
 
 impl View for Leaf {
@@ -1034,6 +1054,32 @@ impl View for Leaf {
         }
     }
 
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        match self {
+            Self::Document(d) => View::take_wants_open_image(d, ws),
+        }
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => View::show_document_image(d, node, title, image),
+        }
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        match self {
+            Self::Document(d) => View::take_wants_save_image_as(d),
+        }
+    }
+
     fn take_wants_save_reading(&mut self) -> Option<String> {
         match self {
             Self::Document(d) => View::take_wants_save_reading(d),
@@ -1215,6 +1261,8 @@ impl View for Leaf {
 pub(crate) mod tests {
     use super::*;
     use koru_core::WorkspaceId;
+
+    mod find;
 
     fn ch(value: &str) -> Key {
         Key::Character(value.into())

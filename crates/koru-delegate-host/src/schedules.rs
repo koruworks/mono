@@ -347,6 +347,11 @@ fn watch_rooms(
     Ok(rooms)
 }
 
+/// A catalog read of this many schedule documents is written to the log.
+const LARGE_SCHEDULE_READ: u32 = 100;
+/// So is one that took this long.
+const SLOW_SCHEDULE_READ: Duration = Duration::from_secs(1);
+
 fn discover_catalog(client: &Client) -> PortResult<ScheduleCatalog> {
     // The public/evaluation catalog excludes deleted workspaces. Keep archived
     // workspaces and trashed schedule rows: both are presentation state, not
@@ -363,6 +368,8 @@ fn discover_catalog(client: &Client) -> PortResult<ScheduleCatalog> {
     workspaces.sort_unstable();
     workspaces.dedup();
 
+    let began = Instant::now();
+    let mut read = 0_u32;
     let mut schedules = Vec::new();
     let mut failed_workspaces = Vec::new();
     let mut unavailable_documents = Vec::new();
@@ -380,6 +387,7 @@ fn discover_catalog(client: &Client) -> PortResult<ScheduleCatalog> {
             .into_iter()
             .filter(|entry| entry.kind == SCHEDULE_KIND)
         {
+            read = read.saturating_add(1);
             let snapshot = match client.store().snapshot(*workspace, entry.id) {
                 Ok(snapshot) => snapshot,
                 Err(_) => {
@@ -420,6 +428,20 @@ fn discover_catalog(client: &Client) -> PortResult<ScheduleCatalog> {
     unavailable_documents.dedup();
     failed_workspaces.sort_unstable();
     failed_workspaces.dedup();
+    // Every schedule document is read whole to list the schedules. A Store
+    // answered twenty thousand such reads in three seconds and nothing said
+    // who asked or how many schedules there were. Written only for a large or
+    // slow read, so an ordinary one leaves no line.
+    if read >= LARGE_SCHEDULE_READ || began.elapsed() >= SLOW_SCHEDULE_READ {
+        tracing::info!(
+            workspaces = workspaces.len(),
+            schedule_documents = read,
+            schedules = schedules.len(),
+            failures,
+            took_ms = began.elapsed().as_millis() as u64,
+            "the schedule catalog was read from every schedule document"
+        );
+    }
     Ok(ScheduleCatalog {
         workspaces,
         schedules,

@@ -102,6 +102,12 @@ pub struct LaunchBootstrap {
     /// or Bot workers; absent only in an unsupervised gateway.
     #[serde(default)]
     pub bots_engine: Option<BotEngineAuthority>,
+    /// Separate per-Agent-lifetime capability authorizing the sibling
+    /// supervised `mcp_worker` to call the gateway's closed Person-Bot service
+    /// (`MCP_BOTS`). Distinct from `bots_engine` and never handed to stdio
+    /// relay clients, providers, or public HTTP callers.
+    #[serde(default)]
+    pub mcp_bots_service: Option<McpBotsServiceAuthority>,
     pub launch_id: String,
     pub bridge_version: u32,
     pub channel: String,
@@ -128,6 +134,24 @@ impl BotEngineAuthority {
 impl fmt::Debug for BotEngineAuthority {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("BotEngineAuthority([REDACTED])")
+    }
+}
+
+/// Separate per-Agent-lifetime capability authorizing the sibling supervised
+/// `mcp_worker` to call the gateway's closed Person-Bot service (`MCP_BOTS`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpBotsServiceAuthority(String);
+impl McpBotsServiceAuthority {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for McpBotsServiceAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("McpBotsServiceAuthority([REDACTED])")
     }
 }
 
@@ -251,6 +275,7 @@ mod tests {
             device_id: None,
             run_authority: None,
             bots_engine: None,
+            mcp_bots_service: None,
             launch_id: uuid::Uuid::new_v4().to_string(),
             bridge_version: BRIDGE_VERSION,
             channel: "internal-debug".into(),

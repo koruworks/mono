@@ -209,8 +209,14 @@ fn a_chat_link_opens_its_chat_as_a_tab_and_finds_it_again() {
     v.open_search();
     assert!(v.search.is_some());
     assert!(View::open_chat_tab(&mut v, &chat.to_string(), None));
-    assert!(v.search.is_none(), "opening a chat hit closes the search modal");
-    assert!(v.retained_search.is_some(), "search state is retained for reopen");
+    assert!(
+        v.search.is_none(),
+        "opening a chat hit closes the search modal"
+    );
+    assert!(
+        v.retained_search.is_some(),
+        "search state is retained for reopen"
+    );
 }
 
 /// **A chat of another profile is never stepped back into** (AI schema 13):

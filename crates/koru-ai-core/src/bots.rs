@@ -728,6 +728,8 @@ pub enum BotActivityState {
     /// An approval or a question card is open for the person. Takes
     /// precedence over `running` when it holds.
     NeedsYou,
+    /// The latest turn could not start (`setup_failure`).
+    CouldNotStart,
 }
 
 /// One conversation with work in it.
@@ -757,12 +759,22 @@ pub struct BotActivityCursor {
     pub thread: uuid::Uuid,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotSummary {
     pub latest: Option<BotMainPreview>,
     pub pending_results: u64,
     pub open_requests: u64,
+    /// Conversations whose latest turn could not start (`setup_failure`),
+    /// counted apart from [`Self::open_requests`] so the roster says
+    /// *"couldn't start"* rather than *"needs you"*.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub failed_starts: u64,
     /// **When anything last happened in the Bot's conversations**, in
     /// epoch milliseconds: a message from the person, the Bot or a Routine
     /// run. `0` before any. The roster lists the most recent first (Steven,
@@ -784,6 +796,7 @@ impl std::fmt::Debug for BotSummary {
         f.debug_struct("BotSummary")
             .field("pending_results", &self.pending_results)
             .field("open_requests", &self.open_requests)
+            .field("failed_starts", &self.failed_starts)
             .finish_non_exhaustive()
     }
 }

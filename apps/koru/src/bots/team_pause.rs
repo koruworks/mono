@@ -214,6 +214,11 @@ impl TeamPause {
         self.next = None;
     }
 
+    /// Re-read team pause on the next shown pass.
+    pub(crate) fn owe_refresh(&mut self) {
+        self.fresh = false;
+    }
+
     /// Whether an answer or a clock is owed: the window keeps waking.
     pub(crate) fn awaiting(&self) -> bool {
         self.in_flight || self.sent.is_some() || self.next.is_some()

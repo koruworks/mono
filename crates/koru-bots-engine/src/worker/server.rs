@@ -34,6 +34,12 @@ enum ActorCommand {
         crate::authority::Descriptor,
         mpsc::SyncSender<Reply>,
     ),
+    ResolveBotMemory(
+        crate::authority::Secret,
+        Uuid,
+        crate::authority::Descriptor,
+        mpsc::SyncSender<Reply>,
+    ),
     WakeBot(uuid::Uuid, mpsc::SyncSender<Reply>),
     StopBot(uuid::Uuid, mpsc::SyncSender<Reply>),
     Stop,
@@ -44,10 +50,20 @@ pub(super) fn serve(
     input: std::io::Stdin,
     policy: crate::launcher::Policy,
 ) -> Result<(), Error> {
+    // Each early step says why it failed. A customer's engine ended within
+    // two milliseconds of starting, six times, and the log held only
+    // `engine_unavailable`, which every one of these steps answers with.
     let listener = koru_ipc::Listener::bind(endpoint(&bootstrap.root, &bootstrap.segment)?)
-        .map_err(|_| Error::EngineUnavailable)?;
-    crate::claim_root(&bootstrap.root)?;
-    let mut database = Database::open(&bootstrap.root)?;
+        .map_err(|error| {
+            tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "bind", ?error);
+            Error::EngineUnavailable
+        })?;
+    crate::claim_root(&bootstrap.root).inspect_err(|error| {
+        tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "claim_root", %error);
+    })?;
+    let mut database = Database::open(&bootstrap.root).inspect_err(|error| {
+        tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "database", %error);
+    })?;
     database.recover_interrupted_turns()?;
     database.connection.execute("DELETE FROM workers", [])?;
     let (worker_requests, worker_commands) = mpsc::sync_channel::<crate::carrier::Request>(64);
@@ -158,7 +174,7 @@ pub(super) fn serve(
             };
             let changes = matches!(&request.command,
                 crate::carrier::Command::OwnTool { tool, .. }
-                    if matches!(tool.as_str(), "message_bot" | "create_routine" | "edit_routine" | "run_routine" | "delete_routine" | "set_routine_attention" | "show_card"))
+                    if matches!(tool.as_str(), "message_bot" | "create_routine" | "edit_routine" | "run_routine" | "delete_routine" | "set_routine_attention" | "show_card" | "clear_routine_reviews"))
                 || !matches!(
                     request.command,
                     crate::carrier::Command::Poll
@@ -286,6 +302,32 @@ pub(super) fn serve(
                 let result = database
                     .resolve_descriptor(&secret, binding, &descriptor)
                     .map(Reply::Resolved)
+                    .unwrap_or_else(Reply::Refused);
+                let _ = reply.try_send(result);
+            }
+            ActorCommand::ResolveBotMemory(secret, binding, descriptor, reply) => {
+                let result = database
+                    .resolve_descriptor(&secret, binding, &descriptor)
+                    .and_then(|resolution| {
+                        let raw_memory: Option<String> = database
+                            .connection
+                            .query_row(
+                                "SELECT memory_page FROM bots WHERE id=?1 AND lifecycle='active'",
+                                [resolution.bot.to_string()],
+                                |row| row.get(0),
+                            )
+                            .map_err(|_| Error::NotAllowed)?;
+                        let memory_page = raw_memory
+                            .map(|id| Uuid::parse_str(&id).map_err(|_| Error::StorageUnavailable))
+                            .transpose()?;
+                        let seen_lists =
+                            crate::seen::bot_lists(&database.connection, resolution.bot)?;
+                        Ok(Reply::BotMemory {
+                            resolution,
+                            memory_page,
+                            seen_lists,
+                        })
+                    })
                     .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
@@ -444,6 +486,25 @@ fn handle(
                 let (reply, answer) = mpsc::sync_channel(1);
                 if actor
                     .try_send(ActorCommand::ResolveCall(
+                        secret, binding, descriptor, reply,
+                    ))
+                    .is_err()
+                {
+                    Reply::Refused(Error::EngineUnavailable)
+                } else {
+                    answer
+                        .recv_timeout(TIMEOUT)
+                        .unwrap_or(Reply::Refused(Error::EngineUnavailable))
+                }
+            }
+            Command::ResolveBotMemory {
+                secret,
+                binding,
+                descriptor,
+            } => {
+                let (reply, answer) = mpsc::sync_channel(1);
+                if actor
+                    .try_send(ActorCommand::ResolveBotMemory(
                         secret, binding, descriptor, reply,
                     ))
                     .is_err()

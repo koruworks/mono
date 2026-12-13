@@ -239,20 +239,18 @@ fn the_local_catalog_is_unchanged() {
 }
 
 /// Capabilities and toolsets compose rather than overlap: every hosted tool
-/// sits in some toolset, so a bridge narrowed by `--toolsets` and a host
-/// narrowed by capabilities intersect, and neither has a tool the other
-/// cannot name.
-///
-/// The claim tools are the exception: no bridge serves them, so no toolset
-/// names them.
+/// sits in some toolset, including hosted claims (`docs`, TECHNICAL.final §4.2),
+/// while `HostCapabilities` independently restricts claim tools to hosted hosts.
 #[test]
 fn every_hosted_tool_belongs_to_a_toolset() {
     for tool in RUNG1_TOOLS {
-        assert_eq!(
+        assert!(
             Toolset::of(tool).is_some(),
-            !HOSTED_ONLY_TOOLS.contains(tool),
-            "{tool}"
+            "{tool} must belong to a toolset"
         );
+    }
+    for claim in HOSTED_ONLY_TOOLS {
+        assert_eq!(Toolset::of(claim), Some(Toolset::Docs), "{claim}");
     }
 }
 

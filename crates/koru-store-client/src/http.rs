@@ -3,7 +3,7 @@
 //! Calling an explicitly configured internal Store transport.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use koru_store_core::ProfileAccountBinding;
 use koru_store_core::bundle::{Bundle, ImportMode};
@@ -34,15 +34,15 @@ pub use koru_store_wire::search::{
 pub use koru_store_wire::tasks::{TaskQuery, TaskQueryResponse, TaskRow};
 pub use koru_store_wire::{
     AssociateBlob, BeginProfileRemoval, BindProfileAccount, CaptureHistory, ClearProfileAccount,
-    Created, DocumentLocation, DocumentOutline, EnsuredFileNote, Failure, HistoryEntry,
-    HistoryPage, HistoryQuery, ImportQuery, LocalProfileRemoval, LocalProfileRestoration,
-    ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading, PersonalAttributeValue,
-    PersonalAttributesResponse, PersonalDictionaryResponse, ProfileAccountBindingOutcome,
-    ProfileAccountClearOutcome, ProfileAppearance, ProfileLifecycleInventory,
-    ProfileRemovalAttempt, RelabelHistory, RemovalKind, RemovalMark, RenameProfile,
-    RenameWorkspace, SeedDocumentRequest, SeedDocumentWithCandidateRequest, SetDictionaryWord,
-    SetPersonalAttribute, Status, Stopping, StoreBackup, StoreBackupResult, WorkspaceAppearance,
-    WorkspaceOrder, WorkspaceUsage,
+    Created, DocumentLocation, DocumentOutline, EnsuredFileNote, Failure, FileLocality,
+    HistoryEntry, HistoryPage, HistoryQuery, ImportQuery, LocalProfileRemoval,
+    LocalProfileRestoration, ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading,
+    PersonalAttributeValue, PersonalAttributesResponse, PersonalDictionaryResponse,
+    ProfileAccountBindingOutcome, ProfileAccountClearOutcome, ProfileAppearance,
+    ProfileLifecycleInventory, ProfileRemovalAttempt, RelabelHistory, RemovalKind, RemovalMark,
+    RenameProfile, RenameWorkspace, SeedDocumentRequest, SeedDocumentWithCandidateRequest,
+    SetDictionaryWord, SetPersonalAttribute, Status, Stopping, StoreBackup, StoreBackupResult,
+    WorkspaceAppearance, WorkspaceOrder, WorkspaceUsage,
 };
 
 /// The Store's durable answer to content-first document creation.
@@ -264,6 +264,44 @@ fn now_millis() -> i64 {
     koru_store_core::model::Timestamp::now().millis()
 }
 
+/// The process's one ordinary Store HTTP adapter.
+///
+/// **One per process, not one per [`Client`].** A blocking `reqwest` client
+/// owns a thread and an event loop, which is several file descriptors before
+/// it has opened a single connection. A window builds a `Client` for every
+/// reader, link and worker it starts, and a macOS app launched from the Dock
+/// has 256 descriptors in total: built per `Client`, the adapters alone ran a
+/// fresh install out of them at first frame, and every later constructor
+/// panicked with `Too many open files`, the import worker's among them. A
+/// clone shares the thread, the event loop and the connection pool, and the
+/// credential is a header on each request, so nothing about a session is
+/// shared by sharing this.
+fn shared_http() -> reqwest::blocking::Client {
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .expect("build the bounded Store HTTP client")
+        })
+        .clone()
+}
+
+/// The process's one hydration adapter; see [`shared_http`] for why it is
+/// shared and the field's own comment for why it has no request budget.
+fn shared_hydration_http() -> reqwest::blocking::Client {
+    static SHARED: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .build()
+                .expect("build the bounded Store hydration client")
+        })
+        .clone()
+}
+
 impl Client {
     pub fn new(discovery: Discovery) -> Self {
         Self::with_renewal_option(discovery, None)
@@ -283,14 +321,8 @@ impl Client {
             current: Arc::new(RwLock::new(Current::new(discovery))),
             refresh_gate: Arc::new(Mutex::new(())),
             renewal,
-            http: reqwest::blocking::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("build the bounded Store HTTP client"),
-            hydration_http: reqwest::blocking::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .build()
-                .expect("build the bounded Store hydration client"),
+            http: shared_http(),
+            hydration_http: shared_hydration_http(),
         }
     }
 
@@ -1539,6 +1571,56 @@ impl Client {
         Ok(created.id)
     }
 
+    /// Register many imported documents as one change to the workspace's
+    /// list (`documents-import-batch-v1`).
+    ///
+    /// One answer per document, in order. A refused document is an `Err` in
+    /// its own place and the others are stored; the call itself fails only
+    /// when the Store could not be reached or could not commit the list, and
+    /// then none of the batch was stored.
+    pub fn import_documents(
+        &self,
+        workspace: WorkspaceId,
+        documents: Vec<ImportingDocument>,
+    ) -> Result<Vec<Result<DocumentId>>> {
+        let sent = documents.len();
+        let answer: koru_store_wire::ImportedDocuments = self.post(
+            &format!("/v1/workspaces/{}/documents/import", workspace.to_storage()),
+            &koru_store_wire::ImportDocuments {
+                documents: documents
+                    .into_iter()
+                    .map(|document| NewDocument {
+                        id: Some(document.id),
+                        title: document.title,
+                        kind: document.kind,
+                        mime: document.mime,
+                        parent: document.parent,
+                        index: document.index,
+                        trashed_at: document.trashed_at,
+                        snapshot: Some(document.snapshot),
+                    })
+                    .collect(),
+            },
+        )?;
+        if answer.documents.len() != sent {
+            return Err(Error::new(
+                Code::Internal,
+                "the Store answered for a different number of documents than it was sent",
+            ));
+        }
+        Ok(answer
+            .documents
+            .into_iter()
+            .map(|document| match (document.id, document.code) {
+                (Some(id), None) => Ok(id),
+                (_, code) => Err(Error::new(
+                    code.as_deref().map_or(Code::Internal, code_from),
+                    document.message.unwrap_or_default(),
+                )),
+            })
+            .collect())
+    }
+
     /// The one note a file carries, creating it when it has none.
     ///
     /// Idempotent — the answer is the note's id whether this call created it or
@@ -2064,6 +2146,15 @@ impl Client {
     /// wondering where the disk went, would ask.
     pub fn blobs(&self, workspace: WorkspaceId) -> Result<Vec<Blob>> {
         self.get(&format!("/v1/workspaces/{}/blobs", workspace.to_storage()))
+    }
+
+    /// Which of a workspace's listed files this device does not hold, in one
+    /// request.
+    pub fn file_locality(&self, workspace: WorkspaceId) -> Result<FileLocality> {
+        self.get(&format!(
+            "/v1/workspaces/{}/file-locality",
+            workspace.to_storage()
+        ))
     }
 
     /// A document's whole state, as bytes ready to `import`.
@@ -2731,6 +2822,22 @@ impl Client {
         // 1's peer sentence.
         .with_hold(failure.hold))
     }
+}
+
+/// One document of [`Client::import_documents`].
+#[derive(Clone, Debug)]
+pub struct ImportingDocument {
+    pub id: DocumentId,
+    pub title: String,
+    pub kind: String,
+    pub mime: Option<String>,
+    /// `None` is the workspace's root; may be an earlier document of the
+    /// same batch.
+    pub parent: Option<DocumentId>,
+    /// Where among the parent's children; `None` is the end.
+    pub index: Option<usize>,
+    pub trashed_at: Option<koru_store_core::model::Timestamp>,
+    pub snapshot: Vec<u8>,
 }
 
 /// Map a stable token back to this build's [`Code`].

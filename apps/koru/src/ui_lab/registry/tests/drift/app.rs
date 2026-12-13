@@ -1924,6 +1924,11 @@ pub(super) const ROOTS: &[Root] = &[
                 "launched_by",
                 Module::Excluded("support: who launched the Agent"),
             ),
+            ("mcp_host", Module::Excluded("io: the supervised MCP host")),
+            (
+                "mcp_worker",
+                Module::Excluded("io: the supervised MCP relay worker"),
+            ),
             ("network", Module::Excluded("io: networking")),
             (
                 "notification_activation",
@@ -2450,6 +2455,12 @@ pub(super) const ROOTS: &[Root] = &[
         own: &["C-FEEDBACK-PAGE"],
         modules: &[
             (
+                "crash_reports",
+                Module::Excluded(
+                    "io: picks the system's recent crash reports for Koru's own processes for the log attachment",
+                ),
+            ),
+            (
                 "draft",
                 Module::Excluded("data: the unsent report kept for the session"),
             ),
@@ -2570,7 +2581,10 @@ pub(super) const ROOTS: &[Root] = &[
         owner: "koru",
         file: "apps/koru/src/leaf.rs",
         own: &["H-APP-LEAF"],
-        modules: &[],
+        modules: &[(
+            "find",
+            Module::Excluded("test-only: #[cfg(test)] Find label-refresh regressions"),
+        )],
     },
     Root {
         owner: "koru",

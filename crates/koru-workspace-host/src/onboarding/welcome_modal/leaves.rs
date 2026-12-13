@@ -6,29 +6,21 @@
 
 use koru_draw::el::{ElState, FrameCx, Leaf};
 use koru_draw::geometry::Rect;
-use koru_draw::icons;
 use koru_draw::text::TextEngine;
-use koru_draw::tile::Tile;
 use koru_draw::{brand, inspect, scene, theme};
-use koru_ui::avatar::KoruAvatar;
-use koru_ui::toggle::Toggle;
 use vello::Scene;
 use vello::kurbo::{Affine, Arc as KurboArc, BezPath, Circle, Line, Point, Stroke, Vec2};
 
 use super::super::BrowserProvider;
-use super::super::setup::tokens::{
-    SETUP_CHIP, SETUP_RING_GAP, SETUP_RING_RADIUS, SETUP_RING_W, SETUP_TILE_HOVER_ICON,
-    SETUP_TILE_HOVER_SCRIM, SETUP_TILE_RADIUS_RATIO,
-};
 use super::tokens::{
-    BROWSER_BADGE_DOT_GAP, BROWSER_BADGE_DOT_RADIUS, BROWSER_BADGE_DOT_STEP, BROWSER_BADGE_MARK,
-    BROWSER_BADGE_RADIUS, BROWSER_BADGE_SIZE, BROWSER_BUTTON_H, BROWSER_BUTTON_ICON,
-    BROWSER_BUTTON_ICON_GAP, BROWSER_STATUS_GAP, BROWSER_STATUS_H, BROWSER_STATUS_PAD_X,
-    BROWSER_STATUS_RADIUS, BROWSER_STATUS_SPINNER, CHECKOUT_ICON_SIZE, WELCOME_DIVIDER_H,
-    WELCOME_DIVIDER_STROKE, WELCOME_LINK_ARROW_GAP, WELCOME_LINK_ARROW_SIZE, WELCOME_LINK_H,
-    WELCOME_LINK_PAD_X, WELCOME_LOGO_SIZE, WELCOME_PROVIDER_H, WELCOME_PROVIDER_MARK,
-    WELCOME_PROVIDER_MARK_GAP, WELCOME_PROVIDER_RADIUS, WELCOME_RING_GAP, WELCOME_RING_W,
-    WELCOME_SEGMENT_BADGE_GAP, WELCOME_SEGMENT_H, WELCOME_SEGMENT_UNDERLINE_H,
+    BILLING_PILL_H, BROWSER_BADGE_DOT_GAP, BROWSER_BADGE_DOT_RADIUS, BROWSER_BADGE_DOT_STEP,
+    BROWSER_BADGE_MARK, BROWSER_BADGE_RADIUS, BROWSER_BADGE_SIZE, BROWSER_BUTTON_H,
+    BROWSER_BUTTON_ICON, BROWSER_BUTTON_ICON_GAP, BROWSER_STATUS_GAP, BROWSER_STATUS_H,
+    BROWSER_STATUS_PAD_X, BROWSER_STATUS_RADIUS, BROWSER_STATUS_SPINNER, CHECKOUT_ICON_SIZE,
+    PLAN_CTA_H, PLAN_FEATURE_H, PLAN_PRICE_FONT, STEPPER_BTN_SIZE, STORAGE_TRACK_H,
+    WELCOME_LINK_ARROW_GAP, WELCOME_LINK_ARROW_SIZE, WELCOME_LINK_H, WELCOME_LINK_PAD_X,
+    WELCOME_LOGO_SIZE, WELCOME_PROVIDER_H, WELCOME_PROVIDER_RADIUS, WELCOME_RING_GAP,
+    WELCOME_RING_W, WELCOME_SEGMENT_BADGE_GAP, WELCOME_SEGMENT_H, WELCOME_SEGMENT_UNDERLINE_H,
 };
 
 /// Koru's spiral logo mark, mipmapped by [`brand::draw_logo`].
@@ -49,104 +41,6 @@ impl Leaf for LogoLeaf {
         _state: ElState,
     ) {
         brand::draw_logo(scene, root, at);
-    }
-}
-
-/// Which third-party sign-in brand a provider button displays.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProviderKind {
-    Google,
-    Apple,
-}
-
-/// Subtle filled provider button (Google / Apple) with the brand mark and
-/// centered label, filling its allocated half-row width.
-pub(crate) struct ProviderButtonLeaf {
-    pub(crate) kind: ProviderKind,
-    pub(crate) label: String,
-    pub(crate) hovered: bool,
-    pub(crate) focused: bool,
-}
-
-impl Leaf for ProviderButtonLeaf {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (0.0, WELCOME_PROVIDER_H.value)
-    }
-
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        at: Rect,
-        cx: &FrameCx,
-        _state: ElState,
-    ) {
-        let p = cx.palette();
-        let _scope = inspect::scope(
-            "ProviderButton",
-            "component",
-            root,
-            scene::rect(at.x, at.y, at.w, at.h),
-            |record| {
-                record.property("label", self.label.as_str(), "provider button");
-                record.property("hovered", self.hovered, "view state");
-                record.property("focused", self.focused, "view state");
-            },
-        );
-        let shape = scene::rrect(at.x, at.y, at.w, at.h, WELCOME_PROVIDER_RADIUS.value);
-        scene::fill(scene, root, p.code_bg, &shape);
-        if self.hovered {
-            scene::fill(scene, root, p.hover_tint, &shape);
-        }
-        if self.focused && koru_draw::focus::shown() {
-            let gap = WELCOME_RING_GAP.value;
-            scene::stroke(
-                scene,
-                root,
-                p.focus_ring,
-                f64::from(WELCOME_RING_W.value),
-                &scene::rrect(
-                    at.x - gap,
-                    at.y - gap,
-                    at.w + gap * 2.0,
-                    at.h + gap * 2.0,
-                    WELCOME_PROVIDER_RADIUS.value + gap,
-                ),
-            );
-        }
-        let style = theme::TextStyle::new(theme::role::row().metrics, theme::FontWeight::Medium);
-        let text = engine.simple_layout(&self.label, style);
-        let mark = WELCOME_PROVIDER_MARK.value;
-        let gap = WELCOME_PROVIDER_MARK_GAP.value;
-        let content_w = mark + gap + text.width();
-        let x = at.x + (at.w - content_w) * 0.5;
-        let mark_rect = Rect::new(x, at.y + (at.h - mark) * 0.5, mark, mark);
-        match self.kind {
-            ProviderKind::Google => {
-                let [blue, red, yellow, green] = theme::google_brand_colors();
-                for (part, color) in [
-                    (&brand::GOOGLE_BLUE, blue),
-                    (&brand::GOOGLE_GREEN, green),
-                    (&brand::GOOGLE_YELLOW, yellow),
-                    (&brand::GOOGLE_RED, red),
-                ] {
-                    scene::draw_brand_icon(scene, root, mark_rect, color, part);
-                }
-            }
-            ProviderKind::Apple => {
-                scene::draw_brand_icon(scene, root, mark_rect, p.text, &brand::APPLE);
-            }
-        }
-        let h = scene::first_line_height(&text);
-        scene::draw_layout(
-            scene,
-            root,
-            &text,
-            x + mark + gap,
-            at.y + (at.h - h) * 0.5,
-            Some(p.text),
-        );
     }
 }
 
@@ -833,18 +727,57 @@ impl Leaf for CenteredTextLeaf {
     }
 }
 
-/// Shared `KoruToggle` switch for the Koru Cloud opt-in card.
-pub(crate) struct CloudToggleLeaf {
-    pub(crate) on: bool,
-    pub(crate) rtl: bool,
+/// Pill button for the Monthly / Yearly billing toggle at the top of O1.
+pub(crate) struct BillingPillLeaf {
+    pub(crate) label: String,
+    pub(crate) badge: Option<String>,
+    pub(crate) width: f32,
+    pub(crate) selected: bool,
     pub(crate) hovered: bool,
     pub(crate) focused: bool,
-    pub(crate) disabled: bool,
 }
 
-impl Leaf for CloudToggleLeaf {
+impl BillingPillLeaf {
+    pub(crate) fn new(
+        engine: &mut TextEngine,
+        label: &str,
+        badge: Option<&str>,
+        selected: bool,
+        hovered: bool,
+        focused: bool,
+    ) -> Self {
+        let style = theme::TextStyle::new(
+            theme::role::meta().metrics,
+            if selected {
+                theme::FontWeight::SemiBold
+            } else {
+                theme::FontWeight::Medium
+            },
+        );
+        let text_w = engine.simple_layout(label, style).width();
+        let badge_w = badge.map_or(0.0, |b| {
+            let bw = engine
+                .simple_layout(
+                    b,
+                    theme::TextStyle::new(theme::role::meta().metrics, theme::FontWeight::SemiBold),
+                )
+                .width();
+            6.0 + bw + 14.0
+        });
+        Self {
+            label: label.to_owned(),
+            badge: badge.map(str::to_owned),
+            width: 14.0 + text_w + badge_w + 14.0,
+            selected,
+            hovered,
+            focused,
+        }
+    }
+}
+
+impl Leaf for BillingPillLeaf {
     fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (Toggle::TRACK_W, Toggle::H)
+        (self.width, BILLING_PILL_H.value)
     }
 
     fn paint(
@@ -852,67 +785,87 @@ impl Leaf for CloudToggleLeaf {
         scene: &mut Scene,
         root: Affine,
         engine: &mut TextEngine,
-        at: Rect,
-        _cx: &FrameCx,
-        _state: ElState,
-    ) {
-        Toggle::new(self.on).enabled(!self.disabled).draw(
-            scene,
-            root,
-            engine,
-            at,
-            self.rtl,
-            self.hovered,
-            self.focused,
-        );
-    }
-}
-
-/// Thin horizontal divider spanning its container width.
-pub(crate) struct DividerLeaf;
-
-impl Leaf for DividerLeaf {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (0.0, WELCOME_DIVIDER_H.value)
-    }
-
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        _engine: &mut TextEngine,
         at: Rect,
         cx: &FrameCx,
         _state: ElState,
     ) {
         let p = cx.palette();
-        let y = f64::from(at.y + at.h * 0.5);
-        scene::stroke(
-            scene,
-            root,
-            p.panel_border,
-            f64::from(WELCOME_DIVIDER_STROKE.value),
-            &Line::new((f64::from(at.x), y), (f64::from(at.x + at.w), y)),
+        let radius = at.h * 0.5;
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, radius);
+        if self.selected {
+            scene::fill(scene, root, p.panel_bg, &shape);
+            scene::stroke(scene, root, p.panel_border, 1.0, &shape);
+        } else if self.hovered {
+            scene::fill(scene, root, p.hover_tint, &shape);
+        }
+        if self.focused && koru_draw::focus::shown() {
+            let gap = WELCOME_RING_GAP.value;
+            scene::stroke(
+                scene,
+                root,
+                p.focus_ring,
+                f64::from(WELCOME_RING_W.value),
+                &scene::rrect(
+                    at.x - gap,
+                    at.y - gap,
+                    at.w + gap * 2.0,
+                    at.h + gap * 2.0,
+                    radius + gap,
+                ),
+            );
+        }
+        let style = theme::TextStyle::new(
+            theme::role::meta().metrics,
+            if self.selected {
+                theme::FontWeight::SemiBold
+            } else {
+                theme::FontWeight::Medium
+            },
         );
+        let layout = engine.simple_layout(&self.label, style);
+        let h = scene::first_line_height(&layout);
+        let ink = if self.selected || self.hovered {
+            p.text
+        } else {
+            p.text_dim
+        };
+        let x = at.x + 14.0;
+        scene::draw_layout(scene, root, &layout, x, at.y + (at.h - h) * 0.5, Some(ink));
+        if let Some(badge) = &self.badge {
+            let b_style =
+                theme::TextStyle::new(theme::role::meta().metrics, theme::FontWeight::SemiBold);
+            let b_layout = engine.simple_layout(badge, b_style);
+            let bh = scene::first_line_height(&b_layout);
+            let bx = x + layout.width() + 6.0;
+            let bw = b_layout.width() + 14.0;
+            let pill_h = 20.0_f32;
+            let py = at.y + (at.h - pill_h) * 0.5;
+            scene::fill(
+                scene,
+                root,
+                p.accent.multiply_alpha(0.14),
+                &scene::rrect(bx, py, bw, pill_h, pill_h * 0.5),
+            );
+            scene::draw_layout(
+                scene,
+                root,
+                &b_layout,
+                bx + 7.0,
+                py + (pill_h - bh) * 0.5,
+                Some(p.accent),
+            );
+        }
     }
 }
 
-/// Profile tile on the Welcome modal: circular `KoruAvatar` once signed in (when
-/// no custom emoji/color is chosen) and rounded square `Tile` otherwise, with the
-/// same hover pencil affordance and focus ring as the setup card.
-pub(crate) struct WelcomeProfileTileLeaf {
-    pub(crate) icon: Option<String>,
-    pub(crate) color: Option<String>,
-    pub(crate) name: String,
-    pub(crate) circular_avatar: bool,
-    pub(crate) hovered: bool,
-    pub(crate) focused: bool,
-    pub(crate) disabled: bool,
+/// Static storage chip inside the Free card (`1 GB`).
+pub(crate) struct StaticStorageLeaf {
+    pub(crate) label: String,
 }
 
-impl Leaf for WelcomeProfileTileLeaf {
+impl Leaf for StaticStorageLeaf {
     fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (SETUP_CHIP.value, SETUP_CHIP.value)
+        (0.0, STORAGE_TRACK_H.value)
     }
 
     fn paint(
@@ -924,79 +877,453 @@ impl Leaf for WelcomeProfileTileLeaf {
         cx: &FrameCx,
         _state: ElState,
     ) {
-        let hovered = self.hovered && !self.disabled;
-        let focused = self.focused && !self.disabled;
-        let palette = cx.palette();
-        let trimmed = self.name.trim();
-        let use_circle = self.circular_avatar
-            && self.icon.is_none()
-            && self.color.is_none()
-            && !trimmed.is_empty();
-        let _scope = inspect::scope(
-            "ProfileIcon",
-            "component",
+        let p = cx.palette();
+        scene::fill(
+            scene,
             root,
-            scene::rect(at.x, at.y, at.w, at.h),
-            |record| {
-                record.property("hovered", hovered, "view state");
-                record.property("focused", focused, "view state");
-            },
+            p.code_bg,
+            &scene::rrect(at.x, at.y, at.w, at.h, 8.0),
         );
-        if use_circle {
-            KoruAvatar::initial(trimmed).draw_in(scene, root, engine, at, palette);
-        } else {
-            let icon = match self.icon.as_deref() {
-                Some(icon) => Some(icon),
-                None if trimmed.is_empty() => Some(""),
-                None => None,
-            };
-            Tile {
-                icon,
-                color: self.color.as_deref(),
-                name: trimmed,
-            }
-            .draw_in(scene, root, engine, at, palette);
+        let style = theme::TextStyle::new(theme::role::row().metrics, theme::FontWeight::SemiBold);
+        let layout = engine.simple_layout(&self.label, style);
+        let h = scene::first_line_height(&layout);
+        scene::draw_layout(
+            scene,
+            root,
+            &layout,
+            at.x + 12.0,
+            at.y + (at.h - h) * 0.5,
+            Some(p.text),
+        );
+    }
+}
+
+/// One segment inside the paid card's storage selector (`5 GB`, `100 GB`, `1 TB`).
+pub(crate) struct StorageSegmentLeaf {
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+    pub(crate) hovered: bool,
+    pub(crate) focused: bool,
+}
+
+impl Leaf for StorageSegmentLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (0.0, STORAGE_TRACK_H.value - 8.0)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let p = cx.palette();
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, 7.0);
+        if self.selected {
+            scene::fill(scene, root, p.accent, &shape);
+        } else if self.hovered {
+            scene::fill(scene, root, p.hover_tint, &shape);
         }
-        if hovered {
-            let radius = if use_circle {
-                at.w.min(at.h) * 0.5
-            } else {
-                at.w.min(at.h) * SETUP_TILE_RADIUS_RATIO
-            };
-            scene::fill(
-                scene,
-                root,
-                palette.bubble_bg.multiply_alpha(SETUP_TILE_HOVER_SCRIM),
-                &scene::rrect(at.x, at.y, at.w, at.h, radius),
-            );
-            let pencil = engine.icon_layout(icons::PENCIL, SETUP_TILE_HOVER_ICON.value);
-            scene::draw_layout(
-                scene,
-                root,
-                &pencil,
-                at.x + (at.w - pencil.width()) * 0.5,
-                at.y + (at.h - pencil.height()) * 0.5,
-                Some(palette.bubble_fg),
-            );
-        }
-        if focused && koru_draw::focus::shown() {
-            let out = SETUP_RING_GAP.value;
-            let radius = if use_circle {
-                at.w.min(at.h) * 0.5 + out
-            } else {
-                SETUP_RING_RADIUS.value
-            };
+        if self.focused && koru_draw::focus::shown() {
+            let gap = WELCOME_RING_GAP.value;
             scene::stroke(
                 scene,
                 root,
-                palette.focus_ring,
-                f64::from(SETUP_RING_W.value),
+                p.focus_ring,
+                f64::from(WELCOME_RING_W.value),
                 &scene::rrect(
-                    at.x - out,
-                    at.y - out,
-                    at.w + out * 2.0,
-                    at.h + out * 2.0,
-                    radius,
+                    at.x - gap,
+                    at.y - gap,
+                    at.w + gap * 2.0,
+                    at.h + gap * 2.0,
+                    7.0 + gap,
+                ),
+            );
+        }
+        let style = theme::TextStyle::new(
+            theme::role::row().metrics,
+            if self.selected {
+                theme::FontWeight::SemiBold
+            } else {
+                theme::FontWeight::Medium
+            },
+        );
+        let layout = engine.simple_layout(&self.label, style);
+        let h = scene::first_line_height(&layout);
+        let ink = if self.selected { p.on_accent } else { p.text };
+        scene::draw_layout(
+            scene,
+            root,
+            &layout,
+            at.x + (at.w - layout.width()) * 0.5,
+            at.y + (at.h - h) * 0.5,
+            Some(ink),
+        );
+    }
+}
+
+/// `-` / `+` button for the Forest TB storage stepper.
+pub(crate) struct StepperButtonLeaf {
+    pub(crate) symbol: &'static str,
+    pub(crate) disabled: bool,
+    pub(crate) hovered: bool,
+    pub(crate) focused: bool,
+}
+
+impl Leaf for StepperButtonLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (STEPPER_BTN_SIZE.value, STEPPER_BTN_SIZE.value)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let p = cx.palette();
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, 6.0);
+        scene::fill(scene, root, p.panel_bg, &shape);
+        if self.hovered && !self.disabled {
+            scene::fill(scene, root, p.hover_tint, &shape);
+        }
+        scene::stroke(scene, root, p.panel_border, 1.0, &shape);
+        if self.focused && !self.disabled && koru_draw::focus::shown() {
+            let gap = WELCOME_RING_GAP.value;
+            scene::stroke(
+                scene,
+                root,
+                p.focus_ring,
+                f64::from(WELCOME_RING_W.value),
+                &scene::rrect(
+                    at.x - gap,
+                    at.y - gap,
+                    at.w + gap * 2.0,
+                    at.h + gap * 2.0,
+                    6.0 + gap,
+                ),
+            );
+        }
+        let style = theme::TextStyle::new(theme::role::row().metrics, theme::FontWeight::SemiBold);
+        let layout = engine.simple_layout(self.symbol, style);
+        let h = scene::first_line_height(&layout);
+        let ink = if self.disabled {
+            p.text_dim.multiply_alpha(0.45)
+        } else {
+            p.text
+        };
+        scene::draw_layout(
+            scene,
+            root,
+            &layout,
+            at.x + (at.w - layout.width()) * 0.5,
+            at.y + (at.h - h) * 0.5,
+            Some(ink),
+        );
+    }
+}
+
+/// Large price display (`$0`, `$4.99 / month`, or `Contact us`) on one baseline.
+pub(crate) struct PriceDisplayLeaf {
+    pub(crate) amount: String,
+    pub(crate) period: String,
+    pub(crate) compact: bool,
+}
+
+impl Leaf for PriceDisplayLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        let h = if self.compact { 34.0 } else { 38.0 };
+        (0.0, h)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let p = cx.palette();
+        let size = if self.compact {
+            26.0
+        } else {
+            PLAN_PRICE_FONT.value
+        };
+        let amount_style = theme::TextStyle::new(
+            theme::TextMetrics::new(size, size * 1.1),
+            theme::FontWeight::Bold,
+        );
+        let amount_layout = engine.simple_layout(&self.amount, amount_style);
+        let amount_h = scene::first_line_height(&amount_layout);
+        let amount_y = at.y + (at.h - amount_h) * 0.5;
+        scene::draw_layout(scene, root, &amount_layout, at.x, amount_y, Some(p.text));
+        if !self.period.is_empty() {
+            let period_style = theme::role::meta();
+            let period_layout = engine.simple_layout(&self.period, period_style);
+            let period_h = scene::first_line_height(&period_layout);
+            let period_y = amount_y + amount_h - period_h - 4.0;
+            scene::draw_layout(
+                scene,
+                root,
+                &period_layout,
+                at.x + amount_layout.width() + 6.0,
+                period_y,
+                Some(p.text_dim),
+            );
+        }
+    }
+}
+
+/// Full-width plan CTA button: solid accent (`Get Sprout`) or outlined
+/// (`Get started for free`).
+pub(crate) struct PlanActionButtonLeaf {
+    pub(crate) label: String,
+    pub(crate) primary: bool,
+    pub(crate) hovered: bool,
+    pub(crate) focused: bool,
+}
+
+impl Leaf for PlanActionButtonLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (0.0, PLAN_CTA_H.value)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let p = cx.palette();
+        let shape = scene::rrect(at.x, at.y, at.w, at.h, WELCOME_PROVIDER_RADIUS.value);
+        if self.primary {
+            let fill = if self.hovered {
+                p.accent.multiply_alpha(0.9)
+            } else {
+                p.accent
+            };
+            scene::fill(scene, root, fill, &shape);
+        } else {
+            if self.hovered {
+                scene::fill(scene, root, p.hover_tint, &shape);
+            }
+            scene::stroke(scene, root, p.text.multiply_alpha(0.75), 1.0, &shape);
+        }
+        if self.focused && koru_draw::focus::shown() {
+            let gap = WELCOME_RING_GAP.value;
+            scene::stroke(
+                scene,
+                root,
+                p.focus_ring,
+                f64::from(WELCOME_RING_W.value),
+                &scene::rrect(
+                    at.x - gap,
+                    at.y - gap,
+                    at.w + gap * 2.0,
+                    at.h + gap * 2.0,
+                    WELCOME_PROVIDER_RADIUS.value + gap,
+                ),
+            );
+        }
+        let style = theme::TextStyle::new(theme::role::row().metrics, theme::FontWeight::SemiBold);
+        let layout = engine.simple_layout(&self.label, style);
+        let h = scene::first_line_height(&layout);
+        let ink = if self.primary { p.on_accent } else { p.text };
+        scene::draw_layout(
+            scene,
+            root,
+            &layout,
+            at.x + (at.w - layout.width()) * 0.5,
+            at.y + (at.h - h) * 0.5,
+            Some(ink),
+        );
+    }
+}
+
+/// One checkmark feature row (`✓ Unlimited notes`) inside a plan card.
+pub(crate) struct CheckFeatureLeaf {
+    pub(crate) label: String,
+}
+
+impl Leaf for CheckFeatureLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (0.0, PLAN_FEATURE_H.value)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let p = cx.palette();
+        let ix = f64::from(at.x + 1.0);
+        let iy = f64::from(at.y + (at.h - 12.0) * 0.5);
+        let mut check = BezPath::new();
+        check.move_to((ix + 1.5, iy + 6.5));
+        check.line_to((ix + 4.5, iy + 9.5));
+        check.line_to((ix + 10.5, iy + 2.5));
+        scene.stroke(
+            &Stroke::new(1.7)
+                .with_caps(vello::kurbo::Cap::Round)
+                .with_join(vello::kurbo::Join::Round),
+            root,
+            p.accent,
+            None,
+            &check,
+        );
+        let layout = engine.simple_layout(&self.label, theme::role::meta());
+        let h = scene::first_line_height(&layout);
+        scene::draw_layout(
+            scene,
+            root,
+            &layout,
+            at.x + 18.0,
+            at.y + (at.h - h) * 0.5,
+            Some(p.text),
+        );
+    }
+}
+
+/// Compact inline spinner + status text (`Waiting for you to sign in…`) for O2.
+pub(crate) struct InlineWaitingLeaf {
+    pub(crate) label: String,
+    pub(crate) width: f32,
+    pub(crate) angle_rad: f64,
+}
+
+impl InlineWaitingLeaf {
+    pub(crate) fn new(engine: &mut TextEngine, label: &str, angle_rad: f64) -> Self {
+        let text_w = engine.simple_layout(label, theme::role::meta()).width();
+        Self {
+            label: label.to_owned(),
+            width: BROWSER_STATUS_SPINNER.value + BROWSER_STATUS_GAP.value + text_w,
+            angle_rad,
+        }
+    }
+}
+
+impl Leaf for InlineWaitingLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.width, 24.0)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let p = cx.palette();
+        let spin = BROWSER_STATUS_SPINNER.value;
+        let center = Point::new(f64::from(at.x + spin * 0.5), f64::from(at.y + at.h * 0.5));
+        let radius = f64::from(spin * 0.5) - 1.5;
+        scene::stroke(
+            scene,
+            root,
+            p.panel_border,
+            1.7,
+            &Circle::new(center, radius),
+        );
+        let arc = KurboArc::new(
+            center,
+            Vec2::new(radius, radius),
+            self.angle_rad,
+            std::f64::consts::FRAC_PI_2,
+            0.0,
+        );
+        scene.stroke(
+            &Stroke::new(1.7).with_caps(vello::kurbo::Cap::Round),
+            root,
+            p.text_dim,
+            None,
+            &arc,
+        );
+        let layout = engine.simple_layout(&self.label, theme::role::meta());
+        let h = scene::first_line_height(&layout);
+        scene::draw_layout(
+            scene,
+            root,
+            &layout,
+            at.x + spin + BROWSER_STATUS_GAP.value,
+            at.y + (at.h - h) * 0.5,
+            Some(p.text_dim),
+        );
+    }
+}
+
+/// Muted interactive text link (`Continue offline without an account`).
+pub(crate) struct MutedLinkLeaf {
+    pub(crate) label: String,
+    pub(crate) width: f32,
+    pub(crate) hovered: bool,
+    pub(crate) focused: bool,
+}
+
+impl MutedLinkLeaf {
+    pub(crate) fn new(engine: &mut TextEngine, label: &str, hovered: bool, focused: bool) -> Self {
+        let text_w = engine.simple_layout(label, theme::role::meta()).width();
+        Self {
+            label: label.to_owned(),
+            width: text_w + WELCOME_LINK_PAD_X.value * 2.0,
+            hovered,
+            focused,
+        }
+    }
+}
+
+impl Leaf for MutedLinkLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.width, WELCOME_LINK_H.value)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        let p = cx.palette();
+        let layout = engine.simple_layout(&self.label, theme::role::meta());
+        let h = scene::first_line_height(&layout);
+        let text_x = at.x + (at.w - layout.width()) * 0.5;
+        let text_y = at.y + (at.h - h) * 0.5;
+        let color = if self.hovered || self.focused {
+            p.text
+        } else {
+            p.text_dim
+        };
+        scene::draw_layout(scene, root, &layout, text_x, text_y, Some(color));
+        if self.hovered || self.focused {
+            let line_y = f64::from(text_y + h + 1.0);
+            scene::stroke(
+                scene,
+                root,
+                color,
+                1.0,
+                &Line::new(
+                    (f64::from(text_x), line_y),
+                    (f64::from(text_x + layout.width()), line_y),
                 ),
             );
         }

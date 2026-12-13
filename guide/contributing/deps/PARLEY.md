@@ -98,6 +98,16 @@ An inline box also needs a real character behind it, or the cursor cannot reach
 it — hence the `U+2060` anchor
 (ADR-9).
 
+**An anchor selection is not the pill's visible bounds.** At a visual-line
+start, including after wrapping, `Selection::geometry_with` over the U+2060
+anchor can yield no rectangle. After text it can include the box's width but
+still use the text line's height. Find uses `rowlayout::visit_pills` for an
+inline-label match so the background covers the object, including its descent.
+Find navigation uses the same `rowlayout::visit_range_rects` geometry to scroll
+the active match into view; a text-only selection can leave no bounds to reveal.
+The leading, trailing, heading and wrapped cases are tested in
+`crates/koru-editor/src/rowlayout/range_geometry/tests.rs`.
+
 **A zero-width inline box still sets the line's ascent — and only the ascent.**
 Parley puts a box's bottom on the baseline, so its full height becomes ascent
 and it never contributes descent. Under absolute line-height the baseline is
@@ -151,6 +161,19 @@ Two consequences worth knowing:
 parley resolves this **per character**, not per string. Trailing Noto Sans KR
 gives Hangul and Cyrillic coverage the Latin faces lack, without affecting a
 single Latin glyph — which is why one stack renders a mixed-script line.
+
+**Symbol and math fallbacks belong in `fontique`'s fallback list, not in
+`FontChoice::stack`.** `parley` assigns `Script::Common` characters
+(Mathematical Alphanumeric Symbols `U+1D400..U+1D7FF`, Braille, musical
+symbols, dingbats, supplemental math/arrows) to the surrounding run's script, so
+`fontique`'s default script lookup never reaches a symbol or math face. Putting
+`Segoe UI Symbol` directly in `FontChoice::stack` would fix those symbols at the
+cost of breaking color emoji: `parley` appends `GenericFamily::Emoji` *after*
+the explicit stack, and `Segoe UI Symbol` ships monochrome outlines for over a
+thousand emoji. `crates/koru-draw/src/text.rs::register_symbol_fallbacks`
+registers the platform symbol, math, historic, and catch-all emoji faces on
+`fontique`'s universal fallback tail instead, where they run *after*
+`GenericFamily::Emoji`.
 
 Registering a font under a stable name:
 

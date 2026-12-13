@@ -1231,8 +1231,99 @@ pub(crate) fn prototype() -> &'static FontContext {
     PROTOTYPE.get_or_init(|| {
         let mut font_cx = FontContext::new();
         register_bundled_fonts(&mut font_cx);
+        register_symbol_fallbacks(&mut font_cx);
         font_cx
     })
+}
+
+/// Append platform symbol, math, historic, and last-resort emoji faces to
+/// `fontique`'s universal fallback tail.
+///
+/// ## Why here and not in [`FontChoice::stack`](theme::FontChoice::stack)
+///
+/// `parley` resolves `Script::Common` characters (Mathematical Alphanumeric
+/// Symbols `U+1D400..U+1D7FF`, Braille, musical symbols, dingbats, technical
+/// symbols, supplemental math/arrows) under the surrounding run's script
+/// (usually `Latn`), so `fontique`'s per-script OS fallback only supplies a
+/// Latin face (`Segoe UI` / `.SF NS`) and never reaches symbol or math fonts.
+///
+/// Putting `Segoe UI Symbol` into `FontChoice::stack` would fix those symbols
+/// at the cost of breaking color emoji: `parley` appends `GenericFamily::Emoji`
+/// *after* the explicit family stack, and `Segoe UI Symbol` contains monochrome
+/// outlines for over a thousand emoji (`🚀`, `🔬`, `🔥`, `👍`, `✅`, …).
+///
+/// Registering these families in `fontique`'s fallback list instead places them
+/// *after* both the explicit stack and `GenericFamily::Emoji`: color emoji
+/// still hit `Segoe UI Emoji` / `Apple Color Emoji` first, while every missing
+/// `Script::Common` symbol/math glyph resolves cleanly instead of `.notdef`.
+fn register_symbol_fallbacks(font_cx: &mut FontContext) {
+    use parley::fontique::{FallbackKey, GenericFamily, Script};
+
+    let mut extras = Vec::new();
+    let mut push_unique = |id| {
+        if !extras.contains(&id) {
+            extras.push(id);
+        }
+    };
+
+    for name in [
+        "Segoe UI Symbol",
+        "Apple Symbols",
+        "Noto Sans Symbols 2",
+        "Noto Sans Symbols",
+    ] {
+        if let Some(id) = font_cx.collection.family_id(name) {
+            push_unique(id);
+        }
+    }
+    let math_ids: Vec<_> = font_cx
+        .collection
+        .generic_families(GenericFamily::Math)
+        .collect();
+    for id in math_ids {
+        push_unique(id);
+    }
+    for name in [
+        "Cambria Math",
+        "STIX Two Math",
+        "Noto Sans Math",
+        "Segoe UI Historic",
+        "DejaVu Sans",
+    ] {
+        if let Some(id) = font_cx.collection.family_id(name) {
+            push_unique(id);
+        }
+    }
+    // Catch newer Unicode emoji that parley's `is_emoji_or_pictograph` does not
+    // yet tag for `GenericFamily::Emoji`, without overriding monochrome symbols
+    // that the symbol faces above already cover.
+    let emoji_ids: Vec<_> = font_cx
+        .collection
+        .generic_families(GenericFamily::Emoji)
+        .collect();
+    for id in emoji_ids {
+        push_unique(id);
+    }
+
+    if extras.is_empty() {
+        return;
+    }
+
+    // `fontique::Query::set_fallbacks` unconditionally appends the default
+    // `Hani` fallback list after every run's own script fallback (parley#597),
+    // so appending here covers every script (`Latn`, `Cyrl`, `Hang`, `Arab`,
+    // `Hani`, …) once with no duplicate queries. Resolve the OS `Hani` face
+    // first so it stays ahead of the symbol/math tail.
+    let hani = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+    let mut combined: Vec<_> = font_cx.collection.fallback_families(hani).collect();
+    for id in extras {
+        if !combined.contains(&id) {
+            combined.push(id);
+        }
+    }
+    font_cx.collection.set_fallbacks(hani, combined.into_iter());
+    // Sync the prototype's cache before clones inherit it.
+    let _ = font_cx.collection.fallback_families(hani);
 }
 
 fn register_bundled_fonts(font_cx: &mut FontContext) {
@@ -1778,5 +1869,95 @@ mod asset_tests {
             prefers_interpreter("IBM Plex Sans"),
             "IBM Plex Sans carries real TrueType bytecode and must keep the interpreter"
         );
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn math_alphanumeric_and_unicode_symbols_resolve_without_notdef_or_breaking_color_emoji() {
+        use parley::PositionedLayoutItem;
+
+        let mut engine = TextEngine::new();
+        let assert_no_notdef = |engine: &mut TextEngine, text: &str, stack: &str| {
+            let layout = engine.simple_layout_in(text, theme::role::row(), stack);
+            let mut total_glyphs = 0usize;
+            for line in layout.lines() {
+                for item in line.items() {
+                    if let PositionedLayoutItem::GlyphRun(gr) = item {
+                        for glyph in gr.positioned_glyphs() {
+                            total_glyphs += 1;
+                            assert_ne!(
+                                glyph.id, 0,
+                                "missing glyph (.notdef) while shaping {text:?} in stack {stack:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(total_glyphs > 0, "expected glyphs for {text:?}");
+        };
+
+        // Mathematical Alphanumeric Symbols (U+1D400..U+1D7FF) — all 7 X
+        // variants from the reported screenshot, plus surrounding Latin text.
+        let math_x =
+            "Options: \u{1D54F} \u{1D417} \u{1D5EB} \u{1D653} \u{1D687} \u{1D51B} \u{1D4E7}";
+        assert_no_notdef(&mut engine, math_x, theme::FontChoice::Inter.stack());
+        assert_no_notdef(&mut engine, math_x, theme::FontChoice::System.stack());
+
+        // Broader `Script::Common` symbol blocks across mixed scripts:
+        // math ops/arrows, letterlike, technical, dingbats, enclosed, Braille,
+        // musical, chess.
+        let symbols = "\u{222B}\u{27F6}\u{2980}\u{2A00}\u{2102}\u{2318}\u{2714}\u{2460}\u{28FF}\u{1D11E}\u{2654}";
+        assert_no_notdef(&mut engine, symbols, theme::FontChoice::Inter.stack());
+        assert_no_notdef(
+            &mut engine,
+            "Привет \u{1D54F} \u{28FF}",
+            theme::FontChoice::Inter.stack(),
+        );
+        assert_no_notdef(
+            &mut engine,
+            "한글 \u{1D54F}",
+            theme::FontChoice::Inter.stack(),
+        );
+
+        // Color emoji must still resolve to a color emoji face (COLR/sbix/CBDT),
+        // never intercepted by monochrome `Segoe UI Symbol` / `Apple Symbols`.
+        for emoji in [
+            "\u{1F680}",
+            "\u{1F52C}",
+            "\u{1F525}",
+            "\u{1F44D}",
+            "\u{2705}",
+            "\u{1F7E2}",
+        ] {
+            let layout = engine.simple_layout_in(
+                emoji,
+                theme::role::row(),
+                theme::FontChoice::Inter.stack(),
+            );
+            let mut saw_color_font = false;
+            for line in layout.lines() {
+                for item in line.items() {
+                    if let PositionedLayoutItem::GlyphRun(gr) = item {
+                        let font_data = gr.run().font();
+                        let font =
+                            skrifa::FontRef::from_index(font_data.data.as_ref(), font_data.index)
+                                .expect("valid font");
+                        use skrifa::raw::TableProvider;
+                        let has_color =
+                            font.colr().is_ok() || font.sbix().is_ok() || font.cbdt().is_ok();
+                        for glyph in gr.positioned_glyphs() {
+                            assert_ne!(glyph.id, 0, "emoji {emoji:?} must not render as .notdef");
+                        }
+                        if has_color {
+                            saw_color_font = true;
+                        }
+                    }
+                }
+            }
+            assert!(
+                saw_color_font,
+                "emoji {emoji:?} must resolve to a color emoji font, not a monochrome symbol face"
+            );
+        }
     }
 }

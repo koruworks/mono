@@ -12,7 +12,7 @@ use koru_session_profiles::ProfileLabel;
 use koru_session_protocol::{
     AttachmentId, ControllerLeaseToken, ControllerState, ErrorCode, SessionFailure, SessionId,
 };
-use koru_session_runtime::providers::{ProviderCatalogCache, builtin_providers};
+use koru_session_runtime::providers::{ProviderCatalogCache, builtin_providers_with_accounts};
 use koru_session_runtime::{
     AgentEventUpdate, AttachmentPathResolver, EnvironmentPolicy, RawOutputUpdate, SessionCreate,
     SessionLaunch, SessionRegistry, SessionResourceLifecycle, SessionRuntimeConfig, SpawnRequest,
@@ -272,7 +272,11 @@ pub async fn serve(
     );
     tracing::info!(
         target: "koru::startup",
-        version = env!("CARGO_PKG_VERSION"),
+        // The release this build was stamped as. The Cargo package version
+        // is the same in every build and names nothing a report can use.
+        version = koru_channel::build_info().version,
+        build = koru_channel::build_info().build_number,
+        channel = koru_channel::build_info().channel,
         pid = std::process::id(),
         root = %bootstrap.root.display(),
         "session host started"
@@ -328,7 +332,12 @@ pub async fn serve(
     let lifecycle: Arc<dyn koru_session_runtime::SessionLifecycleSink> = Arc::new(
         LifecycleQueue::start(bootstrap.segment.clone(), bootstrap.root.clone()),
     );
-    let managed_providers = Arc::new(builtin_providers(resources.clone()));
+    let accounts =
+        koru_agent_accounts::Accounts::in_sessions_dir(bootstrap.sessions_directory.clone());
+    let managed_providers = Arc::new(builtin_providers_with_accounts(
+        resources.clone(),
+        accounts.clone(),
+    ));
     // The catalog loads its file before the first probe, so a persisted
     // list is there to show while every agent still reads *Checking*.
     let catalog = ProviderCatalogCache::new(
@@ -354,9 +363,7 @@ pub async fn serve(
                 .with_resources(resources.clone())
                 .with_attachment_paths(resources.clone())
                 .with_managed_providers(managed_providers)
-                .with_accounts(koru_agent_accounts::Accounts::in_sessions_dir(
-                    bootstrap.sessions_directory.clone(),
-                )),
+                .with_accounts(accounts),
         ),
         projects: ProjectRegistry::open(&paths, Arc::clone(&lifecycle)),
         lifecycle,
@@ -1939,9 +1946,7 @@ fn publish_code_result<T>(
     publish_code_op(lifecycle, operation, outcome, started, reason);
 }
 
-fn refusal_reason_from_failure(
-    failure: &SessionFailure,
-) -> koru_events::TerminalCodeRefusalReason {
+fn refusal_reason_from_failure(failure: &SessionFailure) -> koru_events::TerminalCodeRefusalReason {
     let lower = failure.message.to_ascii_lowercase();
     if lower.contains("locked") {
         koru_events::TerminalCodeRefusalReason::Locked
@@ -2386,7 +2391,7 @@ fn create_profile_session(
                         koru_session_protocol::SessionOrigin::Chat { .. } => state
                             .bridge
                             .iter()
-                            .map(|bridge| bridge_for(bridge, provider.as_str()))
+                            .map(|bridge| chat_bridge_for(bridge, provider.as_str()))
                             .collect(),
                         _ => Vec::new(),
                     },
@@ -2751,6 +2756,18 @@ fn bridge_for(
     bridge
 }
 
+/// The bridge as Koru AI's in-app chat starts it: same paging rule as
+/// `bridge_for`, plus `--internal` so messages sent to Bots from Koru's own
+/// chat are not attributed as an external agent.
+fn chat_bridge_for(
+    bridge: &koru_session_runtime::providers::McpServerLaunch,
+    program: &str,
+) -> koru_session_runtime::providers::McpServerLaunch {
+    let mut bridge = bridge_for(bridge, program);
+    bridge.args.push("--internal".into());
+    bridge
+}
+
 /// What a raw tab of `label` adds for the bridge, when this host has the
 /// bridge, could write the files, and the label's CLI has a per-process form.
 fn tab_bridge_for(state: &HostState, label: ProfileLabel) -> Option<tab_bridge::TabBridge> {
@@ -2903,6 +2920,11 @@ mod bridge_pages_tests {
         assert_eq!(
             bridge.args,
             ["serve", "--stdio", "--root", "/data"].map(std::ffi::OsString::from)
+        );
+        let chat = chat_bridge_for(&bridge, "codex");
+        assert_eq!(
+            chat.args,
+            ["serve", "--stdio", "--root", "/data", "--internal"].map(std::ffi::OsString::from)
         );
     }
 }

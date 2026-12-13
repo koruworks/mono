@@ -35,14 +35,15 @@ use koru_store_core::personal_attributes::EntityRef;
 use koru_store_wire::internal::{CloudChangeOrigin, CloudLocalChange, CloudSyncStatus};
 use koru_store_wire::{
     AssociateBlob, BindProfileAccount, CaptureHistory, ClearProfileAccount, Created,
-    DeleteWorkspaceQuery, DocumentLocation, DocumentOutline, EnsuredFileNote,
-    HistoryEntry as WireHistoryEntry, HistoryPage, HistoryQuery, LocalProfileRemoval,
-    LocalProfileRestoration, ManifestRef, MoveWorkspace, NewDocument, NewProfile, NewWorkspace,
-    OutlineHeading, PauseBlobTransfer, PersonalAttributesQuery, PersonalAttributesResponse,
-    PersonalDictionaryResponse, ProfileAccountBindingOutcome, ProfileAccountClearOutcome,
-    ProfileAppearance, ProfileLifecycleInventory, ProfileLifecycleInventoryItem,
-    ProfileTransportModeOutcome, RelabelHistory, RenameProfile, RenameWorkspace,
-    SeedDocumentRequest, SeedDocumentWithCandidateRequest, SetDictionaryWord, SetPersonalAttribute,
+    DeleteWorkspaceQuery, DocumentLocation, DocumentOutline, EnsuredFileNote, FileLocality,
+    HistoryEntry as WireHistoryEntry, HistoryPage, HistoryQuery, ImportDocuments, ImportedDocument,
+    ImportedDocuments, LocalProfileRemoval, LocalProfileRestoration, ManifestRef, MoveWorkspace,
+    NewDocument, NewProfile, NewWorkspace, OutlineHeading, PauseBlobTransfer,
+    PersonalAttributesQuery, PersonalAttributesResponse, PersonalDictionaryResponse,
+    ProfileAccountBindingOutcome, ProfileAccountClearOutcome, ProfileAppearance,
+    ProfileLifecycleInventory, ProfileLifecycleInventoryItem, ProfileTransportModeOutcome,
+    RelabelHistory, RenameProfile, RenameWorkspace, SeedDocumentRequest,
+    SeedDocumentWithCandidateRequest, SetDictionaryWord, SetPersonalAttribute,
     SetProfileTransportMode, TransferDocuments, Transferred, WorkspaceAppearance,
     WorkspaceListQuery, WorkspaceOrder, WorkspaceUsage,
 };
@@ -65,6 +66,11 @@ pub use replacement::{archive_replacing, delete_replacing, move_replacing};
 /// `koru-projection` or the application's node model.
 pub trait WorkspaceUsageService: Send + Sync + 'static {
     fn live_file_blob_hashes(&self, workspace: WorkspaceId) -> Result<Vec<String>, String>;
+
+    /// The content hash each listed file points at, for the files the
+    /// projection describes. A file it has not reached yet is absent.
+    fn file_blob_hashes(&self, workspace: WorkspaceId)
+    -> Result<Vec<(DocumentId, String)>, String>;
 }
 
 /// What the API needs from the derived node projection to answer an outline.
@@ -92,7 +98,8 @@ pub async fn ensure_live_workspace(
     Json(body): Json<koru_store_wire::EnsureLiveWorkspace>,
 ) -> ApiResult<Json<koru_store_wire::EnsuredWorkspace>> {
     caller.require(Scope::ManageWorkspaces)?;
-    let outcome = lock(&state)?.ensure_live_workspace(owner, &body.name, now())?;
+    let (outcome, changed) =
+        lock(&state)?.ensure_live_workspace_observed(owner, &body.name, now())?;
     // Selection can repair listing/routing as well as create. An invalidation
     // has no settlement identity and cannot complete another command.
     if let koru_store_wire::EnsuredWorkspace::Created { workspace } = &outcome {
@@ -101,7 +108,11 @@ pub async fn ensure_live_workspace(
         });
         state.notify_replication();
     }
-    state.notify_catalog_change();
+    // Only when something changed: an empty Profile's answer changes nothing,
+    // and announcing it made each listener ask again.
+    if changed {
+        state.notify_catalog_change();
+    }
     Ok(Json(outcome))
 }
 
@@ -939,6 +950,79 @@ pub async fn create_document(
     state.broadcast_manifest(workspace, delta);
     state.notify_replication();
     Ok(Json(Created { id }))
+}
+
+/// Register many imported documents as one change to the workspace's list.
+///
+/// One lock, one list commit and one broadcast for the whole batch, where
+/// the single-document route pays each of those per document. A document the
+/// Store refuses is answered in its own entry; the request fails only when
+/// the list itself could not be committed, and then nothing was stored.
+pub async fn import_documents(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<String>,
+    Json(body): Json<ImportDocuments>,
+) -> ApiResult<Json<ImportedDocuments>> {
+    caller.require(Scope::EditDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    // An entry without an id or a snapshot is refused in its own slot; the
+    // rest keep their order.
+    let mut answers: Vec<Option<ImportedDocument>> = Vec::with_capacity(body.documents.len());
+    let mut taken = Vec::with_capacity(body.documents.len());
+    for document in body.documents {
+        match (document.id, document.snapshot) {
+            (Some(id), Some(snapshot)) => {
+                answers.push(None);
+                taken.push(koru_store_core::service::ImportDocument {
+                    id,
+                    title: document.title,
+                    kind: document.kind,
+                    mime: document.mime,
+                    parent: document.parent,
+                    index: document.index,
+                    trashed_at: document.trashed_at,
+                    snapshot,
+                });
+            }
+            _ => answers.push(Some(ImportedDocument {
+                id: None,
+                code: Some(Code::InvalidRequest.as_str().to_owned()),
+                message: Some("a batch import entry needs an id and a snapshot".to_owned()),
+            })),
+        }
+    }
+    let (outcomes, delta) = lock(&state)?.import_documents(workspace, taken, now())?;
+    let mut outcomes = outcomes.into_iter();
+    let documents = answers
+        .into_iter()
+        .map(|answer| {
+            answer.unwrap_or_else(|| match outcomes.next() {
+                Some(Ok(id)) => ImportedDocument {
+                    id: Some(id),
+                    code: None,
+                    message: None,
+                },
+                Some(Err(error)) => ImportedDocument {
+                    id: None,
+                    code: Some(error.code().as_str().to_owned()),
+                    message: Some(error.message().to_owned()),
+                },
+                None => ImportedDocument {
+                    id: None,
+                    code: Some(Code::Internal.as_str().to_owned()),
+                    message: Some("the Store answered for fewer documents than it took".to_owned()),
+                },
+            })
+        })
+        .collect();
+    // After the commit, to everyone in the manifest room, as a single
+    // create does; nothing when nothing was added.
+    if !delta.is_empty() {
+        state.broadcast_manifest(workspace, delta);
+        state.notify_replication();
+    }
+    Ok(Json(ImportedDocuments { documents }))
 }
 
 /// The one note a file carries, creating it when it has none.
@@ -1938,6 +2022,69 @@ pub async fn list_blobs(
     Ok(Json(lock(&state)?.blobs(workspace)?))
 }
 
+/// The application's kind token for a first-class file entry. The Store does
+/// not own the token; it is named here only to pick those entries out.
+const FILE_KIND: &str = "file";
+
+/// Which of a workspace's listed files this device does not hold.
+///
+/// One request, where a window used to send one a file: a workspace with ten
+/// thousand files answered twenty thousand in three seconds, and the window
+/// waited nine seconds behind them.
+///
+/// The listing and the blob list are the Store's own. Only the pairing of a
+/// file with its content hash comes from the projection, and a file it has
+/// not reached is reported as `unindexed`, never guessed.
+pub async fn file_locality(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<String>,
+) -> ApiResult<Json<FileLocality>> {
+    caller.require(Scope::ReadDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let (files, local) = {
+        let mut store = lock(&state)?;
+        let files: Vec<DocumentId> = store
+            .documents(workspace)?
+            .into_iter()
+            .filter(|entry| entry.kind == FILE_KIND && entry.trashed_at.is_none())
+            .map(|entry| entry.id)
+            .collect();
+        let local: std::collections::HashSet<String> = store
+            .blobs(workspace)?
+            .into_iter()
+            .map(|blob| blob.hash.to_string())
+            .collect();
+        (files, local)
+    };
+    // The projection has its own connection; the Store's lock is not held
+    // while it answers.
+    let hashes: std::collections::HashMap<DocumentId, String> = match state
+        .workspace_usage_service()
+        .map(|service| service.file_blob_hashes(workspace))
+    {
+        Some(Ok(rows)) => rows.into_iter().collect(),
+        Some(Err(error)) => {
+            tracing::warn!(
+                workspace = %workspace,
+                error,
+                "the file projection could not be read; every file is reported unindexed"
+            );
+            Default::default()
+        }
+        None => Default::default(),
+    };
+    let mut answer = FileLocality::default();
+    for file in files {
+        match hashes.get(&file) {
+            Some(hash) if local.contains(hash) => {}
+            Some(_) => answer.remote.push(file),
+            None => answer.unindexed.push(file),
+        }
+    }
+    Ok(Json(answer))
+}
+
 /// Percent-encode everything that is not unreserved ASCII.
 ///
 /// A filename is arbitrary Unicode — it can hold a newline, a colon, or a
@@ -2018,6 +2165,8 @@ mod cloud_status;
 mod cloud_waiting_tests;
 #[cfg(test)]
 mod creation_tests;
+#[cfg(test)]
+mod file_locality_tests;
 #[cfg(test)]
 mod transport_mode_tests;
 

@@ -81,11 +81,7 @@ impl ChatSurface {
             .iter()
             .filter(|work| belongs(work.message) && work.height > 0.0)
         {
-            let pad = if work.bot {
-                crate::bot_presentation::PROSE_PAD
-            } else {
-                PAD
-            };
+            let pad = if work.bot { 0.0 } else { PAD };
             let at = Rect::new(
                 area.x + pad,
                 area.y - self.conversation_scroll + work.top,
@@ -113,6 +109,7 @@ impl ChatSurface {
                 self.work_hover,
                 focused,
                 now_ms,
+                &self.live_reasoning,
                 sweep,
                 bot.as_ref(),
                 &mut picture,

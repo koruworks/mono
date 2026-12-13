@@ -1178,6 +1178,9 @@ pub struct ViewState {
     /// document app drains it after the press that set it and opens the
     /// viewer over the page with the drawing from `diagrams`.
     pub wants_open_diagram: Option<NodeId>,
+    /// Image node the person double-clicked to inspect in the shared media
+    /// viewer; drained by the document view / host after the click.
+    pub wants_open_image: Option<NodeId>,
     /// *Copy image* asked on a drawn diagram from its own control: which
     /// block's drawing to put on the clipboard. The picture is the shell's
     /// to rasterise, so the editor only asks, the way it asks for *Open*;
@@ -1321,6 +1324,7 @@ impl Default for ViewState {
             diagram_requests: Vec::new(),
             wants_save_diagram_as: None,
             wants_open_diagram: None,
+            wants_open_image: None,
             wants_copy_diagram: None,
             task_warning: koru_ui::Tooltip::default(),
             copy: koru_ui::CopyAffordance::default(),

@@ -262,7 +262,8 @@ impl WorktreeHeader {
         let folder_max_w = (max_x - text_start_x - pill_pad_x - branch_total_w - 4.0).max(40.0);
         let elided_folder = engine.elided(&capped_folder, theme::role::meta(), folder_max_w);
         let folder_layout = engine.simple_layout(&elided_folder, theme::role::meta());
-        let folder_pill_w = pill_pad_x + folder_ico.width() + 5.0 + folder_layout.width() + pill_pad_x;
+        let folder_pill_w =
+            pill_pad_x + folder_ico.width() + 5.0 + folder_layout.width() + pill_pad_x;
         let folder_pill_h = (bar.h - 4.0).max(18.0);
         let folder_pill = Rect::new(
             folder_start_x,

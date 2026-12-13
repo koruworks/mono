@@ -160,6 +160,7 @@ fn checkout_handoff_sends_ab_codes_and_falls_back_on_legacy_400() {
         .create_checkout_handoff(
             &AccountAuthorization::Bearer(&AccessToken("secret".into())),
             "y1",
+            None,
             "en",
             43210,
             "state-1",

@@ -475,19 +475,14 @@ impl MainView {
             return false;
         }
         let chat = bot.main_chat;
-        // The tab on its main conversation, else the Bot's tab on another of
-        // its conversations: one Bot, one tab the roster brings forward.
-        let find = |of: &dyn Fn(&Tab) -> bool| {
-            self.panes.iter_groups().find_map(|(path, group)| {
-                group
-                    .tabs()
-                    .iter()
-                    .position(|tab| of(tab))
-                    .map(|index| (path, index))
-            })
-        };
-        let showing = find(&|tab: &Tab| tab.view.chat_id() == Some(chat)).or_else(|| {
-            find(&|tab: &Tab| matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot.id)))
+        // Focus the tab already on the Bot's main conversation, or open one.
+        // Side-conversation tabs of the same Bot stay separate closable tabs.
+        let showing = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| tab.view.chat_id() == Some(chat))
+                .map(|index| (path, index))
         });
         if let Some((path, index)) = showing {
             let here = self.panes.focused_path() == &path && self.tabs().active() == index;
@@ -585,10 +580,7 @@ impl MainView {
             group
                 .tabs()
                 .iter()
-                .find(|tab| {
-                    tab.view.chat_id() == Some(chat)
-                        || matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot))
-                })
+                .find(|tab| tab.view.chat_id() == Some(chat))
                 .map(|tab| (path, tab.id))
         });
         let tab = showing
@@ -620,9 +612,9 @@ impl MainView {
         true
     }
 
-    /// **A running or Needs-you conversation the roster offered** (S10):
-    /// the tab already on it, else the Bot's tab — brought forward and
-    /// moved to that conversation — else a new Bot tab on it.
+    /// **Open one of a Bot's conversations in its own closable tab**: focus a
+    /// tab already showing `chat`, else open a new Bot tab on `chat` without
+    /// moving the Bot's main tab off its main conversation.
     pub(super) fn open_bot_conversation(
         &mut self,
         bot: RosterBot,
@@ -631,17 +623,12 @@ impl MainView {
         if !crate::bots::shown() {
             return false;
         }
-        let find = |of: &dyn Fn(&Tab) -> bool| {
-            self.panes.iter_groups().find_map(|(path, group)| {
-                group
-                    .tabs()
-                    .iter()
-                    .position(|tab| of(tab))
-                    .map(|index| (path, index))
-            })
-        };
-        let showing = find(&|tab: &Tab| tab.view.chat_id() == Some(chat)).or_else(|| {
-            find(&|tab: &Tab| matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot.id)))
+        let showing = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| tab.view.chat_id() == Some(chat))
+                .map(|index| (path, index))
         });
         self.record_jump();
         let Some((path, index)) = showing else {
@@ -655,7 +642,9 @@ impl MainView {
         let tab = self.tabs_mut().active_mut();
         if let TabView::Bot(view) = &mut tab.view {
             view.refresh_from(&bot);
-            view.show_conversation(chat);
+        }
+        if tab.refresh_bot_label() {
+            self.mark_tab_widths_stale();
         }
         true
     }
@@ -1030,17 +1019,20 @@ impl MainView {
         } else {
             Vec::new()
         };
+        let have_recents = !recents.is_empty();
         let TabView::Bot(view) = self.active_view() else {
             return false;
         };
         let mut changed = view.set_picker_context(workspaces);
-        changed |= view.feed_picker_recents(recents);
-        let Some(request) = view.take_picker_search() else {
+        if have_recents {
+            changed |= view.feed_picker_recents(recents);
+        }
+        let Some(request) = view
+            .take_picker_search()
+            .and_then(|r| r.with_document_fallback(have_recents))
+        else {
             return changed;
         };
-        if request.query.trim().is_empty() {
-            return changed;
-        }
         let scope = request
             .workspaces
             .into_iter()
@@ -1102,6 +1094,7 @@ impl MainView {
         let mut created = false;
         let mut news = Vec::new();
         let mut creations = Vec::new();
+        let mut restore_memory_requests = Vec::new();
         let mut conversation_titles = Vec::new();
         for (_, group) in self.panes.iter_groups_mut() {
             let mut relabeled = false;
@@ -1161,6 +1154,9 @@ impl MainView {
                     if let Some(creation) = view.take_creation_news() {
                         creations.push(creation);
                     }
+                    if let Some((workspace, document)) = view.take_restore_memory_request() {
+                        restore_memory_requests.push((workspace, document));
+                    }
                     // Its conversations' titles, so the roster's activity
                     // rows say the same words as the list's rows.
                     conversation_titles.extend(view.conversation_titles());
@@ -1207,6 +1203,13 @@ impl MainView {
         // roster's Unfinished group says so at once, shown or not (the
         // second window run: it appeared only once the roster was shown
         // again).
+        for (workspace, document) in restore_memory_requests {
+            self.ask_pane(koru_workspace_host::PaneRequest::RestoreDocumentIn {
+                workspace,
+                document,
+            });
+            moved = true;
+        }
         for creation in creations {
             moved |= self.explore.bots_mut().know_creation(creation);
         }

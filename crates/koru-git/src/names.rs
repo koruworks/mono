@@ -79,7 +79,10 @@ pub fn is_valid_worktree_name(name: &str) -> bool {
     !name.chars().any(|ch| {
         ch.is_control()
             || ch.is_whitespace()
-            || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '<' | '>' | '"' | '|')
+            || matches!(
+                ch,
+                '~' | '^' | ':' | '?' | '*' | '[' | '<' | '>' | '"' | '|'
+            )
     })
 }
 
@@ -100,9 +103,10 @@ pub fn is_valid_branch_name_local(branch: &str) -> bool {
     {
         return false;
     }
-    if branch.split('/').any(|seg| {
-        seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock")
-    }) {
+    if branch
+        .split('/')
+        .any(|seg| seg.is_empty() || seg.starts_with('.') || seg.ends_with(".lock"))
+    {
         return false;
     }
     !branch.chars().any(|ch| {

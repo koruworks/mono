@@ -101,7 +101,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Token,
-        doc: "Native window sampling: area, msaa8 or msaa16. Windows defaults to msaa16; other platforms to area. Sampling applies to the whole scene.",
+        doc: "Native window sampling: area, msaa8 or msaa16. Defaults to area on DX12/Auto and non-Windows (msaa16 on Windows Vulkan). Sampling applies to the whole scene.",
     },
     SettingSpec {
         field: "text_offset",
@@ -117,7 +117,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Glyph coverage exponent, 0.5 to 3. Light theme; Windows default 1.75, otherwise neutral 1.",
+        doc: "Glyph coverage exponent, 0 to 3. Light theme; Windows DX12/Auto default 1, Vulkan default 1.75, otherwise neutral 1.",
     },
     SettingSpec {
         field: "text_cutoff",
@@ -125,7 +125,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows default 0.05 in light and 0.15 in dark, otherwise 0.",
+        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows DX12/Auto default 0.05 in light and 0 in dark (Vulkan: 0.05 light, 0.15 dark), otherwise 0.",
     },
     SettingSpec {
         field: "text_hinting_dark",
@@ -141,7 +141,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Token,
-        doc: "Native window sampling: area, msaa8 or msaa16. Windows defaults to msaa16; other platforms to area. Sampling applies to the whole scene.",
+        doc: "Native window sampling: area, msaa8 or msaa16. Defaults to area on DX12/Auto and non-Windows (msaa16 on Windows Vulkan). Sampling applies to the whole scene.",
     },
     SettingSpec {
         field: "text_offset_dark",
@@ -157,7 +157,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Glyph coverage exponent, 0.5 to 3. Dark theme; Windows default 0.75, otherwise neutral 1.",
+        doc: "Glyph coverage exponent, 0 to 3. Dark theme; Windows DX12/Auto default 1, Vulkan default 0.75, otherwise neutral 1.",
     },
     SettingSpec {
         field: "text_cutoff_dark",
@@ -165,7 +165,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows default 0.05 in light and 0.15 in dark, otherwise 0.",
+        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows DX12/Auto default 0.05 in light and 0 in dark (Vulkan: 0.05 light, 0.15 dark), otherwise 0.",
     },
     SettingSpec {
         field: "icon_pack",
@@ -670,6 +670,16 @@ pub const REGISTRY: &[SettingSpec] = &[
               delegate dialog follow it. Absent — and an empty list — is the \
               built-in order, Claude first; an agent it does not name \
               follows the named ones. Device-local beside disabled_agents.",
+    },
+    SettingSpec {
+        field: "text_rendering_backends",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "Per-GPU-backend text rendering overrides (`dx12`, `vulkan`, `gl`, `metal`), \
+              split into light and dark themes. Device-local because DX12 (Windows Auto) \
+              and Vulkan rasterize edge coverage differently and keep separate defaults.",
     },
     // ------------------------------------- Terminal, roaming: terminal.conf
     SettingSpec {

@@ -16,6 +16,12 @@
 //! another, and the clipboard is a property of the machine rather than of a
 //! view. The lock is only ever held across a `Vec` clone and an OS call.
 
+mod lists;
+
+pub use lists::{CopiedListSpec, ListPasteStack, enclosing_list_style};
+
+use lists::{list_spec_of, non_container_ancestors_under, normalize_list_depths};
+
 use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::RefCell;
@@ -54,18 +60,6 @@ pub struct CopiedImage {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub name: Option<String>,
-}
-
-/// How a copied list item nests, matching shell [`RichListSpec`](koru_workspace_host::RichListSpec).
-///
-/// Style lives on the invisible `ListBlock` container in the model; items are
-/// ordinary paragraphs. The clipboard carries both so paste can rebuild the
-/// containers — without this, Koru→Koru paste dropped every bullet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CopiedListSpec {
-    pub style: ListStyle,
-    /// Nest level of the enclosing list (0 = top-level list in the selection).
-    pub depth: u16,
 }
 
 /// The callout box a copied row was inside, modelled on [`CopiedListSpec`]
@@ -652,16 +646,24 @@ enum What {
     Rows,
     /// Part of one row.
     Inline(usize, std::ops::Range<usize>),
+    /// Continuous text selection across multiple rows (`Policy::Composer`).
+    TextSpan((usize, usize), (usize, usize)),
 }
 
 fn what_to_copy<E: Editing + ?Sized>(e: &E) -> Option<What> {
     let body = e.body();
+    if let Some((start, end)) = body.text_selection_span() {
+        return Some(What::TextSpan(start, end));
+    }
     if body.has_row_selection() {
         return Some(What::Rows);
     }
     let row = body.focused()?;
     let range = row.range();
     if range.is_empty() {
+        if e.view().policy == crate::policy::Policy::Composer {
+            return None;
+        }
         // No selection at all: Ctrl+C takes the whole task, which is the point
         // of "copy a task" — nobody selects a line before copying it.
         return Some(What::Rows);
@@ -706,14 +708,17 @@ fn rows_to_copy<E: Editing + ?Sized>(e: &E, ws: &WorkspaceDoc) -> Vec<CopiedRow>
         if let Some(row) = read_row(e, ws, id, top) {
             out.push(row);
         }
-        // Depth-first and already in document order. ListBlock containers are
-        // skipped in `read_row`; their items still appear with list specs.
-        for (child, under) in ws.walk_under(id).unwrap_or_default() {
-            if let Some(row) = read_row(e, ws, child, top + 1 + under as u16) {
+        // Depth-first and already in document order. ListBlock and Callout
+        // containers are skipped in `read_row`, so measure child depth without
+        // counting invisible containers.
+        for (child, _under) in ws.walk_under(id).unwrap_or_default() {
+            let child_depth = top + 1 + non_container_ancestors_under(ws, child, id);
+            if let Some(row) = read_row(e, ws, child, child_depth) {
                 out.push(row);
             }
         }
     }
+    normalize_list_depths(&mut out);
     out
 }
 
@@ -772,13 +777,10 @@ fn read_row<E: Editing + ?Sized>(
         }),
         _ => None,
     };
-    // List style is on the enclosing ListBlock; the body caches it on the row.
-    let list = e.body().row(id).and_then(|r| {
-        r.list_style.map(|style| {
-            let nest = ancestor_count(ws, id, Kind::ListBlock).saturating_sub(1);
-            CopiedListSpec { style, depth: nest }
-        })
-    });
+    // Read list style and nesting depth from the tree directly so both
+    // Tab-indented direct children inside one ListBlock and nested ListBlock
+    // containers (as well as hidden completed children) keep their depth.
+    let list = list_spec_of(ws, id, e.body().root);
     let runs = ws.runs(id).unwrap_or_default();
     let (attrs, node_attrs) = split_attrs(e, &node, &runs);
     Some(CopiedRow {
@@ -900,7 +902,9 @@ pub fn copy<E: Editing + ?Sized>(e: &mut E, ws: &WorkspaceDoc) -> bool {
     // Arm CF_HTML + plain for the shell to write in one OpenClipboard session
     // (embedding image blobs first). Internal payload still goes on `put` so
     // Koru→Koru paste keeps structure without re-parsing HTML.
-    if let Some(html) = cf_html(ws, &payload) {
+    if e.view().policy != crate::policy::Policy::Composer
+        && let Some(html) = cf_html(ws, &payload)
+    {
         e.view_mut().wants_copy_html = Some((html, text.clone()));
         // Internal only — system text waits for the shell so HTML Format is not
         // missing when Notion/OneNote read the clipboard.
@@ -920,6 +924,7 @@ fn put_internal(payload: Payload, text: String) {
 }
 
 fn capture<E: Editing + ?Sized>(e: &E, ws: &WorkspaceDoc) -> Option<Payload> {
+    let composer = e.view().policy == crate::policy::Policy::Composer;
     match what_to_copy(e)? {
         What::Rows => {
             let rows = rows_to_copy(e, ws);
@@ -936,7 +941,58 @@ fn capture<E: Editing + ?Sized>(e: &E, ws: &WorkspaceDoc) -> Option<Payload> {
                 .ok()
                 .map(|n| n.content.attrs().to_vec())
                 .unwrap_or_default();
-            Some(Payload::Inline(runs, attrs))
+            let payload = Payload::Inline(runs, attrs);
+            if composer {
+                // Composer holds plain text and has no CF_HTML drain in its
+                // host; writing `Payload::Text` populates both the internal
+                // and OS clipboards directly.
+                Some(Payload::Text(render(ws, &payload)))
+            } else {
+                Some(payload)
+            }
+        }
+        What::TextSpan((start_i, start_byte), (end_i, end_byte)) => {
+            let label = |attr: &Attr| pillinfo::info_for(ws, attr).label;
+            let mut lines = Vec::with_capacity(end_i - start_i + 1);
+            for i in start_i..=end_i {
+                let row = e.body().rows.get(i)?;
+                let len = row.text.len();
+                let range = if i == start_i {
+                    start_byte.min(len)..len
+                } else if i == end_i {
+                    0..end_byte.min(len)
+                } else {
+                    0..len
+                };
+                if range.is_empty() {
+                    lines.push(String::new());
+                    continue;
+                }
+                let runs = runs_in(&ws.runs(row.id).unwrap_or_default(), &range);
+                let attrs = ws
+                    .read(row.id)
+                    .ok()
+                    .map(|n| n.content.attrs().to_vec())
+                    .unwrap_or_default();
+                let one = CopiedRow {
+                    runs,
+                    attrs,
+                    node_attrs: Vec::new(),
+                    kind: Kind::Paragraph,
+                    done: false,
+                    level_name: None,
+                    callout: None,
+                    align: None,
+                    heading: None,
+                    table_layout: None,
+                    language: None,
+                    depth: 0,
+                    image: None,
+                    list: None,
+                };
+                lines.push(one.to_text(&label));
+            }
+            Some(Payload::Text(lines.join("\n")))
         }
     }
 }
@@ -1356,6 +1412,7 @@ pub fn cut<E: Editing + ?Sized>(e: &mut E, ws: &mut WorkspaceDoc) -> bool {
             e.settle();
             true
         }
+        What::TextSpan(..) => e.delete_cross_row_text_selection(ws),
     }
 }
 
@@ -1760,6 +1817,7 @@ pub fn insert_lines<E: Editing + ?Sized>(e: &mut E, ws: &mut WorkspaceDoc, text:
     if normalized.is_empty() {
         return false;
     }
+    e.delete_cross_row_text_selection(ws);
     let Some((mut node, range)) = e.target() else {
         return false;
     };
@@ -2204,7 +2262,23 @@ fn paste_rows<E: Editing + ?Sized>(
     // vacates — the only way a paste can land at the very top of its parent;
     // otherwise it is the place directly after the focused row.
     let parent = e.body_mut().parent_of(ws, anchor);
+    let parent_list_style = enclosing_list_style(ws, parent, e.body().root);
     let mut index = ws.sibling_index(anchor).unwrap_or(0) + usize::from(!replacing);
+    // A blank row already inside a matching-style list can absorb the first
+    // pasted list item directly (avoiding a stray empty bullet above the paste),
+    // provided it has no children of its own.
+    let reuse_list_anchor = blank
+        && !replacing
+        && !first_is_boxed
+        && rebuild_lists
+        && e.body().rows[at].kind == Kind::Paragraph
+        && rows
+            .first()
+            .and_then(|r| r.list)
+            .is_some_and(|spec| parent_list_style == Some(spec.style))
+        && ws
+            .children(Parent::Node(anchor))
+            .is_ok_and(|children| children.is_empty());
 
     // Out before in, so the slot above is the one the user is looking at.
     // `reuse` is false whenever this runs, so nothing writes into a dead node.
@@ -2215,13 +2289,10 @@ fn paste_rows<E: Editing + ?Sized>(
     // The last node inserted at each relative depth, so a child knows its
     // parent. Outline (non-flat) path only.
     let mut stack: Vec<NodeId> = Vec::new();
-    // Open ListBlocks while pasting list items into a flat document.
-    let mut list_levels: Vec<PasteListLevel> = Vec::new();
+    // Open list levels while pasting list items into a flat document.
+    let mut list_stack = ListPasteStack::new(parent_list_style);
     let mut last = None;
     let mut pasted: Vec<NodeId> = Vec::new();
-    // Top-level insert_after cursor for list containers (and non-list blocks
-    // after a list ends).
-    let mut list_anchor: Option<NodeId> = if replacing { None } else { Some(anchor) };
     // The callout boxes being pasted into, outermost first, each with the
     // spec that opened it. Rows carrying a box's spec go under it — in a
     // flat body too, because a box is structure like a list's, not the
@@ -2237,7 +2308,7 @@ fn paste_rows<E: Editing + ?Sized>(
             callouts.truncate(keep);
             // A box's lists end with it; a list after the box, or in a new
             // one, is a new list.
-            list_levels.clear();
+            list_stack.clear();
         }
         if opens && let Some(spec) = spec {
             let Ok(node) = Node::callout(spec.icon.as_deref(), spec.color.as_deref()) else {
@@ -2253,7 +2324,6 @@ fn paste_rows<E: Editing + ?Sized>(
                     };
                     let _ = ws.move_node(id, parent, index);
                     index += 1;
-                    list_anchor = Some(id);
                     Some(id)
                 }
             };
@@ -2263,58 +2333,33 @@ fn paste_rows<E: Editing + ?Sized>(
         }
         let boxed = callouts.last().map(|&(callout, _)| callout);
 
-        // --- list items in a flat document: rebuild ListBlock containers -----
+        // --- list items in a flat document: rebuild list structure -----------
         if rebuild_lists && let Some(spec) = row.list {
-            let mut depth = (spec.depth as usize).min(list_levels.len());
-            let mut parent_item = if depth == 0 {
-                None
+            let id = if n == 0 && reuse_list_anchor {
+                list_stack.seed_reused_root(spec.style, anchor);
+                pasted.push(anchor);
+                anchor
             } else {
-                list_levels.get(depth - 1).and_then(|level| level.last_item)
-            };
-            if depth > 0 && parent_item.is_none() {
-                depth = 0;
-                parent_item = None;
-            }
-            list_levels.truncate((depth + 1).min(list_levels.len()));
-            let reusable = list_levels
-                .get(depth)
-                .is_some_and(|level| level.style == spec.style && level.parent_item == parent_item);
-            if !reusable {
-                list_levels.truncate(depth);
-                let Ok(list_node) = Node::list_block() else {
+                let Ok(item) = Node::new(Kind::Paragraph, koru_core::Content::text("")) else {
                     continue;
                 };
-                let list_id = if let Some(parent_item) = parent_item {
-                    ws.insert(Parent::Node(parent_item), list_node).ok()
-                } else if let Some(callout) = boxed {
-                    // A list inside a callout is the box's: its container
-                    // goes under the box, after whatever is already there.
-                    ws.insert(Parent::Node(callout), list_node).ok()
-                } else {
-                    let Ok(id) = ws.insert(parent, list_node) else {
-                        continue;
-                    };
-                    let _ = ws.move_node(id, parent, index);
-                    index += 1;
-                    list_anchor = Some(id);
-                    Some(id)
+                let Some(id) = list_stack.insert_item(
+                    ws,
+                    spec.style,
+                    spec.depth,
+                    boxed,
+                    item,
+                    |ws, node| {
+                        let id = ws.insert(parent, node).ok()?;
+                        let _ = ws.move_node(id, parent, index);
+                        index += 1;
+                        Some(id)
+                    },
+                    &mut pasted,
+                ) else {
+                    continue;
                 };
-                let Some(list_id) = list_id else { continue };
-                let _ = ws.set_list_style(list_id, Some(spec.style));
-                pasted.push(list_id);
-                list_levels.push(PasteListLevel {
-                    container: list_id,
-                    style: spec.style,
-                    parent_item,
-                    last_item: None,
-                });
-            }
-            let Ok(item) = Node::new(Kind::Paragraph, koru_core::Content::text("")) else {
-                continue;
-            };
-            let container = list_levels[depth].container;
-            let Ok(id) = ws.insert(Parent::Node(container), item) else {
-                continue;
+                id
             };
             insert_runs(ws, id, 0, &row.runs, &row.attrs);
             apply_meta(ws, id, row, Kind::Paragraph);
@@ -2327,15 +2372,12 @@ fn paste_rows<E: Editing + ?Sized>(
                 same_workspace,
                 &mut to_create,
             );
-            list_levels[depth].last_item = Some(id);
-            list_levels.truncate(depth + 1);
-            pasted.push(id);
             last = Some(id);
             continue;
         }
 
         // A non-list row ends any open list run.
-        list_levels.clear();
+        list_stack.clear();
 
         // Nothing may skip a level: a row copied from depth 2 with no depth-1
         // row above it in the same copy is pasted one level in, not two. A flat
@@ -2392,7 +2434,6 @@ fn paste_rows<E: Editing + ?Sized>(
                 let _ = ws.move_node(id, under, index);
                 index += 1;
             }
-            list_anchor = Some(id);
             id
         };
 
@@ -2425,7 +2466,6 @@ fn paste_rows<E: Editing + ?Sized>(
         stack.push(id);
         pasted.push(id);
         last = Some(id);
-        let _ = list_anchor;
     }
 
     // Linkify every pasted *text* row's URLs, still inside the paste group. A
@@ -2486,13 +2526,6 @@ fn paste_rows<E: Editing + ?Sized>(
         e.scroll_to_caret();
     }
     true
-}
-
-struct PasteListLevel {
-    container: NodeId,
-    style: ListStyle,
-    parent_item: Option<NodeId>,
-    last_item: Option<NodeId>,
 }
 
 /// The kind a copied block keeps where it lands, or `None` when it takes the

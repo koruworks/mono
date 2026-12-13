@@ -20,6 +20,25 @@ pub struct NativeStoreAuthority {
     pub workspace: WorkspaceId,
 }
 
+/// Which user pages/notes a scoped native task writer may modify when a Bot
+/// calls `update_task` or `delete_task`. Standalone `task-list` documents and
+/// workspace `koru-system` task lists are always writable inside the Bot's
+/// home workspace.
+#[derive(Clone, Debug)]
+pub enum NativePageEditScope {
+    Workspace,
+    Selected(std::collections::HashSet<DocumentId>),
+}
+
+impl NativePageEditScope {
+    fn allows_document(&self, document: DocumentId) -> bool {
+        match self {
+            Self::Workspace => true,
+            Self::Selected(pages) => pages.contains(&document),
+        }
+    }
+}
+
 pub fn native_store_backend(
     client: StoreWorkerClient,
     authority: NativeStoreAuthority,
@@ -27,6 +46,24 @@ pub fn native_store_backend(
     Arc::new(LocalBackend::with_embedded(Arc::new(NativeStore {
         client,
         authority,
+        task_writes: None,
+    })))
+}
+
+/// Scoped native backend for Bot task and task-list writes (`create_task`,
+/// `update_task`, `delete_task`, `create_task_list`, `update_task_list`).
+///
+/// Only hidden `task-list` and `koru-system` documents can be created; user
+/// pages stay exclusively behind the lease/fence native write path.
+pub fn native_task_store_backend(
+    client: StoreWorkerClient,
+    authority: NativeStoreAuthority,
+    page_edits: NativePageEditScope,
+) -> Arc<LocalBackend> {
+    Arc::new(LocalBackend::with_embedded(Arc::new(NativeStore {
+        client,
+        authority,
+        task_writes: Some(page_edits),
     })))
 }
 
@@ -37,7 +74,12 @@ pub fn native_document_title(
     document: DocumentId,
 ) -> Result<String, ToolError> {
     let workspace = authority.workspace;
-    NativeStore { client, authority }.read(workspace, move |store| {
+    NativeStore {
+        client,
+        authority,
+        task_writes: None,
+    }
+    .read(workspace, move |store| {
         let entry = live_entry(store, workspace, document, true)?;
         let mut end = entry.title.len().min(256);
         while !entry.title.is_char_boundary(end) {
@@ -54,6 +96,7 @@ pub fn native_document_title(
 struct NativeStore {
     client: StoreWorkerClient,
     authority: NativeStoreAuthority,
+    task_writes: Option<NativePageEditScope>,
 }
 fn denied() -> ToolError {
     ToolError {
@@ -114,6 +157,21 @@ impl NativeStore {
             })
             .map_err(worker_error)?
     }
+    fn query_tasks_with<F>(&self, query: TaskQuery, run: F) -> Result<TaskQueryResponse, ToolError>
+    where
+        F: FnOnce(TaskQuery) -> Result<TaskQueryResponse, ToolError>,
+    {
+        let workspace = self.authority.workspace;
+        if query.workspaces.is_empty() || query.workspaces.iter().any(|id| *id != workspace) {
+            return Err(denied());
+        }
+        self.read(workspace, |_| Ok(()))?;
+        let result = run(query)?;
+        // Derived task projection is outside the Store lock. Recheck before
+        // exposing rows/definitions/cursor; this is not a cross-service atomic snapshot.
+        self.read(workspace, |_| Ok(()))?;
+        Ok(result)
+    }
     /// One native effect in one Store hop. What it commits is told to the
     /// rooms open views listen to before it answers (`Announcements`), as
     /// the Store's own routes tell them.
@@ -154,6 +212,34 @@ fn live_entry(
     Ok(entry)
 }
 
+fn live_entries(entries: Vec<DocumentEntry>) -> Vec<DocumentEntry> {
+    let by_id: std::collections::HashMap<DocumentId, (Option<DocumentId>, bool)> = entries
+        .iter()
+        .map(|entry| (entry.id, (entry.parent, entry.trashed_at.is_some())))
+        .collect();
+    entries
+        .into_iter()
+        .filter(|entry| {
+            let mut current = Some(entry.id);
+            let mut steps = 0usize;
+            while let Some(id) = current {
+                if steps > by_id.len() {
+                    return false;
+                }
+                steps += 1;
+                let Some(&(parent, trashed)) = by_id.get(&id) else {
+                    return false;
+                };
+                if trashed {
+                    return false;
+                }
+                current = parent;
+            }
+            true
+        })
+        .collect()
+}
+
 impl EmbeddedStore for NativeStore {
     fn workspaces(&self) -> Result<Vec<Workspace>, ToolError> {
         let workspace = self.authority.workspace;
@@ -168,7 +254,38 @@ impl EmbeddedStore for NativeStore {
     }
     fn documents(&self, workspace: WorkspaceId) -> Result<Vec<DocumentEntry>, ToolError> {
         self.read(workspace, move |store| {
-            store.documents(workspace).map_err(ToolError::from)
+            store
+                .documents(workspace)
+                .map(live_entries)
+                .map_err(ToolError::from)
+        })
+    }
+    fn is_trashed(&self, workspace: WorkspaceId, document: DocumentId) -> Result<bool, ToolError> {
+        self.read(workspace, move |store| {
+            let entries = store.documents(workspace).map_err(ToolError::from)?;
+            let by_id: std::collections::HashMap<DocumentId, (Option<DocumentId>, bool)> = entries
+                .iter()
+                .map(|entry| (entry.id, (entry.parent, entry.trashed_at.is_some())))
+                .collect();
+            if !by_id.contains_key(&document) {
+                return Ok(false);
+            }
+            let mut current = Some(document);
+            let mut steps = 0usize;
+            while let Some(id) = current {
+                if steps > by_id.len() {
+                    return Ok(false);
+                }
+                steps += 1;
+                let Some(&(parent, trashed)) = by_id.get(&id) else {
+                    return Ok(false);
+                };
+                if trashed {
+                    return Ok(true);
+                }
+                current = parent;
+            }
+            Ok(false)
         })
     }
     fn document_entry(
@@ -314,19 +431,56 @@ impl EmbeddedStore for NativeStore {
                 .map_err(ToolError::from)
         })
     }
-    // The neutral executor cannot escape its native path through an ordinary
-    // create/update helper or introduce files, tasks or unrelated history writes.
-    fn query_tasks(&self, _: TaskQuery) -> Result<TaskQueryResponse, ToolError> {
-        Err(unsupported())
+    fn query_tasks(&self, query: TaskQuery) -> Result<TaskQueryResponse, ToolError> {
+        self.query_tasks_with(query, |query| flatten(self.client.query_tasks(query)))
     }
+    fn blobs(&self, workspace: WorkspaceId) -> Result<Vec<Blob>, ToolError> {
+        self.read(workspace, move |store| {
+            store.blobs(workspace).map_err(ToolError::from)
+        })
+    }
+    fn get_blob(&self, workspace: WorkspaceId, hash: BlobHash) -> Result<Vec<u8>, ToolError> {
+        self.read(workspace, move |store| {
+            store.get_blob(workspace, &hash).map_err(ToolError::from)
+        })
+    }
+    // The neutral executor cannot escape its native path through an ordinary
+    // create/update helper or unrelated history/write operations. When
+    // `task_writes` is armed for a Bot task/list tool call, only hidden
+    // `task-list` / `koru-system` creation and task-target updates are admitted.
     fn create_document(
         &self,
-        _: WorkspaceId,
-        _: String,
-        _: String,
-        _: Option<&str>,
+        workspace: WorkspaceId,
+        title: String,
+        kind: String,
+        attribution: Option<&str>,
     ) -> Result<DocumentId, ToolError> {
-        Err(unsupported())
+        if self.task_writes.is_none() {
+            return Err(unsupported());
+        }
+        if kind != koru_core::explore::KIND_TASK_LIST && kind != koru_core::explore::KIND_SYSTEM {
+            return Err(denied());
+        }
+        let authority = self.authority.clone();
+        let attribution = attribution.map(str::to_owned);
+        self.client
+            .with_store_announcing(move |store, announcements| {
+                authority.check(store, workspace)?;
+                let (document, delta) = store
+                    .create_document_attributed(
+                        workspace,
+                        &title,
+                        &kind,
+                        None,
+                        None,
+                        attribution.as_deref(),
+                        Timestamp::now(),
+                    )
+                    .map_err(ToolError::from)?;
+                announcements.manifest(workspace, delta);
+                Ok(document)
+            })
+            .map_err(worker_error)?
     }
     fn manifest_id(&self, _: WorkspaceId) -> Result<DocumentId, ToolError> {
         Err(unsupported())
@@ -341,16 +495,87 @@ impl EmbeddedStore for NativeStore {
     fn seed_document(&self, _: EmbeddedSeedDocument) -> Result<EmbeddedSeededDocument, ToolError> {
         Err(unsupported())
     }
-    fn persist_update(&self, _: WorkspaceId, _: DocumentId, _: Vec<u8>) -> Result<(), ToolError> {
-        Err(unsupported())
+    fn persist_update(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        update: Vec<u8>,
+    ) -> Result<(), ToolError> {
+        let Some(scope) = self.task_writes.clone() else {
+            return Err(unsupported());
+        };
+        let authority = self.authority.clone();
+        self.client
+            .with_store_announcing(move |store, announcements| {
+                authority.check(store, workspace)?;
+                let entry = live_entry(store, workspace, document, false)?;
+                let allowed = match entry.kind.as_str() {
+                    koru_core::explore::KIND_TASK_LIST | koru_core::explore::KIND_SYSTEM => true,
+                    koru_core::explore::KIND_DOCUMENT | koru_core::explore::KIND_NOTE => {
+                        scope.allows_document(document)
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(denied());
+                }
+                let at = Timestamp::now();
+                store
+                    .apply_update(
+                        workspace,
+                        document,
+                        update.clone(),
+                        at,
+                        koru_store_core::ports::UpdateOrigin::Store,
+                    )
+                    .map_err(ToolError::from)?;
+                let committed = store
+                    .flush(workspace, document, at)
+                    .map_err(ToolError::from)?;
+                if committed.is_some() {
+                    announcements.document(document, update);
+                }
+                Ok(())
+            })
+            .map_err(worker_error)?
     }
     fn capture_history(
         &self,
-        _: WorkspaceId,
-        _: DocumentId,
-        _: CaptureHistory,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        request: CaptureHistory,
     ) -> Result<HistoryEntry, ToolError> {
-        Err(unsupported())
+        let Some(scope) = self.task_writes.clone() else {
+            return Err(unsupported());
+        };
+        let reason = HistoryReason::parse(&request.reason)
+            .ok_or_else(|| invalid("unknown history reason"))?;
+        self.read(workspace, move |store| {
+            let entry = live_entry(store, workspace, document, false)?;
+            let allowed = match entry.kind.as_str() {
+                koru_core::explore::KIND_TASK_LIST | koru_core::explore::KIND_SYSTEM => true,
+                koru_core::explore::KIND_DOCUMENT | koru_core::explore::KIND_NOTE => {
+                    scope.allows_document(document)
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(denied());
+            }
+            store
+                .capture_history(
+                    workspace,
+                    document,
+                    request.frontiers.as_deref(),
+                    reason,
+                    Timestamp::now(),
+                    request.label.as_deref(),
+                    request.message.as_deref(),
+                    request.boundary.as_deref(),
+                )
+                .map(wire_history_entry)
+                .map_err(ToolError::from)
+        })
     }
     fn history(
         &self,
@@ -361,12 +586,6 @@ impl EmbeddedStore for NativeStore {
         Err(unsupported())
     }
     fn history_snapshot(&self, _: WorkspaceId, _: HistoryEntryId) -> Result<Vec<u8>, ToolError> {
-        Err(unsupported())
-    }
-    fn blobs(&self, _: WorkspaceId) -> Result<Vec<Blob>, ToolError> {
-        Err(unsupported())
-    }
-    fn get_blob(&self, _: WorkspaceId, _: BlobHash) -> Result<Vec<u8>, ToolError> {
         Err(unsupported())
     }
     fn status(&self) -> Result<Status, ToolError> {
