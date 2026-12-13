@@ -6,6 +6,7 @@ use koru_time_zone::SystemZone;
 use std::sync::{Arc, mpsc};
 
 pub(super) struct Data {
+    pub accounts: accounts::Accounts,
     pub overview: MetricsOverview,
     pub bots: MetricsBotsPage,
     pub routines: Option<MetricsRoutinesPage>,
@@ -31,6 +32,7 @@ pub(super) struct State {
     pub routine_previous: Vec<Option<MetricsCursor>>,
     pub cursor: Option<MetricsCursor>,
     pub previous: Vec<Option<MetricsCursor>>,
+    pub selected: [Option<u64>; 3],
     pub sort: MetricsSort,
     pub descending: bool,
     requester: Uuid,
@@ -53,6 +55,7 @@ impl State {
             previous: vec![],
             routine_cursor: None,
             routine_previous: vec![],
+            selected: [None; 3],
             sort: MetricsSort::Tokens,
             descending: true,
             requester: Uuid::new_v4(),
@@ -65,6 +68,7 @@ impl State {
         // result from the previous generation, including the status probe.
         self.rx = None;
         self.data = None;
+        self.selected = [None; 3];
         self.target = None;
         self.notice = None;
         self.cursor = None;
@@ -104,6 +108,19 @@ impl State {
                     if self.routine_cursor != data.routine_cursor {
                         self.routine_previous.clear();
                         self.routine_cursor = None;
+                    }
+                    for at in [
+                        data.accounts.expires,
+                        data.overview.next_window_expiry_ms,
+                        data.live.next_expiry_ms,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        let wait = at
+                            .saturating_sub(chrono::Utc::now().timestamp_millis())
+                            .clamp(50, 5000);
+                        self.next = self.next.min(now + Duration::from_millis(wait as u64));
                     }
                     self.target = target;
                     self.data = Some(Arc::new(data));
@@ -215,7 +232,9 @@ impl Job {
                 && Some(s.metrics_rev) == status.metrics_rev
                 && v.zone == zone
                 && now >= v.updated
-                && now - s.window.sample_ms < 15000
+                // A long gap between probes indicates suspension. The original
+                // sample may be much older on a quiet, continuously visible tab.
+                && now - v.updated < 15_000
                 && v.overview.next_window_expiry_ms.is_none_or(|at| now < at)
         });
         let call = |command| {
@@ -376,8 +395,29 @@ impl Job {
         } else {
             None
         };
+        let roster = if let Some(old) = old {
+            old.accounts.roster.clone()
+        } else {
+            let BotResponse::List { bots } = call(BotCommand::List {
+                workspace: s.workspace,
+            })?
+            else {
+                return Err(Key::MetricsUnavailable);
+            };
+            bots.into_iter()
+                .filter(|b| b.lifecycle == BotLifecycle::Active && b.home_workspace == s.workspace)
+                .map(|b| (b.id, b.config.model.provider.as_str().to_owned()))
+                .collect()
+        };
+        let accounts = accounts::Accounts::refresh(
+            old.map(|o| &o.accounts),
+            roster,
+            &overview.by_provider_account,
+            now,
+        );
         Ok((
             Data {
+                accounts,
                 overview,
                 bots,
                 routines,

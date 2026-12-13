@@ -102,6 +102,7 @@ fn fixture() -> MetricsView {
         expected_snapshot: Some(s),
     };
     v.state.data = Some(Arc::new(state::Data {
+        accounts: accounts::tests::fixture(299, false),
         routines: Some(MetricsRoutinesPage {
             snapshot: overview.snapshot.clone(),
             next: None,
@@ -176,23 +177,56 @@ fn zero_buckets_and_final_bot_have_reachable_measured_bounds() {
                     .all(|b| b.rect.w > 0. && b.rect.h > 0. && b.label.is_some()),
                 "{lang:?} {width}"
             );
+            assert_eq!(f.named("Unknown account").count(), 1);
+            assert_eq!(f.named("Account choice").count(), 10);
+            assert_eq!(
+                controls
+                    .iter()
+                    .filter(|a| matches!(a, Action::Routine(..)))
+                    .count(),
+                1
+            );
             for a in &controls {
                 assert!(f.node(a.id()).is_some(), "{a:?}");
             }
-            let last = controls
-                .iter()
-                .rev()
-                .find(|a| matches!(a, Action::Bot(_)))
-                .unwrap()
-                .id();
-            let (_, offset) = f.reveal(last).unwrap();
-            let (frame, _) = build(offset);
-            let rect = frame.node(last).unwrap().rect;
-            assert_eq!(
-                frame.hit_at(rect.x + rect.w / 2., rect.y + rect.h / 2.),
-                Some(last),
-                "{lang:?} {width} {rect:?}"
-            );
+            for last in [
+                controls
+                    .iter()
+                    .rfind(|a| matches!(a, Action::Bot(_)))
+                    .unwrap()
+                    .id(),
+                controls
+                    .iter()
+                    .rfind(|a| matches!(a, Action::Routine(..)))
+                    .unwrap()
+                    .id(),
+                controls.last().unwrap().id(),
+            ] {
+                let (_, offset) = f.reveal(last).unwrap();
+                let (frame, _) = build(offset);
+                let rect = frame.node(last).unwrap().rect;
+                assert_eq!(
+                    frame.hit_at(rect.x + rect.w / 2., rect.y + rect.h / 2.),
+                    Some(last),
+                    "{lang:?} {width} {rect:?}"
+                );
+            }
         }
     }
+}
+
+#[test]
+fn account_filters_remain_local_and_independent_and_clear_on_workspace_change() {
+    let mut v = fixture();
+    let key = accounts::key("claude", Some("koru"));
+    let other = accounts::key("codex", None);
+    assert!(v.activate(Action::Account(0, Some(key))));
+    assert!(v.activate(Action::Account(1, Some(other))));
+    assert_eq!(v.state.selected, [Some(key), Some(other), None]);
+    assert!(v.activate(Action::Account(1, None)));
+    assert_eq!(v.state.selected, [Some(key), None, None]);
+    assert_eq!(v.state.data.as_ref().unwrap().overview.totals.turns, 1842);
+    v.visibility(Some(WorkspaceId::new()), true);
+    assert_eq!(v.state.selected, [None; 3]);
+    assert!(v.state.data.is_none());
 }

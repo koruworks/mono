@@ -18,6 +18,14 @@ Choose **View metrics** on a Routine’s details or result card. Select a Routin
 
 Runs are counted on their occurrence date. Each has one outcome, and manual runs are also marked separately. A missed run can have no turn, and multiple firings can share one turn. Sources count settled turns. The tools panel shows measured time and successful calls out of recorded calls for each category. Calls without timing are listed separately.
 
+## Providers and accounts
+
+In **Providers & account quotas**, choose an account to narrow a provider card. **All** restores the provider total. **System default** means the provider used its own login. The switcher changes the report only.
+
+**Bots assigned now** follows current account settings. **Bots active in period** counts Bots with recorded work on that account. A Bot that switched can appear on two accounts in the same period. Each turn stays on the account it started with. Removing a login leaves historical consumption in place. Its name and live quota may no longer be available.
+
+The quota bars show the percentage remaining across the whole account, including work outside this workspace. The date filter applies to consumption. A missing or expired quota reading is unavailable. **Unknown account** groups turns without a recorded launch account once, with no quota bar.
+
 ## Trash and privacy
 
 Archived and trashed Bots appear in an inactive subtotal. Deleting a Bot forever moves its contribution into a permanent deletion subtotal. Deleting a conversation removes its filter, while its usage still contributes to the workspace and surviving Bots. The local engine keeps measurements and launch identity without the deleted names, messages or raw tool labels. It cannot restore statistics for work purged before this feature was installed.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod providers;
 mod routines;
 use super::*;
 use crate::bots::{
@@ -23,7 +24,7 @@ use koru_ui::{button::ActionStyle, chip::Chip};
 
 const FACE: Metric = Metric::new("METRICS_FACE", 26.);
 const CHART: Metric = Metric::new("METRICS_CHART", 128.);
-struct FilterChip(String, f32);
+struct FilterChip(String, f32, bool);
 impl Leaf for FilterChip {
     fn measure(&self, _: Option<f32>) -> (f32, f32) {
         (self.1, Chip::H)
@@ -37,7 +38,7 @@ impl Leaf for FilterChip {
         _: &FrameCx,
         state: ElState,
     ) {
-        Chip::new(&self.0, true).draw(s, root, e, r, state.hovered, state.focused);
+        Chip::new(&self.0, self.2).draw(s, root, e, r, state.hovered, state.focused);
     }
 }
 struct Bar(usize);
@@ -224,6 +225,7 @@ pub(super) fn tree(
             Chip::new(&label, true)
                 .width(engine)
                 .min((width * 0.46).max(64.)),
+            true,
         );
         controls.push(target(
             leaf("Scope filter", chip).semantic(),
@@ -402,6 +404,7 @@ pub(super) fn tree(
             page = page.child(routines::table(state, d, rows, l, width, actions, cx));
         }
         page = page.child(routines::breakdown(o, l, width));
+        page = page.child(providers::panels(state, d, engine, l, width, actions, cx));
         page = page.child(note(w(MetricsFooter)));
     } else {
         page = page

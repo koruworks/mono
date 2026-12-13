@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One transient tab. Only the focused, visible tab owns a polling deadline.
+mod accounts;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ const RANGES: [MetricsRange; 4] = [
 ];
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Action {
+    Account(usize, Option<u64>),
     Range,
     Clear,
     Refresh,
@@ -52,6 +54,12 @@ impl Action {
             "metrics",
             match self {
                 Self::Range => return RANGE,
+                Self::Account(i, key) => {
+                    return Id::model(
+                        ((i as u128) << 64) | key.unwrap_or_default() as u128,
+                        "account-choice",
+                    );
+                }
                 Self::Clear => "clear",
                 Self::Refresh => "refresh",
                 Self::Routine(_, id, _) => {
@@ -134,7 +142,8 @@ impl MetricsView {
     }
     pub(crate) fn revise(&self, r: &mut koru_workspace_host::accessibility::Revision) {
         r.str(&format!(
-            "{:?}/{:?}/{:?}/{:?}",
+            "{:?}/{:?}/{:?}/{:?}/{:?}",
+            self.state.selected,
             self.focus,
             self.state.notice,
             self.scroll,
@@ -188,6 +197,10 @@ impl MetricsView {
     }
     fn activate(&mut self, a: Action) -> bool {
         match a {
+            Action::Account(i, key) => {
+                self.state.selected[i] = key;
+                self.focus = Some(a);
+            }
             Action::Refresh => self.reset(),
             Action::Clear => self.open(self.state.workspace, MetricsScope::Workspace),
             Action::Range => return self.range(1),
