@@ -98,7 +98,11 @@ pub trait Port: Send + Sync + 'static {
     ) -> Result<(), Error>;
     /// Called only after confirmed provider shutdown. Preserve an already
     /// published answer; an unfinished turn remains recoverable.
-    fn retired(&self, turn: Turn) -> Result<(), Error>;
+    fn retired(
+        &self,
+        turn: Turn,
+        final_stats: Option<crate::messages::RunStats>,
+    ) -> Result<(), Error>;
 }
 
 pub struct Start {

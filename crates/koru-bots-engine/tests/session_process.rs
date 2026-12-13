@@ -110,7 +110,11 @@ impl Port for Boundary {
         }
         Ok(())
     }
-    fn retired(&self, turn: Turn) -> Result<(), Error> {
+    fn retired(
+        &self,
+        turn: Turn,
+        _stats: Option<koru_bots_engine::messages::RunStats>,
+    ) -> Result<(), Error> {
         self.engine.lock().unwrap().interrupt_turn(turn)
     }
     fn publish(

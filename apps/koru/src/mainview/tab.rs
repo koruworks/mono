@@ -56,6 +56,7 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
+    BotMetrics(Box<crate::bots::metrics::MetricsView>),
     /// The Settings tab — the shared `koru-settings-ui` surface, hosted.
     ///
     /// A fifth arm rather than a flag on `Welcome`, which is what it was until
@@ -212,7 +213,8 @@ impl TabView {
             | Self::Bot(_)
             | Self::Session(_)
             | Self::Run(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             // A result opens as a document, and a selection drawn in one
             // follows the pointer out of the band exactly as it does in the
             // library's own pages (ADR-372).
@@ -287,7 +289,7 @@ impl TabView {
             // nothing under it can have changed.
             Self::Reminders(_) => {}
             // Settings names no document, so nothing under it can have changed.
-            Self::Settings(_) | Self::Feedback(_) | Self::Home(_) => {}
+            Self::Settings(_) | Self::Feedback(_) | Self::BotMetrics(_) | Self::Home(_) => {}
             // A diff is over two retained snapshots; the live document
             // changing does not change what was compared.
             Self::Diff(_) => {}
@@ -355,7 +357,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             // A canvas reads its document again when its version has moved —
             // one comparison when nothing has.
             Self::Canvas(c) => c.catch_up(ws),
@@ -394,6 +397,7 @@ impl TabView {
             Self::Reminders(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Settings(s) => koru_workspace_host::View::reseat(s, ws),
             Self::Home(h) => koru_workspace_host::View::reseat(h, ws),
+            Self::BotMetrics(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::Feedback(f) => koru_workspace_host::View::reseat(f, ws),
             Self::Diff(d) => koru_workspace_host::View::reseat(d, ws),
             Self::AiChat(a) => koru_workspace_host::View::reseat(a, ws),
@@ -420,6 +424,7 @@ impl TabView {
             Self::Home(_) => Some(koru_draw::icons::HOUSE),
             Self::Tasks(_) => Some(koru_draw::icons::LIST_CHECKS),
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
+            Self::BotMetrics(_) => Some(koru_draw::icons::ACTIVITY),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
             Self::Diff(_) => Some(crate::diff::tab_icon()),
             // A chat tab wears its agent once the chat has started (D22),
@@ -518,7 +523,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => None,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => None,
             Self::Canvas(c) => Some(c.root()),
             Self::Leaf(l) => View::document_root(l),
         }
@@ -549,7 +555,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal(id),
@@ -575,7 +582,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal_centered(id),
@@ -602,7 +610,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal_search_match(id, match_text),
@@ -631,7 +640,8 @@ impl TabView {
             | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             Self::Leaf(l) => l.start_image_rename(ws, id),
         }
     }
@@ -656,7 +666,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             // The canvas answers with the same name prompt, writing its root's
             // text — so F2, the tab's Rename… and Explore's all rename it.
             Self::Canvas(c) => c.start_rename(ws),
@@ -690,7 +701,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             // The name prompt, the text dialog or the agent menu.
             Self::Canvas(c) => c.is_prompting(),
             Self::Leaf(l) => l.view().overlay.is_open(),
@@ -729,7 +741,8 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Ocr(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             Self::Canvas(c) => c.is_renaming(),
             Self::Leaf(l) => l.view().overlay.trigger().is_some_and(|trigger| {
                 matches!(trigger.anchor, Anchor::Rename(_) | Anchor::RenameImage(_))
@@ -764,7 +777,8 @@ impl TabView {
             | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => None,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => None,
             Self::Leaf(l) => l.editing_title().then(|| View::document_root(l)).flatten(),
         }
     }
@@ -796,7 +810,8 @@ impl TabView {
             | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => false,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => false,
             Self::Leaf(l) => l
                 .view()
                 .overlay
@@ -834,7 +849,8 @@ impl TabView {
             | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => None,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => None,
             Self::Leaf(l) => l.take_wants_open_where(),
         }
     }
@@ -859,7 +875,8 @@ impl TabView {
             | Self::RoutineNote(_)
             | Self::Ocr(_)
             | Self::Canvas(_)
-            | Self::Feedback(_) => 0.0,
+            | Self::Feedback(_)
+            | Self::BotMetrics(_) => 0.0,
             Self::Leaf(l) => l.view().scroll,
         }
     }
@@ -900,7 +917,7 @@ impl TabView {
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
-            | Self::Feedback(_)
+            | Self::Feedback(_) | Self::BotMetrics(_)
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
@@ -947,6 +964,7 @@ impl TabView {
             // The caret's quiet interval — and `None` for every inactive
             // session tab, which is what keeps a hidden one costing no wake.
             Self::Session(s) => View::maintenance_clock(s),
+            Self::BotMetrics(f) => koru_workspace_host::View::maintenance_clock(f.as_ref()),
             Self::Feedback(f) => View::maintenance_clock(f),
             Self::Canvas(c) => View::maintenance_clock(c),
             Self::Leaf(l) => View::maintenance_clock(l),
@@ -975,6 +993,7 @@ impl TabView {
             Self::Bot(b) => View::maintain(b, ws, now),
             Self::Socials(a) => View::maintain(a, ws, now),
             Self::Session(s) => View::maintain(s, ws, now),
+            Self::BotMetrics(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
             Self::Feedback(f) => View::maintain(f, ws, now),
             Self::Canvas(c) => View::maintain(c, ws, now),
             Self::Leaf(l) => View::maintain(l, ws, now),
@@ -1992,6 +2011,7 @@ impl Tab {
             TabView::Result(r) => View::set_viewport(r, w, h),
             TabView::RoutineNote(n) => View::set_viewport(n.as_mut(), w, h),
             TabView::Ocr(r) => View::set_viewport(r, w, h),
+            TabView::BotMetrics(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
             TabView::Feedback(v) => View::set_viewport(v, w, h),
             TabView::Canvas(c) => View::set_viewport(c, w, h),
             TabView::Leaf(l) => Leaf::set_viewport(l, w, h),

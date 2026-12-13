@@ -202,6 +202,7 @@ impl Database {
         )?;
         Ok(saved)
     }
+    #[cfg(test)]
     pub(crate) fn setup_failure(
         &mut self,
         who: Worker,
@@ -210,6 +211,20 @@ impl Database {
         session: Option<uuid::Uuid>,
         code: SetupFailure,
         now: i64,
+    ) -> Result<(), Error> {
+        self.setup_failure_at_launch(who, assignment, thread, session, code, now, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn setup_failure_at_launch(
+        &mut self,
+        who: Worker,
+        assignment: uuid::Uuid,
+        thread: uuid::Uuid,
+        session: Option<uuid::Uuid>,
+        code: SetupFailure,
+        now: i64,
+        provenance: Option<&crate::carrier::LaunchProvenance>,
     ) -> Result<(), Error> {
         use rusqlite::{OptionalExtension, params};
         let tx = self.connection.transaction()?;
@@ -240,8 +255,7 @@ impl Database {
             turn
         } else {
             let turn = uuid::Uuid::new_v4().to_string();
-            let details = serde_json::to_vec(&serde_json::json!({"setup_failure":code}))
-                .map_err(|_| Error::InvalidRequest)?;
+            let details = crate::carrier::turn_details(provenance, Some(code))?;
             let grant = crate::routines::grant(&tx, who.bot, thread)?;
             tx.execute("INSERT INTO turns(id,thread,bot,session,grant,state,generation,worker_incarnation,details,created_at_ms) SELECT ?1,?2,id,?3,?8,'needs_you',(SELECT COALESCE(MAX(generation),0)+1 FROM turns WHERE bot=?4 AND thread=?2),?5,?6,?7 FROM bots WHERE id=?4",params![turn,thread.to_string(),session.map(|id|id.to_string()),who.bot.to_string(),who.incarnation.to_string(),details,now,grant])?;
             turn

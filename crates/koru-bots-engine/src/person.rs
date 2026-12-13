@@ -9,7 +9,7 @@ mod lifecycle_ops;
 mod lists;
 pub use lists::{Artifact, ArtifactCursor, ArtifactPage};
 pub(crate) mod purge;
-pub use purge::Purged;
+pub use purge::{Purge, Purged};
 
 /// The exact state the person confirmed. Restoring and trashing the
 /// same Room again always invalidates the previous confirmation.
@@ -175,6 +175,24 @@ pub enum Command {
     },
 }
 impl Command {
+    pub fn purge(&self) -> Option<Purge> {
+        match *self {
+            Self::PurgeBot { id, bot } => Some(Purge::Bot { id, bot }),
+            Self::PurgeThread {
+                id,
+                bot,
+                thread,
+                room,
+            } => Some(Purge::Thread {
+                id,
+                bot,
+                thread,
+                room,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn changes(&self) -> bool {
         !matches!(self, Self::Read { .. } | Self::Observe { .. })
     }
@@ -183,6 +201,10 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    MetricsOverview(koru_ai_core::bots::MetricsRequest),
+    MetricsBotsPage(koru_ai_core::bots::MetricsPageRequest),
+    MetricsRoutinesPage(koru_ai_core::bots::MetricsPageRequest),
+    MetricsLive(koru_ai_core::bots::MetricsLiveRequest),
     AssignmentOrigins {
         workspace_id: Uuid,
         document_id: Uuid,
@@ -289,6 +311,10 @@ pub enum Query {
         id: Uuid,
         action: Change,
     },
+    /// Recover a lost reply without submitting a second deletion.
+    PurgeReceipt {
+        purge: Purge,
+    },
     ControlReceipt {
         bot: Uuid,
         request: Uuid,
@@ -345,6 +371,17 @@ pub enum Query {
         bot: Uuid,
         request: Uuid,
     },
+}
+impl Query {
+    /// The gateway and the worker must recognize the same off-actor reads.
+    pub fn metrics_workspace(&self) -> Option<koru_ai_core::WorkspaceId> {
+        match self {
+            Self::MetricsOverview(r) => Some(r.workspace),
+            Self::MetricsLive(r) => Some(r.workspace),
+            Self::MetricsBotsPage(p) | Self::MetricsRoutinesPage(p) => Some(p.request.workspace),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -697,6 +734,29 @@ fn owner(connection: &rusqlite::Connection, who: &Person, bot: Uuid) -> Result<(
         Err(Error::NotAllowed)
     }
 }
+impl Request {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.owner.is_empty()
+            || self.sender.is_empty()
+            || self.owner.len() > 256
+            || self.sender.len() > 256
+            || encode(self)?.len() > MAX_COMMAND_BYTES
+        {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(())
+    }
+}
+
+impl Reply {
+    pub(crate) fn checked(result: Value) -> Result<Self, Error> {
+        if encode(&result)?.len() > crate::limits::MAX_PAYLOAD_BYTES {
+            return Err(Error::InputTooSmall);
+        }
+        Ok(Self(result))
+    }
+}
+
 /// Execute a request already vouched by the gateway/Agent carrier. Embedders
 /// must authenticate before constructing its identity, as the IPC owner does.
 pub fn handle(
@@ -706,14 +766,7 @@ pub fn handle(
     request: Request,
     now: i64,
 ) -> Result<Reply, Error> {
-    if request.owner.is_empty()
-        || request.sender.is_empty()
-        || request.owner.len() > 256
-        || request.sender.len() > 256
-        || encode(&request)?.len() > crate::limits::MAX_PAYLOAD_BYTES / 2
-    {
-        return Err(Error::InvalidRequest);
-    }
+    request.validate()?;
     let who = Person {
         owner: request.owner,
         sender: request.sender,
@@ -818,10 +871,7 @@ pub fn handle(
             after,
         } => value(events.read(db, &who, thread, boot, after)?),
     }?;
-    if encode(&result)?.len() > crate::limits::MAX_PAYLOAD_BYTES {
-        return Err(Error::InputTooSmall);
-    }
-    Ok(Reply(result))
+    Reply::checked(result)
 }
 
 #[cfg(test)]

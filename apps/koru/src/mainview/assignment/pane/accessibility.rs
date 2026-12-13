@@ -18,7 +18,7 @@ impl Pane {
         }
         if let Some(control) = control {
             rev.str(&format!("{control:?}"));
-            if let Control::Pick(i) = control
+            if let Control::Pick(i) | Control::EntryMetrics(i) = control
                 && let Some(entry) = self.rooms.entry(i)
             {
                 rev.uuid(entry.id);

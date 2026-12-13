@@ -113,6 +113,7 @@ fn read_only_history_retains_speakers_and_uses_real_keyboard_and_accessible_cont
         let controls = measure(&mut v, lang);
         for target in [
             Control::Add,
+            Control::Metrics,
             Control::Trash,
             Control::Artifacts,
             Control::Thread,
@@ -149,6 +150,7 @@ fn read_only_history_retains_speakers_and_uses_real_keyboard_and_accessible_cont
     ));
     let p = v.assignment_slot.current.as_mut().unwrap();
     assert!(matches!(p.rooms.screen, Some(Screen::Add)));
+    assert_eq!(p.metrics_thread(Control::Metrics), None);
     let old_nonce = p.nonce;
     let mut summary = p.summary().unwrap().clone();
     let thread = summary.target.thread();
@@ -262,6 +264,7 @@ fn lead_picker_filters_deletions_and_reversible_holds() {
     let r = &v.assignment_slot.current.as_ref().unwrap().rooms;
     assert_eq!(r.entries.len(), 1);
     assert_eq!(r.entries[0].id, bot.id.as_uuid());
+    assert!(!v.run_assignment_control(Control::EntryMetrics(0)));
     assert!(v.run_assignment_control(Control::Pick(0)));
     assert!(v.assignment_slot.pending());
 }
@@ -288,6 +291,20 @@ fn workspace_directory_and_trash_open_selected_room_without_a_roster() {
             None,
         ));
         assert!(v.maintain_assignment_pane());
+        for lang in Lang::ALL {
+            let controls = measure(&mut v, lang);
+            let rect = |control| controls.iter().find(|(c, _)| *c == control).unwrap().1;
+            let pick = rect(Control::Pick(0));
+            let metrics = rect(Control::EntryMetrics(0));
+            assert_eq!(metrics.x < pick.x, lang.is_rtl());
+            assert!(pick.x + pick.w <= metrics.x || metrics.x + metrics.w <= pick.x);
+            let pane = v.assignment_slot.current.as_ref().unwrap();
+            assert_eq!(pane.metrics_thread(Control::EntryMetrics(0)), Some(thread));
+            assert_eq!(pane.metrics_thread(Control::EntryMetrics(1)), None);
+            assert_eq!(pane.metrics_thread(Control::Metrics), None);
+            let label = pane.room_label(Control::EntryMetrics(0), lang);
+            assert!(label.contains("Retained") && label.contains(t(lang, Key::MetricsView)));
+        }
         let controls = measure(&mut v, crate::format::lang());
         assert!(controls.iter().any(|(c, _)| *c == Control::Previous));
         let (_, pick) = controls
@@ -302,6 +319,37 @@ fn workspace_directory_and_trash_open_selected_room_without_a_roster() {
         );
         assert!(v.assignment_slot.pending());
     }
+}
+
+#[test]
+fn room_metrics_opens_by_keyboard_even_after_the_last_speaker_left() {
+    let (mut v, _) = container();
+    retained(&mut v, false);
+    let thread = v.assignment_slot.current.as_ref().unwrap().thread;
+    assert!(thread.is_some());
+    let controls = measure(&mut v, crate::format::lang());
+    let p = v.assignment_slot.current.as_mut().unwrap();
+    assert_eq!(p.metrics_thread(Control::Metrics), thread);
+    assert_eq!(p.metrics_thread(Control::EntryMetrics(0)), None);
+    let index = controls
+        .iter()
+        .position(|(c, _)| *c == Control::Metrics)
+        .unwrap();
+    for _ in 0..=index {
+        assert!(v.assignment_pane_key(&Input::Named(NamedKey::Tab), None, ModifiersState::empty()));
+    }
+    assert_eq!(
+        v.assignment_slot.current.as_ref().unwrap().header.focus,
+        Some(Control::Metrics)
+    );
+    v.window_focused = false;
+    assert!(v.assignment_pane_key(
+        &Input::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty()
+    ));
+    assert!(!v.assignment_slot.open());
+    assert!(matches!(v.tabs().active_tab().view, TabView::BotMetrics(_)));
 }
 
 #[test]

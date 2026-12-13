@@ -19,6 +19,7 @@ pub mod handoff;
 pub mod launcher;
 mod limits;
 pub mod messages;
+mod metrics;
 pub mod observations;
 pub mod open_terminal;
 pub mod operations;

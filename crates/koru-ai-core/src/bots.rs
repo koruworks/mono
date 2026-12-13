@@ -24,6 +24,8 @@ pub mod library;
 pub use library::*;
 pub mod routines;
 pub use routines::*;
+pub mod metrics;
+pub use metrics::*;
 pub mod children;
 pub use children::*;
 pub mod result_card;
@@ -209,6 +211,10 @@ pub trait BotAuthority: Send + Sync {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BotCommand {
+    MetricsOverview(MetricsRequest),
+    MetricsBotsPage(MetricsPageRequest),
+    MetricsRoutinesPage(MetricsPageRequest),
+    MetricsLive(MetricsLiveRequest),
     ReadRoutineDetail {
         bot_id: BotId,
         schedule_id: koru_delegate_core::ScheduleId,
@@ -533,6 +539,17 @@ pub enum BotCommand {
 }
 
 impl BotCommand {
+    /// Metrics uses a separate gateway admission lane. The workspace checked
+    /// for access is the same one carried on the engine request.
+    pub fn metrics_workspace(&self) -> Option<WorkspaceId> {
+        match self {
+            Self::MetricsOverview(r) => Some(r.workspace),
+            Self::MetricsLive(r) => Some(r.workspace),
+            Self::MetricsBotsPage(p) | Self::MetricsRoutinesPage(p) => Some(p.request.workspace),
+            _ => None,
+        }
+    }
+
     /// An owner control of one Routine (P4.3): its Bot and its Schedule.
     pub fn routine_control(&self) -> Option<(BotId, koru_delegate_core::ScheduleId)> {
         match self {
@@ -572,6 +589,10 @@ impl BotCommand {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum BotResponse {
+    MetricsOverview(MetricsOutcome<MetricsOverview>),
+    MetricsBotsPage(MetricsOutcome<MetricsBotsPage>),
+    MetricsRoutinesPage(MetricsOutcome<MetricsRoutinesPage>),
+    MetricsLive(MetricsOutcome<MetricsLiveSnapshot>),
     /// **A move that did not happen** (2026-12-01): the new folder already
     /// holds these names of the Bot's (at most [`MAX_FOLDER_CLASHES`]), and
     /// `more` beyond them. Nothing moved.

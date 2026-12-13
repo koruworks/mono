@@ -28,9 +28,16 @@ mod capacity;
 mod creation;
 pub(crate) mod mcp_creation;
 pub(crate) mod mcp_service;
+mod probe;
+pub(super) use probe::status;
 mod window;
+struct EngineStatus {
+    boot: String,
+    assignment: u64,
+    metrics: Option<(u64, u64)>,
+}
 pub(crate) struct Gateway {
-    assignment_status: Arc<dyn Fn() -> Option<(String, u64)> + Send + Sync>,
+    engine_status: Arc<dyn Fn() -> Option<EngineStatus> + Send + Sync>,
     attachments: attachments::Call,
     files: Arc<dyn attachments::files::Files>,
     capacity: Arc<capacity::Refresh>,
@@ -38,27 +45,28 @@ pub(crate) struct Gateway {
     call: Call,
     creation: CreationCall,
     permits: Arc<tokio::sync::Semaphore>,
+    metrics_permits: Arc<tokio::sync::Semaphore>,
     root: std::path::PathBuf,
     folders: Arc<dyn koru_bots_engine::folders::Folders + Send + Sync>,
 }
 impl Gateway {
-    /// The ordinary status probe never dials the engine. Only a window
-    /// observing visible assignment references opts into this content-free read.
-    pub(crate) async fn assignment_status(
-        self: Arc<Self>,
-        principal: &GatewayPrincipal,
-    ) -> Option<(String, u64)> {
-        if !permitted(principal) {
-            return None;
+    /// All Metrics reads (including the revision probe) share four of the
+    /// engine's sixteen accept slots. Keep the eight control permits free.
+    async fn acquire(&self, metrics: bool) -> Result<tokio::sync::OwnedSemaphorePermit, Error> {
+        if !metrics {
+            return self
+                .permits
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| Error::EngineUnavailable);
         }
-        let permit = self.permits.clone().try_acquire_owned().ok()?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            (self.assignment_status)()
-        })
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.metrics_permits.clone().acquire_owned(),
+        )
         .await
-        .ok()
-        .flatten()
+        .map_err(|_| Error::EngineUnavailable)?
+        .map_err(|_| Error::EngineUnavailable)
     }
 }
 impl GatewayState {
@@ -76,7 +84,7 @@ impl GatewayState {
         let status_engine = engine.clone();
         self.bots_engine
             .set(Arc::new(Gateway {
-                assignment_status: Arc::new(move || {
+                engine_status: Arc::new(move || {
                     match worker::request(
                         &status_engine.endpoint,
                         status_engine.authority.expose(),
@@ -87,7 +95,13 @@ impl GatewayState {
                         worker::Reply::AssignmentStatus {
                             engine_boot,
                             assign_summary_rev,
-                        } => Some((engine_boot.to_string(), assign_summary_rev)),
+                            metrics_rev,
+                            metrics_live_rev,
+                        } => Some(EngineStatus {
+                            boot: engine_boot.to_string(),
+                            assignment: assign_summary_rev,
+                            metrics: metrics_rev.zip(metrics_live_rev),
+                        }),
                         _ => None,
                     }
                 }),
@@ -140,6 +154,7 @@ impl GatewayState {
                     }
                 }),
                 permits: Arc::new(tokio::sync::Semaphore::new(8)),
+                metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             }))
             .is_ok()
     }
@@ -489,6 +504,7 @@ impl Gateway {
             } => {
                 workspaces.push(read_bot(*bot)?.definition.access.workspace);
             }
+            Command::Read { query } => self.check_metrics(owner, query)?,
             Command::Send { envelope } => {
                 let home = read_bot(envelope.to)?.definition.access.workspace;
                 if !envelope.attachments.is_empty() {
@@ -540,7 +556,23 @@ impl Gateway {
         if let Some(receipt) = accepted_send {
             return Ok(receipt);
         }
-        send(command)
+        // An IPC failure can lose a committed reply. Use the exact subject,
+        // request and confirmation once, on a read-only route. A missing
+        // receipt cannot initiate deletion or authorize external cleanup.
+        let purge = command.purge();
+        match (send(command), purge) {
+            (Err(Error::EngineUnavailable), Some(purge)) => {
+                let receipt = send(Command::Read {
+                    query: Query::PurgeReceipt { purge },
+                })?;
+                if receipt.is_null() {
+                    Err(Error::EngineUnavailable)
+                } else {
+                    Ok(receipt)
+                }
+            }
+            (result, _) => result,
+        }
     }
 }
 pub(crate) async fn routine_command(
@@ -602,8 +634,24 @@ pub(crate) async fn thread_command(
         Err(_) => failed(Error::EngineUnavailable),
     }
 }
+/// Only these two services enter the Bot read and management routes. In
+/// particular, neither endpoint needs to open or own a Store connection.
+#[derive(Clone)]
+pub(crate) struct BotInput {
+    gateway: Option<Arc<Gateway>>,
+    client: Option<koru_ai_client::Client>,
+}
+impl axum::extract::FromRef<Arc<GatewayState>> for BotInput {
+    fn from_ref(state: &Arc<GatewayState>) -> Self {
+        Self {
+            gateway: state.bots_engine.get().cloned(),
+            client: state.ai_client(),
+        }
+    }
+}
+
 pub(crate) async fn command(
-    State(state): State<Arc<GatewayState>>,
+    State(input): State<BotInput>,
     Extension(principal): Extension<GatewayPrincipal>,
     payload: Result<Json<Command>, JsonRejection>,
 ) -> Response {
@@ -613,13 +661,15 @@ pub(crate) async fn command(
     let Ok(Json(command)) = payload else {
         return failed(Error::InvalidRequest);
     };
-    let Some(gateway) = state.bots_engine.get().cloned() else {
+    let Some(gateway) = input.gateway else {
         return failed(Error::EngineUnavailable);
     };
-    let Ok(permit) = gateway.permits.clone().try_acquire_owned() else {
+    let metrics =
+        matches!(&command, Command::Read { query } if query.metrics_workspace().is_some());
+    let Ok(permit) = gateway.acquire(metrics).await else {
         return failed(Error::EngineUnavailable);
     };
-    let client = state.ai_client();
+    let client = input.client;
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
         gateway.validated_execute(&principal, command, |configuration| {
@@ -634,20 +684,20 @@ pub(crate) async fn command(
     }
 }
 pub(crate) async fn window_command(
-    state: Arc<GatewayState>,
+    input: BotInput,
     principal: GatewayPrincipal,
     command: koru_ai_core::bots::BotCommand,
 ) -> Response {
     if !permitted(&principal) {
         return window_failed(Error::NotAllowed);
     }
-    let Some(gateway) = state.bots_engine.get().cloned() else {
+    let Some(gateway) = input.gateway else {
         return window_failed(Error::EngineUnavailable);
     };
-    let Ok(permit) = gateway.permits.clone().try_acquire_owned() else {
+    let Ok(permit) = gateway.acquire(command.metrics_workspace().is_some()).await else {
         return window_failed(Error::EngineUnavailable);
     };
-    let client = state.ai_client();
+    let client = input.client;
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
         gateway.validated_window_command(command, |configuration| {

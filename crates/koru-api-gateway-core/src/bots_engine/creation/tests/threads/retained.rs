@@ -8,7 +8,26 @@ use koru_ai_wire::bot_threads::EntityOrigin;
 
 #[test]
 fn botless_room_open_activity_trash_and_exact_restoration_use_workspace_authority() {
-    let f = Fixture::new();
+    check_room(None);
+}
+
+#[test]
+fn room_attachment_cleanup_requires_the_original_confirmed_commit() {
+    use super::super::purge::FailurePoint;
+    for point in [
+        FailurePoint::Busy,
+        FailurePoint::Before,
+        FailurePoint::After,
+    ] {
+        check_room(Some(point));
+    }
+}
+
+fn check_room(failure: Option<super::super::purge::FailurePoint>) {
+    use super::super::purge::FailurePoint;
+    let mut f = Fixture::new();
+    let id = Uuid::new_v4();
+    let lookups = failure.map(|point| f.lose_purge(point, id));
     let workspace = f.store.home;
     let create = |name: &str| {
         let mut command = form(&f);
@@ -147,18 +166,45 @@ fn botless_room_open_activity_trash_and_exact_restoration_use_workspace_authorit
             .is_err()
     );
     let purge = C::PurgeRoom {
-        id: Uuid::new_v4(),
+        id,
         thread,
         source,
         revision: current.revision,
     };
-    assert!(matches!(
-        call(purge.clone()),
-        R::RoomPurged {
-            replayed: false,
-            ..
+    let (root, attachments, chosen) = f.managed_files(Uuid::new_v4(), thread.as_uuid());
+    let result = f
+        .gateway
+        .thread_command(&principal(), purge.clone(), |_| Ok(()));
+    if let Some(lookups) = lookups {
+        assert_eq!(
+            lookups.load(Ordering::SeqCst),
+            usize::from(failure != Some(FailurePoint::Busy))
+        );
+    }
+    assert!(f.gateway.files.canonical(&root).is_ok());
+    assert!(f.gateway.files.canonical(&chosen).is_ok());
+    match failure {
+        Some(FailurePoint::Busy | FailurePoint::Before) => {
+            let error = if failure == Some(FailurePoint::Busy) {
+                Error::TurnRunning
+            } else {
+                Error::EngineUnavailable
+            };
+            assert!(matches!(result, Err(Refusal::Engine(e)) if e == error));
+            assert!(f.gateway.files.canonical(&attachments).is_ok());
+            assert!(matches!(
+                call(purge.clone()),
+                R::RoomPurged {
+                    replayed: false,
+                    ..
+                }
+            ));
         }
-    ));
+        _ => assert!(
+            matches!(result, Ok(R::RoomPurged { replayed, .. }) if replayed == failure.is_some())
+        ),
+    }
+    assert!(f.gateway.files.canonical(&attachments).is_err());
     assert!(matches!(call(purge), R::RoomPurged { replayed: true, .. }));
     assert!(matches!(list(),R::WorkspaceRooms{items,next:None} if items.is_empty()));
 }

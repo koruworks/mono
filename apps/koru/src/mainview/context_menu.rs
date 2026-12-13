@@ -397,6 +397,7 @@ pub enum MenuAction {
     ResumeBot,
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
+    BotMetrics,
     BotArchived(bool),
     BotRooms,
     /// Open the Trash tab from a navigator header menu (e.g. Bots `…`).
@@ -416,6 +417,8 @@ pub enum MenuAction {
     /// **Move one Bot conversation to Trash** (S14): asks first; only its
     /// work is stopped.
     TrashBotConversation,
+    /// Read the costs of the conversation captured by the menu subject.
+    ViewMetrics,
     /// *Rename…* on a chat row's menu (koru-ai D86): the field `F2` opens,
     /// over the row. Its own row rather than [`Rename`](Self::Rename)
     /// because this menu shows no chords for now.
@@ -1169,7 +1172,9 @@ impl MenuAction {
                         .nth(index)
                         .is_none_or(|profile| profile.kind != ProfileKind::Agent)
             }
-            Self::AssignTask | Self::AssignDocument | Self::Assignment(_) => f::bots(),
+            Self::AssignTask | Self::AssignDocument | Self::Assignment(_) | Self::ViewMetrics => {
+                f::bots()
+            }
             // Koru AI chat, with the runs and schedules Delegate has made —
             // those keep their menus whether or not a new one can be started.
             Self::NewAiChat
@@ -1435,6 +1440,12 @@ impl MenuAction {
                     koru_i18n::Key::BotsNewConversation,
                 ));
             }
+            MenuAction::BotMetrics => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::MetricsTitle,
+                ));
+            }
             MenuAction::BotTeamPause(words) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
             }
@@ -1494,6 +1505,12 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::BotsUnarchive,
+                ));
+            }
+            MenuAction::ViewMetrics => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::MetricsView,
                 ));
             }
             MenuAction::TrashBotConversation => {
@@ -1966,6 +1983,7 @@ impl MenuAction {
             | MenuAction::RoutineDelete => Some(koru_draw::icons::TRASH),
             MenuAction::RoutineRunNow => Some(koru_draw::icons::PLAY),
             MenuAction::RoutineInstructions => Some(koru_draw::icons::NOTE),
+            MenuAction::ViewMetrics => Some(koru_draw::icons::ACTIVITY),
             MenuAction::Attributes => Some(koru_draw::icons::FADERS),
             MenuAction::AttributeTags => Some(koru_draw::icons::TAG),
             MenuAction::AttributeColor => Some(koru_draw::icons::PALETTE),

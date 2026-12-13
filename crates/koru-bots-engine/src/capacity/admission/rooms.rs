@@ -106,6 +106,7 @@ impl Room {
         let Reply::Delivery(Some(d)) = self.worker_command(
             reservation.key.bot,
             Command::Claim {
+                provenance: None,
                 reservation,
                 session,
                 resume: Resume::Rebuilt,
@@ -562,6 +563,7 @@ fn failed_start_without_credentials_still_requires_retirement() {
         r.worker_command(
             A,
             Command::SetupFailed {
+                provenance: None,
                 reservation,
                 code: SetupFailure::Configuration
             }
@@ -593,6 +595,7 @@ fn failed_start_without_credentials_still_requires_retirement() {
         r.worker_command(
             A,
             Command::Retired {
+                stats: None,
                 reservation,
                 turn: None
             }
@@ -621,6 +624,7 @@ fn idle_reservation_cannot_claim_outside_admission_or_move_its_credentials() {
         r.worker_command(
             A,
             Command::Claim {
+                provenance: None,
                 reservation,
                 session,
                 resume: Resume::Rebuilt,
@@ -710,6 +714,7 @@ fn stopping_speaker_remains_exclusive_until_confirmed_retirement() {
         r.worker_command(
             A,
             Command::Claim {
+                provenance: None,
                 reservation,
                 session: d.turn.session,
                 resume: Resume::Rebuilt,
@@ -722,6 +727,7 @@ fn stopping_speaker_remains_exclusive_until_confirmed_retirement() {
         r.worker_command(
             A,
             Command::Retired {
+                stats: None,
                 reservation,
                 turn: Some(d.turn)
             }

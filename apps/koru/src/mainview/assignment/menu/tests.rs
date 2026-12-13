@@ -89,6 +89,7 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
             A(FollowUp),
             A(Stop),
             Divider,
+            MenuAction::ViewMetrics,
             A(Copy),
             A(RemoveParagraph)
         ]
@@ -104,6 +105,7 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
             A(Tab),
             A(FollowUp),
             Divider,
+            MenuAction::ViewMetrics,
             A(Copy),
             A(RemoveTask)
         ]
@@ -128,6 +130,7 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
             A(Artifact),
             A(FollowUp),
             Divider,
+            MenuAction::ViewMetrics,
             A(Copy),
             A(RemoveTask)
         ]
@@ -135,6 +138,9 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
     assert!(A(Artifact).label().contains("Proposal"));
     let (mut v, _, _, _) = page();
     if crate::bots::shown() {
+        assert!(!v.assignment_action_enabled(target, MenuAction::ViewMetrics));
+        target.workspace = v.current_workspace().unwrap();
+        assert!(v.assignment_action_enabled(target, MenuAction::ViewMetrics));
         summary
             .participants
             .push(koru_ai_core::bots::references::ReferenceParticipant {

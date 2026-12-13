@@ -306,6 +306,20 @@ fn fragment(mut body: &str, part: usize) -> Option<&str> {
 }
 
 impl Pane {
+    fn metrics_thread(&self, control: Control) -> Option<ChatId> {
+        if self.rooms.busy() {
+            return None;
+        }
+        match (control, self.rooms.screen) {
+            (Control::Metrics, None) if self.rooms.room.is_some() => self.thread,
+            (Control::EntryMetrics(i), Some(Screen::Directory(_))) if i < PAGE => {
+                Some(ChatId::from_uuid(self.rooms.entry(i)?.id))
+            }
+            // Add and Lead entries are Bot IDs, never thread IDs.
+            _ => None,
+        }
+    }
+
     pub(super) fn home(&self) -> Option<Uuid> {
         self.session
             .as_ref()
@@ -425,6 +439,21 @@ impl MainView {
     }
     pub(super) fn run_room_control(&mut self, c: Control) -> bool {
         use Control::*;
+        if matches!(c, Metrics | EntryMetrics(_)) {
+            let Some(p) = self.assignment_slot.current.as_ref() else {
+                return false;
+            };
+            if p.tab != self.tabs().active_tab().id || p.workspace != self.current_workspace() {
+                return false;
+            }
+            let Some(thread) = p.metrics_thread(c) else {
+                return false;
+            };
+            // Return a borrowed conversation and park unsent drafts before
+            // moving focus to the Metrics tab.
+            self.close_assignment_pane();
+            return self.open_metrics(koru_ai_core::bots::MetricsScope::Thread(thread));
+        }
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
         };

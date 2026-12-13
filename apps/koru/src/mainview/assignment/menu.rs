@@ -117,7 +117,7 @@ impl Target {
         if self.active.is_some() {
             items.push(A(Stop));
         }
-        items.extend([Divider, A(Copy), A(self.remove)]);
+        items.extend([Divider, MenuAction::ViewMetrics, A(Copy), A(self.remove)]);
         items
     }
 }
@@ -310,6 +310,9 @@ impl MainView {
         target: Target,
         action: MenuAction,
     ) -> bool {
+        if action == MenuAction::ViewMetrics {
+            return self.current_workspace() == Some(target.workspace);
+        }
         let MenuAction::Assignment(verb) = action else {
             return false;
         };
@@ -346,13 +349,16 @@ impl MainView {
         target: Target,
         action: MenuAction,
     ) -> bool {
-        let MenuAction::Assignment(verb) = action else {
-            return false;
-        };
         if !self.assignment_action_enabled(target, action) {
             return false;
         }
         let thread = ChatId::from_uuid(target.thread);
+        if action == MenuAction::ViewMetrics {
+            return self.open_metrics(koru_ai_core::bots::MetricsScope::Thread(thread));
+        }
+        let MenuAction::Assignment(verb) = action else {
+            return false;
+        };
         match verb {
             Verb::Open => self.open_assignment_pane(thread),
             // Retained Rooms have no Bot tab to promote. The pane resolves

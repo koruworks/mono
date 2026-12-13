@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod retirement;
 use crate::{
     capacity::{Decision, SessionKey},
     messages::{Envelope, Person, ReplyTo},
@@ -18,6 +19,7 @@ fn failed_configuration_parks_work_once_and_confirmed_retirement_releases_capaci
     for _ in 0..2 {
         assert!(matches!(
             f.request(Command::SetupFailed {
+                provenance: None,
                 reservation: f.reservation,
                 code: crate::configuration::SetupFailure::Configuration
             }),
@@ -48,6 +50,7 @@ fn failed_configuration_parks_work_once_and_confirmed_retirement_releases_capaci
     );
     assert!(matches!(
         f.request(Command::Retired {
+            stats: None,
             reservation: f.reservation,
             turn: None
         }),
@@ -80,6 +83,7 @@ fn configuration_is_current_and_a_registered_worker_cannot_publish_another_assig
     ));
     let issued = f.mint(None);
     let Reply::Delivery(Some(delivery)) = f.request(Command::Claim {
+        provenance: None,
         reservation: f.reservation,
         session: issued.session,
         resume: Resume::Rebuilt,
@@ -265,6 +269,7 @@ fn door_requires_current_assignment_and_bound_history_cannot_choose_another_thre
         Reply::Refused(Error::NoTurn)
     ));
     let Reply::Delivery(Some(delivery)) = f.request(Command::Claim {
+        provenance: None,
         reservation: f.reservation,
         session,
         resume: Resume::Rebuilt,
@@ -438,6 +443,7 @@ fn failed_start_replacement_keeps_one_slot_and_claim_requires_the_current_creden
     assert_ne!(first.session, second.session);
     assert!(matches!(
         f.request(Command::Claim {
+            provenance: None,
             reservation: f.reservation,
             session: first.session,
             resume: Resume::Rebuilt,
@@ -446,6 +452,7 @@ fn failed_start_replacement_keeps_one_slot_and_claim_requires_the_current_creden
         Reply::Refused(Error::StaleTurn)
     ));
     let Reply::Delivery(Some(delivery)) = f.request(Command::Claim {
+        provenance: None,
         reservation: f.reservation,
         session: second.session,
         resume: Resume::Rebuilt,
@@ -473,6 +480,7 @@ fn failed_start_replacement_keeps_one_slot_and_claim_requires_the_current_creden
     ));
     assert!(matches!(
         f.request(Command::Retired {
+            stats: None,
             reservation: f.reservation,
             turn: Some(delivery.turn)
         }),
@@ -493,6 +501,7 @@ fn forged_thread_and_stale_retirement_cannot_touch_a_new_reservation() {
     let issued = f.mint(None);
     assert!(matches!(
         f.request(Command::Retired {
+            stats: None,
             reservation: f.reservation,
             turn: None
         }),
@@ -506,6 +515,7 @@ fn forged_thread_and_stale_retirement_cannot_touch_a_new_reservation() {
     f.reservation = reservation;
     assert!(matches!(
         f.request(Command::Retired {
+            stats: None,
             reservation: old,
             turn: None
         }),
@@ -537,6 +547,7 @@ fn lost_claim_reply_does_not_strand_a_running_turn_after_confirmed_retirement() 
     let mut f = Fixture::new();
     let issued = f.mint(None);
     let _lost = f.request(Command::Claim {
+        provenance: None,
         reservation: f.reservation,
         session: issued.session,
         resume: Resume::Rebuilt,
@@ -545,6 +556,7 @@ fn lost_claim_reply_does_not_strand_a_running_turn_after_confirmed_retirement() 
     assert_eq!(f.db.status().unwrap().running_turns, 1);
     assert!(matches!(
         f.request(Command::Retired {
+            stats: None,
             reservation: f.reservation,
             turn: None
         }),

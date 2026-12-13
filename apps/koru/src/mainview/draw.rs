@@ -365,6 +365,15 @@ impl MainView {
                     TabView::Settings(s) => {
                         View::draw(s, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::BotMetrics(f) => View::draw(
+                        f.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Feedback(f) => {
                         View::draw(f, scene, workspace, images, leaf_root, caret_on, local)
                     }

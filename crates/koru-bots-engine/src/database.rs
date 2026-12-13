@@ -15,7 +15,7 @@ use crate::Error;
 pub const DATABASE_NAME: &str = "engine.db";
 pub(crate) const SCHEMA: Schema = Schema {
     database: DATABASE_NAME,
-    understood: 8,
+    understood: 9,
     migrations: &[
         Migration {
             rebuild_tables: false,
@@ -77,6 +77,13 @@ pub(crate) const SCHEMA: Schema = Schema {
             sql: include_str!("../migrations/008_room_floor.sql"),
             columns: &[],
         },
+        Migration {
+            rebuild_tables: false,
+            to: 9,
+            name: "009_bot_metrics.sql",
+            sql: include_str!("../migrations/009_bot_metrics.sql"),
+            columns: &[],
+        },
     ],
 };
 
@@ -84,6 +91,7 @@ pub(crate) const SCHEMA: Schema = Schema {
 pub struct Database {
     pub(crate) connection: Connection,
     assign_summary_rev: Arc<AtomicU64>,
+    metrics_dirty: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl Database {
@@ -107,7 +115,39 @@ impl Database {
         let revision = assign_summary_rev.clone();
         let changed = Arc::new(AtomicBool::new(false));
         let dirty = changed.clone();
+        // Update hooks run before commit. The actor consumes only committed
+        // flags between commands, after SQLite has returned to the caller.
+        let staged = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let updates = staged.clone();
+        let metrics_dirty = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let committed = metrics_dirty.clone();
         connection.update_hook(Some(move |_, _: &str, table: &str, _| {
+            let bits = match table {
+                "turns"
+                | "threads"
+                | "thread_assignments"
+                | "bots"
+                | "room_floor"
+                | "routines"
+                | "routine_occurrences"
+                | "operations"
+                | "outputs"
+                | "tool_calls"
+                | "questions"
+                | "deliveries"
+                | "delivery_obligations"
+                | "obligations"
+                | "participants"
+                | "messages"
+                | "metrics_retained_turns"
+                | "metrics_retained_turn_tools"
+                | "metrics_retained_routine_runs" => 3,
+                "inbox" | "team" | "workers" => 2,
+                _ => 0,
+            };
+            if bits != 0 {
+                updates.fetch_or(bits, Ordering::Relaxed);
+            }
             if matches!(
                 table,
                 "thread_assignments"
@@ -127,17 +167,28 @@ impl Database {
             }
         }))?;
         let pending = changed.clone();
+        let committing = staged.clone();
         connection.commit_hook(Some(move || {
+            committed.fetch_or(committing.swap(0, Ordering::Relaxed), Ordering::Release);
             if pending.swap(false, Ordering::Relaxed) {
                 revision.fetch_add(1, Ordering::Relaxed);
             }
             false
         }))?;
-        connection.rollback_hook(Some(move || changed.store(false, Ordering::Relaxed)))?;
+        connection.rollback_hook(Some(move || {
+            changed.store(false, Ordering::Relaxed);
+            staged.store(0, Ordering::Relaxed);
+        }))?;
         Ok(Self {
             connection,
             assign_summary_rev,
+            metrics_dirty,
         })
+    }
+
+    pub(crate) fn take_metrics_changes(&self) -> (bool, bool) {
+        let bits = self.metrics_dirty.swap(0, Ordering::AcqRel);
+        (bits & 1 != 0, bits & 2 != 0)
     }
 
     pub fn assign_summary_rev(&self) -> u64 {

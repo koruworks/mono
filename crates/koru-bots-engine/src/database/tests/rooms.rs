@@ -78,7 +78,7 @@ fn intact(c: &Connection, version: i64) {
 #[test]
 fn populated_thread_rebuild_preserves_history_and_room_updates_invalidate_summaries() {
     let mut c = populated_v7();
-    koru_sqlite::migrate(DATABASE_NAME, 8, SCHEMA.migrations, &mut c).unwrap();
+    koru_sqlite::migrate(DATABASE_NAME, 8, &SCHEMA.migrations[..8], &mut c).unwrap();
     intact(&c, 8);
     for column in ["priority", "recipient_ordinal"] {
         assert!(koru_sqlite::has_column(DATABASE_NAME, &c, "inbox", column).unwrap());

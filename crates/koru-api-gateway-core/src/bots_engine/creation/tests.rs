@@ -5,6 +5,7 @@ mod lifecycle;
 mod lists;
 mod memory;
 mod permissions;
+mod purge;
 mod readiness;
 mod recovery;
 mod routines;
@@ -190,7 +191,8 @@ impl Fixture {
         let abandon = Arc::new(AtomicBool::new(false));
         let flag = abandon.clone();
         let gateway = Gateway {
-            assignment_status: Arc::new(|| None),
+            engine_status: Arc::new(|| None),
+            metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             attachments: Arc::new(move |request| {
                 koru_bots_engine::attachments::handle(
                     &mut attachment_database.lock().unwrap().0,

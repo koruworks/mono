@@ -76,6 +76,11 @@ impl Admission {
         self.sessions.len()
     }
 
+    /// Includes unbound starts, idle providers and sessions still retiring.
+    pub(crate) fn any_session(&self, matches: impl FnMut(&SessionKey) -> bool) -> bool {
+        self.sessions.keys().any(matches)
+    }
+
     /// Refresh cancellation after the durable command commits, retaining the
     /// physical reservation until the worker confirms retirement. Pause alone
     /// never stops an already running turn.

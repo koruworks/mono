@@ -10,6 +10,10 @@ impl MainView {
         bot: Option<BotId>,
         action: MenuAction,
     ) -> bool {
+        if action == MenuAction::BotMetrics {
+            use koru_ai_core::bots::MetricsScope;
+            return self.open_metrics(bot.map_or(MetricsScope::Workspace, MetricsScope::Bot));
+        }
         let Some(bot) = bot else {
             return match action {
                 MenuAction::BotTeamPause(_) => self.explore.bots_mut().press_team(),
@@ -112,7 +116,7 @@ impl MainView {
                 let paused = row.is_some_and(|row| row.paused);
                 // Settings, per-Bot Pause/Resume, and the Bot's lifecycle
                 // (Archive / Unarchive and Trash).
-                let mut items = vec![MenuAction::BotSettings];
+                let mut items = vec![MenuAction::BotSettings, MenuAction::BotMetrics];
                 if !archived {
                     items.push(if paused {
                         MenuAction::ResumeBot
@@ -133,6 +137,7 @@ impl MainView {
                 if let Some(control) = self.explore.bots().team().control() {
                     items.push(MenuAction::BotTeamPause(control.words));
                 }
+                items.push(MenuAction::BotMetrics);
                 items.push(MenuAction::BotRooms);
                 items.push(MenuAction::BotArchived(self.explore.bots().archived_open()));
                 items.push(MenuAction::OpenTrash);

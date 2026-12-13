@@ -198,6 +198,7 @@ impl MainView {
                 TabView::Trash(_) => "trash",
                 TabView::Tasks(_) => "tasks",
                 TabView::Settings(_) => "settings",
+                TabView::BotMetrics(_) => "bot_metrics",
                 TabView::Feedback(_) => "feedback",
                 TabView::Diff(_) => "diff",
                 TabView::AiChat(_) => "ai-chat",
@@ -324,6 +325,7 @@ impl MainView {
             | TabView::Trash(_)
             | TabView::Reminders(_)
             | TabView::Diff(_)
+            | TabView::BotMetrics(_)
             | TabView::Feedback(_)
             | TabView::AiChat(_)
             | TabView::Bot(_)

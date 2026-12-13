@@ -35,6 +35,7 @@ pub(super) enum Control {
     Artifacts,
     Add,
     Lead,
+    Metrics,
     Directory,
     TrashDirectory,
     Trash,
@@ -45,11 +46,15 @@ pub(super) enum Control {
     Previous,
     Next,
     Pick(usize),
+    EntryMetrics(usize),
 }
 impl Control {
     fn id(self) -> Id {
         if let Self::Pick(index) = self {
             return Id::model(index as u128, "room-choice");
+        }
+        if let Self::EntryMetrics(index) = self {
+            return Id::model(index as u128, "room-choice-metrics");
         }
         Id::surface(
             SURFACE,
@@ -62,6 +67,7 @@ impl Control {
                 Self::Artifacts => "artifacts",
                 Self::Add => "add",
                 Self::Lead => "lead",
+                Self::Metrics => "room-metrics",
                 Self::Directory => "rooms",
                 Self::TrashDirectory => "trashed-rooms",
                 Self::Trash => "trash",
@@ -71,7 +77,7 @@ impl Control {
                 Self::Back => "back",
                 Self::Previous => "previous",
                 Self::Next => "next",
-                Self::Pick(_) => unreachable!(),
+                Self::Pick(_) | Self::EntryMetrics(_) => unreachable!(),
             },
         )
     }
@@ -87,6 +93,7 @@ impl Control {
                 Self::Artifacts => Key::ArtifactsTitle,
                 Self::Add => Key::RoomPaneAdd,
                 Self::Lead => Key::RoomPaneChoose,
+                Self::Metrics | Self::EntryMetrics(_) => Key::MetricsView,
                 Self::Directory => Key::RoomPaneRooms,
                 Self::TrashDirectory => Key::WorkspacesTrash,
                 Self::Trash => Key::RoomPaneTrash,
@@ -164,6 +171,11 @@ impl Pane {
                 .entry(index)
                 .map(|e| e.label.clone())
                 .unwrap_or_default(),
+            Control::EntryMetrics(index) => self
+                .rooms
+                .entry(index)
+                .map(|entry| format!("{} · {}", c.label(lang), entry.label))
+                .unwrap_or_default(),
             Control::Confirm if !self.rooms.trashed() => t(lang, Key::RoomPaneTrash).to_owned(),
             _ => c.label(lang).to_owned(),
         }
@@ -184,7 +196,12 @@ impl Pane {
         } else if interaction.hot == Some(c.id()) {
             line = line.bg(Surface::Hover)
         }
-        let name = text(label)
+        let visible = if matches!(c, Control::EntryMetrics(_)) {
+            c.label(lang).to_owned()
+        } else {
+            label
+        };
+        let name = text(visible)
             .role(roles::POPOVER_HEADING)
             .ink(Ink::Accent)
             .fill()
@@ -275,7 +292,18 @@ impl Pane {
         }
         for i in 0..rooms::PAGE {
             if self.rooms.entry(i).is_some() {
-                body = body.child(button(Control::Pick(i)));
+                let pick = button(Control::Pick(i));
+                if matches!(self.rooms.screen, Some(Screen::Directory(_))) {
+                    let entry = row("Room").items_center().gap(Space::S2);
+                    let metrics = button(Control::EntryMetrics(i)).fill();
+                    body = body.child(if lang.is_rtl() {
+                        entry.child(metrics).child(pick.fill())
+                    } else {
+                        entry.child(pick.fill()).child(metrics)
+                    });
+                } else {
+                    body = body.child(pick);
+                }
             }
         }
         if self.rooms.entry(0).is_none() && self.rooms.notice.is_none() {
@@ -353,6 +381,7 @@ impl Header {
             Control::Retry,
             Control::Add,
             Control::Lead,
+            Control::Metrics,
             Control::Directory,
             Control::TrashDirectory,
             Control::Trash,
@@ -362,7 +391,7 @@ impl Header {
             Control::Confirm,
         ]
         .into_iter()
-        .chain((0..rooms::PAGE).map(Control::Pick))
+        .chain((0..rooms::PAGE).flat_map(|i| [Control::Pick(i), Control::EntryMetrics(i)]))
         .chain([Control::Previous, Control::Next])
         .filter_map(|c| {
             let r = self.layout.as_ref()?.frame.node(c.id())?.rect;
@@ -431,6 +460,7 @@ impl Pane {
                 Control::Close => Some(icons::WINDOW_CLOSE),
                 Control::Add => Some(icons::PLUS),
                 Control::Open => Some(icons::POP_OUT),
+                Control::Metrics => Some(icons::ACTIVITY),
                 Control::Trash => Some(icons::TRASH),
                 Control::Previous => Some(if rtl {
                     icons::CARET_RIGHT
@@ -516,6 +546,9 @@ impl Pane {
             let mut top = vec![face, label];
             if self.rooms.active() && self.rooms.members() < 8 {
                 top.push(action(engine, Control::Add))
+            }
+            if self.rooms.room.is_some() {
+                top.push(action(engine, Control::Metrics));
             }
             if self.session.is_some() {
                 top.push(action(engine, Control::Open));

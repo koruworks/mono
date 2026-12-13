@@ -1393,6 +1393,9 @@ impl GatewayState {
         if self.sessions_available() {
             capabilities.push(koru_session_api::CAPABILITY.into());
         }
+        if self.bots_engine.get().is_some() {
+            capabilities.push(koru_api_wire::BOTS_METRICS_CAPABILITY.into());
+        }
         if self.artifacts.get().is_some() {
             capabilities.push(koru_artifact_wire::CAPABILITY.into());
         }
@@ -1565,6 +1568,9 @@ impl axum::extract::FromRef<Arc<GatewayState>> for StatusInput {
             ai: state.ai_readiness(),
             engine_boot: None,
             assign_summary_rev: None,
+            metrics_supported: None,
+            metrics_rev: None,
+            metrics_live_rev: None,
         });
         Self {
             ready,
@@ -1578,30 +1584,14 @@ async fn status(
     Extension(principal): Extension<GatewayPrincipal>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    let Some(mut status) = state.ready else {
+    let Some(status) = state.ready else {
         return failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_unavailable",
             "the Store worker is unavailable",
         );
     };
-    if headers
-        .get("x-koru-assignment-status")
-        .is_some_and(|v| v == "1")
-    {
-        if !bots_engine::permitted(&principal) {
-            return failure(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "The assignment status requires Bot management access.",
-            );
-        }
-        if let Some(bots) = state.bots {
-            (status.engine_boot, status.assign_summary_rev) =
-                bots.assignment_status(&principal).await.unzip();
-        }
-    }
-    Json(status).into_response()
+    bots_engine::status(state.bots, &principal, &headers, status).await
 }
 
 async fn shutdown(
@@ -2243,6 +2233,25 @@ pub fn public_openapi() -> serde_json::Value {
         "description":"A bots.manage session may request the engine boot ID and assignment summary revision for visible references.",
         "schema":{"type":"string","enum":["1"]}
     }));
+    parameters.as_array_mut().expect("status parameters").extend([
+        serde_json::json!({
+            "name":"X-Koru-Metrics-Status", "in":"header", "required":false,
+            "description":"A bots.manage session may request workspace access validation, engine boot and Metrics revisions in one probe. Requires X-Koru-Metrics-Workspace.",
+            "schema":{"type":"string","enum":["1"]}
+        }),
+        serde_json::json!({
+            "name":"X-Koru-Metrics-Workspace", "in":"header", "required":false,
+            "description":"Current workspace for a visible Metrics tab.",
+            "schema":{"type":"string","format":"uuid"}
+        }),
+    ]);
+    let responses = &mut document["paths"]["/v1/status"]["get"]["responses"];
+    responses["400"] =
+        serde_json::json!({"description":"Metrics probe needs one valid workspace ID."});
+    responses["403"] =
+        serde_json::json!({"description":"Bot management or workspace access denied."});
+    responses["503"] =
+        serde_json::json!({"description":"The Store or requested Metrics probe is unavailable."});
     let store_search = document["paths"]["/v1/search"].clone();
     document["paths"]["/v1/store/search"] = store_search;
     document["paths"]["/v1/store/search"]["post"]["operationId"] =

@@ -72,6 +72,7 @@ mod assignment;
 mod assignment_pills;
 mod bot_context;
 mod bot_lifecycle;
+mod bot_metrics;
 mod bot_onboard;
 mod bot_roster;
 mod bot_work;
@@ -4494,6 +4495,7 @@ impl MainView {
             return false;
         }
         self.dismiss_stale_assignment_pane();
+        self.sync_metrics();
         // The recorder's v1 set: a tab switch, kind only — which tab is
         // content, and content stays out.
         self.observe_recording_tab_switch();
@@ -5136,6 +5138,7 @@ impl MainView {
             // the Bot is still being delivered: the owner would refuse them
             // (`bot_operation_pending`), and the tab says which change.
             MenuSubject::BotRoster { bot } => match (bot, action) {
+                (_, MenuAction::BotMetrics) => true,
                 (None, MenuAction::BotTeamPause(_)) => self
                     .explore
                     .bots()
@@ -5179,6 +5182,7 @@ impl MainView {
                 MenuAction::ForwardToBot(_) | MenuAction::ForwardToChat(_)
             ),
             MenuSubject::BotConversation { bot, tab, chat } => match action {
+                MenuAction::ViewMetrics => self.asking_bot_tab(*tab, *bot).is_some(),
                 MenuAction::TrashBotConversation => {
                     self.asking_bot_tab(*tab, *bot).is_some_and(|view| {
                         !view.lifecycle_busy() && view.can_trash_conversation(*chat)
@@ -5664,6 +5668,9 @@ impl MainView {
             MenuSubject::Bot { bot, tab } => self.choose_bot_lifecycle(bot, tab, action),
             MenuSubject::Forward { markdown } => self.forward_to(markdown, action),
             MenuSubject::BotConversation { bot, chat, tab } => match action {
+                MenuAction::ViewMetrics if self.asking_bot_tab(tab, bot).is_some() => {
+                    self.open_metrics(koru_ai_core::bots::MetricsScope::Thread(chat))
+                }
                 MenuAction::TrashBotConversation => self.ask_trash_bot_conversation(bot, tab, chat),
                 MenuAction::RenameAiChat => self.start_bot_chat_rename(bot, tab, chat),
                 _ => false,
@@ -12250,6 +12257,7 @@ impl MainView {
                 View::set_mods(h, mods);
                 View::mouse_down(h, doc, lx, ly, ctrl)
             }
+            TabView::BotMetrics(f) => View::mouse_down(f.as_mut(), doc, lx, ly, ctrl),
             TabView::Feedback(f) => View::mouse_down(f, doc, lx, ly, ctrl),
             TabView::Diff(d) => View::mouse_down(d, doc, lx, ly, ctrl),
             TabView::AiChat(a) => {
@@ -12551,6 +12559,7 @@ impl MainView {
             TabView::Reminders(r) => View::mouse_up(r, doc),
             TabView::Settings(s) => View::mouse_up(s, doc),
             TabView::Home(h) => View::mouse_up(h, doc),
+            TabView::BotMetrics(f) => View::mouse_up(f.as_mut(), doc),
             TabView::Feedback(f) => View::mouse_up(f, doc),
             TabView::Diff(d) => View::mouse_up(d, doc),
             TabView::AiChat(a) => View::mouse_up(a, doc),
@@ -13303,7 +13312,10 @@ impl View for MainView {
                 let handled = match view {
                     TabView::Welcome(_) => false,
                     // Settings opens no context menu: every row is one press.
-                    TabView::Settings(_) | TabView::Feedback(_) | TabView::Home(_) => false,
+                    TabView::Settings(_)
+                    | TabView::Feedback(_)
+                    | TabView::BotMetrics(_)
+                    | TabView::Home(_) => false,
                     TabView::Diff(_) => false,
                     // The AI surface draws and handles its own popovers.
                     TabView::AiChat(chat) => chat.context_menu(lx, ly),
@@ -13629,6 +13641,7 @@ impl View for MainView {
             TabView::Reminders(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Settings(s) => View::mouse_double_click(s, doc, lx, ly),
             TabView::Home(h) => View::mouse_double_click(h, doc, lx, ly),
+            TabView::BotMetrics(f) => View::mouse_double_click(f.as_mut(), doc, lx, ly),
             TabView::Feedback(f) => View::mouse_double_click(f, doc, lx, ly),
             TabView::Diff(d) => View::mouse_double_click(d, doc, lx, ly),
             TabView::AiChat(a) => View::mouse_double_click(a, doc, lx, ly),
@@ -13896,6 +13909,7 @@ impl View for MainView {
             TabView::Reminders(r) => View::scroll_by(r, delta),
             TabView::Settings(s) => View::scroll_by(s, delta),
             TabView::Home(h) => View::scroll_by(h, delta),
+            TabView::BotMetrics(f) => View::scroll_by(f.as_mut(), delta),
             TabView::Feedback(f) => View::scroll_by(f, delta),
             TabView::Diff(d) => View::scroll_by(d, delta),
             TabView::AiChat(a) => View::scroll_by(a, delta),
@@ -14248,6 +14262,7 @@ impl View for MainView {
                 TabView::Reminders(r) => View::cursor_icon(r),
                 TabView::Settings(s) => View::cursor_icon(s),
                 TabView::Home(h) => View::cursor_icon(h),
+                TabView::BotMetrics(f) => View::cursor_icon(f.as_ref()),
                 TabView::Feedback(f) => View::cursor_icon(f),
                 TabView::Diff(d) => View::cursor_icon(d),
                 TabView::AiChat(a) => View::cursor_icon(a),
@@ -14518,6 +14533,7 @@ impl View for MainView {
                     TabView::Reminders(r) => View::invalidate(r),
                     TabView::Settings(s) => View::invalidate(s),
                     TabView::Home(h) => View::invalidate(h),
+                    TabView::BotMetrics(f) => View::invalidate(f.as_mut()),
                     TabView::Feedback(f) => View::invalidate(f),
                     TabView::Diff(d) => View::invalidate(d),
                     TabView::AiChat(a) => View::invalidate(a),
@@ -14840,6 +14856,7 @@ impl View for MainView {
 
     fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
+        self.sync_metrics();
         self.first_bot.faces.set_window_focused(focused);
         self.ai_chat.set_window_focused(focused);
         if focused {
@@ -18504,7 +18521,7 @@ impl View for MainView {
         while let Some(request) = self.reminder_preferences.take_startup_request() {
             self.ask_pane(PaneRequest::AnswerReminderStartup(request));
         }
-        let mut view_changed = false;
+        let mut view_changed = self.sync_metrics();
         for (_, group) in self.panes.iter_groups_mut() {
             let (view, doc) = group.tabs_mut().active_mut().doc(ws);
             view_changed |= view.maintain(doc, now);
@@ -19281,6 +19298,7 @@ impl MainView {
             TabView::Reminders(r) => View::key(r, doc, key, text, mods),
             TabView::Settings(s) => View::key(s, doc, key, text, mods),
             TabView::Home(h) => View::key(h, doc, key, text, mods),
+            TabView::BotMetrics(f) => View::key(f.as_mut(), doc, key, text, mods),
             TabView::Feedback(f) => View::key(f, doc, key, text, mods),
             TabView::Diff(d) => View::key(d, doc, key, text, mods),
             TabView::AiChat(a) => View::key(a, doc, key, text, mods),
@@ -22067,6 +22085,7 @@ impl MainView {
             TabView::Reminders(r) => View::mouse_move(r, lx, ly),
             TabView::Settings(s) => View::mouse_move(s, lx, ly),
             TabView::Home(h) => View::mouse_move(h, lx, ly),
+            TabView::BotMetrics(f) => View::mouse_move(f.as_mut(), lx, ly),
             TabView::Feedback(f) => View::mouse_move(f, lx, ly),
             TabView::Diff(d) => View::mouse_move(d, lx, ly),
             TabView::AiChat(a) => View::mouse_move(a, lx, ly),

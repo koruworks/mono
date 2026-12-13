@@ -592,13 +592,13 @@ Returns: nothing. Machine-local and derived: it feeds recent queries and a works
 
 ## POST `/v1/ai/bots/engine`
 
-Read or change engine-owned Bots and conversations
+Read or change engine-owned Bots and conversations and inspect workspace Metrics
 
 Returns: An owner-scoped read, revision-checked durable receipt, or explicit live-feed gap. Available only when the supervised Bots engine is composed; no legacy data is read.
 
 ## POST `/v1/ai/bots`
 
-Create or configure an engine-owned Bot, manage its Library and Routines, pause, archive, trash or restore it, and list its conversations and activity
+Manage an engine-owned Bot, its Library and Routines, list conversations and activity, and inspect workspace Metrics
 
 Returns: Native engine configuration, revision-checked receipts, Library page bindings, Routine observations and controls, conversation references or lifecycle progress. New Routines are enabled by default. Library pages provide context without granting edit permission. Conversation history and messages use the Bot thread API; ordinary AI chats and Runs do not execute Bot work.
 

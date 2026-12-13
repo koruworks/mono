@@ -175,6 +175,12 @@ fn page<T: Serialize>(
 pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, Error> {
     let c = &db.connection;
     match query {
+        // Only the worker's independent WAL reader serves these. Never fall
+        // back to scanning history on the writer if that reader is absent.
+        Query::MetricsOverview(_)
+        | Query::MetricsLive(_)
+        | Query::MetricsBotsPage(_)
+        | Query::MetricsRoutinesPage(_) => Err(Error::EngineUnavailable),
         Query::AssignmentOrigins {
             workspace_id,
             document_id,
@@ -248,6 +254,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             };
             value(ControlReceipt { request, bot, kind })
         }
+        Query::PurgeReceipt { purge } => value(purge.receipt(c, who)?),
         Query::ChangeReceipt { id, action } => {
             change::authorize(c, who, &action)?;
             let digest = messages::receipts::digest("person-change", &action)?;

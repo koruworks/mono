@@ -66,7 +66,7 @@ impl History {
         c.execute_batch(&format!(
             "
             INSERT INTO bots(id,owner,name,settings,access,knowledge_pages,visibility)
-                VALUES ('{bot}','owner','Analyst',x'7b7d',x'7b7d',x'5b5d','private');
+                VALUES ('{bot}','owner','Analyst',x'7b7d',CAST(json_object('workspace','{workspace}') AS BLOB),x'5b5d','private');
             INSERT INTO threads(id,bot,kind,title,lifecycle)
                 VALUES ('{thread}','{bot}','{kind}','Report','active');
             INSERT INTO participants(thread,participant,kind)

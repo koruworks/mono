@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: MPL-2.0
+//! One transient tab. Only the focused, visible tab owns a polling deadline.
+mod state;
+#[cfg(test)]
+mod tests;
+mod view;
+use super::roster::RosterBot;
+use koru_ai_core::{WorkspaceId, bots::*};
+use koru_core::schema::WorkspaceDoc;
+use koru_draw::{
+    ImageCache,
+    el::{Frame, FrameCx, Interaction, Key as Id, TextCache},
+    geometry::Rect,
+    text::TextEngine,
+};
+use koru_i18n::Key;
+use koru_workspace::Workspace;
+use koru_workspace_host::View;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+use vello::{Scene, kurbo::Affine};
+use winit::{
+    event::MouseScrollDelta,
+    keyboard::{Key as Input, ModifiersState, NamedKey},
+};
+
+const LIST: Id = Id::surface("metrics", "scroll");
+const RANGE: Id = Id::surface("metrics", "range");
+const RANGES: [MetricsRange; 4] = [
+    MetricsRange::Day,
+    MetricsRange::Week,
+    MetricsRange::Month,
+    MetricsRange::AllTime,
+];
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Action {
+    Range,
+    Clear,
+    Refresh,
+    Bot(BotId),
+    More,
+    Previous,
+    Sort(MetricsSort),
+}
+impl Action {
+    fn id(self) -> Id {
+        Id::surface(
+            "metrics",
+            match self {
+                Self::Range => return RANGE,
+                Self::Clear => "clear",
+                Self::Refresh => "refresh",
+                Self::More => "next",
+                Self::Previous => "previous",
+                Self::Bot(b) => return Id::model(b.as_uuid().as_u128(), "bot-metrics"),
+                Self::Sort(k) => match k {
+                    MetricsSort::Name => "name",
+                    MetricsSort::Tokens => "tokens",
+                    MetricsSort::Turns => "turns",
+                    MetricsSort::ActiveTime => "active",
+                    MetricsSort::Pages => "pages",
+                },
+            },
+        )
+    }
+}
+
+pub(crate) struct MetricsView {
+    state: state::State,
+    engine: TextEngine,
+    cache: TextCache,
+    viewport: (f32, f32),
+    frame: Option<Frame>,
+    actions: Vec<Action>,
+    segments: Vec<Rect>,
+    focus: Option<Action>,
+    hot: Option<Action>,
+    scroll: f32,
+    drag: Option<f32>,
+}
+
+impl MetricsView {
+    fn instance(&self, id: Id) -> u64 {
+        let mut r = koru_workspace_host::accessibility::Revision::new();
+        r.uuid(self.state.workspace.as_uuid()).str(&format!(
+            "{:?}/{:?}/{id:?}",
+            self.state.scope, self.state.range
+        ));
+        r.finish()
+    }
+    pub(crate) fn controls(&self) -> Vec<(u64, String, Rect, bool)> {
+        let mut result = vec![];
+        if let Some(frame) = &self.frame {
+            for n in &frame.nodes {
+                if let (Some(id), Some(koru_draw::el::Name::Text(label))) = (n.key, &n.label) {
+                    result.push((self.instance(id), label.clone(), n.rect, n.focusable));
+                }
+            }
+        }
+        result
+    }
+    pub(crate) fn focused_id(&self) -> Option<u64> {
+        self.focus.map(|a| self.instance(a.id()))
+    }
+    pub(crate) fn accessible_action(&mut self, id: u64, action: accesskit::Action) -> bool {
+        let Some(a) = self
+            .actions
+            .iter()
+            .copied()
+            .find(|a| self.instance(a.id()) == id)
+        else {
+            return false;
+        };
+        match action {
+            accesskit::Action::Click => self.activate(a),
+            accesskit::Action::Focus => {
+                self.focus = Some(a);
+                if let Some((_, offset)) = self.frame.as_ref().and_then(|f| f.reveal(a.id())) {
+                    self.scroll = offset;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn revise(&self, r: &mut koru_workspace_host::accessibility::Revision) {
+        r.str(&format!(
+            "{:?}/{:?}/{:?}/{:?}",
+            self.focus,
+            self.state.notice,
+            self.scroll,
+            self.state.data.as_ref().map(|d| d.updated)
+        ));
+    }
+    pub fn new(ws: WorkspaceId, scope: MetricsScope) -> Self {
+        Self {
+            state: state::State::new(ws, scope),
+            engine: TextEngine::new(),
+            cache: TextCache::default(),
+            viewport: (0., 0.),
+            frame: None,
+            actions: vec![],
+            segments: vec![],
+            focus: None,
+            hot: None,
+            scroll: 0.,
+            drag: None,
+        }
+    }
+    fn reset(&mut self) {
+        self.state.clear();
+        self.frame = None;
+        self.actions.clear();
+        self.scroll = 0.;
+        self.hot = None;
+        self.focus = None;
+    }
+    pub fn open(&mut self, ws: WorkspaceId, scope: MetricsScope) {
+        self.state.workspace = ws;
+        self.state.scope = scope;
+        self.reset();
+    }
+    pub fn visibility(&mut self, ws: Option<WorkspaceId>, focused: bool) -> bool {
+        let visible = focused && ws.is_some();
+        if let Some(ws) = ws.filter(|w| *w != self.state.workspace) {
+            self.open(ws, MetricsScope::Workspace);
+        } else if visible == self.state.visible {
+            return false;
+        }
+        self.state.visible = visible;
+        self.reset();
+        true
+    }
+    pub fn take_target(&mut self) -> Option<RosterBot> {
+        self.state.target.take()
+    }
+    fn activate(&mut self, a: Action) -> bool {
+        match a {
+            Action::Refresh => self.reset(),
+            Action::Clear => self.open(self.state.workspace, MetricsScope::Workspace),
+            Action::Range => return self.range(1),
+            Action::Bot(id) => self.state.start(Some(id)),
+            Action::Sort(sort) => {
+                self.state.descending = self.state.sort != sort || !self.state.descending;
+                self.state.sort = sort;
+                self.state.cursor = None;
+                self.state.previous.clear();
+                self.state.start(None);
+            }
+            Action::More => {
+                let Some(cursor) = self.state.data.as_ref().and_then(|d| d.bots.next.clone())
+                else {
+                    return false;
+                };
+                self.state.previous.push(self.state.cursor.replace(cursor));
+                self.state.start(None);
+            }
+            Action::Previous => {
+                let Some(cursor) = self.state.previous.pop() else {
+                    return false;
+                };
+                self.state.cursor = cursor;
+                self.state.start(None);
+            }
+        }
+        true
+    }
+    fn range(&mut self, delta: i32) -> bool {
+        let i = RANGES
+            .iter()
+            .position(|r| *r == self.state.range)
+            .unwrap_or_default();
+        self.state.range = RANGES[(i as i32 + delta).rem_euclid(4) as usize];
+        self.reset();
+        self.focus = Some(Action::Range);
+        true
+    }
+    fn hit(&self, x: f32, y: f32) -> Option<Action> {
+        let id = self.frame.as_ref()?.hit_at(x, y)?;
+        self.actions.iter().copied().find(|a| a.id() == id)
+    }
+}
+impl View for MetricsView {
+    fn key(
+        &mut self,
+        _: &mut WorkspaceDoc,
+        key: &Input,
+        _: Option<&str>,
+        mods: ModifiersState,
+    ) -> bool {
+        if self.focus == Some(Action::Range)
+            && matches!(
+                key,
+                Input::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
+            )
+        {
+            return self.range(
+                if matches!(key, Input::Named(NamedKey::ArrowLeft))
+                    != crate::format::lang().is_rtl()
+                {
+                    -1
+                } else {
+                    1
+                },
+            );
+        }
+        match key {
+            Input::Named(NamedKey::Tab | NamedKey::ArrowDown | NamedKey::ArrowUp)
+                if !self.actions.is_empty() =>
+            {
+                let back = mods.shift_key() || matches!(key, Input::Named(NamedKey::ArrowUp));
+                let n = self.actions.len();
+                let i = self
+                    .actions
+                    .iter()
+                    .position(|a| Some(*a) == self.focus)
+                    .map_or(if back { n - 1 } else { 0 }, |i| {
+                        if back { (i + n - 1) % n } else { (i + 1) % n }
+                    });
+                let a = self.actions[i];
+                self.focus = Some(a);
+                if let Some((_, v)) = self.frame.as_ref().and_then(|f| f.reveal(a.id())) {
+                    self.scroll = v.max(0.);
+                }
+                true
+            }
+            Input::Named(NamedKey::Enter | NamedKey::Space) => {
+                self.focus.is_some_and(|a| self.activate(a))
+            }
+            Input::Named(NamedKey::Home) => {
+                self.scroll = 0.;
+                true
+            }
+            Input::Named(NamedKey::End) => {
+                self.scroll = f32::MAX;
+                true
+            }
+            Input::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                self.scroll = (self.scroll
+                    + if matches!(key, Input::Named(NamedKey::PageUp)) {
+                        -self.viewport.1
+                    } else {
+                        self.viewport.1
+                    })
+                .max(0.);
+                true
+            }
+            _ => false,
+        }
+    }
+    fn mouse_down(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32, _: bool) -> bool {
+        if let Some(g) = self.frame.as_ref().and_then(|f| f.scrollbar(LIST))
+            && g.on_thumb(x, y)
+        {
+            self.drag = Some(y - g.thumb_top);
+            return true;
+        }
+        let Some(a) = self.hit(x, y) else {
+            return false;
+        };
+        if a == Action::Range {
+            if let Some(i) = self.segments.iter().position(|r| r.contains(x, y)) {
+                self.state.range = RANGES[if crate::format::lang().is_rtl() {
+                    3 - i
+                } else {
+                    i
+                }];
+                self.reset();
+            }
+            return true;
+        }
+        self.activate(a)
+    }
+    fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(grab) = self.drag
+            && let Some(v) = self
+                .frame
+                .as_ref()
+                .and_then(|f| f.drag_offset(LIST, y, grab))
+        {
+            self.scroll = v;
+            return true;
+        }
+        let hot = self.hit(x, y);
+        let changed = self.hot != hot;
+        self.hot = hot;
+        changed
+    }
+    fn mouse_up(&mut self, _: &mut WorkspaceDoc) -> bool {
+        self.drag.take().is_some()
+    }
+    fn mouse_double_click(&mut self, _: &WorkspaceDoc, _: f32, _: f32) -> bool {
+        false
+    }
+    fn scroll_by(&mut self, d: MouseScrollDelta) {
+        self.scroll = (self.scroll
+            - match d {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    y * koru_draw::theme::role::ui().metrics.line_height * 3.
+                }
+                MouseScrollDelta::PixelDelta(p) => p.y as f32,
+            })
+        .max(0.);
+    }
+    fn set_viewport(&mut self, w: f32, h: f32) {
+        self.viewport = (w, h);
+    }
+    fn adopt(&mut self, _: &WorkspaceDoc) {}
+    fn reseat(&mut self, _: &WorkspaceDoc) {
+        self.reset();
+    }
+    fn invalidate(&mut self) {
+        self.cache.clear();
+        self.frame = None;
+    }
+    fn maintenance_deadline(&self) -> Option<Instant> {
+        self.state.deadline()
+    }
+    fn maintain(&mut self, _: &mut WorkspaceDoc, now: Instant) -> bool {
+        let changed = self.state.tick(now);
+        if changed {
+            self.frame = None;
+            self.actions.clear();
+            if self.state.notice.is_some() {
+                self.focus = None;
+                self.cache.clear();
+            }
+        }
+        changed
+    }
+    fn draw(
+        &mut self,
+        scene: &mut Scene,
+        _: &Workspace,
+        _: &ImageCache,
+        root: Affine,
+        _: bool,
+        _: (f32, f32),
+    ) {
+        let lang = crate::format::lang();
+        let interaction = Interaction {
+            hot: self.hot.map(Action::id),
+            pressed: None,
+            focused: self.focus.map(Action::id),
+        };
+        self.actions.clear();
+        let (tree, labels) = view::tree(
+            &self.state,
+            &mut self.engine,
+            &mut self.actions,
+            lang,
+            self.viewport.0,
+            self.scroll,
+            interaction,
+        );
+        let frame = tree.layout(
+            &mut self.engine,
+            &mut self.cache,
+            Rect::new(0., 0., self.viewport.0, self.viewport.1),
+            FrameCx::root().with_interaction(interaction),
+        );
+        if let Some((_, offset)) = frame.node(LIST).and_then(|n| n.scroll) {
+            self.scroll = offset;
+        }
+        if let Some(node) = frame.node(RANGE) {
+            self.segments = super::view::controls::segments(&mut self.engine, &labels, node.rect);
+        }
+        frame.paint(&tree, scene, root, &mut self.engine);
+        self.frame = Some(frame);
+    }
+}

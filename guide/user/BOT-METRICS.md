@@ -1,0 +1,17 @@
+# Bot metrics on Windows
+
+Open **Bots → … → Metrics** beside the team pause control. The tab shows consumption for the current workspace. Right-click a Bot and choose **Metrics** for that Bot alone. Choose **View metrics** on a conversation or assignment, or the activity icon in a Room, to see everyone’s share of that conversation. These actions reuse the same tab. Clear the scope chip to return to all Bots.
+
+A conversation with five Bots might have spent 100,000 tokens. If CTO spent 25,000 of those and another 60,000 in a separate chat, this conversation shows 25,000 for CTO. Opening CTO’s own metrics includes both chats. Select a surviving Bot row to open that Bot.
+
+## What the counters mean
+
+- **24h** rolls with the clock. **7d** and **30d** include today and follow local calendar days. **All** groups long histories into larger intervals. Turn consumption belongs to the time work started.
+- **Live status** describes current work. Device slots are shared across workspaces. Settled turns include answers, stops and failures, including a failed attempt waiting for Retry. A pending question alone does not settle a turn.
+- **Tokens** include only reported usage. Some providers include cached input in their input count. Others report it separately. The total counts it once either way. Reasoning is part of output. Unsplit amounts indicate that the provider did not supply a reliable breakdown. Coverage tells you how many turns contributed measurements.
+- **Active time** adds measured turn durations. Concurrent Bots can accumulate more time than the elapsed time on the clock. Average time divides by measured turns. Last context shows the latest reported sample in the range.
+- **Pages** counts recorded page outputs. Tool time adds measured calls, including overlapping calls. These numbers describe work and token consumption. They do not estimate a bill.
+
+## Trash and privacy
+
+Archived and trashed Bots appear in an inactive subtotal. Deleting a Bot forever moves its contribution into a permanent deletion subtotal. Deleting a conversation removes its filter, while its usage still contributes to the workspace and surviving Bots. The local engine keeps measurements and launch identity without the deleted names, messages or raw tool labels. It cannot restore statistics for work purged before this feature was installed.

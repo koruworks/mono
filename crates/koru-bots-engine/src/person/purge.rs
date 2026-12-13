@@ -11,12 +11,131 @@
 //! - Rooms, their history and their files, until the person explicitly
 //!   deletes the Room, even if all its Bots are gone.
 //! - the receipts of commands about it, so a replay answers as before.
+//! - content-free usage totals, stripped of the removed identities.
 //!
 //! The answer names the conversations removed, so their attached files can
 //! go, and the Bot's Role and Memory pages, which leave with it. Files and
 //! pages are removed by the caller: the engine holds no file or page effect.
 use super::*;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+/// Exact deletion and replay identity, including the reviewed Room state.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Purge {
+    Bot {
+        id: Uuid,
+        bot: Uuid,
+    },
+    Thread {
+        id: Uuid,
+        bot: Option<Uuid>,
+        thread: Uuid,
+        room: Option<RoomConfirmation>,
+    },
+}
+
+impl Purge {
+    fn key(self) -> Result<(Uuid, [u8; 32]), Error> {
+        let (id, digest) = match self {
+            Self::Bot { id, bot } => (id, messages::receipts::digest("purge-bot", &bot)?),
+            Self::Thread {
+                id,
+                bot,
+                thread,
+                room,
+            } => (
+                id,
+                match room {
+                    Some(confirmed) => {
+                        messages::receipts::digest("purge-room", &(bot, thread, confirmed))?
+                    }
+                    None => messages::receipts::digest("purge-thread", &(bot, thread))?,
+                },
+            ),
+        };
+        if id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        Ok((id, digest))
+    }
+
+    pub(super) fn receipt(
+        self,
+        c: &Connection,
+        who: &Person,
+    ) -> Result<Option<Receipt<Purged>>, Error> {
+        let (id, digest) = self.key()?;
+        let answer = messages::receipts::find(c, &who.receipt_subject(), id, &digest)?;
+        Ok(answer.map(|answer| Receipt {
+            answer,
+            replayed: true,
+        }))
+    }
+
+    /// The actor may park a valid request while providers retire. Return
+    /// without holding a transaction, then recheck every guard on wake.
+    pub(crate) fn attempt(
+        self,
+        db: &mut Database,
+        who: &Person,
+        now: i64,
+        begin: impl FnOnce() -> Result<bool, Error>,
+        stop: impl FnOnce(Uuid) -> Result<(), Error>,
+    ) -> Result<Option<Receipt<Purged>>, Error> {
+        let tx = db.connection.transaction()?;
+        // Check replay first, since the original owner rows may be gone.
+        if let Some(receipt) = self.receipt(&tx, who)? {
+            return Ok(Some(receipt));
+        }
+        let mut answer = match self {
+            Self::Bot { bot, .. } => validate_bot(&tx, who, bot)?,
+            Self::Thread {
+                bot, thread, room, ..
+            } => validate_thread(&tx, who, bot, thread, room)?,
+        };
+        if !begin()? {
+            return Ok(None);
+        }
+        tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
+        tx.execute_batch(SETUP)?;
+        let deleted_bot = match self {
+            Self::Bot { bot, .. } => {
+                // Trash already revoked credentials. Enforce that fence here
+                // too, without opening interrupt_worker's nested transaction.
+                tx.execute(
+                    "UPDATE credentials SET revoked=1 WHERE bot=?1 AND revoked=0",
+                    [bot.to_string()],
+                )?;
+                stop(bot)?;
+                select_bot(&tx, who, bot, now)?;
+                answer.threads = threads(&tx)?;
+                Some(bot)
+            }
+            Self::Thread { thread, .. } => {
+                tx.execute(
+                    "INSERT INTO purge_threads VALUES (?1)",
+                    [thread.to_string()],
+                )?;
+                None
+            }
+        };
+        let bot_key = deleted_bot
+            .map(|bot| format!("'{bot}'"))
+            .unwrap_or_else(|| "''".into());
+        tx.execute_batch(&SELECT_PURGE.replace("?1", &bot_key))?;
+        crate::metrics::archive_departing(&tx, deleted_bot)?;
+        tx.execute_batch(&DELETE_PURGE.replace("?1", &bot_key))?;
+        let (command, digest) = self.key()?;
+        messages::receipts::save(&tx, &who.receipt_subject(), command, &digest, &answer, now)?;
+        tx.commit()?;
+        Ok(Some(Receipt {
+            answer,
+            replayed: false,
+        }))
+    }
+}
 
 /// What a delete forever removed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,9 +164,11 @@ DELETE FROM purge_threads; DELETE FROM purge_turns; DELETE FROM purge_messages;"
 /// Remove every row of the conversations in `purge_threads`, and — for a
 /// whole Bot, `?1` — every row of the Bot's anywhere else. The references
 /// are checked once, at the commit.
-const REMOVE: &str = "
+const SELECT_PURGE: &str = "
 INSERT INTO purge_turns SELECT id FROM turns WHERE bot=?1 OR thread IN (SELECT id FROM purge_threads);
-INSERT INTO purge_messages SELECT id FROM messages WHERE thread IN (SELECT id FROM purge_threads);
+INSERT INTO purge_messages SELECT id FROM messages WHERE thread IN (SELECT id FROM purge_threads);";
+
+const DELETE_PURGE: &str = "
 UPDATE threads SET origin_thread=NULL,origin_message=NULL
  WHERE origin_thread IN (SELECT id FROM purge_threads) AND id NOT IN (SELECT id FROM purge_threads);
 UPDATE routine_occurrences SET handled_by_message=NULL WHERE handled_by_message IN (SELECT id FROM purge_messages);
@@ -96,8 +217,7 @@ fn threads(c: &Connection) -> Result<Vec<Uuid>, Error> {
         .collect()
 }
 
-/// **Delete a Bot in Trash forever.** Its work was settled when it went to
-/// Trash; any worker still alive has been stopped by the caller.
+/// Direct execution for embedders without a worker pool.
 pub(crate) fn bot(
     db: &mut Database,
     who: &Person,
@@ -105,19 +225,12 @@ pub(crate) fn bot(
     bot: Uuid,
     now: i64,
 ) -> Result<Receipt<Purged>, Error> {
-    if command.is_nil() {
-        return Err(Error::InvalidRequest);
-    }
-    let digest = messages::receipts::digest("purge-bot", &bot)?;
-    let subject = who.receipt_subject();
-    let tx = db.connection.transaction()?;
-    // Before the owner check: once deleted there is no Bot to own.
-    if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
-        return Ok(Receipt {
-            answer,
-            replayed: true,
-        });
-    }
+    Purge::Bot { id: command, bot }
+        .attempt(db, who, now, || Ok(true), |_| Ok(()))?
+        .ok_or(Error::TurnRunning)
+}
+
+fn validate_bot(tx: &Connection, who: &Person, bot: Uuid) -> Result<Purged, Error> {
     let row: Option<(String, String, Option<String>, Option<String>, Vec<u8>)> = tx
         .query_row(
             "SELECT owner,lifecycle,role_page,memory_page,access FROM bots WHERE id=?1",
@@ -139,8 +252,20 @@ pub(crate) fn bot(
     let workspace = access["workspace"]
         .as_str()
         .and_then(|w| Uuid::parse_str(w).ok());
-    tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
-    tx.execute_batch(SETUP)?;
+    Ok(Purged {
+        bot: Some(bot),
+        whole: true,
+        threads: Vec::new(),
+        workspace,
+        pages: [role, memory]
+            .into_iter()
+            .flatten()
+            .filter_map(|page| Uuid::parse_str(&page).ok())
+            .collect(),
+    })
+}
+
+fn select_bot(tx: &Transaction<'_>, who: &Person, bot: Uuid, now: i64) -> Result<(), Error> {
     // An unsubmitted reservation is private to the exact original selection.
     // Retire it even if the deleted Bot was not the first assignee.
     let drafts = tx
@@ -153,7 +278,7 @@ pub(crate) fn bot(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for draft in drafts {
-        messages::assignment::remove_draft(&tx, &who.owner, &draft)?;
+        messages::assignment::remove_draft(tx, &who.owner, &draft)?;
         tx.execute("INSERT INTO purge_threads VALUES (?1)", [draft])?;
     }
     // Preserve attribution independently of artifacts, including people
@@ -200,24 +325,7 @@ pub(crate) fn bot(
              WHERE p.thread=t.id AND p.kind='bot' AND p.participant<>?1)",
         [bot.to_string()],
     )?;
-    let answer = Purged {
-        bot: Some(bot),
-        whole: true,
-        threads: threads(&tx)?,
-        workspace,
-        pages: [role, memory]
-            .into_iter()
-            .flatten()
-            .filter_map(|page| Uuid::parse_str(&page).ok())
-            .collect(),
-    };
-    tx.execute_batch(&REMOVE.replace("?1", &format!("'{bot}'")))?;
-    messages::receipts::save(&tx, &subject, command, &digest, &answer, now)?;
-    tx.commit()?;
-    Ok(Receipt {
-        answer,
-        replayed: false,
-    })
+    Ok(())
 }
 
 /// **Delete one conversation in Trash forever.** The Bot and its other
@@ -231,22 +339,24 @@ pub(crate) fn thread(
     room: Option<RoomConfirmation>,
     now: i64,
 ) -> Result<Receipt<Purged>, Error> {
-    if command.is_nil() {
-        return Err(Error::InvalidRequest);
+    Purge::Thread {
+        id: command,
+        bot,
+        thread,
+        room,
     }
-    let digest = match room {
-        Some(confirmed) => messages::receipts::digest("purge-room", &(bot, thread, confirmed))?,
-        None => messages::receipts::digest("purge-thread", &(bot, thread))?,
-    };
-    let subject = who.receipt_subject();
-    let tx = db.connection.transaction()?;
-    if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
-        return Ok(Receipt {
-            answer,
-            replayed: true,
-        });
-    }
-    messages::authorize_thread(&tx, who, thread)?;
+    .attempt(db, who, now, || Ok(true), |_| Ok(()))?
+    .ok_or(Error::TurnRunning)
+}
+
+fn validate_thread(
+    tx: &Connection,
+    who: &Person,
+    bot: Option<Uuid>,
+    thread: Uuid,
+    room: Option<RoomConfirmation>,
+) -> Result<Purged, Error> {
+    messages::authorize_thread(tx, who, thread)?;
     if bot.is_some() == room.is_some() {
         return Err(Error::NotAllowed);
     }
@@ -278,25 +388,11 @@ pub(crate) fn thread(
             return Err(Error::Conflict);
         }
     }
-    tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
-    tx.execute_batch(SETUP)?;
-    tx.execute(
-        "INSERT INTO purge_threads VALUES (?1)",
-        [thread.to_string()],
-    )?;
-    let answer = Purged {
+    Ok(Purged {
         bot,
         whole: false,
         threads: vec![thread],
         workspace: None,
         pages: vec![],
-    };
-    // No Bot is removed: `?1` names none.
-    tx.execute_batch(&REMOVE.replace("?1", "''"))?;
-    messages::receipts::save(&tx, &subject, command, &digest, &answer, now)?;
-    tx.commit()?;
-    Ok(Receipt {
-        answer,
-        replayed: false,
     })
 }

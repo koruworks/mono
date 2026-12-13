@@ -112,12 +112,34 @@ pub(crate) fn fail_setup(
     if person_waits {
         return Ok(false);
     }
-    c.execute(
-        "UPDATE routine_occurrences SET state='failed',reason='setup',updated_at_ms=?3
-         WHERE routine=?2 AND state IN ('queued','running') AND message IN
-         (SELECT message FROM obligations WHERE thread=?1 AND state IN ('owed','delivered'))",
+    // An empty Routine thread can also have a failed turn. Stamp the
+    // attempt only when this transaction actually failed a firing.
+    const MATCHING: &str = "WHERE routine=?2 AND state IN ('queued','running') AND message IN
+        (SELECT message FROM obligations WHERE thread=?1 AND state IN ('owed','delivered'))";
+    let manual: Option<bool> = c.query_row(
+        &format!("SELECT MIN(manual) FROM routine_occurrences {MATCHING}"),
+        params![thread.to_string(), routine],
+        |r| r.get(0),
+    )?;
+    let updated = c.execute(
+        &format!("UPDATE routine_occurrences SET state='failed',reason='setup',updated_at_ms=?3 {MATCHING}"),
         params![thread.to_string(), routine, now],
     )?;
+    if updated > 0 {
+        c.execute(
+            "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),
+                '$.routine',?2,'$.routine_manual',json(?3)) AS BLOB) WHERE id=?1",
+            params![
+                turn,
+                routine,
+                if manual == Some(true) {
+                    "true"
+                } else {
+                    "false"
+                }
+            ],
+        )?;
+    }
     c.execute(
         "DELETE FROM inbox WHERE thread=?1 AND message IN
          (SELECT message FROM obligations WHERE thread=?1 AND state IN ('owed','delivered'))",

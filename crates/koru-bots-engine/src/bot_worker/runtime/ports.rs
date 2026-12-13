@@ -5,9 +5,9 @@ use crate::{
     authority::{Binding, Call, Mint, Secret},
     bot_database::{BotDatabase, JournalEntry},
     capacity::Reservation,
-    carrier::{Command, Reply},
+    carrier::{Command, LaunchProvenance, Reply},
     door,
-    messages::{Delivery, Resume, Turn},
+    messages::{Delivery, Resume, RunStats, Turn},
     sessions, workspace,
 };
 use koru_session_protocol::{AgentEvent, DelegationLaunch};
@@ -24,6 +24,7 @@ mod tests;
 pub(super) struct Port {
     instructions: koru_delegate_preamble::session::Configuration,
     assigned: bool,
+    provenance: Option<LaunchProvenance>,
     paths: Arc<super::paths::Paths>,
     pub client: Client,
     pub reservation: Reservation,
@@ -37,6 +38,7 @@ pub(super) struct Port {
 struct State {
     secret: Option<Secret>,
     turn: Option<Turn>,
+    final_stats: Option<RunStats>,
 }
 impl Port {
     pub fn new(
@@ -51,6 +53,7 @@ impl Port {
         Self {
             instructions: Default::default(),
             assigned: false,
+            provenance: None,
             paths,
             client,
             reservation,
@@ -70,8 +73,15 @@ impl Port {
         self.assigned = assigned;
         self
     }
+    pub fn with_provenance(mut self, provenance: LaunchProvenance) -> Self {
+        self.provenance = Some(provenance);
+        self
+    }
     pub fn turn(&self) -> Option<Turn> {
         self.state.lock().ok().and_then(|s| s.turn)
+    }
+    pub fn final_stats(&self) -> Option<RunStats> {
+        self.state.lock().ok().and_then(|s| s.final_stats.clone())
     }
     fn thread(&self, thread: Uuid) -> Result<(), Error> {
         if self.reservation.key.thread == thread {
@@ -233,6 +243,7 @@ impl sessions::Port for Port {
             session,
             resume,
             budget,
+            provenance: self.provenance.clone(),
         })?
         else {
             return Err(Error::InvalidRequest);
@@ -327,15 +338,14 @@ impl sessions::Port for Port {
         }
         Err(Error::EngineUnavailable)
     }
-    fn retired(&self, turn: Turn) -> Result<(), Error> {
+    fn retired(&self, turn: Turn, final_stats: Option<RunStats>) -> Result<(), Error> {
         self.paths.remove(turn.session);
         // The worker manager releases the assignment only after Pool::finished
         // confirms this session thread itself has returned. It also handles
         // failed starts and lost Claim replies whose turn was never received.
-        self.state
-            .lock()
-            .map_err(|_| Error::StorageUnavailable)?
-            .turn = Some(turn);
+        let mut state = self.state.lock().map_err(|_| Error::StorageUnavailable)?;
+        state.turn = Some(turn);
+        state.final_stats = final_stats;
         Ok(())
     }
 }
