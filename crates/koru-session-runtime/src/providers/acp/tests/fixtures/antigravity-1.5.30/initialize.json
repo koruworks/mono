@@ -5,18 +5,22 @@
     "protocolVersion": 1,
     "agentCapabilities": {
       "loadSession": true,
+      "load_session": true,
       "promptCapabilities": {
         "image": true,
         "audio": true,
         "embeddedContext": true
       },
-      "mcpCapabilities": {
-        "http": true,
-        "sse": true
-      },
       "sessionCapabilities": {
+        "resume": {},
+        "close": {},
+        "load": {},
         "list": {},
-        "resume": {}
+        "additionalDirectories": {},
+        "fork": {}
+      },
+      "mcpCapabilities": {
+        "http": true
       },
       "auth": {
         "logout": {}
@@ -37,17 +41,11 @@
         "id": "<login-method-3>",
         "name": "<login>",
         "description": "<login-description>"
-      },
-      {
-        "id": "<login-method-4>",
-        "name": "<login>",
-        "description": "<login-description>"
       }
     ],
     "agentInfo": {
-      "name": "antigravity-acp",
-      "title": "<title>",
-      "version": "1.2.1"
+      "name": "Antigravity ACP Server",
+      "version": "1.5.30"
     }
   }
 }
