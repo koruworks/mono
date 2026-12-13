@@ -5034,9 +5034,10 @@ lists of names that hold on.
 
 Press `Ctrl+F` to open a small search panel at the top-right of the current
 document. It aligns to the page edge in Page or Narrow layout and to the window
-edge in Full width. The query is focused immediately. If text is selected it
-becomes the query; otherwise the tab remembers its last query and matching
-options. Search covers the visible title, prose, lists, tasks, quotes, code,
+edge in Full width. The query is focused immediately with its text selected, so
+you can step through matches right away or start typing to replace it. If text
+is selected in the document it becomes the query; otherwise the tab remembers
+its last query and matching options. Search covers the visible title, prose, lists, tasks, quotes, code,
 rendered table-cell text, and inline-object labels, including linked document
 titles. Each matching inline object counts once and is highlighted across its
 icon and label. Its label stays searchable
