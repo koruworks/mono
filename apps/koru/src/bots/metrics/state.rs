@@ -17,13 +17,33 @@ pub(super) struct Data {
     pub updated: i64,
 }
 type Target = (RosterBot, Option<ChatId>);
-type Response = Result<(Data, Option<Target>), Key>;
+pub(super) struct Live {
+    pub snapshot: MetricsLiveSnapshot,
+    pub zone: SystemZone,
+    pub updated: i64,
+}
+pub(super) enum Update {
+    Live(Box<Live>),
+    Ready(Arc<Data>, Option<Target>),
+    Retry,
+}
+type Response = Result<Update, Key>;
+
+// One last successfully displayed page per period, local to this scope.
+// A pending sort or page request must never be saved as the displayed page.
+struct Saved {
+    data: Arc<Data>,
+    previous: Vec<Option<MetricsCursor>>,
+    routine_previous: Vec<Option<MetricsCursor>>,
+    selected: [Option<u64>; 3],
+}
 
 pub(super) struct State {
     pub workspace: WorkspaceId,
     pub scope: MetricsScope,
     pub range: MetricsRange,
     pub data: Option<Arc<Data>>,
+    pub preview: Option<Box<Live>>,
     pub notice: Option<Key>,
     pub visible: bool,
     pub next: Instant,
@@ -33,11 +53,14 @@ pub(super) struct State {
     pub cursor: Option<MetricsCursor>,
     pub previous: Vec<Option<MetricsCursor>>,
     pub selected: [Option<u64>; 3],
+    pub expanded: Option<usize>,
     pub sort: MetricsSort,
     pub descending: bool,
     requester: Uuid,
     seq: u64,
     rx: Option<mpsc::Receiver<Response>>,
+    saved: [Option<Saved>; RANGES.len()],
+    confirmed: Option<(Arc<Data>, Instant)>,
 }
 
 impl State {
@@ -48,6 +71,7 @@ impl State {
             range: MetricsRange::Month,
             visible: false,
             data: None,
+            preview: None,
             notice: None,
             next: Instant::now(),
             target: None,
@@ -56,18 +80,28 @@ impl State {
             routine_cursor: None,
             routine_previous: vec![],
             selected: [None; 3],
+            expanded: None,
             sort: MetricsSort::Tokens,
             descending: true,
             requester: Uuid::new_v4(),
             seq: 0,
             rx: None,
+            saved: Default::default(),
+            confirmed: None,
         }
     }
     pub fn clear(&mut self) {
+        self.saved = Default::default();
+        self.expanded = None;
+        self.confirmed = None;
+        self.detach();
+    }
+    fn detach(&mut self) {
         // Dropping the receiver invalidates every sibling and navigation
         // result from the previous generation, including the status probe.
         self.rx = None;
         self.data = None;
+        self.preview = None;
         self.selected = [None; 3];
         self.target = None;
         self.notice = None;
@@ -76,6 +110,63 @@ impl State {
         self.routine_previous.clear();
         self.routine_cursor = None;
         self.next = Instant::now();
+    }
+    pub fn index(&self) -> usize {
+        RANGES.iter().position(|r| *r == self.range).unwrap()
+    }
+    pub fn has_cache(&self) -> bool {
+        self.data.is_some() || self.saved.iter().any(Option::is_some)
+    }
+    pub fn suspend(&mut self) {
+        self.confirmed = None;
+        self.park();
+    }
+    fn park(&mut self) {
+        let i = self.index();
+        if let Some(data) = self.data.take() {
+            if data.page.cursor == self.cursor && data.routine_cursor == self.routine_cursor {
+                self.saved[i] = Some(Saved {
+                    data,
+                    previous: std::mem::take(&mut self.previous),
+                    routine_previous: std::mem::take(&mut self.routine_previous),
+                    selected: self.selected,
+                });
+            }
+        }
+        self.detach();
+    }
+    pub fn select(&mut self, range: MetricsRange) {
+        self.park();
+        self.range = range;
+        let Some(saved) = &self.saved[self.index()] else {
+            return;
+        };
+        let data = &saved.data;
+        self.sort = data.page.sort;
+        self.descending = data.page.descending;
+        self.cursor = data.page.cursor.clone();
+        self.routine_cursor = data.routine_cursor.clone();
+        self.previous = saved.previous.clone();
+        self.routine_previous = saved.routine_previous.clone();
+        self.selected = saved.selected;
+        // Rapid range switches share the current visible probe. Returning
+        // from another tab always waits for fresh workspace authorization.
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some((last, until)) = &self.confirmed
+            && Instant::now() < *until
+            && data.valid(
+                last.overview.snapshot.engine_boot,
+                last.overview.snapshot.metrics_rev,
+                &last.zone,
+                now,
+            )
+            && data.live_current(last.live.metrics_live_rev, now)
+            && data.accounts.same_source(&last.accounts)
+            && data.accounts.expires.is_none_or(|at| at > now)
+        {
+            self.data = Some(data.clone());
+            self.next = data.deadline(*until);
+        }
     }
     pub fn deadline(&self) -> Option<Instant> {
         self.visible.then_some(self.next)
@@ -93,10 +184,25 @@ impl State {
                     return false;
                 }
             };
-            self.rx = None;
             self.next = now + Duration::from_secs(5);
             match result {
-                Ok((data, target)) => {
+                Ok(Update::Live(live)) => {
+                    self.preview = Some(live);
+                    self.confirmed = None;
+                    self.notice = None;
+                    self.next = now + Duration::from_millis(25);
+                }
+                Ok(Update::Retry) => {
+                    // A concurrent write invalidated a sibling. Keep the live
+                    // strip and retry the whole report after a short pause.
+                    self.rx = None;
+                    self.confirmed = None;
+                    self.next = now + Duration::from_millis(250);
+                    return false;
+                }
+                Ok(Update::Ready(data, target)) => {
+                    self.rx = None;
+                    let had_preview = self.preview.take().is_some();
                     if self
                         .cursor
                         .as_ref()
@@ -109,22 +215,18 @@ impl State {
                         self.routine_previous.clear();
                         self.routine_cursor = None;
                     }
-                    for at in [
-                        data.accounts.expires,
-                        data.overview.next_window_expiry_ms,
-                        data.live.next_expiry_ms,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        let wait = at
-                            .saturating_sub(chrono::Utc::now().timestamp_millis())
-                            .clamp(50, 5000);
-                        self.next = self.next.min(now + Duration::from_millis(wait as u64));
-                    }
+                    let i = self.index();
+                    self.saved[i] = None;
+                    self.confirmed = Some((data.clone(), self.next));
+                    self.next = data.deadline(self.next);
+                    let unchanged = self
+                        .data
+                        .as_ref()
+                        .is_some_and(|old| Arc::ptr_eq(old, &data));
                     self.target = target;
-                    self.data = Some(Arc::new(data));
+                    self.data = Some(data);
                     self.notice = None;
+                    return !unchanged || had_preview || self.target.is_some();
                 }
                 Err(reason) => {
                     self.clear();
@@ -138,6 +240,17 @@ impl State {
             self.start(None);
         }
         false
+    }
+    #[cfg(test)]
+    pub(super) fn deliver(&mut self, result: Result<Arc<Data>, Key>) -> bool {
+        self.receive(result.map(|d| Update::Ready(d, None)))
+    }
+    #[cfg(test)]
+    pub(super) fn receive(&mut self, result: Response) -> bool {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.rx = Some(rx);
+        assert!(tx.send(result).is_ok());
+        self.tick(Instant::now())
     }
     pub fn start(&mut self, open: Option<Action>) {
         if !self.visible {
@@ -153,21 +266,25 @@ impl State {
                 requester_id: self.requester,
                 request_seq: self.seq,
             },
-            prior: self.data.clone(),
+            prior: self
+                .data
+                .clone()
+                .or_else(|| self.saved[self.index()].as_ref().map(|s| s.data.clone())),
             routine_cursor: self.routine_cursor.clone(),
             cursor: self.cursor.clone(),
             sort: self.sort,
             descending: self.descending,
             open,
         };
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, rx) = mpsc::sync_channel(2);
         self.rx = Some(rx);
-        self.next = Instant::now() + Duration::from_millis(50);
+        let resuming = job.prior.is_some() && self.data.is_none();
+        self.next = Instant::now() + Duration::from_millis(if resuming { 10 } else { 50 });
         if !cfg!(test) {
             let _ = std::thread::Builder::new()
                 .name("koru metrics".into())
                 .spawn(move || {
-                    let _ = tx.send(job.run());
+                    let _ = tx.send(job.run(&tx));
                 });
         }
     }
@@ -206,10 +323,13 @@ fn probe(client: &Client, ws: WorkspaceId) -> Result<GatewayStatus, Key> {
     Ok(status)
 }
 impl Job {
-    fn run(&self) -> Response {
-        self.read(true)
+    fn run(&self, tx: &mpsc::SyncSender<Response>) -> Response {
+        match self.read(tx, true)? {
+            Update::Retry if self.open.is_some() => self.read(tx, false),
+            other => Ok(other),
+        }
     }
-    fn read(&self, retry: bool) -> Response {
+    fn read(&self, tx: &mpsc::SyncSender<Response>, reuse: bool) -> Response {
         let client = super::super::link::connect_checked(crate::search::gateway_root().as_deref())
             .map_err(|err| {
                 if err.code == Code::Forbidden {
@@ -226,17 +346,24 @@ impl Job {
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or(Key::MetricsUnavailable)?;
         let now = self.request.window;
-        let old = self.prior.as_deref().filter(|_| retry).filter(|v| {
-            let s = &v.overview.snapshot;
-            s.engine_boot == boot
-                && Some(s.metrics_rev) == status.metrics_rev
-                && v.zone == zone
-                && now >= v.updated
-                // A long gap between probes indicates suspension. The original
-                // sample may be much older on a quiet, continuously visible tab.
-                && now - v.updated < 15_000
-                && v.overview.next_window_expiry_ms.is_none_or(|at| now < at)
-        });
+        let rev = status.metrics_rev.ok_or(Key::MetricsUnavailable)?;
+        let live_rev = status.metrics_live_rev.ok_or(Key::MetricsUnavailable)?;
+        let prior = self
+            .prior
+            .as_ref()
+            .filter(|v| reuse && v.valid(boot, rev, &zone, now));
+        if let Some(v) = prior
+            && self.open.is_none()
+            && v.page.cursor == self.cursor
+            && v.routine_cursor == self.routine_cursor
+            && v.page.sort == self.sort
+            && v.page.descending == self.descending
+            && v.live_current(live_rev, now)
+            && v.accounts.current(now)
+        {
+            return Ok(Update::Ready(v.clone(), None));
+        }
+        let old = prior.map(Arc::as_ref);
         let call = |command| {
             client
                 .ai()
@@ -255,15 +382,57 @@ impl Job {
                     _ => Key::MetricsUnavailable,
                 })
         };
+        let read_live = |visible_bots| {
+            let r = MetricsLiveRequest {
+                workspace: self.request.workspace,
+                scope: self.request.scope,
+                visible_bots,
+                requester_id: self.request.requester_id,
+                live_seq: self.request.request_seq,
+            };
+            match call(BotCommand::MetricsLive(r))? {
+                BotResponse::MetricsLive(MetricsOutcome::Ready(l))
+                    if l.engine_boot == boot && l.live_seq == self.request.request_seq =>
+                {
+                    Ok(Some(l))
+                }
+                BotResponse::MetricsLive(MetricsOutcome::StaleSnapshot { .. }) => Ok(None),
+                _ => Err(Key::MetricsUnavailable),
+            }
+        };
+        // Both reads use the same worker queue. Ask for the small live
+        // snapshot first so a historical scan cannot delay the running count.
+        let preview = if old.is_none() {
+            let ids = self
+                .prior
+                .iter()
+                .flat_map(|d| d.bots.rows.iter().filter_map(|r| r.bot_id))
+                .collect::<Vec<_>>();
+            let Some(snapshot) = read_live(ids.clone())? else {
+                return Ok(Update::Retry);
+            };
+            let live = Live {
+                snapshot: snapshot.clone(),
+                zone: zone.clone(),
+                updated: now,
+            };
+            if tx.send(Ok(Update::Live(Box::new(live)))).is_err() {
+                return Ok(Update::Retry);
+            }
+            Some((ids, snapshot))
+        } else {
+            None
+        };
         let overview = if let Some(old) = old {
             old.overview.clone()
         } else {
-            let BotResponse::MetricsOverview(MetricsOutcome::Ready(o)) =
-                call(BotCommand::MetricsOverview(self.request.clone()))?
-            else {
-                return Err(Key::MetricsUnavailable);
-            };
-            o
+            match call(BotCommand::MetricsOverview(self.request.clone()))? {
+                BotResponse::MetricsOverview(MetricsOutcome::Ready(o)) => o,
+                BotResponse::MetricsOverview(MetricsOutcome::StaleSnapshot { .. }) => {
+                    return Ok(Update::Retry);
+                }
+                _ => return Err(Key::MetricsUnavailable),
+            }
         };
         let s = &overview.snapshot;
         if s.engine_boot != boot
@@ -288,8 +457,8 @@ impl Job {
         } else {
             let b = match call(BotCommand::MetricsBotsPage(page.clone()))? {
                 BotResponse::MetricsBotsPage(MetricsOutcome::Ready(b)) => b,
-                BotResponse::MetricsBotsPage(MetricsOutcome::StaleSnapshot { .. }) if retry => {
-                    return self.read(false);
+                BotResponse::MetricsBotsPage(MetricsOutcome::StaleSnapshot { .. }) => {
+                    return Ok(Update::Retry);
                 }
                 _ => return Err(Key::MetricsUnavailable),
             };
@@ -314,16 +483,15 @@ impl Job {
                 BotResponse::MetricsRoutinesPage(MetricsOutcome::Ready(r)) if r.snapshot == *s => {
                     Some(r)
                 }
-                BotResponse::MetricsRoutinesPage(MetricsOutcome::StaleSnapshot { .. }) if retry => {
-                    return self.read(false);
+                BotResponse::MetricsRoutinesPage(MetricsOutcome::StaleSnapshot { .. }) => {
+                    return Ok(Update::Retry);
                 }
                 _ => return Err(Key::MetricsUnavailable),
             }
         };
         let visible_bots: Vec<_> = bots.rows.iter().filter_map(|r| r.bot_id).collect();
         let live = if let Some(old) = old.filter(|o| {
-            Some(o.live.metrics_live_rev) == status.metrics_live_rev
-                && o.live.next_expiry_ms.is_none_or(|at| now < at)
+            o.live_current(live_rev, now)
                 && o.bots
                     .rows
                     .iter()
@@ -331,22 +499,18 @@ impl Job {
                     .eq(visible_bots.iter().copied())
         }) {
             old.live.clone()
+        } else if let Some((ids, live)) = preview
+            && ids == visible_bots
+            && s.metrics_rev == rev
+            && live
+                .next_expiry_ms
+                .is_none_or(|at| at > chrono::Utc::now().timestamp_millis())
+        {
+            live
         } else {
-            let r = MetricsLiveRequest {
-                workspace: s.workspace,
-                scope: s.scope,
-                visible_bots,
-                requester_id: self.request.requester_id,
-                live_seq: self.request.request_seq,
+            let Some(l) = read_live(visible_bots)? else {
+                return Ok(Update::Retry);
             };
-            let BotResponse::MetricsLive(MetricsOutcome::Ready(l)) =
-                call(BotCommand::MetricsLive(r))?
-            else {
-                return Err(Key::MetricsUnavailable);
-            };
-            if l.engine_boot != boot || l.live_seq != self.request.request_seq {
-                return Err(Key::MetricsUnavailable);
-            }
             l
         };
         let target = if let Some(Action::Bot(bot_id) | Action::Routine(bot_id, ..)) = self.open {
@@ -415,8 +579,8 @@ impl Job {
             &overview.by_provider_account,
             now,
         );
-        Ok((
-            Data {
+        Ok(Update::Ready(
+            Arc::new(Data {
                 accounts,
                 overview,
                 bots,
@@ -426,12 +590,42 @@ impl Job {
                 zone,
                 updated: now,
                 page,
-            },
+            }),
             target,
         ))
     }
 }
 impl Data {
+    fn valid(&self, boot: Uuid, rev: u64, zone: &SystemZone, now: i64) -> bool {
+        let s = &self.overview.snapshot;
+        s.engine_boot == boot
+            && s.metrics_rev == rev
+            && &self.zone == zone
+            && now >= self.updated
+            && self
+                .overview
+                .next_window_expiry_ms
+                .is_none_or(|at| now < at)
+    }
+    fn live_current(&self, rev: u64, now: i64) -> bool {
+        self.live.metrics_live_rev == rev && self.live.next_expiry_ms.is_none_or(|at| now < at)
+    }
+    fn deadline(&self, mut next: Instant) -> Instant {
+        let now = Instant::now();
+        let wall = chrono::Utc::now().timestamp_millis();
+        for at in [
+            self.accounts.expires,
+            self.overview.next_window_expiry_ms,
+            self.live.next_expiry_ms,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let wait = at.saturating_sub(wall).clamp(50, 5000);
+            next = next.min(now + Duration::from_millis(wait as u64));
+        }
+        next
+    }
     fn matches(&self, p: &MetricsPageRequest) -> bool {
         self.page.sort == p.sort
             && self.page.descending == p.descending

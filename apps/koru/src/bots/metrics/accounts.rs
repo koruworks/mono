@@ -62,6 +62,13 @@ pub(super) fn sum<'a>(items: impl Iterator<Item = &'a MetricsTotals>) -> Metrics
     out
 }
 impl Accounts {
+    // Only the background reader may inspect the registry and cache stamps.
+    pub fn current(&self, now: i64) -> bool {
+        self.expires.is_none_or(|at| at > now) && self.stamp == stamp()
+    }
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.stamp == other.stamp
+    }
     pub fn refresh(
         prior: Option<&Self>,
         roster: Vec<(BotId, String)>,

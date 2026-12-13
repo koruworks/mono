@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One transient tab. Only the focused, visible tab owns a polling deadline.
 mod accounts;
+mod layout;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ use koru_draw::{
 use koru_i18n::Key;
 use koru_workspace::Workspace;
 use koru_workspace_host::View;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use vello::{Scene, kurbo::Affine};
@@ -36,6 +38,7 @@ const RANGES: [MetricsRange; 4] = [
 ];
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Action {
+    Tools(usize),
     Account(usize, Option<u64>),
     Range,
     Clear,
@@ -53,6 +56,7 @@ impl Action {
         Id::surface(
             "metrics",
             match self {
+                Self::Tools(i) => return Id::model(i as u128, "tool"),
                 Self::Range => return RANGE,
                 Self::Account(i, key) => {
                     return Id::model(
@@ -87,7 +91,9 @@ pub(crate) struct MetricsView {
     engine: TextEngine,
     cache: TextCache,
     viewport: (f32, f32),
-    frame: Option<Frame>,
+    frame: Option<Rc<Frame>>,
+    layouts: [Option<layout::Cached>; RANGES.len()],
+    scrolls: [f32; RANGES.len()],
     actions: Vec<Action>,
     segments: Vec<Rect>,
     focus: Option<Action>,
@@ -142,12 +148,18 @@ impl MetricsView {
     }
     pub(crate) fn revise(&self, r: &mut koru_workspace_host::accessibility::Revision) {
         r.str(&format!(
-            "{:?}/{:?}/{:?}/{:?}/{:?}",
+            "{:?}/{:?}/{:?}/{:?}/{:?}/{:?}/{:?}",
+            self.state.range,
+            self.state.expanded,
             self.state.selected,
             self.focus,
             self.state.notice,
             self.scroll,
-            self.state.data.as_ref().map(|d| d.updated)
+            self.state
+                .preview
+                .as_ref()
+                .map(|p| p.updated)
+                .or_else(|| self.state.data.as_ref().map(|d| d.updated))
         ));
     }
     pub fn new(ws: WorkspaceId, scope: MetricsScope) -> Self {
@@ -157,6 +169,8 @@ impl MetricsView {
             cache: TextCache::default(),
             viewport: (0., 0.),
             frame: None,
+            layouts: Default::default(),
+            scrolls: Default::default(),
             actions: vec![],
             segments: vec![],
             focus: None,
@@ -168,28 +182,48 @@ impl MetricsView {
     fn reset(&mut self) {
         self.state.clear();
         self.cache.clear();
+        self.layouts = Default::default();
+        self.scrolls = Default::default();
+        self.detach();
+        self.scroll = 0.;
+    }
+    fn detach(&mut self) {
         self.segments.clear();
         self.drag = None;
         self.frame = None;
         self.actions.clear();
-        self.scroll = 0.;
         self.hot = None;
         self.focus = None;
     }
     pub fn open(&mut self, ws: WorkspaceId, scope: MetricsScope) {
+        if self.state.workspace == ws && self.state.scope == scope && self.state.notice.is_none() {
+            return;
+        }
         self.state.workspace = ws;
         self.state.scope = scope;
         self.reset();
     }
     pub fn visibility(&mut self, ws: Option<WorkspaceId>, focused: bool) -> bool {
         let visible = focused && ws.is_some();
-        if let Some(ws) = ws.filter(|w| *w != self.state.workspace) {
+        if ws.is_none() {
+            if !self.state.visible && !self.state.has_cache() {
+                return false;
+            }
+            self.reset();
+        } else if let Some(ws) = ws.filter(|w| *w != self.state.workspace) {
             self.open(ws, MetricsScope::Workspace);
         } else if visible == self.state.visible {
             return false;
+        } else if visible {
+            self.state.select(self.state.range);
+        } else {
+            self.state.suspend();
+            self.detach();
         }
         self.state.visible = visible;
-        self.reset();
+        if visible && self.state.has_cache() && self.state.data.is_none() {
+            self.state.start(None);
+        }
         true
     }
     pub fn take_target(&mut self) -> Option<(RosterBot, Option<ChatId>)> {
@@ -197,6 +231,14 @@ impl MetricsView {
     }
     fn activate(&mut self, a: Action) -> bool {
         match a {
+            Action::Tools(i) => {
+                self.state.expanded = if self.state.expanded == Some(i) {
+                    None
+                } else {
+                    Some(i)
+                };
+                self.focus = Some(a);
+            }
             Action::Account(i, key) => {
                 self.state.selected[i] = key;
                 self.focus = Some(a);
@@ -256,10 +298,22 @@ impl MetricsView {
             .iter()
             .position(|r| *r == self.state.range)
             .unwrap_or_default();
-        self.state.range = RANGES[(i as i32 + delta).rem_euclid(4) as usize];
-        self.reset();
+        self.select_period(RANGES[(i as i32 + delta).rem_euclid(4) as usize]);
         self.focus = Some(Action::Range);
         true
+    }
+    fn select_period(&mut self, range: MetricsRange) {
+        if range == self.state.range {
+            return;
+        }
+        self.scrolls[self.state.index()] = self.scroll;
+        self.state.select(range);
+        let over_range = self.hot == Some(Action::Range);
+        self.detach();
+        if over_range {
+            self.hot = Some(Action::Range);
+        }
+        self.scroll = self.scrolls[self.state.index()];
     }
     fn hit(&self, x: f32, y: f32) -> Option<Action> {
         let id = self.frame.as_ref()?.hit_at(x, y)?;
@@ -346,12 +400,13 @@ impl View for MetricsView {
         };
         if a == Action::Range {
             if let Some(i) = self.segments.iter().position(|r| r.contains(x, y)) {
-                self.state.range = RANGES[if crate::format::lang().is_rtl() {
-                    3 - i
-                } else {
-                    i
-                }];
-                self.reset();
+                self.select_period(
+                    RANGES[if crate::format::lang().is_rtl() {
+                        3 - i
+                    } else {
+                        i
+                    }],
+                );
             }
             return true;
         }
@@ -397,6 +452,7 @@ impl View for MetricsView {
     }
     fn invalidate(&mut self) {
         self.cache.clear();
+        self.layouts = Default::default();
         self.frame = None;
     }
     fn maintenance_deadline(&self) -> Option<Instant> {
@@ -409,6 +465,9 @@ impl View for MetricsView {
             self.actions.clear();
             if self.state.notice.is_some() {
                 self.focus = None;
+                self.layouts = Default::default();
+                self.scrolls = Default::default();
+                self.scroll = 0.;
                 self.cache.clear();
             }
         }
@@ -423,40 +482,6 @@ impl View for MetricsView {
         _: bool,
         _: (f32, f32),
     ) {
-        let lang = crate::format::lang();
-        let interaction = Interaction {
-            hot: self.hot.map(Action::id),
-            pressed: None,
-            focused: self.focus.map(Action::id),
-        };
-        self.actions.clear();
-        let (tree, labels) = view::tree(
-            &self.state,
-            &mut self.engine,
-            &mut self.actions,
-            lang,
-            self.viewport.0,
-            self.scroll,
-            interaction,
-        );
-        let frame = tree.layout(
-            &mut self.engine,
-            &mut self.cache,
-            Rect::new(0., 0., self.viewport.0, self.viewport.1),
-            FrameCx::root().with_interaction(interaction),
-        );
-        if let Some((_, offset)) = frame.node(LIST).and_then(|n| n.scroll) {
-            self.scroll = offset;
-        }
-        if let Some(node) = frame.node(RANGE) {
-            self.segments = koru_ui::segmented::Segmented::layout_in(
-                &mut self.engine,
-                &labels.each_ref().map(String::as_str),
-                node.rect,
-            )
-            .segments;
-        }
-        frame.paint(&tree, scene, root, &mut self.engine);
-        self.frame = Some(frame);
+        self.paint_report(scene, root, crate::format::lang());
     }
 }

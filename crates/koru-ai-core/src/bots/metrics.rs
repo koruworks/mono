@@ -199,6 +199,10 @@ pub struct MetricsOverview {
     pub model_calls: u64,
     pub sources: [u64; 6],
     pub tools: [MetricsTools; 7],
+    /// Live, identified calls only, in the same category order as tools.
+    /// Keys are canonical operation identifiers, never provider display text.
+    #[serde(default)]
+    pub tool_details: [std::collections::BTreeMap<String, MetricsTools>; 7],
     pub tools_more: u64,
     pub questions_answered: u64,
     pub questions_cancelled: u64,

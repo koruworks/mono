@@ -118,7 +118,14 @@ pub(super) fn table(
     el
 }
 
-pub(super) fn breakdown(o: &MetricsOverview, l: Lang, width: f32) -> El {
+pub(super) fn breakdown(
+    o: &MetricsOverview,
+    l: Lang,
+    width: f32,
+    expanded: Option<usize>,
+    actions: &mut Vec<Action>,
+    cx: Interaction,
+) -> El {
     let mut sources = card("Work sources").child(title(t(l, MetricsSources)));
     for (i, key) in [
         MetricsMainChat,
@@ -190,14 +197,31 @@ pub(super) fn breakdown(o: &MetricsOverview, l: Lang, width: f32) -> El {
             decimal(l, r.succeeded),
             decimal(l, r.calls)
         );
-        tools = tools
-            .child(
-                note(&label)
-                    .id(Id::model(i as u128, "tool"))
-                    .semantics(Role::Image)
-                    .name_text(label),
-            )
+        if r.calls == 0 {
+            tools = tools.child(note(label)).child(meter(l, 0, total, i));
+            continue;
+        }
+        let open = expanded == Some(i);
+        let arrow = if open {
+            "▾"
+        } else if l.is_rtl() {
+            "◂"
+        } else {
+            "▸"
+        };
+        let line = col("Tool category")
+            .pad_y(Space::S1)
+            .gap(Space::S1)
+            .child(across(
+                l,
+                "Tool summary",
+                vec![title(arrow).ink(Ink::Accent), note(&label).fill()],
+            ))
             .child(meter(l, r.duration_ms, total, i));
+        tools = tools.child(target(line, Action::Tools(i), label, actions, cx));
+        if open {
+            tools = tools.child(super::tools::details(o, i, l));
+        }
     }
     tools = tools.child(note(t(l, MetricsToolNote))).child(note(format!(
         "{} {}",

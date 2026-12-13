@@ -25,6 +25,7 @@ pub(super) struct Fact {
     pub pages: u64,
     pub more: u64,
     pub tools: [MetricsTools; 7],
+    pub named: Vec<(usize, String, u64, bool)>,
     pub questions: [u64; 2],
     pub operations: [u64; 3],
 }
@@ -46,6 +47,40 @@ fn outcome(state: &str, failed: bool) -> Option<&'static str> {
         "interrupted" => Some("failed"),
         "stopped" | "needs_you" if failed => Some("failed"),
         "stopped" => Some("stopped"),
+        _ => None,
+    }
+}
+
+// ACP can report an MCP call as Other. Keep its original category but
+// recognize structured tool identifiers. Never forward a path, command,
+// argument list or arbitrary human-readable label.
+fn operation(label: &str) -> Option<String> {
+    if let Some(rest) = label.strip_prefix("mcp__") {
+        let (server, method) = rest.split_once("__")?;
+        let identifier = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 64
+                && !s.contains("__")
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        };
+        if !identifier(server) || !identifier(method) {
+            return None;
+        }
+        let server = match server {
+            "koru_run" | "koru" | "koru_desktop" => "Koru",
+            "treg" => "Treg",
+            other => other.strip_prefix("claude_ai_").unwrap_or(other),
+        };
+        return Some(format!("{}/{}", server.replace('_', " "), method));
+    }
+    let name = label.split_whitespace().next()?;
+    match name {
+        "Read" | "Write" | "Edit" | "MultiEdit" | "Bash" | "PowerShell" | "ToolSearch"
+        | "WebSearch" | "WebFetch" | "Grep" | "Glob" | "Task" | "Compact" | "SubagentHandback"
+        | "Agent" | "TodoWrite" | "NotebookEdit" | "TaskCreate" | "TaskUpdate" | "TaskList"
+        | "TaskGet" | "TaskOutput" | "Skill" => Some(name.into()),
+        "grep" => Some("Grep".into()),
         _ => None,
     }
 }
@@ -107,6 +142,9 @@ fn project_turn(r: &rusqlite::Row<'_>) -> Result<Option<Fact>, Error> {
         f.more = stats.tools_more.into();
         for tool in stats.tools {
             let k = TOOLS.iter().position(|k| *k == tool.kind).unwrap_or(6);
+            if let Some(name) = operation(&tool.label) {
+                f.named.push((k, name, tool.ms, tool.succeeded));
+            }
             let t = &mut f.tools[k];
             t.calls += 1;
             t.duration_ms = t.duration_ms.saturating_add(tool.ms);
@@ -146,9 +184,13 @@ pub(super) fn facts(
     args: impl rusqlite::Params,
     mut consume: impl FnMut(Fact) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    // deliveries.turn is NOT NULL and unindexed. Build each membership set
+    // once. Correlated probes rescan all deliveries per setup note and can
+    // outlive the worker deadline when a busy workspace invalidates a read.
+    // Text affinity on the extracted turn id lets SQLite index both joins.
     let sql=format!("WITH selected AS MATERIALIZED ({selection}),
     execution AS MATERIALIZED (
-        SELECT COALESCE(json_extract(CAST(op.lease AS TEXT),'$.binding.turn.id'),tc.turn) AS turn_id,
+        SELECT CAST(COALESCE(json_extract(CAST(op.lease AS TEXT),'$.binding.turn.id'),tc.turn) AS TEXT) AS turn_id,
             op.scope,op.bot,op.thread,op.id,op.state
         FROM operations op LEFT JOIN tool_calls tc ON tc.binding=op.recorded_call
     ),
@@ -162,8 +204,8 @@ pub(super) fn facts(
         JOIN delivery_obligations l ON l.delivery=d.id JOIN obligations ob ON ob.id=l.obligation
         JOIN routine_occurrences ro ON ro.message=ob.message JOIN turns t ON t.id=d.turn
         WHERE d.turn IN selected AND (d.state='accepted' OR
-            (t.state<>'answered' AND d.state IN ('unknown','superseded') AND NOT EXISTS
-            (SELECT 1 FROM deliveries dx WHERE dx.turn=d.turn AND dx.state='accepted')))
+            (t.state<>'answered' AND d.state IN ('unknown','superseded') AND d.turn NOT IN
+            (SELECT turn FROM deliveries WHERE state='accepted')))
         GROUP BY d.turn,ro.routine),
     replies AS (SELECT reply,routine,MIN(manual) manual FROM routine_occurrences WHERE reply IS NOT NULL GROUP BY reply,routine),
     notes AS (SELECT m.thread,m.accepted_at_ms stamp,t.id,COUNT(*) OVER(PARTITION BY m.thread,m.accepted_at_ms) peers
@@ -173,7 +215,7 @@ pub(super) fn facts(
     fallback AS (SELECT n.id,MIN(ro.manual) manual FROM notes n JOIN routines r ON r.thread=n.thread
         JOIN routine_occurrences ro ON ro.routine=r.id AND ro.updated_at_ms=n.stamp
         WHERE n.peers=1 AND ro.state='failed' AND ro.reason='setup' AND n.id IN selected
-        AND NOT EXISTS(SELECT 1 FROM deliveries d WHERE d.turn=n.id) GROUP BY n.id)
+        AND n.id NOT IN (SELECT turn FROM deliveries) GROUP BY n.id)
     SELECT t.bot,t.thread,t.created_at_ms,t.generation,t.state,CAST(t.details AS TEXT) details,
         COALESCE(b.owner,rf.owner) owner,COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id) workspace,
         rf.thread IS NOT NULL room,a.thread IS NOT NULL assigned,h.kind='main' main_chat,

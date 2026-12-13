@@ -21687,6 +21687,27 @@
             "minItems": 6,
             "type": "array"
           },
+          "tool_details": {
+            "default": [
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {}
+            ],
+            "description": "Live, identified calls only, in the same category order as tools.\nKeys are canonical operation identifiers, never provider display text.",
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/MetricsTools"
+              },
+              "type": "object"
+            },
+            "maxItems": 7,
+            "minItems": 7,
+            "type": "array"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/MetricsTools"

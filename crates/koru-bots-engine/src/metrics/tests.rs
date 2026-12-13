@@ -147,6 +147,79 @@ fn turn(c: &Connection, bot: &str, thread: Uuid, tokens: u64) {
     .unwrap();
 }
 #[test]
+fn a_running_cto_is_live_before_the_turn_settles() {
+    let mut f = Fixture::v8();
+    f.upgrade();
+    let cto = BotId::from_uuid(f.cto);
+    let request = MetricsLiveRequest {
+        workspace: f.ws,
+        scope: MetricsScope::Bot(cto),
+        visible_bots: vec![cto],
+        requester_id: Uuid::new_v4(),
+        live_seq: 1,
+    };
+    let c = &f.db.connection;
+    for (state, running) in [("answered", 0), ("running", 1), ("answered", 0)] {
+        c.execute(
+            "UPDATE turns SET state=?1 WHERE bot=?2 AND thread=?3",
+            params![state, f.cto.to_string(), f.room.to_string()],
+        )
+        .unwrap();
+        let status = live(c, &f.who, &request, Uuid::nil(), 1, (10, running), 10000).unwrap();
+        assert_eq!(status.workspace.running, running);
+        assert_eq!(status.scoped.running, running);
+        assert_eq!(status.visible[0].1.running, running);
+        let report = f.read(request.scope);
+        assert_eq!(report.overview.totals.turns, 2 - u64::from(running));
+    }
+}
+
+#[test]
+fn tool_breakdown_is_scoped_and_never_archives_labels() {
+    let mut f = Fixture::v8();
+    f.upgrade();
+    let details = json!({"run_stats":{"active_ms":1234,"tools":[
+        {"kind":"other","label":"mcp__treg__call","ms":1100,"succeeded":true},
+        {"kind":"other","label":"mcp__treg__call","ms":20,"succeeded":true},
+        {"kind":"other","label":"mcp__koru_run__message_bot","ms":35,"succeeded":false},
+        {"kind":"other","label":"Read /private/data","ms":14,"succeeded":true},
+        {"kind":"other","label":"mcp__private__call?secret","ms":31,"succeeded":true},
+        {"kind":"other","label":"secret","ms":31,"succeeded":true}
+    ]}});
+    f.db.connection
+        .execute(
+            "UPDATE turns SET details=?1 WHERE bot=?2 AND thread=?3",
+            params![
+                serde_json::to_vec(&details).unwrap(),
+                f.cto.to_string(),
+                f.room.to_string()
+            ],
+        )
+        .unwrap();
+    let scope = MetricsScope::Thread(ChatId::from_uuid(f.room));
+    let before = f.read(scope).overview;
+    let groups = &before.tool_details[6];
+    assert_eq!(groups.len(), 3);
+    assert_eq!(
+        groups["Treg/call"],
+        MetricsTools {
+            calls: 2,
+            succeeded: 2,
+            duration_ms: 1120
+        }
+    );
+    assert_eq!(groups["Koru/message_bot"].succeeded, 0);
+    assert_eq!(groups["Read"].calls, 1);
+    let wire = serde_json::to_string(&before).unwrap();
+    assert!(!wire.contains("secret") && !wire.contains("private") && !wire.contains("mcp__"));
+    assert_eq!(before.tools[6].calls, 6);
+    f.purge_bot();
+    let after = f.read(scope).overview;
+    assert!(after.tool_details[6].is_empty());
+    assert_eq!(before.tools[6], after.tools[6]);
+}
+
+#[test]
 fn populated_v8_room_no_backfill_and_older_reader_refuses() {
     let mut f = Fixture::v8();
     let before = |c: &Connection| {

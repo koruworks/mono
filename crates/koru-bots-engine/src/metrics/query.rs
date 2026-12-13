@@ -129,6 +129,18 @@ fn firing(counts: &mut MetricsFiringCounts, r: &Run) {
     counts.manual += u64::from(r.manual);
 }
 
+// Bound the response after aggregation so a slow operation still surfaces
+// when its first call comes late in the period. Ties retain name order.
+fn slowest_tools(group: BTreeMap<String, MetricsTools>) -> BTreeMap<String, MetricsTools> {
+    const LIMIT: usize = 64;
+    if group.len() <= LIMIT {
+        return group;
+    }
+    let mut rows: Vec<_> = group.into_iter().collect();
+    rows.sort_by_key(|(_, t)| std::cmp::Reverse(t.duration_ms));
+    rows.into_iter().take(LIMIT).collect()
+}
+
 pub(crate) fn history(
     c: &Connection,
     who: &Person,
@@ -148,10 +160,22 @@ pub(crate) fn history(
     let end = *win.edges.last().unwrap();
     let args = params![who.owner, ws, start, end, filter.bot, filter.thread];
     let mut work = Vec::new();
-    facts(c,"SELECT t.id FROM turns t JOIN bots b ON b.id=t.bot
+    let mut tool_details: [BTreeMap<String, MetricsTools>; 7] = Default::default();
+    let sql = "SELECT t.id FROM turns t JOIN bots b ON b.id=t.bot
         WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2
-        AND t.created_at_ms>=?3 AND t.created_at_ms<?4 AND (?5 IS NULL OR t.bot=?5) AND (?6 IS NULL OR t.thread=?6)",
-        args,|f|{if filter.routine.is_none()||filter.routine==f.routine{work.push(f);}Ok(())})?;
+        AND t.created_at_ms>=?3 AND t.created_at_ms<?4 AND (?5 IS NULL OR t.bot=?5) AND (?6 IS NULL OR t.thread=?6)";
+    facts(c, sql, args, |mut f| {
+        if filter.routine.is_none() || filter.routine == f.routine {
+            for (i, name, ms, ok) in std::mem::take(&mut f.named) {
+                let stat = tool_details[i].entry(name).or_default();
+                stat.calls += 1;
+                stat.succeeded += u64::from(ok);
+                stat.duration_ms = stat.duration_ms.saturating_add(ms);
+            }
+            work.push(f);
+        }
+        Ok(())
+    })?;
     if filter.routine.is_none() {
         archive::retained(c, args, |f| {
             work.push(f);
@@ -259,6 +283,7 @@ pub(crate) fn history(
         model_calls: 0,
         sources: [0; 6],
         tools: Default::default(),
+        tool_details: tool_details.map(slowest_tools),
         tools_more: 0,
         questions_answered: 0,
         questions_cancelled: 0,

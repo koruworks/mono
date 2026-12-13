@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod providers;
 mod routines;
+mod tools;
 use super::*;
 use crate::bots::{faces::FaceLeaf, view::controls::ButtonLeaf};
 use Key::*;
@@ -317,9 +318,12 @@ pub(super) fn tree(
         .pad(if width < 600. { Space::S2 } else { Space::S5 })
         .gap(Space::S3)
         .child(header);
-    if let Some(d) = &state.data {
-        let o = &d.overview;
-        let live = &d.live;
+    let status = state
+        .preview
+        .as_ref()
+        .map(|p| (&p.snapshot, &p.zone, p.updated))
+        .or_else(|| state.data.as_ref().map(|d| (&d.live, &d.zone, d.updated)));
+    if let Some((live, zone, updated)) = status {
         let summary = |c: &MetricsLiveCounts| {
             format!(
                 "{} {}  ·  {} {}  ·  {} {}  ·  {} {}",
@@ -349,7 +353,7 @@ pub(super) fn tree(
         }
         let next = live
             .next_due_ms
-            .map_or_else(|| "—".into(), |v| date(l, &d.zone, v));
+            .map_or_else(|| "—".into(), |v| date(l, zone, v));
         strip = strip.child(note(format!(
             "{}  {} / {}    ·    {}  {}    ·    {}  {}",
             w(MetricsDeviceSlots),
@@ -358,9 +362,12 @@ pub(super) fn tree(
             w(MetricsNextDue),
             next,
             w(MetricsUpdated),
-            date(l, &d.zone, d.updated)
+            date(l, zone, updated)
         )));
         page = page.child(strip);
+    }
+    if let Some(d) = &state.data {
+        let o = &d.overview;
         let a = &o.totals;
         if a.turns == 0 {
             page = page.child(note(w(MetricsEmpty)));
@@ -437,7 +444,14 @@ pub(super) fn tree(
         if let Some(rows) = &d.routines {
             page = page.child(routines::table(state, d, rows, l, width, actions, cx));
         }
-        page = page.child(routines::breakdown(o, l, width));
+        page = page.child(routines::breakdown(
+            o,
+            l,
+            width,
+            state.expanded,
+            actions,
+            cx,
+        ));
         page = page.child(providers::panels(state, d, engine, l, width, actions, cx));
         page = page.child(note(w(MetricsFooter)));
     } else {
@@ -638,8 +652,10 @@ fn bots(
                 )
                 .decorative(),
             );
-            let live = d
-                .live
+            let live = state
+                .preview
+                .as_ref()
+                .map_or(&d.live, |p| &p.snapshot)
                 .visible
                 .iter()
                 .find(|(bot, _)| *bot == id)

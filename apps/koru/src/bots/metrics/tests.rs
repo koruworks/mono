@@ -48,6 +48,7 @@ fn fixture() -> MetricsView {
         model_calls: 0,
         sources: [0; 6],
         tools: Default::default(),
+        tool_details: Default::default(),
         tools_more: 0,
         questions_answered: 0,
         questions_cancelled: 0,
@@ -131,6 +132,133 @@ fn fixture() -> MetricsView {
     }));
     v
 }
+#[test]
+fn revisiting_a_period_reuses_the_report_and_layout_but_resume_checks_access() {
+    let mut v = fixture();
+    let ws = v.state.workspace;
+    let mut data = v.state.data.take().unwrap();
+    let report = Arc::get_mut(&mut data).unwrap();
+    report.accounts.expires = None;
+    report.updated = chrono::Utc::now().timestamp_millis() - 60_000;
+    assert!(v.state.deliver(Ok(data.clone())));
+    v.state.selected[0] = Some(accounts::key("claude", Some("koru")));
+    v.scroll = 160.;
+    v.set_viewport(1220., 620.);
+    let paint = |v: &mut MetricsView| {
+        v.paint_report(&mut Scene::new(), Affine::IDENTITY, Lang::ALL[0]);
+        v.frame.clone().unwrap()
+    };
+    let original = paint(&mut v);
+    assert!(!v.state.deliver(Ok(data.clone())));
+    v.select_period(MetricsRange::Week);
+    assert!(v.state.data.is_none());
+    assert_eq!(v.scroll, 0.);
+    v.select_period(MetricsRange::Month);
+    assert_eq!(v.scroll, 160.);
+    assert!(v.state.selected[0].is_some());
+    assert!(Arc::ptr_eq(&data, v.state.data.as_ref().unwrap()));
+    assert!(Rc::ptr_eq(&original, &paint(&mut v)));
+    assert_eq!(v.segments.len(), 4);
+    v.visibility(Some(ws), false);
+    assert!(v.state.has_cache() && v.controls().is_empty());
+    v.visibility(Some(ws), true);
+    assert!(v.state.data.is_none());
+    paint(&mut v);
+    assert!(v.state.deliver(Ok(data.clone())));
+    assert!(Rc::ptr_eq(&original, &paint(&mut v)));
+    v.visibility(Some(ws), false);
+    v.visibility(Some(ws), true);
+    assert!(v.state.deliver(Err(Key::MetricsForbidden)));
+    assert!(!v.state.has_cache());
+    assert_eq!(v.state.selected, [None; 3]);
+}
+
+#[test]
+fn live_counts_precede_history_and_survive_a_write_during_the_read() {
+    let mut v = fixture();
+    let data = v.state.data.take().unwrap();
+    let mut snapshot = data.live.clone();
+    snapshot.workspace.running = 1;
+    let update = state::Update::Live(Box::new(state::Live {
+        snapshot,
+        zone: data.zone.clone(),
+        updated: data.updated,
+    }));
+    assert!(v.state.receive(Ok(update)));
+    assert!(!v.state.receive(Ok(state::Update::Retry)));
+    assert!(v.state.notice.is_none() && v.state.data.is_none());
+    assert_eq!(
+        v.state.preview.as_ref().unwrap().snapshot.workspace.running,
+        1
+    );
+    v.set_viewport(1220., 620.);
+    v.paint_report(&mut Scene::new(), Affine::IDENTITY, Lang::En);
+    let frame = v.frame.as_ref().unwrap();
+    assert_eq!(frame.named("Live status").count(), 1);
+    assert_eq!(frame.named("Summary").count(), 0);
+    assert!(v.state.deliver(Ok(data)));
+    assert!(v.state.preview.is_none());
+    assert_eq!(v.state.data.as_ref().unwrap().live.workspace.running, 0);
+}
+
+#[test]
+fn a_range_hit_never_bypasses_expiry_or_refresh() {
+    let mut v = fixture();
+    let mut data = v.state.data.take().unwrap();
+    let report = Arc::get_mut(&mut data).unwrap();
+    report.accounts.expires = None;
+    report.overview.next_window_expiry_ms = Some(0);
+    assert!(v.state.deliver(Ok(data)));
+    v.select_period(MetricsRange::Week);
+    v.select_period(MetricsRange::Month);
+    assert!(v.state.data.is_none());
+    assert!(v.state.has_cache());
+    v.activate(Action::Refresh);
+    assert!(!v.state.has_cache());
+}
+
+#[test]
+fn tools_expand_locally_and_include_the_unnamed_remainder() {
+    let mut v = fixture();
+    let o = &mut Arc::get_mut(v.state.data.as_mut().unwrap())
+        .unwrap()
+        .overview;
+    o.tools[6] = MetricsTools {
+        calls: 4,
+        succeeded: 3,
+        duration_ms: 8000,
+    };
+    for name in ["Treg/call", "Treg/balance"] {
+        o.tool_details[6].insert(
+            name.into(),
+            MetricsTools {
+                calls: 1,
+                succeeded: 1,
+                duration_ms: 3000,
+            },
+        );
+    }
+    v.set_viewport(900., 620.);
+    let paint =
+        |v: &mut MetricsView| v.paint_report(&mut Scene::new(), Affine::IDENTITY, Lang::ALL[0]);
+    paint(&mut v);
+    let id = v.instance(Action::Tools(6).id());
+    assert!(v.accessible_action(id, accesskit::Action::Click));
+    paint(&mut v);
+    assert_eq!(v.frame.as_ref().unwrap().named("Tool provider").count(), 2);
+    assert!(
+        v.controls()
+            .iter()
+            .any(|(_, label, _, _)| label.contains("Treg")
+                && label.contains("75%")
+                && label.contains("call")
+                && label.contains("balance"))
+    );
+    assert!(v.accessible_action(id, accesskit::Action::Click));
+    paint(&mut v);
+    assert_eq!(v.frame.as_ref().unwrap().named("Tool provider").count(), 0);
+}
+
 #[test]
 fn hidden_and_workspace_switches_retire_results_and_deadlines() {
     let mut v = fixture();
