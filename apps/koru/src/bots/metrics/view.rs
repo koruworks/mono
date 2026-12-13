@@ -2,10 +2,7 @@
 mod providers;
 mod routines;
 use super::*;
-use crate::bots::{
-    faces::FaceLeaf,
-    view::controls::{ButtonLeaf, ChoiceLeaf},
-};
+use crate::bots::{faces::FaceLeaf, view::controls::ButtonLeaf};
 use Key::*;
 use chrono::{Datelike, Timelike};
 use koru_draw::{
@@ -20,7 +17,39 @@ use koru_i18n::{
     time::{DateTimeParts, absolute, elapsed},
 };
 use koru_time_zone::{SystemZone, ZoneRules};
-use koru_ui::{button::ActionStyle, chip::Chip};
+use koru_ui::{button::ActionStyle, chip::Chip, segmented::Segmented};
+
+struct Period {
+    labels: [String; 4],
+    index: usize,
+    width: f32,
+}
+impl Leaf for Period {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (self.width, Segmented::H)
+    }
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _: &FrameCx,
+        state: ElState,
+    ) {
+        let words = self.labels.each_ref().map(String::as_str);
+        Segmented::layout_in(engine, &words, at).draw_focused(
+            scene,
+            root,
+            engine,
+            &words,
+            Some(self.index),
+            None,
+            state.focused,
+            1.,
+        );
+    }
+}
 
 const FACE: Metric = Metric::new("METRICS_FACE", 26.);
 const CHART: Metric = Metric::new("METRICS_CHART", 128.);
@@ -199,7 +228,12 @@ pub(super) fn tree(
     let range = target(
         leaf(
             "Reporting period",
-            ChoiceLeaf::new(engine, labels.clone(), index, None, false),
+            Period {
+                labels: labels.clone(),
+                index,
+                width: Segmented::width(engine, &labels.each_ref().map(String::as_str))
+                    .min((width - 32.).max(1.)),
+            },
         )
         .semantic(),
         Action::Range,

@@ -64,16 +64,16 @@ impl Job {
             Query::MetricsBotsPage(p) | Query::MetricsRoutinesPage(p) => p,
             _ => return Ok(true),
         };
-        if let Some(cur) = &p.cursor {
-            if (cur.table == MetricsTable::Bots) != matches!(self.query, Query::MetricsBotsPage(_))
+        if let Some(cur) = &p.cursor
+            && ((cur.table == MetricsTable::Bots)
+                != matches!(self.query, Query::MetricsBotsPage(_))
                 || cur.sort != p.sort
                 || cur.descending != p.descending
                 || p.expected_snapshot
                     .as_ref()
-                    .is_some_and(|s| s != &cur.snapshot)
-            {
-                return Err(Error::InvalidRequest);
-            }
+                    .is_some_and(|s| s != &cur.snapshot))
+        {
+            return Err(Error::InvalidRequest);
         }
         if let Some(s) = p
             .expected_snapshot
@@ -327,13 +327,12 @@ impl Cache {
         };
         self.history.push_front((subject, s.clone()));
         self.history.truncate(16);
-        if let Query::MetricsBotsPage(p) | Query::MetricsRoutinesPage(p) = &j.query {
-            if p.expected_snapshot
+        if let Query::MetricsBotsPage(p) | Query::MetricsRoutinesPage(p) = &j.query
+            && p.expected_snapshot
                 .as_ref()
                 .is_some_and(|v| v != &s.overview.snapshot)
-            {
-                return Err(Error::InvalidRequest);
-            }
+        {
+            return Err(Error::InvalidRequest);
         }
         data::page(&s, &j.query)
     }

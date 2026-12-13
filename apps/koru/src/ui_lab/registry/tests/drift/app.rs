@@ -2187,6 +2187,12 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "bot_metrics",
+                Module::Excluded(
+                    "Opens the Metrics tab and routes verified conversations. The view is drawn in bots/metrics.",
+                ),
+            ),
+            (
                 "bot_onboard",
                 Module::Excluded(
                     "Bots branch: the empty roster's first-Bot view; UI Lab record pending",

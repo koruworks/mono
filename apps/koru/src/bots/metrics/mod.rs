@@ -449,7 +449,12 @@ impl View for MetricsView {
             self.scroll = offset;
         }
         if let Some(node) = frame.node(RANGE) {
-            self.segments = super::view::controls::segments(&mut self.engine, &labels, node.rect);
+            self.segments = koru_ui::segmented::Segmented::layout_in(
+                &mut self.engine,
+                &labels.each_ref().map(String::as_str),
+                node.rect,
+            )
+            .segments;
         }
         frame.paint(&tree, scene, root, &mut self.engine);
         self.frame = Some(frame);
