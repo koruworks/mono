@@ -133,6 +133,7 @@ impl MainView {
                     TabView::Home(_) => {}
                     TabView::BotMetrics(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::Feedback(f) => View::restore(f, workspace, settings),
+                    TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
                     TabView::Diff(d) => View::restore(d, workspace, settings),
                     // A chat is a live conversation rather than a place in the
                     // library: there is nothing in `Settings` to apply to it.
@@ -245,6 +246,7 @@ impl MainView {
                     TabView::Canvas(c) => View::capture(c, settings),
                     TabView::BotMetrics(f) => View::capture(f.as_ref(), settings),
                     TabView::Feedback(f) => View::capture(f, settings),
+                    TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
                     TabView::Diff(_) => {}
                 }
             }
@@ -722,6 +724,9 @@ impl MainView {
             TabView::Settings(_)
             | TabView::BotMetrics(_)
             | TabView::Feedback(_)
+            | TabView::CodeHome(_)
+            | TabView::CodeWorktree(_)
+            | TabView::CodeFile(_)
             | TabView::Home(_) => return None,
             // A diff is a working artifact over two fetched snapshots;
             // restoring it would need a re-fetch that can fail at startup,
@@ -809,6 +814,9 @@ impl MainView {
                         TabView::Settings(_)
                             | TabView::BotMetrics(_)
                             | TabView::Feedback(_)
+                            | TabView::CodeHome(_)
+                            | TabView::CodeWorktree(_)
+                            | TabView::CodeFile(_)
                             | TabView::Home(_)
                     )
                     .then_some(TabRef::Welcome)

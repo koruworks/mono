@@ -35,6 +35,22 @@ pub struct AiChatView {
     status: koru_chats_ui::ChatStatus,
     /// Reduced motion: the ring holds still.
     still: bool,
+    /// Viewport size cached so a worktree header can reserve its top strip.
+    viewport: (f32, f32),
+    /// Worktree / session header state when this chat belongs to a Code project (§5).
+    worktree_header: crate::code::header::WorktreeHeader,
+    worktree_header_data: Option<crate::code::header::WorktreeHeaderData>,
+    worktree_header_engine: Option<koru_draw::text::TextEngine>,
+    pending_header_action: Option<crate::code::header::HeaderAction>,
+    /// Right-hand Files explorer pane (Frames 3 & 4).
+    files_pane: crate::code::files_pane::FilesPane,
+    files_pane_width: f32,
+    resizing_files_pane: bool,
+    hover_files_divider: bool,
+    pending_files_pane_width: Option<f32>,
+    pending_files_action: Option<crate::code::files_pane::FilesPaneAction>,
+    /// Last pointer position in view coordinates (needed by `scroll_by` and `cursor_icon`).
+    pointer: (f32, f32),
 }
 
 /// The few facts a chat tab is drawn from: whether the chat has started, its
@@ -90,7 +106,139 @@ impl AiChatView {
             face: ChatFace::default(),
             status: koru_chats_ui::ChatStatus::Idle,
             still: false,
+            viewport: (0.0, 0.0),
+            worktree_header: Default::default(),
+            worktree_header_data: None,
+            worktree_header_engine: None,
+            pending_header_action: None,
+            files_pane: Default::default(),
+            files_pane_width: crate::code::files_pane::FILES_PANE_WIDTH,
+            resizing_files_pane: false,
+            hover_files_divider: false,
+            pending_files_pane_width: None,
+            pending_files_action: None,
+            pointer: (0.0, 0.0),
         }
+    }
+
+    pub fn is_resizing_files_pane(&self) -> bool {
+        self.resizing_files_pane
+    }
+
+    pub fn set_files_pane_width(&mut self, width: f32) -> bool {
+        let clamped = width.clamp(
+            crate::code::files_pane::FILES_PANE_MIN_WIDTH,
+            crate::code::files_pane::FILES_PANE_MAX_WIDTH,
+        );
+        if (self.files_pane_width - clamped).abs() < 0.5 || self.resizing_files_pane {
+            return false;
+        }
+        self.files_pane_width = clamped;
+        let (w, h) = self.viewport;
+        if w > 0.0 && h > 0.0 {
+            self.apply_surface_viewport(w, h);
+        }
+        true
+    }
+
+    pub fn take_files_pane_width(&mut self) -> Option<f32> {
+        self.pending_files_pane_width.take()
+    }
+
+    /// Supply the window's wake proxy so the Files pane's off-thread directory scans wake redraws.
+    pub fn set_files_wake(
+        &mut self,
+        wake: Option<winit::event_loop::EventLoopProxy<koru_workspace_host::app::Wake>>,
+    ) {
+        self.files_pane.set_wake(wake);
+    }
+
+    /// Update the worktree/session header shown above this chat tab (§5).
+    /// Returns `true` if the header changed.
+    pub fn set_worktree_header(
+        &mut self,
+        data: Option<crate::code::header::WorktreeHeaderData>,
+    ) -> bool {
+        let folder = data
+            .as_ref()
+            .filter(|d| !d.folder_path.is_empty())
+            .map(|d| std::path::PathBuf::from(&d.folder_path));
+        let root_changed = self.files_pane.set_root(folder);
+        if self.worktree_header_data == data {
+            return root_changed;
+        }
+        self.worktree_header_data = data;
+        self.refresh_face();
+        let (w, h) = self.viewport;
+        if w > 0.0 && h > 0.0 {
+            self.apply_surface_viewport(w, h);
+        }
+        true
+    }
+
+    /// Take the latest button click emitted by the worktree header, if any.
+    pub fn take_worktree_header_action(&mut self) -> Option<crate::code::header::HeaderAction> {
+        self.pending_header_action.take()
+    }
+
+    /// Take the latest file-open click emitted by the right-hand Files pane, if any.
+    pub fn take_files_pane_action(&mut self) -> Option<crate::code::files_pane::FilesPaneAction> {
+        self.pending_files_action.take()
+    }
+
+    pub fn worktree_header_data(&self) -> Option<&crate::code::header::WorktreeHeaderData> {
+        self.worktree_header_data.as_ref()
+    }
+
+    fn header_height(&self) -> f32 {
+        self.worktree_header_data
+            .as_ref()
+            .map(crate::code::header::WorktreeHeader::total_height)
+            .unwrap_or(0.0)
+    }
+
+    fn footer_height(&self) -> f32 {
+        self.worktree_header_data
+            .as_ref()
+            .map(crate::code::header::WorktreeHeader::footer_height)
+            .unwrap_or(0.0)
+    }
+
+    fn files_pane_width(&self, total_w: f32) -> f32 {
+        let open = self
+            .worktree_header_data
+            .as_ref()
+            .is_some_and(|d| d.files_pane_open);
+        if !open || total_w < 460.0 {
+            return 0.0;
+        }
+        let max_w = (total_w - 240.0)
+            .max(crate::code::files_pane::FILES_PANE_MIN_WIDTH)
+            .min(crate::code::files_pane::FILES_PANE_MAX_WIDTH);
+        self.files_pane_width
+            .clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w)
+            .min((total_w - 240.0).max(0.0))
+    }
+
+    fn on_files_divider(&self, x: f32) -> bool {
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w <= 0.0 {
+            return false;
+        }
+        let divider_x = self.viewport.0 - files_w;
+        (x - divider_x).abs() <= crate::code::files_pane::DIVIDER_HIT_HALF_W
+    }
+
+    fn apply_surface_viewport(&mut self, w: f32, h: f32) {
+        let top = self.header_height();
+        let bottom = self.footer_height();
+        let right = self.files_pane_width(w);
+        self.surface.set_viewport(Rect::new(
+            0.0,
+            top,
+            (w - right).max(0.0),
+            (h - top - bottom).max(0.0),
+        ));
     }
 
     /// **Hear this chat's news while its tab is behind another** (D83):
@@ -189,12 +337,27 @@ impl AiChatView {
         Self::over(surface)
     }
 
+    /// A fresh stand-in chat pre-seeded with a Code project's folder, agent,
+    /// model, effort, and title. Nothing is stored in `ai.db` until the person
+    /// sends the first message, at which point it is persisted under the
+    /// returned [`ChatId`].
+    pub fn new_seeded(seed: koru_ai_ui::UnmadeChatSeed) -> (Self, ChatId) {
+        let mut surface = Box::new(ChatSurface::new_at(
+            koru_workspace_host::cli::root_from_args(),
+        ));
+        surface.set_profile(window_profile());
+        surface.activate();
+        let id = surface.start_new_chat_seeded(seed);
+        (Self::over(surface), id)
+    }
+
     /// Take the chat's face again if it moved — started, renamed, given its
     /// automatic title, reseated onto another chat. `true` when it did, and
     /// the tab's label is owed a refresh. Two string comparisons otherwise.
     pub fn refresh_face(&mut self) -> bool {
         let made = self.surface.current_chat_made();
-        let (title, provider) = if made {
+        let seeded_code = !made && self.worktree_header_data.is_some();
+        let (title, provider) = if made || seeded_code {
             (
                 self.surface.current_chat_own_title(),
                 self.surface.current_chat_provider().unwrap_or_default(),
@@ -228,14 +391,20 @@ impl AiChatView {
     /// with. `None` before the chat starts and for Koru's own providers,
     /// which keep the chats glyph.
     pub fn mark(&self) -> Option<koru_draw::brand::ProfileMark> {
-        self.face
-            .made
+        (self.face.made || self.worktree_header_data.is_some())
             .then(|| koru_ai_ui::provider_mark(&self.face.provider))
             .flatten()
     }
 
     pub fn chat_id(&self) -> Option<ChatId> {
         self.surface.current_chat_id()
+    }
+
+    /// The chat id shown on screen, including an unmade stand-in chat not yet
+    /// persisted to SQLite (used to attach Code's worktree header and Files
+    /// pane before the first message is sent).
+    pub fn shown_chat_id(&self) -> Option<ChatId> {
+        self.surface.shown_chat_id()
     }
 
     /// Where the chat is scrolled to — what the window's history records
@@ -840,7 +1009,7 @@ pub(crate) fn set_favorite_models(favorites: Vec<koru_ai_ui::FavoriteModel>) {
         .unwrap_or_else(|error| error.into_inner()) = favorites;
 }
 
-fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
+pub(crate) fn favorite_models() -> Vec<koru_ai_ui::FavoriteModel> {
     FAVORITE_MODELS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -942,34 +1111,130 @@ impl View for AiChatView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if self.files_pane_width(self.viewport.0) > 0.0 && self.files_pane.is_focused() {
+            let engine = self
+                .worktree_header_engine
+                .get_or_insert_with(koru_draw::text::TextEngine::new);
+            let (handled, action) = self.files_pane.key(engine, key, text, mods);
+            if let Some(act) = action {
+                self.pending_files_action = Some(act);
+            }
+            if handled {
+                return true;
+            }
+        }
         self.surface.key(key, text, mods)
     }
 
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, _ctrl: bool) -> bool {
+        self.pointer = (x, y);
+        if self.on_files_divider(x) {
+            self.resizing_files_pane = true;
+            self.hover_files_divider = true;
+            return true;
+        }
+        let files_w = self.files_pane_width(self.viewport.0);
+        let main_w = (self.viewport.0 - files_w).max(0.0);
+        if files_w > 0.0 && x >= main_w {
+            let engine = self
+                .worktree_header_engine
+                .get_or_insert_with(koru_draw::text::TextEngine::new);
+            let (handled, action) = self.files_pane.pointer_press(engine, x, y);
+            if let Some(act) = action {
+                self.pending_files_action = Some(act);
+            }
+            return handled;
+        }
+        self.files_pane.blur();
+        if let Some(data) = &self.worktree_header_data {
+            let h = crate::code::header::WorktreeHeader::total_height(data);
+            if x < main_w {
+                if let Some(action) = self.worktree_header.pointer_press(x, y, data) {
+                    self.pending_header_action = Some(action);
+                    return true;
+                }
+                if y < h {
+                    return true;
+                }
+            }
+        }
         self.surface.mouse_down(x, y)
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
-        self.surface.mouse_move(x, y)
+        self.pointer = (x, y);
+        if self.resizing_files_pane {
+            let max_w = (self.viewport.0 - 240.0)
+                .max(crate::code::files_pane::FILES_PANE_MIN_WIDTH)
+                .min(crate::code::files_pane::FILES_PANE_MAX_WIDTH);
+            let next =
+                (self.viewport.0 - x).clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w);
+            if (next - self.files_pane_width).abs() >= 0.5 {
+                self.files_pane_width = next;
+                let (w, h) = self.viewport;
+                self.apply_surface_viewport(w, h);
+                return true;
+            }
+            return false;
+        }
+        let on_div = self.on_files_divider(x);
+        let mut changed = on_div != self.hover_files_divider;
+        self.hover_files_divider = on_div;
+        if self.worktree_header_data.is_some() {
+            changed |= self.worktree_header.pointer_move(x, y);
+        }
+        if self.files_pane_width(self.viewport.0) > 0.0 {
+            changed |= self.files_pane.pointer_move(x, y);
+        }
+        self.surface.mouse_move(x, y) || changed
     }
 
     fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+        if self.resizing_files_pane {
+            self.resizing_files_pane = false;
+            self.pending_files_pane_width = Some(self.files_pane_width);
+            return true;
+        }
         self.surface.mouse_up()
     }
 
     fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w > 0.0 && x >= self.viewport.0 - files_w {
+            if let Some(action) = self.files_pane.pointer_double_click(x, y) {
+                self.pending_files_action = Some(action);
+                return true;
+            }
+            return false;
+        }
         self.surface.mouse_double_click(x, y)
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w > 0.0 && self.files_pane.contains(self.pointer.0, self.pointer.1) {
+            self.files_pane.scroll_by(delta);
+            return;
+        }
         self.surface.scroll_by(delta);
     }
 
     fn set_viewport(&mut self, w: f32, h: f32) {
-        self.surface.set_viewport(Rect::new(0.0, 0.0, w, h));
+        self.viewport = (w, h);
+        self.apply_surface_viewport(w, h);
     }
 
     fn cursor_icon(&self) -> CursorIcon {
+        if self.resizing_files_pane || self.hover_files_divider {
+            return CursorIcon::ColResize;
+        }
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w > 0.0 && self.files_pane.contains(self.pointer.0, self.pointer.1) {
+            return self.files_pane.cursor_icon();
+        }
+        if self.worktree_header_data.is_some() && self.worktree_header.is_hovered() {
+            return self.worktree_header.cursor_icon();
+        }
         self.surface.cursor_icon()
     }
 
@@ -991,7 +1256,73 @@ impl View for AiChatView {
         _pointer: (f32, f32),
     ) {
         self.before_draw(workspace);
+        let files_w = self.files_pane_width(self.viewport.0);
+        let main_w = (self.viewport.0 - files_w).max(0.0);
+        if let Some(data) = self.worktree_header_data.clone() {
+            let h = crate::code::header::WorktreeHeader::total_height(&data);
+            if h > 0.0 {
+                let engine = self
+                    .worktree_header_engine
+                    .get_or_insert_with(koru_draw::text::TextEngine::new);
+                self.worktree_header.draw(
+                    scene,
+                    root,
+                    engine,
+                    Rect::new(0.0, 0.0, main_w, h),
+                    &data,
+                );
+            }
+        }
         self.surface.draw_with_caret_phase(scene, root, caret_on);
+        if let Some(data) = self.worktree_header_data.clone() {
+            let fh = crate::code::header::WorktreeHeader::footer_height(&data);
+            if fh > 0.0 && self.viewport.1 >= fh {
+                let engine = self
+                    .worktree_header_engine
+                    .get_or_insert_with(koru_draw::text::TextEngine::new);
+                let composer = self.surface.composer_box();
+                let (footer_rect, aligned) = if composer.h > 0.0 && composer.w > 0.0 {
+                    let fy = (composer.y + composer.h + 4.0).min((self.viewport.1 - fh).max(0.0));
+                    (Rect::new(composer.x, fy, composer.w, fh), true)
+                } else {
+                    (Rect::new(0.0, self.viewport.1 - fh, main_w, fh), false)
+                };
+                self.worktree_header.draw_composer_footer(
+                    scene,
+                    root,
+                    engine,
+                    footer_rect,
+                    aligned,
+                    &data,
+                );
+            }
+        }
+        if files_w > 0.0 {
+            let engine = self
+                .worktree_header_engine
+                .get_or_insert_with(koru_draw::text::TextEngine::new);
+            self.files_pane.draw(
+                scene,
+                root,
+                engine,
+                Rect::new(main_w, 0.0, files_w, self.viewport.1),
+                caret_on,
+            );
+            if self.resizing_files_pane || self.hover_files_divider {
+                let p = koru_draw::theme::p();
+                let color = if self.resizing_files_pane {
+                    p.accent
+                } else {
+                    p.accent.multiply_alpha(0.5)
+                };
+                koru_draw::scene::fill(
+                    scene,
+                    root,
+                    color,
+                    &koru_draw::scene::rect(main_w - 0.5, 0.0, 2.0, self.viewport.1),
+                );
+            }
+        }
     }
 
     fn animating(&self) -> bool {
@@ -1007,7 +1338,9 @@ impl View for AiChatView {
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {
-        let changed = self.surface.maintain(now);
-        self.diagrams.maintain(&mut self.surface) || changed
+        let mut changed = self.surface.maintain(now);
+        changed |= self.diagrams.maintain(&mut self.surface);
+        changed |= self.files_pane.poll();
+        changed
     }
 }

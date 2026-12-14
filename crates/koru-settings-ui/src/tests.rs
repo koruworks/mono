@@ -115,7 +115,9 @@ pub(crate) fn page_lines(surface: &SettingsSurface) -> Vec<String> {
                 out.extend(card.title.clone());
                 out.extend(card.aside.clone());
                 for row in &card.rows {
-                    out.push(row.label.clone());
+                    if !matches!(row.widget, crate::page::Widget::Chips(_)) {
+                        out.push(row.label.clone());
+                    }
                     out.extend(row.hint.clone());
                     out.extend(row.link.as_ref().map(|(text, _)| text.clone()));
                     out.extend(row.chip.clone());

@@ -331,7 +331,7 @@ mod tests {
         assert!(view.sidebar.is_open());
         assert_eq!(
             view.explore.navigator_mode(),
-            crate::panes::explore::NavigatorMode::Agents
+            crate::panes::explore::NavigatorMode::Code
         );
         assert_eq!(view.explore.selection_nodes(), vec![node]);
 
@@ -380,7 +380,7 @@ mod tests {
         view.adopt(&workspace.ws);
         assert_ne!(
             view.explore.navigator_mode(),
-            crate::panes::explore::NavigatorMode::Agents
+            crate::panes::explore::NavigatorMode::Code
         );
 
         assert!(view.start_schedule_rename(schedule));

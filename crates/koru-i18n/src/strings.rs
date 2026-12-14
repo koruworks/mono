@@ -3769,6 +3769,9 @@ pub enum Key {
     SettingsDefaultAgentAuto,
     SettingsDefaultAgentOff,
     SettingsDefaultAgentMissing,
+    SettingsDefaultShell,
+    SettingsDefaultShellHint,
+    SettingsDefaultShellSystem,
     SettingsAgentOrderHint,
     SettingsAgentOrderHintNoKeys,
     SettingsAgentMoveHandle,
@@ -6217,7 +6220,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4550] = [
+    pub const ALL: [Key; 4553] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8859,6 +8862,9 @@ impl Key {
         Key::SettingsDefaultAgentAuto,
         Key::SettingsDefaultAgentOff,
         Key::SettingsDefaultAgentMissing,
+        Key::SettingsDefaultShell,
+        Key::SettingsDefaultShellHint,
+        Key::SettingsDefaultShellSystem,
         Key::SettingsAgentOrderHint,
         Key::SettingsAgentOrderHintNoKeys,
         Key::SettingsAgentMoveHandle,
@@ -25535,6 +25541,9 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SettingsDefaultAgentAuto, en: "Auto", es: "Auto", pt_br: "Auto", de: "Auto", fr: "Auto", ar: "تلقائي", zh_hans: "自动", ja: "自動" },
     Row { key: Key::SettingsDefaultAgentOff, en: "{} is turned off, so new chats start with the last agent you used.", es: "{} está desactivado, así que los chats nuevos empiezan con el último agente que usaste.", pt_br: "{} está desativado, então novos chats começam com o último agente que você usou.", de: "{} ist ausgeschaltet, daher beginnen neue Chats mit dem zuletzt verwendeten Agenten.", fr: "{} est désactivé : les nouvelles discussions démarrent donc avec le dernier agent utilisé.", ar: "{} معطّل، لذا تبدأ المحادثات الجديدة بآخر وكيل استخدمته.", zh_hans: "{} 已关闭，因此新聊天会使用你上次用过的智能体。", ja: "{} はオフのため、新しいチャットは最後に使ったエージェントで始まります。" },
     Row { key: Key::SettingsDefaultAgentMissing, en: "{} isn't installed, so new chats start with the last agent you used.", es: "{} no está instalado, así que los chats nuevos empiezan con el último agente que usaste.", pt_br: "{} não está instalado, então novos chats começam com o último agente que você usou.", de: "{} ist nicht installiert, daher beginnen neue Chats mit dem zuletzt verwendeten Agenten.", fr: "{} n'est pas installé : les nouvelles discussions démarrent donc avec le dernier agent utilisé.", ar: "{} غير مثبّت، لذا تبدأ المحادثات الجديدة بآخر وكيل استخدمته.", zh_hans: "{} 未安装，因此新聊天会使用你上次用过的智能体。", ja: "{} はインストールされていないため、新しいチャットは最後に使ったエージェントで始まります。" },
+    Row { key: Key::SettingsDefaultShell, en: "Default shell", es: "Shell predeterminado", pt_br: "Shell padrão", de: "Standardshell", fr: "Shell par défaut", ar: "الصدفة الافتراضية", zh_hans: "默认终端 Shell", ja: "既定のシェル" },
+    Row { key: Key::SettingsDefaultShellHint, en: "New terminals start with this shell. System uses your operating system's default shell.", es: "Los terminales nuevos empiezan con este shell. Sistema usa el shell predeterminado de tu sistema operativo.", pt_br: "Novos terminais começam com este shell. Sistema usa o shell padrão do seu sistema operacional.", de: "Neue Terminals starten mit dieser Shell. System verwendet die Standardshell deines Betriebssystems.", fr: "Les nouveaux terminaux démarrent avec ce shell. Système utilise le shell par défaut de votre système d'exploitation.", ar: "تبدأ المحطات الطرفية الجديدة بهذه الصدفة. النظام يستخدم الصدفة الافتراضية لنظام التشغيل.", zh_hans: "新建终端会使用此 Shell。系统：使用操作系统的默认 Shell。", ja: "新しいターミナルはこのシェルで始まります。システムはOSの既定のシェルを使います。" },
+    Row { key: Key::SettingsDefaultShellSystem, en: "System", es: "Sistema", pt_br: "Sistema", de: "System", fr: "Système", ar: "النظام", zh_hans: "系统", ja: "システム" },
     // Agent providers: the agents' order (D41). The two placeholders are the move chords.
     Row { key: Key::SettingsAgentOrderHint, en: "Drag an agent by its handle, or click it and press {} or {}, to change the order agents are listed in everywhere.", es: "Arrastra un agente por su asa, o haz clic en él y pulsa {} o {}, para cambiar el orden en que aparecen los agentes en todas partes.", pt_br: "Arraste um agente pela alça, ou clique nele e pressione {} ou {}, para mudar a ordem em que os agentes aparecem em todo lugar.", de: "Ziehe einen Agenten an seinem Griff oder klicke ihn an und drücke {} oder {}, um die Reihenfolge zu ändern, in der Agenten überall aufgeführt werden.", fr: "Faites glisser un agent par sa poignée, ou cliquez dessus et appuyez sur {} ou {}, pour changer l'ordre dans lequel les agents sont listés partout.", ar: "اسحب وكيلًا من مقبضه، أو انقر عليه واضغط {} أو {}، لتغيير ترتيب ظهور الوكلاء في كل مكان.", zh_hans: "拖动智能体的手柄，或点击它后按 {} 或 {}，即可更改智能体在各处的列出顺序。", ja: "エージェントをハンドルでドラッグするか、クリックして {} または {} を押すと、どこでもエージェントが表示される順序を変えられます。" },
     Row { key: Key::SettingsAgentOrderHintNoKeys, en: "Drag an agent by its handle to change the order agents are listed in everywhere.", es: "Arrastra un agente por su asa para cambiar el orden en que aparecen los agentes en todas partes.", pt_br: "Arraste um agente pela alça para mudar a ordem em que os agentes aparecem em todo lugar.", de: "Ziehe einen Agenten an seinem Griff, um die Reihenfolge zu ändern, in der Agenten überall aufgeführt werden.", fr: "Faites glisser un agent par sa poignée pour changer l'ordre dans lequel les agents sont listés partout.", ar: "اسحب وكيلًا من مقبضه لتغيير ترتيب ظهور الوكلاء في كل مكان.", zh_hans: "拖动智能体的手柄，即可更改智能体在各处的列出顺序。", ja: "エージェントをハンドルでドラッグすると、どこでもエージェントが表示される順序を変えられます。" },

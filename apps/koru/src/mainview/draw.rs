@@ -377,6 +377,15 @@ impl MainView {
                     TabView::Feedback(f) => {
                         View::draw(f, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::CodeHome(c) => {
+                        View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
+                    }
+                    TabView::CodeWorktree(c) => {
+                        View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
+                    }
+                    TabView::CodeFile(c) => {
+                        View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
+                    }
                     TabView::Diff(d) => {
                         View::draw(d, scene, workspace, images, leaf_root, caret_on, local)
                     }
@@ -860,6 +869,7 @@ impl MainView {
         if let Some(dialog) = self.new_document.as_mut() {
             dialog.draw(scene, root, &mut self.engine, self.viewport);
         }
+        self.draw_code_modals(scene, root);
     }
 
     /// The Ctrl+S snapshot prompt, the same modal footing as the name prompt.
@@ -1249,7 +1259,9 @@ impl MainView {
         // document action and normally lives on the title block; this remains
         // behind the zero-width product switch for compatible chrome geometry.
         if CONTEXT_TOGGLE {
-            let disabled = !self.context_has_sections();
+            let code_files = self.active_tab_has_code_files_pane();
+            let code_files_open = self.code.files_pane_open;
+            let disabled = !(self.context_has_sections() || code_files);
             koru_ui::icon_button::draw(
                 scene,
                 root,
@@ -1263,7 +1275,7 @@ impl MainView {
                 icons::PANEL_RIGHT,
                 koru_ui::icon_button::State {
                     hovered: hovered(Hit::ToggleContext),
-                    active: false,
+                    active: code_files && code_files_open,
                     // Dimmed, never hidden, while the column has nothing to
                     // show (DESIGN.md: a disabled control explains itself).
                     disabled,

@@ -753,6 +753,15 @@ pub const REGISTRY: &[SettingSpec] = &[
               showing. Whether an existing window's composer is open is that \
               window's furniture and stays its `input_area` row.",
     },
+    SettingSpec {
+        field: "default_shell",
+        section: Section::Terminal,
+        storage: StorageClass::Roaming,
+        backing: Backing::TerminalConf,
+        kind: ValueKind::Nullable,
+        doc: "Built-in shell profile key to launch for new terminals \
+              (`powershell`, `bash`, …). `null` uses the OS platform shell.",
+    },
     // --------------------------------------------- AI, delegated: ai.db
     SettingSpec {
         field: "selected_provider",

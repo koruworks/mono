@@ -200,6 +200,9 @@ impl MainView {
                 TabView::Settings(_) => "settings",
                 TabView::BotMetrics(_) => "bot_metrics",
                 TabView::Feedback(_) => "feedback",
+                TabView::CodeHome(_) => "code-home",
+                TabView::CodeWorktree(_) => "code-worktree",
+                TabView::CodeFile(_) => "code-file",
                 TabView::Diff(_) => "diff",
                 TabView::AiChat(_) => "ai-chat",
                 TabView::Bot(_) => "bot",
@@ -327,6 +330,9 @@ impl MainView {
             | TabView::Diff(_)
             | TabView::BotMetrics(_)
             | TabView::Feedback(_)
+            | TabView::CodeHome(_)
+            | TabView::CodeWorktree(_)
+            | TabView::CodeFile(_)
             | TabView::AiChat(_)
             | TabView::Bot(_)
             | TabView::Socials(_)
