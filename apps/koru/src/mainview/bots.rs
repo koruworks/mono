@@ -864,6 +864,15 @@ impl MainView {
         true
     }
 
+    /// Leave the Bot tab and its unsaved drafts in place while managing providers.
+    pub(super) fn open_pending_bot_providers(&mut self) -> bool {
+        let TabView::Bot(view) = self.active_view() else {
+            return false;
+        };
+        view.take_manage_providers()
+            && self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
+    }
+
     /// **The create tab in front asked to abandon its creation** (S8): the
     /// window asks first, saying nothing is deleted. `true` when it asked.
     pub(super) fn drain_bot_create_asks(&mut self) -> bool {

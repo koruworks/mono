@@ -1351,7 +1351,7 @@ fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
     let part = ControlPart::new(key.part);
     match key.object {
         Object::Model(id) => Occurrence::model(cx.window, cx.view, uuid::Uuid::from_u128(id), part),
-        _ => Occurrence::surface(cx.window, cx.view, crate::bots::view::SURFACE, part),
+        Object::Surface(name) => Occurrence::surface(cx.window, cx.view, name, part),
     }
 }
 
@@ -1359,11 +1359,25 @@ fn bot_key(target: Occurrence) -> Option<koru_draw::el::Key> {
     use koru_workspace_host::accessibility::ObjectKey;
     let part = target.part.name();
     match target.object {
-        ObjectKey::Surface(name) if name == crate::bots::view::SURFACE => Some(
-            koru_draw::el::Key::surface(crate::bots::view::SURFACE, part),
-        ),
+        ObjectKey::Surface(name)
+            if matches!(
+                name,
+                crate::bots::view::SURFACE | crate::bots::view::new_bot::SURFACE
+            ) =>
+        {
+            Some(koru_draw::el::Key::surface(name, part))
+        }
         ObjectKey::Model(id)
             if part == crate::bots::view::region::REMOVE_PART
+                || matches!(
+                    part,
+                    "bot-avatar-choice"
+                        | "avatar-style"
+                        | "knowledge-open"
+                        | "knowledge-up"
+                        | "knowledge-down"
+                        | "knowledge-remove"
+                )
                 || part == crate::bots::view::region::PAGE_PART
                 || part == crate::bots::view::list::CONVERSATION_PART
                 || crate::bots::view::agent::MODEL_PARTS.contains(&part) =>

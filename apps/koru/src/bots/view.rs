@@ -350,6 +350,9 @@ pub(crate) struct BotView {
     pub(crate) routine_creation: routine_modal::Creation,
     routine_create_request: bool,
     settings_open: bool,
+    settings_page: region::Page,
+    avatar_dialog: Option<region::AvatarDialog>,
+    manage_providers: bool,
     context_library_visible: bool,
     context_instance: u64,
     /// **The conversation list, opened from the header while the tab is
@@ -565,6 +568,9 @@ impl BotView {
             routine_creation: Default::default(),
             routine_create_request: false,
             settings_open: false,
+            settings_page: region::Page::General,
+            avatar_dialog: None,
+            manage_providers: false,
             context_library_visible: false,
             context_instance: context_library::mint_instance(),
             list_open: false,
@@ -2674,7 +2680,11 @@ impl View for BotView {
                         header.layout(engine, &mut self.cache.borrow_mut().text, header_rect, cx);
                     let region = self.form_open().then(|| {
                         let area = frame
-                            .node(region::SETTINGS)
+                            .node(if self.create.is_some() {
+                                region::SETTINGS
+                            } else {
+                                region::PAGE
+                            })
                             .map_or(conversation_area, |node| node.rect);
                         let tree = if self.create.is_some() {
                             self.create_region(engine)
@@ -2740,7 +2750,39 @@ impl View for BotView {
                 }
             }
             if let Some((tree, frame)) = &region {
-                crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
+                crate::input_engine::with(|engine| {
+                    if let Some(panel) = frame.node(region::AVATAR_PANEL) {
+                        let rect = panel.rect;
+                        let radius = koru_draw::theme::Radius::XL.px(
+                            koru_draw::theme::Profile::Desktop,
+                            rect.w,
+                            rect.h,
+                        );
+                        let base = self.settings_base(engine);
+                        let area = frame.node(region::PAGE).expect("settings root").rect;
+                        let laid = base.layout(
+                            engine,
+                            &mut self.cache.borrow_mut().text,
+                            area,
+                            FrameCx::root(),
+                        );
+                        laid.paint(&base, scene_out, root, engine);
+                        koru_ui::modal::draw(scene_out, root, self.size, |canvas| {
+                            let _panel = scene::floating_panel_scope(
+                                canvas,
+                                root,
+                                rect.x,
+                                rect.y,
+                                rect.w,
+                                rect.h,
+                                &scene::Panel::popover(radius),
+                            );
+                            frame.paint(tree, canvas, root, engine);
+                        });
+                    } else {
+                        frame.paint(tree, scene_out, root, engine);
+                    }
+                });
                 self.paint_picker(scene_out, root);
                 self.paint_agent_popover(scene_out, root);
                 return;
@@ -3018,6 +3060,7 @@ impl BotView {
             }
             koru_ai_ui::MemoryTrashAction::ChooseAnother => {
                 self.set_settings_open(true);
+                self.settings_page = region::Page::Library;
                 let editable = self
                     .settings
                     .bot()
