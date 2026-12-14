@@ -870,17 +870,26 @@ impl View for SettingsView {
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         [
-            self.surface.maintenance_deadline(),
-            self.manage.maintenance_deadline(),
-            self.reader_deadline(),
-            self.app_menu_read
-                .as_ref()
-                .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(50)),
+            self.surface
+                .maintenance_deadline()
+                .map(|at| (at, "settings:links")),
+            self.manage.maintenance_clock(),
+            self.reader_deadline().map(|at| (at, "settings:reader")),
+            self.app_menu_read.as_ref().map(|_| {
+                (
+                    std::time::Instant::now() + std::time::Duration::from_millis(50),
+                    "settings:app_menu",
+                )
+            }),
         ]
         .into_iter()
         .flatten()
-        .min()
+        .min_by_key(|(at, _)| *at)
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, _now: std::time::Instant) -> bool {

@@ -881,6 +881,9 @@ pub struct MainView {
     /// the maintenance tick this window already runs; there is no timer of its
     /// own and no clock read per frame.
     tasks_day: crate::tasks_view::query::DayWatch,
+    /// When `chrono::Local::now().date_naive()` was last sampled for midnight
+    /// rollover so mouse moves do not hit OS local-time conversion every wake.
+    tasks_day_checked_at: Option<Instant>,
     /// The context column's Tasks section is out of date.
     ///
     /// **A flag rather than a walk on a tick.** Filling that section reads the
@@ -2189,6 +2192,7 @@ impl MainView {
             task_events: task_events::TaskEvents::default(),
             document_appearances: document_appearance::DocumentAppearances::default(),
             tasks_day: crate::tasks_view::query::DayWatch::default(),
+            tasks_day_checked_at: None,
             context_tasks_stale: true,
             context_tasks_doc: None,
             new_list: None,
@@ -17362,24 +17366,28 @@ impl View for MainView {
     /// same request selecting it would make.
     fn set_page_state(&mut self, state: &koru_workspace::pages::PageState) -> bool {
         let mut changed = false;
-        let unresolved: Vec<_> = state
-            .attachments
-            .iter()
-            .copied()
-            .filter(|id| {
-                !self.entity_file_kinds.contains_key(id)
-                    && !self
-                        .entries
-                        .as_ref()
-                        .is_some_and(|entries| entries.iter().any(|entry| entry.id == *id))
-                    && self.entity_faces_requested.insert(*id)
-            })
-            .map(|id| koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()))
-            .collect();
-        if !unresolved.is_empty() {
-            self.entity_search.request_document_faces(unresolved);
-        }
-        let faces = self.attachment_faces(&state.attachments);
+        let faces = if state.attachments.is_empty() {
+            Vec::new()
+        } else {
+            let unresolved: Vec<_> = state
+                .attachments
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !self.entity_file_kinds.contains_key(id)
+                        && !self
+                            .entries
+                            .as_ref()
+                            .is_some_and(|entries| entries.iter().any(|entry| entry.id == *id))
+                        && self.entity_faces_requested.insert(*id)
+                })
+                .map(|id| koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()))
+                .collect();
+            if !unresolved.is_empty() {
+                self.entity_search.request_document_faces(unresolved);
+            }
+            self.attachment_faces(&state.attachments)
+        };
         self.each_tab_mut(|tab| {
             if let TabView::Tasks(t) = &mut tab.view {
                 changed |= t.set_page_state(state);
@@ -18478,6 +18486,7 @@ impl View for MainView {
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
         self.last_maintain_ambient_only = false;
+        let prep_watch = koru_core::timing::Watch::start("views.prep");
         let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
         let preview_changed = self.maintain_explore_preview(now);
         let files_reader_changed = self.maintain_files_reader();
@@ -18517,14 +18526,17 @@ impl View for MainView {
             | self.maintain_canvas(ws)
             | self.drain_run_pill_open()
             | self.drain_schedule_pill_open();
+        drop(prep_watch);
+        let reminders_in_watch = koru_core::timing::Watch::start("views.reminders_in");
         let reminder_requested = self.drain_reminder_request();
         let reminder_management_requested = self.drain_reminder_management_request(ws);
         let reminder_context_requested = self.drain_reminder_context_request(ws);
         let reminder_profile = self.ensure_reminder_profile();
         let reminder_global_handoff = self.drain_global_reminder_handoff(ws);
-        let reminder_inspector_labels = self.context_view.set_reminder_label(
-            koru_i18n::t(crate::format::lang(), koru_i18n::Key::Reminder).to_owned(),
-        );
+        let reminder_inspector_labels = self.context_view.set_reminder_label(koru_i18n::t(
+            crate::format::lang(),
+            koru_i18n::Key::Reminder,
+        ));
         let reminder_context_lost = self
             .reminders
             .creation_owner()
@@ -18573,6 +18585,8 @@ impl View for MainView {
             self.pending_reminder_cancels.push_back(resolution);
         }
         let reminder_cancelled = self.apply_pending_reminder_cancels(ws);
+        drop(reminders_in_watch);
+        let workspace_tasks_watch = koru_core::timing::Watch::start("views.workspace_tasks");
         // Worker completions and catalog events wake every window. Drain the
         // owning controller even when Manage is closed or in the background.
         let refresh_stats = self.poll_manage_workspaces()
@@ -18652,7 +18666,15 @@ impl View for MainView {
         // `windows_now()` and every bucket edge with it. A tab in the background
         // is invalidated by the visibility change when it comes forward, which
         // is what `TaskListPanel::maintain` has always done.
-        let rolled = self.day_rolled(chrono::Local::now().date_naive());
+        let rolled = if self
+            .tasks_day_checked_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
+            self.tasks_day_checked_at = Some(now);
+            self.day_rolled(chrono::Local::now().date_naive())
+        } else {
+            false
+        };
         // The rail's numbers. Visible means *the tasks mode is on screen*: a
         // sidebar showing documents, or shut, makes no task traffic at all.
         let rail_visible = self.sidebar.is_open() && self.explore.showing_tasks();
@@ -18784,6 +18806,8 @@ impl View for MainView {
             prompt.become_rename(&mut self.engine, target.key, target.label);
             history_extras = true;
         }
+        drop(workspace_tasks_watch);
+        let sessions_runs_watch = koru_core::timing::Watch::start("views.sessions_runs");
         // The session tabs' pass: reconcile which tab holds the controller,
         // then drain what the backend queued (`Wake::Session` woke this loop;
         // nothing here touches the session socket).
@@ -18818,6 +18842,8 @@ impl View for MainView {
         if probe_changed {
             self.refresh_open_agent_flyout();
         }
+        drop(sessions_runs_watch);
+        let ai_bots_watch = koru_core::timing::Watch::start("views.ai_bots");
         // **Only while Add… is standing.** This snapshot exists to notice the
         // chat list arriving under an open flyout, and `recent_chats` clones
         // its titles — a tick with no menu up must not pay for an answer
@@ -18908,6 +18934,8 @@ impl View for MainView {
             self.observe_recording_menu_open();
         }
         self.recording_menu_was_open = menu_open;
+        drop(ai_bots_watch);
+        let reminders_out_watch = koru_core::timing::Watch::start("views.reminders_out");
         let reminder_diagnostics_changed =
             self.agent
                 .take_reminder_diagnostics()
@@ -18933,12 +18961,10 @@ impl View for MainView {
         // Publish pills after both Store rows and device attention have settled
         // so this frame does not need another event to reflect either update.
         let chip_changed = self.push_reminder_chip();
-        let reminder_shell_changed = self.reminder_shell.set_global(
+        let reminder_shell_changed = self.reminder_shell.set_global_borrowed(
             self.reminders.global(),
-            reminder_shell::PresentationEnvironment::new(
-                self.reminder_environment.locale.clone(),
-                self.reminder_environment.display_rules.clone(),
-            ),
+            &self.reminder_environment.locale,
+            &self.reminder_environment.display_rules,
         );
         let reminder_action_geometry_changed = self
             .reminder_shell
@@ -18980,10 +19006,8 @@ impl View for MainView {
             // reminder before `RemindersView::set_global` could discover
             // that nothing had changed.
             let global = self.reminders.global();
-            let environment = reminder_shell::PresentationEnvironment::new(
-                self.reminder_environment.locale.clone(),
-                self.reminder_environment.display_rules.clone(),
-            );
+            let locale = &self.reminder_environment.locale;
+            let display_rules = &self.reminder_environment.display_rules;
             let now_ms = chrono::Utc::now().timestamp_millis();
             // Field-disjoint borrows: the tab strip lives under `panes`, the
             // measuring engine beside it. Maintain every split pane whose
@@ -18996,7 +19020,7 @@ impl View for MainView {
                 if let TabView::Reminders(view) = &mut group.tabs_mut().active_mut().view {
                     changed |= view.set_health(health.clone());
                     changed |= view.set_mutation_failure(failed);
-                    changed |= view.set_global(global, environment.clone());
+                    changed |= view.set_global_borrowed(global, locale, display_rules);
                     changed |= view.prepare_action_widths(engine, lang);
                     changed |= view.maintain_clock(now, now_ms);
                 }
@@ -19008,6 +19032,8 @@ impl View for MainView {
         while let Some(request) = self.reminder_preferences.take_startup_request() {
             self.ask_pane(PaneRequest::AnswerReminderStartup(request));
         }
+        drop(reminders_out_watch);
+        let active_tabs_watch = koru_core::timing::Watch::start("views.active_tabs");
         let mut view_changed = self.sync_metrics();
         for (_, group) in self.panes.iter_groups_mut() {
             let (view, doc) = group.tabs_mut().active_mut().doc(ws);
@@ -19033,6 +19059,7 @@ impl View for MainView {
             self.tabs().active_tab().view,
             TabView::Settings(crate::settings_view::SettingsView { manage: _, .. })
         ) && self.drain_manage_requests();
+        drop(active_tabs_watch);
         let structural_changed = files_reader_changed
             || view_changed
             || manage_asked

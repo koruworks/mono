@@ -427,22 +427,38 @@ impl View for BuiltInDocument {
     }
 
     fn maintenance_deadline(&self) -> Option<Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(Instant, &'static str)> {
         [
-            self.editor.search_flash_deadline(),
-            self.editor.table_controls_maintenance_deadline(),
-            self.editor.copy_affordance_maintenance_deadline(),
-            self.editor.task_warning_maintenance_deadline(),
-            self.search.maintenance_deadline(),
+            self.editor
+                .search_flash_deadline()
+                .map(|at| (at, "doc:search_flash")),
+            self.editor
+                .table_controls_maintenance_deadline()
+                .map(|at| (at, "doc:table_controls")),
+            self.editor
+                .copy_affordance_maintenance_deadline()
+                .map(|at| (at, "doc:copy_affordance")),
+            self.editor
+                .task_warning_maintenance_deadline()
+                .map(|at| (at, "doc:task_warning")),
+            self.search
+                .maintenance_deadline()
+                .map(|at| (at, "doc:search")),
             (!self.spelling_paused)
                 .then(|| self.spelling.maintenance_deadline())
-                .flatten(),
+                .flatten()
+                .map(|at| (at, "doc:spelling")),
             self.viewer
                 .as_ref()
-                .and_then(|viewer| viewer.maintenance_deadline()),
+                .and_then(|viewer| viewer.maintenance_deadline())
+                .map(|at| (at, "doc:viewer")),
         ]
         .into_iter()
         .flatten()
-        .min()
+        .min_by_key(|(at, _)| *at)
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {

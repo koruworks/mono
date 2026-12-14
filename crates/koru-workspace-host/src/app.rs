@@ -7813,65 +7813,68 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // document made, opened or registered by the workspace, and is told
         // where that stands. Idempotent per turn; the registry does the work
         // off this thread.
-        let retries: Vec<koru_core::ids::PageKey> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(_, pane)| pane.view.take_wants_page_retry())
-            .collect();
-        for page in retries {
-            self.runtime.workspace.retry_page(page);
-        }
-        let wanted_pages: Vec<(WindowId, koru_core::ids::PageKey)> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(id, pane)| {
-                pane.view
-                    .take_wants_page_documents()
-                    .into_iter()
-                    .map(move |page| (*id, page))
-            })
-            .collect();
-        for (id, page) in wanted_pages {
-            if let Some(state) = self.runtime.workspace.ensure_page(page)
-                && let Some(pane) = self.panes.get_mut(&id)
-                && pane.view.set_page_state(&state)
-            {
-                pane.window.request_redraw();
+        {
+            let _s = timing::Watch::start("tags.pages");
+            let retries: Vec<koru_core::ids::PageKey> = self
+                .panes
+                .iter_mut()
+                .flat_map(|(_, pane)| pane.view.take_wants_page_retry())
+                .collect();
+            for page in retries {
+                self.runtime.workspace.retry_page(page);
             }
-        }
-        // A note opened in a tab of its own: which page it is the note of,
-        // so a task made there joins the list the way it does in the band.
-        let wanted_page_of: Vec<(WindowId, koru_core::DocumentId)> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(id, pane)| {
-                pane.view
-                    .take_wants_page_of()
-                    .into_iter()
-                    .map(move |document| (*id, document))
-            })
-            .collect();
-        for (id, document) in wanted_page_of {
-            let page = self.runtime.workspace.page_of_document(document);
-            if let Some(pane) = self.panes.get_mut(&id)
-                && pane.view.set_page_of(document, page)
-            {
-                pane.window.request_redraw();
-            }
-        }
-        // A note's deletion conflict answered: Keep deleted or Recover.
-        let decisions: Vec<(koru_core::ids::PageKey, koru_workspace::pages::PageDecision)> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(_, pane)| pane.view.take_wants_page_decisions())
-            .collect();
-        for (page, decision) in decisions {
-            match decision {
-                koru_workspace::pages::PageDecision::Keep => {
-                    self.runtime.workspace.keep_page_deleted(page);
+            let wanted_pages: Vec<(WindowId, koru_core::ids::PageKey)> = self
+                .panes
+                .iter_mut()
+                .flat_map(|(id, pane)| {
+                    pane.view
+                        .take_wants_page_documents()
+                        .into_iter()
+                        .map(move |page| (*id, page))
+                })
+                .collect();
+            for (id, page) in wanted_pages {
+                if let Some(state) = self.runtime.workspace.ensure_page(page)
+                    && let Some(pane) = self.panes.get_mut(&id)
+                    && pane.view.set_page_state(&state)
+                {
+                    pane.window.request_redraw();
                 }
-                koru_workspace::pages::PageDecision::Recover => {
-                    self.runtime.workspace.recover_page(page);
+            }
+            // A note opened in a tab of its own: which page it is the note of,
+            // so a task made there joins the list the way it does in the band.
+            let wanted_page_of: Vec<(WindowId, koru_core::DocumentId)> = self
+                .panes
+                .iter_mut()
+                .flat_map(|(id, pane)| {
+                    pane.view
+                        .take_wants_page_of()
+                        .into_iter()
+                        .map(move |document| (*id, document))
+                })
+                .collect();
+            for (id, document) in wanted_page_of {
+                let page = self.runtime.workspace.page_of_document(document);
+                if let Some(pane) = self.panes.get_mut(&id)
+                    && pane.view.set_page_of(document, page)
+                {
+                    pane.window.request_redraw();
+                }
+            }
+            // A note's deletion conflict answered: Keep deleted or Recover.
+            let decisions: Vec<(koru_core::ids::PageKey, koru_workspace::pages::PageDecision)> =
+                self.panes
+                    .iter_mut()
+                    .flat_map(|(_, pane)| pane.view.take_wants_page_decisions())
+                    .collect();
+            for (page, decision) in decisions {
+                match decision {
+                    koru_workspace::pages::PageDecision::Keep => {
+                        self.runtime.workspace.keep_page_deleted(page);
+                    }
+                    koru_workspace::pages::PageDecision::Recover => {
+                        self.runtime.workspace.recover_page(page);
+                    }
                 }
             }
         }
@@ -7960,14 +7963,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The workspace rides the same push for the same reason: a tab opened
         // since the last switch still has to be told, and the compare is one
         // `Option<Uuid>`.
-        let workspace = self.runtime.workspace.current();
-        for pane in self.panes.values_mut() {
-            if pane.view.set_tag_table(&self.tag_table)
-                | pane.view.set_list_table(&self.list_table)
-                | pane.view.set_workspace(workspace)
-            {
-                pane.window.request_redraw();
-                repaint = true;
+        {
+            let _s = timing::Watch::start("tags.push");
+            let workspace = self.runtime.workspace.current();
+            for pane in self.panes.values_mut() {
+                if pane.view.set_tag_table(&self.tag_table)
+                    | pane.view.set_list_table(&self.list_table)
+                    | pane.view.set_workspace(workspace)
+                {
+                    pane.window.request_redraw();
+                    repaint = true;
+                }
             }
         }
         if edited {
