@@ -49,7 +49,6 @@ pub(super) fn bots(client: Client, workspace: Uuid) -> Result<Vec<Bot>, Key> {
             id: b.id,
             avatar: b.avatar(),
             name: b.config.name,
-            role: b.config.role.document.as_uuid(),
         })
         .collect())
 }
@@ -59,7 +58,6 @@ pub(super) struct Bot {
     pub id: BotId,
     pub name: String,
     pub avatar: u8,
-    pub role: Uuid,
 }
 
 pub(super) fn threads(client: Client, bot_id: BotId) -> Result<Vec<ExtraChoice>, Key> {

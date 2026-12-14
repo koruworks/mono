@@ -27,7 +27,6 @@ pub(crate) mod detail;
 
 const SURFACE: &str = "bot-context-routines";
 pub(crate) const REFRESH: Key = Key::surface(SURFACE, "refresh");
-pub(crate) const NEXT: Key = Key::surface(SURFACE, "next");
 pub(crate) const ADD: Key = Key::surface(SURFACE, "add");
 pub(crate) const BACK: Key = Key::surface(SURFACE, "back");
 pub(crate) const RETRY_CONTROL: Key = Key::surface(SURFACE, "retry-control");
@@ -112,7 +111,6 @@ pub(crate) enum Action {
     All,
     RetryControl,
     Refresh,
-    Next,
     RefreshDetail,
     Details(ScheduleId),
     Open(ChatId),
@@ -236,9 +234,6 @@ impl Data {
             keys.push(RETRY_CONTROL);
         }
         if let Some(page) = &self.page {
-            if page.next_schedule.is_some() {
-                keys.push(NEXT);
-            }
             for item in by_next_run(page) {
                 keys.extend(self.item_keys(item, false));
             }
@@ -278,11 +273,11 @@ impl Data {
                 .collect(),
         }
     }
-    /// The seen lists' keys, shown under the list of Routines.
+    /// Seen lists belong to the Bot and are available in each Routine's details.
     fn seen_keys(&self) -> impl Iterator<Item = Key> + '_ {
         self.seen
             .iter()
-            .filter(|_| self.expanded.is_none())
+            .filter(|_| self.expanded.is_some())
             .map(|(name, _)| seen_key(name))
     }
     /// With what the window knows of the Bot's conversations at work, and
@@ -313,17 +308,8 @@ impl Data {
         }
         keys.extend(detail::keys(self, true));
         keys.extend(self.seen_keys());
-        if !self.loading {
-            if self.refresh_offered() {
-                keys.push(REFRESH);
-            }
-            if self
-                .page
-                .as_ref()
-                .is_some_and(|p| p.next_schedule.is_some())
-            {
-                keys.push(NEXT);
-            }
+        if !self.loading && self.refresh_offered() {
+            keys.push(REFRESH);
         }
         keys
     }
@@ -342,9 +328,6 @@ impl Data {
         }
         if key == REFRESH {
             return Some(Action::Refresh);
-        }
-        if key == NEXT {
-            return Some(Action::Next);
         }
         if let Some((name, _)) = self.seen.iter().find(|(name, _)| seen_key(name) == key) {
             return Some(Action::Seen(name.clone()));
@@ -486,7 +469,7 @@ impl Data {
         }
         // **What the Routines have already reported** (2026-11-25): each
         // seen list, with how many items it holds; a name opens it.
-        if self.expanded.is_none() && !self.seen.is_empty() {
+        if self.expanded.is_some() && !self.seen.is_empty() {
             let heading = t(lang, Words::BotsSeenLists);
             content = content.child(
                 row("Seen lists heading")
@@ -528,19 +511,6 @@ impl Data {
                 engine,
                 REFRESH,
                 t(lang, Words::BotsRoutinesRefresh).into(),
-                self.loading,
-            )));
-        }
-        if self.expanded.is_none()
-            && self
-                .page
-                .as_ref()
-                .is_some_and(|p| p.next_schedule.is_some())
-        {
-            content = content.child(row("Next routines").child(surface.button(
-                engine,
-                NEXT,
-                t(lang, Words::BotsRoutinesNext).into(),
                 self.loading,
             )));
         }
@@ -1074,8 +1044,7 @@ impl BotView {
                 let command = self.routines.retry_native();
                 self.send_routine_control(command)
             }
-            Action::Refresh => self.routines.refresh(false),
-            Action::Next => self.routines.refresh(true),
+            Action::Refresh => self.routines.refresh(),
             Action::Details(schedule) => self.routines.toggle(schedule),
             Action::RefreshDetail => self.routines.detail_refresh(false),
             Action::OlderHistory => self.routines.history_older(),

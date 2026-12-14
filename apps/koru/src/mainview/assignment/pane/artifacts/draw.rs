@@ -11,7 +11,8 @@ use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
 
 const PAD: f32 = Space::S2_5.px(Profile::Desktop);
-const ROW: f32 = koru_ui::button::ActionButton::H + Space::S2.px(Profile::Desktop);
+const ROW: f32 = 52.;
+const HEADING: f32 = 26.;
 const WIDTH: f32 = 344.;
 const MENU_ROWS: usize = 8;
 
@@ -41,7 +42,8 @@ impl List {
     pub(super) fn popup_area(&self, anchor: Rect, viewport: (f32, f32), rtl: bool) -> Rect {
         let (w, h) = viewport;
         let width = WIDTH.min(w.max(0.));
-        let height = ((self.count().min(MENU_ROWS) + 1) as f32 * ROW + 2. * PAD).min(h.max(0.));
+        let height =
+            ((self.count().min(MENU_ROWS) + 1) as f32 * ROW + HEADING + 2. * PAD).min(h.max(0.));
         let x = if rtl {
             anchor.x + anchor.w - width
         } else {
@@ -74,7 +76,10 @@ impl List {
         let popup = self.bot.is_some();
         self.area = Some(area);
         self.hits.clear();
-        let slots = ((area.h - 2. * PAD) / ROW).floor().max(0.) as usize;
+        let heading = popup && area.h >= 2. * PAD + 2. * ROW + HEADING;
+        let slots = ((area.h - 2. * PAD - if heading { HEADING } else { 0. }) / ROW)
+            .floor()
+            .max(0.) as usize;
         if slots == 0 {
             return;
         }
@@ -104,6 +109,7 @@ impl List {
         }
         let mut tree = col("Artifact choices").pad(Space::S2_5);
         let mut rows = Vec::new();
+        let mut avatar_key = None;
         let thread = self.bot.as_ref().map(|_| (Some(Row::Thread), 0));
         for (at, (action, index)) in thread
             .into_iter()
@@ -114,6 +120,22 @@ impl List {
             )
             .enumerate()
         {
+            if heading && at == 1 {
+                let count = if self.next.is_none() && !self.items.is_empty() {
+                    self.items.len() as u64
+                } else {
+                    self.total
+                };
+                let title =
+                    fill(t(lang, Key::AssignLinkedArtifacts), &[&count.to_string()]).to_uppercase();
+                tree = tree.child(
+                    row("Linked artifacts")
+                        .pad_x(Space::S2)
+                        .items_center()
+                        .h(Length::Runtime(HEADING, "section heading"))
+                        .child(text(title).role(roles::META).ink(Ink::Secondary).truncate()),
+                );
+            }
             let (label, glyph) = match action {
                 Some(Row::Thread) => (
                     fill(
@@ -166,7 +188,8 @@ impl List {
                 .items_center()
                 .pad_x(Space::S2)
                 .gap(Space::S2)
-                .h(Length::Runtime(ROW, "compact button row"));
+                .h(Length::Runtime(ROW, "artifact and detail"))
+                .radius(koru_draw::theme::Radius::M);
             let primary = matches!(action, Some(Row::Item(0))) && !popup;
             let show_open = matches!(action, Some(Row::Item(_))) && !popup;
             let author = match action {
@@ -206,19 +229,62 @@ impl List {
                     line = line.bg(Surface::Hover);
                 }
             }
-            let mut leading = icon(glyph, IconSize::M).decorative();
-            if index > 0 && action == Some(Row::More) {
-                leading = leading.ink(Ink::Secondary);
+            let mut leading = row("File type")
+                .items_center()
+                .w(Length::Runtime(30., "icon tile"))
+                .h(Length::Runtime(30., "icon tile"))
+                .radius(koru_draw::theme::Radius::M);
+            if action == Some(Row::Thread) && self.avatar.is_some() {
+                let mark = Id::model(at as u128, "thread-avatar");
+                avatar_key = Some(mark);
+                leading = leading.id(mark);
+            } else {
+                leading = leading
+                    .bg(Surface::Hover)
+                    .child(koru_draw::el::spacer())
+                    .child(icon(glyph, IconSize::M).decorative().ink(
+                        if index > 0 && action == Some(Row::More) {
+                            Ink::Secondary
+                        } else {
+                            Ink::Accent
+                        },
+                    ))
+                    .child(koru_draw::el::spacer());
             }
             let name = text(label)
                 .named("Artifact title")
-                .role(roles::META)
+                .role(roles::ROW)
                 .truncate()
                 .emphasis(action == Some(Row::Thread));
-            let name = if let Some(author) = author {
-                col("Artifact and author").fill().child(name).child(
-                    text(author)
-                        .named("Author")
+            let detail = match action {
+                Some(Row::Thread) => Some(t(lang, Key::AssignViewReply).to_owned()),
+                Some(Row::Item(i)) => {
+                    let kind = t(
+                        lang,
+                        match self.items[i].kind {
+                            ArtifactKind::Document => Key::AiDocumentLinkUntitled,
+                            ArtifactKind::Image => Key::CanvasImage,
+                            ArtifactKind::File => Key::MarkdownFileLabel,
+                        },
+                    );
+                    let mut detail =
+                        author.map_or_else(|| kind.to_owned(), |name| format!("{kind} · {name}"));
+                    if let Some(&updated) = self.updated.get(&self.items[i].id).filter(|&&n| n > 0)
+                    {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as i64);
+                        detail.push_str(" · ");
+                        detail.push_str(&koru_i18n::time::relative_long(lang, updated, now));
+                    }
+                    Some(detail)
+                }
+                _ => None,
+            };
+            let name = if let Some(detail) = detail {
+                col("Artifact and detail").fill().child(name).child(
+                    text(detail)
+                        .named("Detail")
                         .role(roles::META)
                         .ink(Ink::Secondary)
                         .truncate(),
@@ -234,7 +300,21 @@ impl List {
                 .named("Open artifact")
                 .role(roles::META)
                 .ink(Ink::Accent);
+            let arrow = popup && matches!(action, Some(Row::Item(_) | Row::Thread));
+            let trailing = icon(
+                if action == Some(Row::Thread) {
+                    icons::PANEL_RIGHT
+                } else {
+                    icons::POP_OUT
+                },
+                IconSize::S,
+            )
+            .decorative()
+            .ink(Ink::Secondary);
             if rtl {
+                if arrow {
+                    line = line.child(trailing);
+                }
                 if show_open {
                     line = line.child(open);
                 }
@@ -244,6 +324,9 @@ impl List {
                 line = line.child(name).child(leading);
             } else {
                 line = line.child(leading).child(name);
+                if arrow {
+                    line = line.child(trailing);
+                }
                 if primary {
                     line = line.child(badge);
                 }
@@ -264,6 +347,12 @@ impl List {
             }
         }
         frame.paint(&tree, canvas, root, engine);
+        if let (Some(face), Some(mark)) = (self.avatar, avatar_key)
+            && let Some(node) = frame.node(mark)
+        {
+            koru_draw::face::Face::new(face, self.bot.as_deref().unwrap_or_default())
+                .draw(canvas, root, engine, node.rect);
+        }
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Row> {

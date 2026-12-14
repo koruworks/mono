@@ -1222,6 +1222,34 @@ fn listed(rows: &[(ChatId, koru_ai_core::bots::BotChatPurpose)]) -> Fixture {
     f
 }
 
+#[test]
+fn threads_open_only_listed_conversations_and_leave_main_in_place() {
+    use super::context_library::{Action, Surface};
+    let other = ChatId::new();
+    let mut f = listed(&[(other, koru_ai_core::bots::BotChatPurpose::Additional)]);
+    let mut panel = Surface::default();
+    panel.update(
+        f.view.context_threads(1),
+        Rect::new(0., 0., 360., 480.),
+        false,
+    );
+    let action = panel.action(super::list::conversation_key(other)).unwrap();
+    assert_eq!(action, Action::Thread(other));
+    assert!(
+        !f.view
+            .perform_context_library(Action::Thread(ChatId::new()))
+    );
+    assert!(
+        !f.view
+            .perform_context_library(Action::Thread(f.bot.main_chat))
+    );
+    assert!(f.view.pending_conversation_open.is_none());
+    assert!(f.view.perform_context_library(action));
+    let target = f.view.pending_conversation_open.unwrap();
+    assert_eq!((target.bot, target.chat), (f.bot.id, other));
+    assert_eq!(f.view.chat, f.bot.main_chat);
+}
+
 /// **A Bot's conversations sit beside the one shown, open only**: read
 /// through the tab's own link, the shared list's rows with no pin, ⋯ or
 /// Delete; choosing one shows it in the tab, which is found by it from then

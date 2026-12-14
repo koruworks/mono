@@ -30,6 +30,40 @@ pub(crate) fn fixture_room(ids: &[uuid::Uuid]) -> koru_ai_core::bots::references
 }
 
 #[test]
+fn room_document_chip_keeps_the_inline_destination_and_context_id() {
+    let (mut surface, commands, _) = surface();
+    let state = surface.managed.as_mut().unwrap();
+    state.snapshot.turns.clear();
+    let lead = state.snapshot.conversation.label.bot_id.as_uuid();
+    state.snapshot.room = Some(fixture_room(&[lead, uuid::Uuid::new_v4()]));
+    let page = koru_ai_core::DocumentId::new();
+    surface.composer.set_text("Write our findings under ");
+    assert!(
+        surface
+            .composer
+            .insert_document(page, "Best Sandboxes for Micro VMs")
+    );
+    assert!(surface.send_composer());
+    let (body, references) = commands
+        .try_iter()
+        .find_map(|command| match command {
+            Command::Engine {
+                command: C::Send {
+                    body, references, ..
+                },
+                ..
+            } => Some((body, references)),
+            _ => None,
+        })
+        .expect("Room message");
+    assert_eq!(
+        body,
+        format!("Write our findings under [[koru://doc/{page}]]")
+    );
+    assert!(references.contains(&serde_json::json!({"kind":"document","document_id":page})));
+}
+
+#[test]
 fn room_addresses_are_ordered_chips_not_prose_and_inactive_recipients_keep_the_draft() {
     let (mut surface, commands, _) = surface();
     let a = uuid::Uuid::new_v4();

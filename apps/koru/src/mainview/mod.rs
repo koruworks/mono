@@ -18072,7 +18072,9 @@ impl View for MainView {
         // rather than read when the modal opens, because opening the modal may
         // touch no disk and this is the only thread that could.
         let delegate_folder = self.maintain_delegate_folder();
-        let assignment_changed = self.maintain_assignments() | self.maintain_assignment_actions(ws);
+        let assignment_changed = self.assignment_flyout(ws)
+            | self.maintain_assignments()
+            | self.maintain_assignment_actions(ws);
         let delegation_answered = self.maintain_delegation() | self.maintain_routine_timing();
         self.refresh_device_names();
         let root_sync_changed = self.refresh_root_sync();

@@ -17,7 +17,6 @@ fn draft() -> Draft {
             id: BotId::mint(),
             name: "Research".into(),
             avatar: 1,
-            role: Uuid::new_v4(),
         }],
         entity: EntityOrigin {
             workspace_id,
@@ -149,7 +148,6 @@ fn room_chips_route_only_explicit_choices_in_order_and_reflow_for_rtl() {
             id: BotId::mint(),
             name: format!("Bot{i}"),
             avatar: i,
-            role: Uuid::new_v4(),
         })
         .collect();
     let ids: Vec<_> = view.assignments.bots.iter().map(|b| b.id).collect();
@@ -423,6 +421,69 @@ fn assignment_uses_the_pinned_tab_home_and_the_task_rows_own_home() {
     assert_eq!(modal.draft.entity.workspace_id, home.as_uuid());
     assert_eq!(modal.draft.context[0].workspace_id, home.as_uuid());
     assert!(modal.pages.is_empty());
+}
+
+#[test]
+fn task_picker_is_bounded_and_multiline_composer_groups_context_and_actions() {
+    use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
+    let (mut view, _) = super::super::harness::container();
+    view.viewport = (980., 720.);
+    assert!(view.begin_assignment(
+        DocumentId::new(),
+        NodeId::new(),
+        "Find investors".into(),
+        None,
+        true
+    ));
+    view.assignments.listing = None;
+    view.assignments.bots = (0..24)
+        .map(|n| Bot {
+            id: koru_ai_core::bots::BotId::mint(),
+            name: format!("Research {n}"),
+            avatar: n,
+        })
+        .collect();
+    let draw = |v: &mut MainView| {
+        v.draw_assignment(&mut vello::Scene::new(), vello::kurbo::Affine::IDENTITY)
+    };
+    draw(&mut view);
+    let m = view.assignments.modal.as_ref().unwrap();
+    assert_eq!(m.bounds.unwrap().w, 276.);
+    assert!(m.bounds.unwrap().h < 500.);
+    assert!(m.hits.iter().all(|(_, rect)| rect.h == theme::ROW_H));
+    assert_eq!(m.hits[1].1.y - m.hits[0].1.y, theme::ROW_H);
+    assert!(m.hits.len() < 24);
+    for _ in 0..23 {
+        view.assignment_key(
+            &Input::Named(NamedKey::ArrowDown),
+            None,
+            ModifiersState::empty(),
+        );
+    }
+    draw(&mut view);
+    assert!(
+        view.assignments
+            .modal
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .any(|(a, _)| *a == Action::Choose(23))
+    );
+    view.assignment_action(Action::Choose(23));
+    view.assignment_key(
+        &Input::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty(),
+    );
+    draw(&mut view);
+    let m = view.assignments.modal.as_ref().unwrap();
+    let rect = |a| m.hits.iter().find(|(action, _)| *action == a).unwrap().1;
+    assert!(m.input.raw_text().contains('\n'));
+    assert!(rect(Action::Input).h > 80.);
+    assert_eq!(rect(Action::Remove(0)).y, rect(Action::Go(Page::Context)).y);
+    assert_eq!(rect(Action::Cancel).y, rect(Action::Submit).y);
+    assert!(rect(Action::Submit).w < m.bounds.unwrap().w / 2.);
 }
 
 #[test]

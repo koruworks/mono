@@ -61,6 +61,7 @@ pub enum Section {
     Artifacts,
     /// Host-composed owner overview, never a document section.
     Routines,
+    Threads,
 }
 
 impl Section {
@@ -99,9 +100,12 @@ impl Section {
             Self::Tasks => koru_features::tasks() && koru_features::context_tasks(),
             Self::Reminders => koru_features::reminders(),
             Self::CloudSync => koru_features::cloud_sync(),
-            Self::Comments | Self::Assets | Self::History | Self::Artifacts | Self::Routines => {
-                true
-            }
+            Self::Comments
+            | Self::Assets
+            | Self::History
+            | Self::Artifacts
+            | Self::Routines
+            | Self::Threads => true,
         }
     }
 
@@ -125,6 +129,7 @@ impl Section {
             Self::CloudSync => "Cloud sync",
             Self::Artifacts => "Artifacts",
             Self::Routines => "Routines",
+            Self::Threads => "Threads",
         }
     }
 
@@ -138,6 +143,7 @@ impl Section {
             Self::CloudSync => icons::CLOUD,
             Self::Artifacts => icons::LIST_CHECKS,
             Self::Routines => icons::CLOCK,
+            Self::Threads => icons::CHAT_CIRCLE,
         }
     }
 
@@ -163,7 +169,7 @@ impl Section {
             // there is one, and this stands only until then.
             Self::CloudSync => "No Cloud pass has run for this document yet.",
             Self::Artifacts => "",
-            Self::Routines => "",
+            Self::Routines | Self::Threads => "",
         }
     }
 }

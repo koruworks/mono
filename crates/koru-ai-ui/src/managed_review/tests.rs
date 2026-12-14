@@ -3005,7 +3005,7 @@ fn review_card_links_project_previews_hover_and_open_og_card() {
     assert!(before.contains(url), "before preview: {before:?}");
 
     // Once the preview lands, maintain_link_previews invalidates the card
-    // words and the next draw projects icon room + OG title like main chat.
+    // words and the next draw projects the title without a missing icon's gap.
     crate::link_preview::insert_for_test(
         url,
         crate::link_preview::Preview {
@@ -3020,8 +3020,8 @@ fn review_card_links_project_previews_hover_and_open_og_card() {
     view.draw_review(&mut Scene::new(), Affine::IDENTITY);
     let after = view.review.words.as_ref().unwrap().text.clone();
     assert!(
-        after.contains(crate::link_preview::LEAD),
-        "projected link must reserve favicon lead: {after:?}"
+        !after.contains(crate::link_preview::LEAD),
+        "an iconless link must start with its label: {after:?}"
     );
     assert!(
         after.contains("Curator Showcase"),

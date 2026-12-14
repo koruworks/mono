@@ -4,11 +4,13 @@
 
 use super::*;
 mod accessibility;
+mod layout;
 use koru_draw::{face::Face, scene};
 use koru_ui::{
     button::{ActionButton, ActionStyle},
     text_input::InputStyle,
 };
+use layout::Layout;
 use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
 
@@ -31,6 +33,7 @@ pub(super) enum Action {
     RemoveFile(usize),
     Context(usize),
     Files,
+    Close,
     Cancel,
     Submit,
     Retry,
@@ -40,6 +43,7 @@ struct Row {
     text: String,
     action: Option<Action>,
     face: Option<u8>,
+    heading: Option<&'static str>,
     error: bool,
 }
 
@@ -49,6 +53,7 @@ impl Row {
             text: text.into(),
             action: Some(action),
             face: None,
+            heading: None,
             error: false,
         }
     }
@@ -58,6 +63,7 @@ impl Row {
             text: text.into(),
             action: None,
             face: None,
+            heading: None,
             error: false,
         }
     }
@@ -85,6 +91,7 @@ impl Composer {
             Page::Context => Action::Files,
         };
         self.offset = 0;
+        self.thumb = None;
         self.hits.clear();
     }
 
@@ -98,11 +105,15 @@ impl Composer {
         };
         match self.page {
             Page::Bots => {
-                rows.push(Row::hint(label(if self.draft.bots.is_empty() {
-                    Key::AssignToBot
+                let heading = label(if self.draft.bots.is_empty() {
+                    Key::AssignPickerTitle
                 } else {
                     Key::RoomPaneAdd
-                })));
+                });
+                rows.push(Row {
+                    heading: Some(heading),
+                    ..Row::hint(heading)
+                });
                 if owner.listing.is_some() {
                     rows.push(Row::hint(label(Key::AssignLoading)))
                 } else if let Some(error) = owner.error {
@@ -116,25 +127,14 @@ impl Composer {
                     if self.draft.includes(b.id) {
                         continue;
                     }
-                    let role = self
-                        .pages
-                        .iter()
-                        .find(|p| p.document_id == b.role)
-                        .map(|p| p.title.as_str())
-                        .unwrap_or_default();
-                    let mut row = Row::button(
-                        if role.is_empty() {
-                            b.name.clone()
-                        } else {
-                            format!("{} · {role}", b.name)
-                        },
-                        Action::Choose(i),
-                    );
+                    let mut row = Row::button(&b.name, Action::Choose(i));
                     row.face = Some(b.avatar);
                     rows.push(row);
                 }
                 rows.push(Row::button(label(Key::BotsNewBot), Action::New));
-                rows.push(Row::button(label(Key::Back), back));
+                if !self.draft.bots.is_empty() {
+                    rows.push(Row::button(label(Key::Back), back));
+                }
             }
             Page::Context => {
                 rows.push(Row::button(label(Key::Back), back));
@@ -158,6 +158,10 @@ impl Composer {
             Page::Compose => {
                 let count = self.draft.bots.len();
                 let shared = count > 1;
+                rows.push(Row::hint(
+                    label(Key::AssignToBot).trim_end_matches('@').trim(),
+                ));
+                rows.push(Row::button(label(Key::DelegateClose), Action::Close));
                 for (index, bot) in self.draft.bots.iter().enumerate() {
                     let mut row = if shared {
                         let order = self
@@ -177,7 +181,7 @@ impl Composer {
                             Action::Address(index),
                         )
                     } else {
-                        Row::hint(format!("{}{}", label(Key::AssignToBot), bot.name))
+                        Row::hint(&bot.name)
                     };
                     row.face = Some(bot.avatar);
                     rows.push(row);
@@ -194,26 +198,24 @@ impl Composer {
                 }
                 if shared {
                     rows.push(Row::hint(label(Key::AssignRoomRouting)));
+                } else {
+                    rows.push(Row::hint(format!(
+                        "“{}”",
+                        self.draft
+                            .entity
+                            .excerpt_snapshot
+                            .replace(['\r', '\n'], " ")
+                    )));
                 }
-                rows.push(Row::hint(format!(
-                    "“{}”",
-                    self.draft
-                        .entity
-                        .excerpt_snapshot
-                        .replace(['\r', '\n'], " ")
-                )));
                 rows.push(Row::button(label(Key::AssignHint), Action::Input));
                 if !self.draft.context.is_empty() || !self.draft.files.is_empty() {
                     rows.push(Row::hint(label(Key::AssignAttached)));
                 }
                 for (i, page) in self.draft.context.iter().enumerate() {
-                    rows.push(Row::button(format!("×  {}", page.title), Action::Remove(i)));
+                    rows.push(Row::button(page.title.clone(), Action::Remove(i)));
                 }
                 for (i, file) in self.draft.files.iter().enumerate() {
-                    rows.push(Row::button(
-                        format!("×  {}", file.name),
-                        Action::RemoveFile(i),
-                    ));
+                    rows.push(Row::button(file.name.clone(), Action::RemoveFile(i)));
                 }
                 rows.push(Row::button(
                     label(Key::AiComposerAddContext),
@@ -252,121 +254,17 @@ impl Composer {
 const PAD: f32 = theme::Space::S3.px(theme::Profile::Desktop);
 const ROW: f32 = ActionButton::H + theme::Space::S1_5.px(theme::Profile::Desktop);
 const GAP: f32 = theme::Space::S1.px(theme::Profile::Desktop);
-fn visible(view: Rect) -> usize {
-    (((view.h - 4. * PAD) / ROW).floor() as usize).max(1)
-}
-
-/// Shared by paint and accessibility, including the initial frame before
-/// the pointer hit list has been laid out.
-struct Layout {
-    bounds: Rect,
-    first: usize,
-    count: usize,
-    rtl: bool,
-    columns: usize,
-    members: usize,
-    header: usize,
-    paired_footer: Option<usize>,
-}
-
-impl Layout {
-    fn new(m: &Composer, viewport: (f32, f32), rtl: bool, len: usize) -> Self {
-        let view = Rect::new(0., 0., viewport.0, viewport.1);
-        let composing = m.page == Page::Compose;
-        let width = (view.w - 2. * PAD).clamp(1., if composing { 580. } else { 440. });
-        let columns = if width >= 560. {
-            3
-        } else if width >= 390. {
-            2
-        } else {
-            1
-        };
-        let members = if composing { m.draft.bots.len() } else { 0 };
-        let header = if composing {
-            members * 2 + usize::from(members < work::MAX_BOTS)
-        } else {
-            0
-        };
-        let paired_footer = (composing && width >= 300.).then(|| len - 2);
-        let lines = len - header + (header - members).div_ceil(columns)
-            - usize::from(paired_footer.is_some());
-        let count = lines.min(visible(view));
-        let height = count as f32 * ROW + 2. * PAD;
-        let x = (if rtl { m.anchor.0 - width } else { m.anchor.0 })
-            .min(view.w - width - PAD)
-            .max(PAD);
-        let y = (m.anchor.1 + PAD).min(view.h - height - PAD).max(PAD);
-        let mut layout = Self {
-            bounds: Rect::new(x, y, width, height),
-            count,
-            first: m.offset.min(lines - count),
-            rtl,
-            columns,
-            members,
-            header,
-            paired_footer,
-        };
-        if composing && m.focus == Action::Input && m.hits.is_empty() && m.offset == 0 {
-            let input = header + usize::from(members > 1) + 1;
-            layout.first = layout.reveal(input);
-        }
-        layout
-    }
-
-    fn line(&self, index: usize) -> usize {
-        if index < self.header {
-            (index / 2) / self.columns
-        } else {
-            index - self.header + (self.header - self.members).div_ceil(self.columns)
-                - usize::from(self.paired_footer.is_some_and(|i| index > i))
-        }
-    }
-
-    fn reveal(&self, index: usize) -> usize {
-        let line = self.line(index);
-        self.first
-            .clamp((line + 1).saturating_sub(self.count), line)
-    }
-
-    fn row(&self, index: usize) -> Option<Rect> {
-        let i = self.line(index).checked_sub(self.first)?;
-        (i < self.count).then(|| {
-            let available = (self.bounds.w - 2. * PAD).max(1.);
-            let (columns, column) = if index < self.header {
-                (self.columns, index / 2 % self.columns)
-            } else if let Some(first) = self.paired_footer.filter(|first| index >= *first) {
-                (2, index - first)
-            } else {
-                (1, 0)
-            };
-            let stride = (available + GAP) / columns as f32;
-            let mut start = column as f32 * stride;
-            let mut width = stride - GAP;
-            if index < self.members * 2 {
-                let remove = (ROW - GAP).min(width * 0.25);
-                if index % 2 == 1 {
-                    start += width - remove;
-                    width = remove;
-                } else {
-                    width -= remove;
-                }
-            }
-            if self.rtl {
-                start = available - start - width;
-            }
-            Rect::new(
-                self.bounds.x + PAD + start,
-                self.bounds.y + PAD + i as f32 * ROW,
-                width,
-                ROW - GAP,
-            )
-        })
-    }
-}
-
 impl Assignments {
-    pub(in super::super) fn scroll(&mut self, delta: f32) -> bool {
+    pub(in super::super) fn scroll(&mut self, delta: f32, pointer: (f32, f32)) -> bool {
         if let Some(m) = self.modal.as_mut() {
+            if m.hits.iter().any(|(action, r)| {
+                *action == Action::Input
+                    && r.contains(pointer.0, pointer.1)
+                    && m.input.overflows(*r)
+            }) && m.input.scroll_by(-delta)
+            {
+                return true;
+            }
             m.offset = m
                 .offset
                 .saturating_add_signed(if delta > 0. { -1 } else { 1 });
@@ -385,7 +283,7 @@ impl Assignments {
             let i = (start + if backward { rows.len() - n } else { n }) % rows.len();
             if let Some(action) = rows[i].action {
                 m.focus = action;
-                m.offset = Layout::new(m, (view.w, view.h), false, rows.len()).reveal(i);
+                m.offset = Layout::new(m, (view.w, view.h), false, &rows).reveal(i);
                 break;
             }
         }
@@ -429,18 +327,51 @@ impl MainView {
         true
     }
 
-    pub(in super::super) fn assignment_drag(&mut self, x: f32) -> bool {
+    pub(in super::super) fn assignment_drag(&mut self, x: f32, y: f32) -> bool {
+        if let Some(m) = self.assignments.modal.as_ref()
+            && let Some(grab) = m.thumb
+        {
+            let lang = crate::format::lang();
+            let layout = Layout::new(
+                m,
+                self.viewport,
+                lang.is_rtl(),
+                &m.rows(&self.assignments, lang),
+            );
+            self.assignments.modal.as_mut().unwrap().offset = layout.drag(y, grab);
+            return true;
+        }
         let Some(m) = self.assignments.modal.as_mut() else {
             return false;
         };
+        if let Some((parent, row)) = m.parent_menu
+            && parent.contains(x, y)
+            && !row.contains(x, y)
+            && !m.bounds.is_some_and(|b| b.contains(x, y))
+        {
+            self.assignments.modal = None;
+            let pane = self.focused_view_rect();
+            if let Some(leaf) = self.active_editing_leaf() {
+                leaf.mouse_move(x - pane.x, y - pane.y);
+            }
+            return true;
+        }
+        if m.page == Page::Bots
+            && let Some((action, _)) = m.hits.iter().find(|(_, r)| r.contains(x, y))
+        {
+            m.focus = *action;
+        }
         if let Some((_, r)) = m.hits.iter().find(|(a, _)| *a == Action::Input) {
-            m.input.drag(&mut self.engine, *r, x);
+            if !m.input.scrollbar_drag(*r, y) {
+                m.input.drag(&mut self.engine, *r, x, y);
+            }
         }
         true
     }
 
     pub(in super::super) fn assignment_release(&mut self) -> bool {
         if let Some(m) = self.assignments.modal.as_mut() {
+            m.thumb = None;
             m.input.release()
         }
         true
@@ -462,6 +393,13 @@ impl MainView {
             return true;
         }
         let action = match key {
+            Input::Named(NamedKey::ArrowLeft) if m.parent_menu.is_some() => {
+                self.assignments.modal = None;
+                if let Some(leaf) = self.active_editing_leaf() {
+                    leaf.view_mut().pointer = (-1., -1.);
+                }
+                return true;
+            }
             Input::Named(NamedKey::Escape)
                 if !m.draft.bots.is_empty() && m.page != Page::Compose =>
             {
@@ -474,6 +412,10 @@ impl MainView {
                 Action::Submit
             }
             Input::Named(NamedKey::Enter | NamedKey::Space) if m.focus != Action::Input => m.focus,
+            Input::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if m.focus == Action::Input => {
+                m.input.key(&mut self.engine, key, text, mods);
+                return true;
+            }
             Input::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let back = matches!(key, Input::Named(NamedKey::ArrowUp)) || mods.shift_key();
                 self.assignments
@@ -493,17 +435,39 @@ impl MainView {
     }
 
     pub(in super::super) fn assignment_click(&mut self, x: f32, y: f32) -> bool {
+        if let Some(m) = self.assignments.modal.as_ref()
+            && m.page != Page::Compose
+        {
+            let lang = crate::format::lang();
+            let layout = Layout::new(
+                m,
+                self.viewport,
+                lang.is_rtl(),
+                &m.rows(&self.assignments, lang),
+            );
+            if let Some(bar) = layout.scrollbar().filter(|b| b.in_gutter(x, y)) {
+                let grab = bar.grab_at(x, y);
+                let m = self.assignments.modal.as_mut().unwrap();
+                m.thumb = Some(grab);
+                m.offset = layout.drag(y, grab);
+                return true;
+            }
+        }
         let Some(m) = self.assignments.modal.as_mut() else {
             return false;
         };
         if let Some(&(action, rect)) = m.hits.iter().find(|(_, r)| r.contains(x, y)) {
-            if m.job.is_some() && action != Action::Cancel {
+            if m.job.is_some() && !matches!(action, Action::Cancel | Action::Close) {
                 return true;
             }
             if action == Action::Input {
-                m.input.click(&mut self.engine, rect, x, y);
+                if !m.input.scrollbar_press(rect, x, y) {
+                    m.input.click(&mut self.engine, rect, x, y);
+                }
             }
             self.assignment_action(action);
+        } else if m.parent_menu.is_some_and(|(_, row)| row.contains(x, y)) {
+            return true;
         } else if m.bounds.is_some_and(|r| !r.contains(x, y)) {
             self.assignment_action(Action::Cancel);
         }
@@ -519,7 +483,7 @@ impl MainView {
             return;
         };
         let rtl = crate::format::lang().is_rtl();
-        let layout = Layout::new(m, self.viewport, rtl, rows.len());
+        let layout = Layout::new(m, self.viewport, rtl, &rows);
         let Rect {
             x,
             y,
@@ -529,6 +493,18 @@ impl MainView {
         m.bounds = Some(layout.bounds);
         m.hits.clear();
         m.offset = layout.first;
+        if m.page == Page::Bots {
+            layout.draw_picker(canvas, root, &mut self.engine, &rows, m);
+            if let Some(bar) = layout.scrollbar() {
+                koru_ui::scrollbar::draw(
+                    canvas,
+                    root,
+                    bar,
+                    m.thumb.is_some() || bar.in_gutter(self.pointer.0, self.pointer.1),
+                );
+            }
+            return;
+        }
         let _panel = scene::floating_panel_scope(
             canvas,
             root,
@@ -549,6 +525,16 @@ impl MainView {
                 record.property("gap", GAP, "Space::S1");
             },
         );
+        if m.page != Page::Compose
+            && let Some(bar) = layout.scrollbar()
+        {
+            koru_ui::scrollbar::draw(
+                canvas,
+                root,
+                bar,
+                m.thumb.is_some() || bar.in_gutter(self.pointer.0, self.pointer.1),
+            );
+        }
         for (i, row) in rows.iter().enumerate() {
             let Some(mut rect) = layout.row(i) else {
                 continue;
@@ -560,129 +546,265 @@ impl MainView {
                 scene::rect(rect.x, rect.y, rect.w, rect.h),
                 |_| {},
             );
-            let hit = rect;
-            if let Some(face) = row.face {
-                let selected_member = m.page == Page::Compose;
-                let diameter = if selected_member {
-                    theme::IconSize::L.px(theme::Profile::Desktop).min(rect.h)
-                } else {
-                    rect.h
-                };
-                let at = Rect::new(
-                    if rtl {
-                        rect.x + rect.w - diameter
-                    } else {
-                        rect.x
-                    },
-                    rect.y + (rect.h - diameter) * 0.5,
-                    diameter,
-                    diameter,
-                );
-                let name = if selected_member {
-                    m.draft.bots[i / 2].name.as_str()
-                } else {
-                    &row.text
-                };
-                Face::new(face, name).draw(canvas, root, &mut self.engine, at);
-                if !rtl {
-                    rect.x += diameter + GAP;
-                }
-                rect.w = (rect.w - diameter - GAP).max(1.);
-            }
+            let hot = rect.contains(self.pointer.0, self.pointer.1);
+            let focused = row.action == Some(m.focus);
             if let Some(action) = row.action {
-                m.hits.push((action, hit));
-                let focused = m.focus == action;
-                if action == Action::Input {
-                    m.input.draw(
-                        canvas,
-                        root,
-                        &mut self.engine,
-                        rect,
-                        InputStyle::form(focused),
-                        Some(&row.text),
-                        focused,
-                    );
-                } else if let Action::Address(index) = action {
-                    let selected = m.draft.mentions.contains(&m.draft.bots[index].id);
-                    let label = self.engine.elided(
-                        &row.text,
-                        theme::role::row(),
-                        (rect.w - 2. * PAD).max(1.),
-                    );
-                    koru_ui::chip::Chip::new(&label, selected).draw(
-                        canvas,
-                        root,
-                        &mut self.engine,
-                        rect,
-                        hit.contains(self.pointer.0, self.pointer.1),
-                        focused,
-                    );
-                } else if matches!(action, Action::RemoveBot(_)) {
-                    ActionButton::new("×", ActionStyle::Ghost, None).draw_focused(
-                        canvas,
-                        root,
-                        &mut self.engine,
-                        rect,
-                        hit.contains(self.pointer.0, self.pointer.1),
-                        focused,
-                    );
-                } else if matches!(action, Action::Remove(_) | Action::RemoveFile(_)) {
-                    let label = self.engine.elided(
-                        &row.text,
-                        theme::role::row(),
-                        (rect.w - 2. * PAD).max(1.),
-                    );
-                    let chip = koru_ui::chip::Chip::new(&label, false);
-                    let width = chip.width(&mut self.engine).min(rect.w);
-                    if rtl {
-                        rect.x += rect.w - width;
-                    }
-                    rect.w = width;
-                    m.hits.last_mut().unwrap().1 = rect;
-                    chip.draw(
-                        canvas,
-                        root,
-                        &mut self.engine,
-                        rect,
-                        rect.contains(self.pointer.0, self.pointer.1),
-                        focused,
-                    );
-                } else {
-                    let style = if action == Action::Submit {
-                        ActionStyle::Primary
-                    } else {
-                        ActionStyle::Ghost
-                    };
-                    let label = self.engine.elided(
-                        &row.text,
-                        theme::role::ui(),
-                        (rect.w - 2. * PAD).max(1.),
-                    );
-                    ActionButton::new(&label, style, None).draw_focused(
-                        canvas,
-                        root,
-                        &mut self.engine,
-                        rect,
-                        hit.contains(self.pointer.0, self.pointer.1),
-                        focused,
-                    );
+                m.hits.push((action, rect));
+            }
+            let engine = &mut self.engine;
+            let center = rect.y + rect.h / 2.;
+            let inset = |r: &mut Rect, amount: f32| {
+                if !rtl {
+                    r.x += amount;
                 }
-            } else {
-                let label = self.engine.elided(&row.text, theme::role::meta(), rect.w);
-                let layout = self.engine.simple_layout(&label, theme::role::meta());
-                let x = if rtl {
-                    rect.x + rect.w - layout.width()
-                } else {
-                    rect.x
-                };
+                r.w = (r.w - amount).max(1.);
+            };
+            let place = |r: Rect, size: f32| if rtl { r.x + r.w - size } else { r.x };
+            let draw_text = |canvas: &mut Scene,
+                             engine: &mut koru_draw::text::TextEngine,
+                             r: Rect,
+                             text: &str,
+                             style: theme::TextStyle,
+                             y: f32,
+                             ink| {
+                let label = engine.elided(text, style, r.w.max(1.));
+                let layout = engine.simple_layout(&label, style);
                 scene::draw_layout(
                     canvas,
                     root,
                     &layout,
-                    x,
-                    rect.y + theme::Space::S1_5.px(theme::Profile::Desktop),
-                    Some(if row.error { p.close_hover } else { p.text_dim }),
+                    place(r, layout.width()),
+                    y - layout.height() / 2.,
+                    Some(ink),
                 );
+            };
+            if m.page == Page::Context {
+                if hot || focused {
+                    scene::fill(
+                        canvas,
+                        root,
+                        p.hover_tint,
+                        &scene::rrect(rect.x, rect.y, rect.w, rect.h, 2. * GAP),
+                    );
+                }
+                rect.x += 2. * GAP;
+                rect.w -= 4. * GAP;
+                if matches!(row.action, Some(Action::Files | Action::Go(Page::Compose))) {
+                    let icon = match row.action {
+                        Some(Action::Files) => koru_draw::icons::PAPERCLIP,
+                        _ if rtl => koru_draw::icons::ARROW_RIGHT,
+                        _ => koru_draw::icons::ARROW_LEFT,
+                    };
+                    let mark = engine.icon_layout(icon, 16.);
+                    scene::draw_layout(
+                        canvas,
+                        root,
+                        &mark,
+                        place(rect, mark.width()),
+                        center - mark.height() / 2.,
+                        Some(p.text_dim),
+                    );
+                    inset(&mut rect, 24.);
+                }
+                draw_text(
+                    canvas,
+                    engine,
+                    rect,
+                    &row.text,
+                    theme::role::row(),
+                    center,
+                    p.text,
+                );
+                continue;
+            }
+            if row.face.is_some() {
+                let remove = layout.row(i + 1).unwrap();
+                let full = rect.union(remove);
+                let selected = matches!(row.action,Some(Action::Address(n)) if m.draft.mentions.contains(&m.draft.bots[n].id));
+                let shape =
+                    scene::rrect(full.x, full.y + 2., full.w, full.h - 4., (full.h - 4.) / 2.);
+                scene::fill(
+                    canvas,
+                    root,
+                    if selected { p.row_selected } else { p.chip_bg },
+                    &shape,
+                );
+                scene::stroke(
+                    canvas,
+                    root,
+                    if focused || selected {
+                        p.focus_ring
+                    } else {
+                        p.panel_border
+                    },
+                    theme::BORDER_W,
+                    &shape,
+                );
+                inset(&mut rect, GAP);
+                let d = 18.;
+                Face::new(row.face.unwrap(), &row.text).draw(
+                    canvas,
+                    root,
+                    engine,
+                    Rect::new(place(rect, d), center - d / 2., d, d),
+                );
+                inset(&mut rect, d + GAP);
+                draw_text(
+                    canvas,
+                    engine,
+                    rect,
+                    &row.text,
+                    theme::role::row(),
+                    center,
+                    p.text,
+                );
+                continue;
+            }
+            match row.action {
+                Some(Action::Input) => m.input.draw_in(
+                    canvas,
+                    root,
+                    engine,
+                    rect,
+                    Some(&row.text),
+                    focused,
+                    InputStyle::form(focused),
+                ),
+                Some(Action::Remove(_) | Action::RemoveFile(_) | Action::Go(_)) => {
+                    let add = matches!(row.action, Some(Action::Go(_)));
+                    let icon = match row.action {
+                        Some(Action::Remove(_)) => koru_draw::icons::DOCUMENT,
+                        Some(Action::RemoveFile(_)) => koru_draw::icons::PAPERCLIP,
+                        _ => koru_draw::icons::PLUS,
+                    };
+                    let shape =
+                        scene::rrect(rect.x, rect.y + 2., rect.w, rect.h - 4., (rect.h - 4.) / 2.);
+                    if !add {
+                        scene::fill(canvas, root, p.chip_bg, &shape);
+                    }
+                    if hot {
+                        scene::fill(canvas, root, p.hover_tint, &shape);
+                    }
+                    scene::stroke(
+                        canvas,
+                        root,
+                        if focused {
+                            p.focus_ring
+                        } else {
+                            p.panel_border
+                        },
+                        theme::BORDER_W,
+                        &shape,
+                    );
+                    rect.x += 2. * GAP;
+                    rect.w -= 4. * GAP;
+                    let glyph = engine.icon_layout(icon, 14.);
+                    scene::draw_layout(
+                        canvas,
+                        root,
+                        &glyph,
+                        place(rect, glyph.width()),
+                        center - glyph.height() / 2.,
+                        Some(p.text_dim),
+                    );
+                    inset(&mut rect, 18.);
+                    if !add {
+                        let cross = engine.simple_layout("×", theme::role::row());
+                        scene::draw_layout(
+                            canvas,
+                            root,
+                            &cross,
+                            if rtl {
+                                rect.x
+                            } else {
+                                rect.x + rect.w - cross.width()
+                            },
+                            center - cross.height() / 2.,
+                            Some(p.text_dim),
+                        );
+                        if rtl {
+                            rect.x += 14.;
+                        }
+                        rect.w -= 14.;
+                    }
+                    draw_text(
+                        canvas,
+                        engine,
+                        rect,
+                        row.text.trim_start_matches("+ "),
+                        theme::role::row(),
+                        center,
+                        if add { p.text_dim } else { p.text },
+                    );
+                }
+                Some(action) => {
+                    let style = match action {
+                        Action::Submit => ActionStyle::Primary,
+                        Action::Cancel => ActionStyle::Secondary,
+                        _ => ActionStyle::Ghost,
+                    };
+                    let close = matches!(action, Action::Close | Action::RemoveBot(_));
+                    let arrow = (action == Action::Submit).then_some(koru_draw::icons::ARROW_UP);
+                    let label = engine.elided(
+                        if close { "×" } else { &row.text },
+                        theme::role::row(),
+                        (rect.w
+                            - if close {
+                                GAP
+                            } else if arrow.is_some() {
+                                40.
+                            } else {
+                                2. * PAD
+                            })
+                        .max(1.),
+                    );
+                    ActionButton::new(&label, style, arrow)
+                        .draw_focused(canvas, root, engine, rect, hot, focused);
+                }
+                None => {
+                    if i == rows.len() - 3 {
+                        scene::fill(
+                            canvas,
+                            root,
+                            p.panel_border,
+                            &scene::rect(
+                                rect.x.min(x + PAD),
+                                rect.y - GAP * 0.5,
+                                width - 2. * PAD,
+                                1.,
+                            ),
+                        );
+                    }
+                    let excerpt = rows
+                        .get(i + 1)
+                        .is_some_and(|next| next.action == Some(Action::Input))
+                        && m.draft.bots.len() == 1;
+                    if excerpt {
+                        scene::fill(
+                            canvas,
+                            root,
+                            p.chip_bg,
+                            &scene::rrect(rect.x, rect.y, rect.w, rect.h, 2. * GAP),
+                        );
+                        inset(&mut rect, PAD);
+                        rect.w -= GAP;
+                    }
+                    draw_text(
+                        canvas,
+                        engine,
+                        rect,
+                        &row.text,
+                        theme::role::meta(),
+                        center,
+                        if row.error {
+                            p.close_hover
+                        } else if excerpt {
+                            p.text
+                        } else {
+                            p.text_dim
+                        },
+                    );
+                }
             }
         }
     }
