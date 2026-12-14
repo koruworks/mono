@@ -1484,11 +1484,33 @@ struct ContentImportProgress {
     tx: mpsc::Sender<ImportMessage>,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
     cancellation: Arc<koru_import::CancellationToken>,
+    last_sent: std::sync::Mutex<Option<(koru_import::ImportStage, Instant)>>,
 }
 
 impl koru_import::ImportProgress for ContentImportProgress {
     fn update(&self, stage: koru_import::ImportStage, completed: usize, total: Option<usize>) {
         self.stages.note(stage, total);
+        let now = Instant::now();
+        let finished = total.is_some_and(|total| total > 0 && completed >= total);
+        let should_send = if let Ok(mut guard) = self.last_sent.lock() {
+            let send = finished
+                || match *guard {
+                    None => true,
+                    Some((last_stage, last_at)) => {
+                        last_stage != stage
+                            || now.saturating_duration_since(last_at) >= Duration::from_millis(200)
+                    }
+                };
+            if send {
+                *guard = Some((stage, now));
+            }
+            send
+        } else {
+            true
+        };
+        if !should_send {
+            return;
+        }
         let _ = self.tx.send(ImportMessage::ContentProgress {
             stage,
             completed,
@@ -1532,8 +1554,8 @@ impl ContentImportRoot {
 /// Choose the user-visible root without mistaking a dependency for the thing
 /// being imported. OneNote deliberately emits attachments first so their bytes
 /// exist before note pills refer to them; those files are parentless manifest
-/// entries, but they are not the notebook root and FAILED must never land under
-/// one of them.
+/// entries, but they are not the notebook root and `Import report` must never
+/// land under one of them.
 fn content_import_root(
     format: &str,
     kind: &str,
@@ -1844,7 +1866,7 @@ fn import_error_key(code: koru_import::ImportErrorCode) -> koru_i18n::Key {
 /// **What an import's summary notice says**, in the person's language (OCR
 /// Plan 3.5: the notice no longer mixes an English sentence with the
 /// localized reading line under it). Whole sentences, never assembled around
-/// a number; `FAILED` is the title of the page the import writes.
+/// a number; `Import report` is the title of the page the import writes.
 pub(crate) fn import_notice_message(
     lang: koru_i18n::Lang,
     imported: usize,
@@ -11374,6 +11396,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     tx: tx.clone(),
                     proxy: proxy.clone(),
                     cancellation,
+                    last_sent: std::sync::Mutex::new(None),
                 };
                 let work = || -> Result<ContentImportSummary, koru_import::ImportError> {
                     let registry = koru_import::ImportRegistry::new(crate::formats::importers(
@@ -11824,13 +11847,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                         failed.snapshot,
                                     ) {
                                         warnings.push(format!(
-                                            "{}: FAILED could not be created: {error}",
+                                            "{}: Import report could not be created: {error}",
                                             source.display()
                                         ));
                                     }
                                 }
                                 Err(error) => {
-                                    warnings.push(format!("FAILED could not be created: {error}"));
+                                    warnings.push(format!(
+                                        "Import report could not be created: {error}"
+                                    ));
                                 }
                             }
                         }
@@ -12319,7 +12344,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     self.report(
                         ErrorReport::new(
                             "Some imported content needs attention",
-                            "The successful content was kept, but FAILED could not be created.",
+                            "The successful content was kept, but Import report could not be created.",
                         )
                         .with_details(warnings.join("\n")),
                     );
@@ -14197,12 +14222,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         let (message, progress) = match total.filter(|total| *total > 0) {
             Some(total) => {
-                let fraction = completed.min(total) as f32 / total as f32;
+                let completed = completed.min(total);
+                let fraction = completed as f32 / total as f32;
                 let percent = (fraction * 100.0).round() as u8;
-                (
-                    format!("Importing content… {stage} {percent}%"),
-                    crate::ImportNoticeProgress::Determinate(fraction),
-                )
+                let message = if total > 1 {
+                    format!("Importing content… {stage} {completed}/{total} ({percent}%)")
+                } else {
+                    format!("Importing content… {stage} {percent}%")
+                };
+                (message, crate::ImportNoticeProgress::Determinate(fraction))
             }
             None => (
                 format!("Importing content… {stage}"),
@@ -21634,6 +21662,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         timing::report_stalls();
     }
 
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        let label = match cause {
+            winit::event::StartCause::Poll => "start:poll",
+            winit::event::StartCause::ResumeTimeReached { .. } => "start:resume_time",
+            winit::event::StartCause::WaitCancelled { .. } => "start:wait_cancelled",
+            winit::event::StartCause::Init => "start:init",
+        };
+        self.loop_watch
+            .woke(|| label.to_owned(), |seen| seen == label);
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let _stall = timing::Watch::start("about_to_wait");
         let pass_began = Instant::now();
@@ -24148,7 +24187,7 @@ mod tests {
 
     /// **An import's summary is in the person's language** (OCR Plan 3.5):
     /// every form of it, with the count written the language's way and the
-    /// page `FAILED` named as it is titled.
+    /// page `Import report` named as it is titled.
     /// A failure that is Koru's names the file, says how far the reading
     /// got and that the notes are not at fault, and offers a report that
     /// opens with the title and the technical reason.
@@ -24274,7 +24313,7 @@ mod tests {
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1, true),
-            "Import succeeded. One file was already known. See FAILED for items that need attention."
+            "Import succeeded. One file was already known. See Import report for items that need attention."
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1_204, false),
@@ -24302,7 +24341,11 @@ mod tests {
                     );
                 }
                 if failed {
-                    assert!(message.contains("FAILED"), "{}: {message}", lang.tag());
+                    assert!(
+                        message.contains("Import report"),
+                        "{}: {message}",
+                        lang.tag()
+                    );
                 }
             }
             assert_ne!(
