@@ -3616,10 +3616,6 @@ fn the_title_offers_emoji_and_its_attributes_from_the_slash_menu() {
             Command::Attr,
             Command::Color,
             Command::Complete,
-            // Delegating writes nothing into the document, so it survives the
-            // block gate and the pill gate the way Emoji and Dictate do: a
-            // page's title is a reasonable place to hand its work over from.
-            Command::Delegate,
             Command::Dictate,
             Command::Due,
             Command::Emoji,
@@ -3878,6 +3874,41 @@ fn select_rows(view: &mut BuiltInDocument, from: usize, to: usize) {
 fn context_menu_on_row(view: &mut BuiltInDocument, ws: &mut WorkspaceDoc, i: usize) {
     let y = view.editor.body.rows[i].y - view.editor.view.scroll + 2.0;
     assert!(View::context_menu(view, ws, 300.0, y));
+}
+
+#[test]
+fn assignment_flyout_keeps_the_menu_and_selected_text_until_choice() {
+    koru_features::testing::with(koru_features::Features::ALL_ON, || {
+        let (mut ws, mut view) = laid_out();
+        select_rows(&mut view, 1, 2);
+        let target = view.editor.body.rows[2].id;
+        context_menu_on_row(&mut view, &mut ws, 1);
+        let rows = view.menu_shape();
+        let lang =
+            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
+        let name = koru_i18n::t(lang, koru_i18n::Key::AssignToBot);
+        let index = rows
+            .iter()
+            .position(
+                |r| matches!(r,menu::Row::Item{label,enabled:true,..} if label.as_ref()==name),
+            )
+            .unwrap();
+        let rect = view
+            .menu
+            .unwrap()
+            .menu()
+            .row_rect(&rows, view.menu_viewport(), index);
+        let (x, y) = rect.centre();
+        view.mouse_move(x, y);
+        let (_, anchor) = view.assignment_flyout(&ws).unwrap();
+        assert_eq!(anchor, rect);
+        assert!(view.menu_open());
+        let (node, excerpt, bot) = view.editor.view.wants_assignment.take().unwrap();
+        assert_eq!(node, target);
+        assert!(!excerpt.is_empty() && bot.is_none());
+        view.finish_assignment_flyout();
+        assert!(!view.menu_open());
+    });
 }
 
 #[test]

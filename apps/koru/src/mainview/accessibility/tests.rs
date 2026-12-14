@@ -39,6 +39,26 @@ fn seated() -> (MainView, Workspace) {
 }
 
 #[test]
+fn empty_context_is_announced_only_while_the_column_is_open() {
+    let (mut view, _) = seated();
+    assert!(view.open_metrics(koru_ai_core::bots::MetricsScope::Workspace));
+    let message = koru_i18n::t(crate::format::lang(), koru_i18n::Key::ContextPaneEmpty);
+    let announced = |view: &MainView| {
+        by_role(view, Role::Label)
+            .iter()
+            .any(|node| node.label.as_deref() == Some(message))
+    };
+    assert!(!announced(&view));
+    view.context.set_immediately(true);
+    view.relayout();
+    assert!(announced(&view));
+    let shown = view.semantics_revision();
+    assert!(view.toggle_context());
+    assert_ne!(shown, view.semantics_revision());
+    assert!(!announced(&view));
+}
+
+#[test]
 fn f6_and_rail_arrow_focus_moves_invalidate_the_native_projection() {
     koru_features::testing::with(koru_features::Features::ALL_OFF, || {
         let (mut view, mut workspace) = seated();

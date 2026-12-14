@@ -198,6 +198,7 @@ impl MainView {
                 TabView::Trash(_) => "trash",
                 TabView::Tasks(_) => "tasks",
                 TabView::Settings(_) => "settings",
+                TabView::BotMetrics(_) => "bot_metrics",
                 TabView::Feedback(_) => "feedback",
                 TabView::CodeHome(_) => "code-home",
                 TabView::CodeWorktree(_) => "code-worktree",
@@ -306,6 +307,9 @@ impl MainView {
         // The AI composer, which sits below every chord and above the tab — the
         // same place `MainView::key` routes it.
         if self.ai_visible() && self.ai_focused {
+            if self.assignment_slot.blocks_composer() {
+                return EditableTarget::None;
+            }
             return EditableTarget::Field(FieldId::Ai);
         }
         match &self.tabs().active_tab().view {
@@ -324,6 +328,7 @@ impl MainView {
             | TabView::Trash(_)
             | TabView::Reminders(_)
             | TabView::Diff(_)
+            | TabView::BotMetrics(_)
             | TabView::Feedback(_)
             | TabView::CodeHome(_)
             | TabView::CodeWorktree(_)

@@ -8,6 +8,8 @@ mod registration;
 use crate::{Error, bot_worker::Bootstrap};
 use koru_agent_worker::machine::{RestartBudget, State};
 use koru_agent_worker::supervisor::{self, LaunchPlan, Priority, WorkerHandle, WorkerSpec};
+#[cfg(test)]
+pub(crate) use registration::tests::RegisteredWorker;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{

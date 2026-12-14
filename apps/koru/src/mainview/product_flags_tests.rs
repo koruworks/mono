@@ -55,7 +55,7 @@ fn the_launcher_offers_documents_and_shells_only() {
         for hidden in [
             MenuAction::NewAiChat,
             MenuAction::NewBot,
-            MenuAction::TaskDelegate,
+            MenuAction::AssignTask,
             MenuAction::NewAgent,
             MenuAction::NewCanvas,
         ] {
@@ -275,14 +275,24 @@ fn with_every_surface_on_the_launcher_offers_all_seven() {
     assert!(matches!(v.tabs().active_tab().view, TabView::Socials(_)));
 }
 
-/// **Delegate goes with the agent views** (`koru_features::delegate`): the
-/// build that ships Koru AI chat with the Agents and Artifacts views hidden
-/// offers no way to start a delegation — no `+` row, no task or selection
-/// row, no chord, and the one door refuses every origin — while chat stays,
-/// and so do the menus over runs and schedules already made.
 #[test]
-fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
-    use crate::mainview::delegate::{DelegationOrigin, TaskSubject};
+fn assignments_replace_delegation_even_when_agent_views_ship() {
+    testing::with(Features::ALL_ON, || {
+        let items = super::context_menu::new_tab_items();
+        assert!(items.contains(&MenuAction::NewBot));
+        assert!(
+            items
+                .iter()
+                .all(|item| item.mnemonic() != Some('g') && !item.label().starts_with("Delegate"))
+        );
+        assert!(MenuAction::AssignTask.shown_in_product());
+        assert!(MenuAction::AssignDocument.shown_in_product());
+        assert!(koru_document::context_menu::Choice::AssignToBot.shown_in_product());
+    });
+}
+
+#[test]
+fn assignments_ship_with_bots_while_reruns_require_agent_views() {
     let chat_ships = Features {
         agent_views: false,
         ..Features::ALL_ON
@@ -290,8 +300,12 @@ fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
     testing::with(chat_ships, || {
         let (mut v, _workspace) = on_document();
 
-        assert!(!MenuAction::TaskDelegate.shown_in_product());
-        assert!(!koru_document::context_menu::Choice::Delegate.shown_in_product());
+        assert!(MenuAction::AssignTask.shown_in_product());
+        assert_eq!(
+            MenuAction::AssignTask.label(),
+            koru_i18n::t(crate::format::lang(), koru_i18n::Key::AssignToBot)
+        );
+        assert!(koru_document::context_menu::Choice::AssignToBot.shown_in_product());
         assert!(!koru_keys::ShortcutId::Delegate.shown_in_product());
         for kept in [
             MenuAction::OpenRunResult(0),
@@ -302,32 +316,20 @@ fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
             assert!(kept.shown_in_product(), "{kept:?} stays");
         }
 
-        let document = koru_core::DocumentId::new();
-        let node = koru_core::NodeId::new();
-        for origin in [
-            DelegationOrigin::Blank,
-            DelegationOrigin::SlashCommand {
-                document,
-                block: Some(node),
-                objective: "Write the release notes".into(),
-            },
-            DelegationOrigin::TaskContextMenu {
-                task: TaskSubject {
-                    document,
-                    node,
-                    title: "Write the release notes".into(),
-                },
-            },
-            DelegationOrigin::SelectionContextMenu {
-                document,
-                selection: Some(node),
-                objective: String::new(),
-            },
-        ] {
-            assert!(!v.begin_delegation(origin.clone()), "{origin:?}");
-        }
+        assert!(!v.begin_test_rerun());
         assert!(!v.delegation_open());
     });
+    testing::with(
+        Features {
+            agents: false,
+            ..Features::ALL_ON
+        },
+        || {
+            assert!(!MenuAction::AssignTask.shown_in_product());
+            assert!(!koru_document::context_menu::Choice::AssignToBot.shown_in_product());
+            assert!(!koru_keys::ShortcutId::Delegate.shown_in_product());
+        },
+    );
 }
 
 /// **Koru Code is hidden on stable (`code: false`) while agents, Chats and

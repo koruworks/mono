@@ -2899,7 +2899,15 @@ mod bridge_pages_tests {
             let args = bridge_for(&bridge, provider).args;
             assert_eq!(&args[2..], &["--tool-pages", "on"], "{provider}");
         }
-        for provider in ["kimi", "codex", "antigravity", "devin"] {
+        for provider in [
+            "kimi",
+            "codex",
+            "antigravity",
+            "devin",
+            "copilot",
+            "qwen",
+            "muse",
+        ] {
             let args = bridge_for(&bridge, provider).args;
             assert_eq!(
                 args.len(),

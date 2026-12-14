@@ -3840,13 +3840,15 @@ Document links use your chosen accent color.
 all heading levels. A font without the requested weight uses its nearest face.
 Changing this weight refreshes layout; body text and app labels keep their weights.
 
-Windows defaults are **font hinting on**, **MSAA16**, **0 physical pixels of
-offset on both axes**, **gamma 1.75**, and **5% faint-edge cutoff** in light mode.
-Dark mode defaults to **hinting on, MSAA16, offset 0, gamma 0.75 and cutoff 15%**.
+On Windows, DX12 (including Auto) and Vulkan share the same light mode
+defaults. Both use **font hinting on**, **Area** antialiasing, **0 physical
+pixels of offset on both axes**, **gamma 1.25**, and **0% faint-edge cutoff**.
+In dark mode, DX12 changes only gamma to 1. Vulkan uses MSAA16, gamma 0.75
+and cutoff 15%.
 Hovering a dropdown option previews it immediately; clicking saves it and
 dismissing the dropdown restores your saved choice. **Restore defaults** resets
-only the current theme. Existing explicit rendering choices remain light-theme
-overrides. Larger gamma values reduce faint edge coverage; cutoff removes it
+only the current backend and theme. Existing explicit rendering choices are
+preserved. Larger gamma values reduce faint edge coverage; cutoff removes it
 below the chosen threshold, so excessive values can make small text jagged.
 The offset changes where glyphs meet the screen's pixels without changing font
 size, wrapping or line spacing. Antialiasing affects the whole window's sampling.
@@ -4237,36 +4239,17 @@ command to add by hand.
 
 ### Handing a piece of work over
 
-*Delegating is switched off in this build for now; it returns with the Agents
-views. Runs you have already delegated still show as described below.*
+To hand over new work, use [**Assign to @**](#assign-a-document-paragraph-selection-or-task-to-a-bot)
+on a document, paragraph, selection or task. This replaces **Delegate…**
+and `/delegate`. A link from an older document still opens its original
+run. You can read the results without starting anything.
 
-Delegating is asking an agent to go and do something while you get on with
-something else. There are five ways to start one, and all five open the same
-window:
+#### Existing runs and schedules
 
-- **The + menu** at the end of the tab strip, the row called **Delegate…** —
-  when you have no particular page in mind.
-- **`/delegate`** in a document. Type `/` at the start of a word, pick
-  **Delegate** (or type enough of it), and the row you typed on comes along as
-  context. The typed `/delegate` is removed before the window opens, so
-  cancelling leaves your page exactly as it was — and **anything else on that
-  line becomes the objective**, so writing what you want done and then typing
-  `/delegate` at the end of it is the whole gesture.
-- **Right-click a task** in the Tasks tab and choose **Delegate…**. The task's
-  title becomes the first line of the objective, and the task's own row is
-  attached.
-- **Right-click inside a document** and choose **Delegate…**, beside *Add
-  reminder*. The row you clicked on is attached, and its words become the
-  objective.
-- **Re-run**, on a run that has ended — see *Asking for the same work again*
-  below.
-
-The window first asks **When**. **Run once** is selected by default and keeps
-the ordinary delegation path below. **Repeat** creates a routine instead of a
-run. Nothing runs at the moment the routine is created. When Repeat began
-from a document or task, Koru leaves one routine pill on that originating
-row; the `+` menu has no document and therefore leaves none. Each later firing
-creates its own separately named run without adding another routine pill.
+Where the Agents view offers **Re-run**, you can start a new run from
+an old one. The window first asks **When**. **Run once** is selected by
+default. **Repeat** creates a routine. Nothing runs at the moment you
+create it. Each later firing creates its own separately named run.
 
 For a repeating delegation, choose **Hourly**, **Daily**, **Weekly** or
 **Monthly**. Weekly rules offer Monday-through-Sunday chips, while daily,
@@ -4411,10 +4394,17 @@ routine’s access.
 
 #### A Bot’s routines
 
-Open a Bot, open the context pane and choose **Routines**. Each routine shows
+Open a Bot, open the context pane and choose **Routines**. All routines
+appear in one scrollable list, with the next ones to run at the top. Each routine shows
 its name, a switch and, while it is on, its next time. Paused routines say
-**Paused**. Choose the name to open its details and runs; **All routines**
-returns to the list. The segmented control also keeps **Library** available.
+**Paused**. Choose the name to open its details and runs. **All routines**
+returns to the list.
+
+In the routine details, **Bot’s seen lists** shows what the Bot has already
+reported, if it tracks those items. Each count shows how many items the list
+contains. Choose a list to read or edit it, one item per line. The Bot shares
+these lists across its routines. Removing an item can make it appear again
+in a later report.
 
 Choose **Add routine**, enter a name and what the Bot should do, then choose
 its timing and **Create routine**. It starts on, with default access; you can
@@ -4643,16 +4633,10 @@ result, the machine running it — and there is nothing to press. Only the
 device actually running the work can act on it.
 #### The pill it leaves behind
 
-Delegating leaves a small pill in the document you started from, so the line
-you were working on remembers that you handed it to an agent. Where it lands
-depends on where you started:
-
-- **`/delegate`** and **Delegate… in a document** put it at the end of the row
-  you were on, after your words. Nothing you typed is changed.
-- **Delegate… on a task** puts it on the task's own row, so the task itself
-  tells you it has been handed over.
-- **The + menu** leaves none — it was not about any page, so there is nowhere
-  in your writing it belongs. Those runs are found from the runs list.
+Older documents can have a link to a delegated run at the end of a
+paragraph or on a task. Select the link to read the recorded run.
+The link stays attached to that run even if you assign the same
+paragraph to a Bot later.
 
 The pill says **Delegated run** for a moment, then starts saying how the run is
 going: *Starting…*, *Working…*, *Needs you* when the agent is waiting on an
@@ -4700,6 +4684,13 @@ how to find available Koru tools. Its shipped copy is
 `Contents/Resources`). It is separate from a Bot's Role and from the delegated
 artifact instructions below. Editing instructions does not grant additional
 tool access.
+
+When you assign work to a Bot, Koru also supplies
+`docs/prompts/assigned-bot.md` from the installation. It tells the Bot how
+to use the selected text and the background documents you supplied. By
+default the Bot leaves the source text intact and tasks unchecked. The
+file also explains how to report completed work. Updates can replace this
+installed file. The override locations below apply to `session.md`.
 
 To keep your own version across updates, copy that file into the `prompts`
 folder beside `preferences.conf` and edit it as UTF-8:
@@ -5032,9 +5023,10 @@ lists of names that hold on.
 
 Press `Ctrl+F` to open a small search panel at the top-right of the current
 document. It aligns to the page edge in Page or Narrow layout and to the window
-edge in Full width. The query is focused immediately. If text is selected it
-becomes the query; otherwise the tab remembers its last query and matching
-options. Search covers the visible title, prose, lists, tasks, quotes, code,
+edge in Full width. The query is focused immediately with its text selected, so
+you can step through matches right away or start typing to replace it. If text
+is selected in the document it becomes the query; otherwise the tab remembers
+its last query and matching options. Search covers the visible title, prose, lists, tasks, quotes, code,
 rendered table-cell text, and inline-object labels, including linked document
 titles. Each matching inline object counts once and is highlighted across its
 icon and label. Its label stays searchable
@@ -6726,6 +6718,10 @@ on Windows and macOS.
 
 ## Document history
 
+The context pane follows the active tab. If you switch to a tab like Metrics
+while the pane is open, it says “No context for this tab.” Switch back to a
+document or Bot to see its context again.
+
 Open the context column with `Ctrl+J` and choose the clock icon. History follows
 the active document. Koru saves versions automatically after two quiet minutes
 and every ten minutes while editing continues; **Save version** adds a permanent
@@ -7046,13 +7042,28 @@ fixed after creation.
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 
-A Bot can ask other Bots in side
-conversations. A small grouped receipt shows who was messaged and how many have
+Each Bot has its own **Main** chat with you. A shared Room has its
+own conversation. Only the Bots you add to that Room participate.
+
+In the Bot’s context pane, choose **Threads** to see its conversations
+and Rooms. A conversation without a title uses the first line of its
+opening request. Select a thread to open it in a tab and keep **Threads**
+selected. **Routines** shows the
+Bot’s recurring work and **Artifacts** lists its results.
+
+To write in an existing document, type “Write our findings under” followed
+by a space, then use `@` to choose the page. The Bot receives the link
+where you placed it. Linking a page leaves the Bot’s **Access** settings
+unchanged. If the Bot can’t edit the page, it should ask for access.
+It should create a separate page only when you request one.
+
+In ordinary chats a Bot can ask other Bots in side conversations.
+A small grouped receipt shows who was messaged and how many have
 replied. Returned answers appear beneath it, named by their sender. Click a Bot
 in the receipt or reply heading to observe that exchange. Conversations between
 Bots are read-only; continue your own discussion in the originating chat.
-Use `@` in your composer to address particular Bots. Without a mention, the
-conversation's starting Bot receives your message.
+Assigned work stays with the Bots you choose. In a shared Room, you
+can address a participant with `@`. See [Working with several Bots](#working-with-several-bots).
 
 Bot chats follow new replies at the bottom. Scroll up to read earlier messages
 without being pulled away; return to the bottom to follow again. Sending does
@@ -7066,6 +7077,9 @@ in-progress reply and its Stop control.
 
 Bot references show a subtle background on hover. Click them to navigate;
 they do not open a URL preview tooltip.
+
+Web links in replies keep their text and destination if the site icon
+cannot be loaded. Links in tables use the full cell width for text.
 
 Bot replies default to concise, conversational answers. Ask for more detail
 when you want it. This guidance lives in the editable shared session
@@ -7140,8 +7154,108 @@ not run later to catch up.
 
 Bots use the native engine in ordinary builds. Old Bot data is not converted
 or deleted; it does not appear in this runtime. Connection screens and remote
-Bot access remain later work. Archive, Trash and Restore are available;
-permanent Bot deletion is not yet implemented.
+Bot access remain later work. You can archive a Bot or move it to
+Trash. In Trash, you can restore it or delete it permanently.
+
+### Assign a document, paragraph, selection or task to a Bot
+
+On Windows, open the **…** menu beside the document title and choose
+**Assign to @** to hand over the whole page. For a smaller request,
+right-click a paragraph or selection and point to **Assign to @** to
+see the Bots beside the menu. On a task, choose **Assign to @** to
+open the same list.
+Pick a Bot or choose **New bot** to create one. You can also type
+`@` in a paragraph and choose a Bot. Review the quoted
+text and add instructions if you want to. Work starts when you
+submit the dialog. Enter adds a new line. Ctrl+Enter submits.
+
+The containing document or task list appears under **Context**. Remove
+its chip to leave it out of the prompt. Use **Add context** to supply
+other documents, files or images. These choices leave the Bot's existing
+workspace permissions in place. If sending fails, retry from the same
+draft to keep your instructions and files.
+
+Koru adds a link on the document title, at the end of the last selected
+paragraph or on the task. Your text stays in place and the task keeps
+its check state. The link shows progress and the result.
+If the Bot is unavailable, you can
+still read the saved label. Removing the link keeps the conversation
+and its results.
+
+To link to an existing conversation, type `@`, highlight a Bot, then
+type `#` and choose the thread. This adds a link without sending a
+message. Backspace over the `#` returns to the Bot list. Escape cancels.
+
+Select the link to open the conversation beside your document or task.
+Drag the divider to resize the pane. Use **Open in tab** when you need
+more room. Escape closes the pane and returns focus to the source.
+
+Right-click the link for more actions. **Add follow-up…** puts the
+cursor in the reply field. **Copy thread link** gives you a link to
+the conversation. You can also open the current result or stop active
+work. Removing a link affects only the copy you selected.
+
+When the link says **Needs you**, select it to see the decision.
+The same question or approval appears in the Bot's Main chat. You only
+need to respond once. To read the conversation first, use **Back to
+thread** in the pane or **Back to chat** in Main chat.
+
+Use the conversation to ask a follow-up or stop the Bot.
+If work stops or fails, review any partial results before choosing
+**Retry**. The conversation keeps the files you sent. You can also
+find the conversation in the Bot's Main chat.
+
+If the source still exists but its link is missing, open the conversation
+and choose **Link to origin** to put the link back. If the source is
+unavailable, check access to its workspace. A removed paragraph or task
+must be restored before you can link it again.
+
+### Find results from a Bot
+
+The link shows the most recently updated Koru page the Bot produced.
+If there is no page, it shows the latest file or image. A count such
+as **+2** means there are two more results.
+
+Select the Bot's name to read the conversation. Select the result title
+to see all linked results, even when there’s only one. Choose a result
+to open it, or use the first row to read and reply in the thread.
+You can also switch between **Thread** and **Artifacts** in the pane.
+Stopping a reply keeps results that the Bot has already published.
+
+### Working with several Bots
+
+Choose **Assign to @**, select a Bot, then choose **Add bot** to bring
+in another specialist. You can select up to eight Bots. They share the
+conversation and its context. The first Bot is the lead and answers
+first unless you select a different reply order. Choose the members
+before attaching files. To change the list, remove the files first
+and attach them again after your changes. Choose **Assign & open room**
+to start the work and open the shared conversation beside its source.
+You can also use **+** in the conversation pane to add another Bot later.
+
+Select a participant with `@` to direct your reply. When you address
+several participants, they take turns in the order you chose. If you
+leave the message unaddressed, Koru sends it to whoever posted the
+last completed reply. The lead answers if nobody has replied yet.
+Messages sent while a Bot is working wait for the next turn.
+
+Typing a name in ordinary text adds nobody. When a Bot suggests
+another specialist, you decide whether to add them.
+
+After four handoffs between Bots, the Room waits for you before the
+next one. Choose **Continue 4 more rounds** to let them carry on or
+**Stop here** to clear the pending handoffs. Sending your own reply
+also starts a new allowance. Work you send takes priority over Bot
+handoffs waiting in the queue.
+
+Permanently deleting a Bot leaves the shared history and results in
+the Room. If the lead is gone, pick a replacement or address a
+remaining participant. If no Bots remain, you can still read the
+conversation and open its results. Choose **… → Rooms** in the Bots
+heading to find it even if the original link is gone. Add a Bot to
+resume work. Move a Room to Trash to set it aside. From the Rooms
+list, open **Trash** to restore it or confirm **Delete room**. Permanent
+deletion removes the conversation and its shared files.
 
 ## A Bot's Library
 
@@ -7209,13 +7323,13 @@ arrow at the end of the row expands them (OpenCode groups them by provider),
 and picking one puts it on the chip after the agent's name. Type and press
 Enter.
 
-**Antigravity** in a chat is Google's own connector for it, a separate
-download from the `agy` command (Windows only). Run
-`scripts\setup\fetch-antigravity-acp.ps1` once, then
-`scripts\setup\fetch-antigravity-acp.ps1 -SignIn` to sign in with your Google
-account in the browser, and restart Koru. Its first message takes about
-twenty seconds to start. The **+** menu's Antigravity tab still opens `agy`
-itself.
+**Antigravity** is Google's Antigravity CLI, the same `agy` command in a tab
+and in a chat (`agy acp --stdio`). Koru looks on your `PATH` and where its
+installer puts it (`%LOCALAPPDATA%\agy\bin\agy.exe` on Windows,
+`~/.local/bin/agy` elsewhere). A chat needs `agy` 1.5.30 or newer; if yours is
+older, Antigravity reads *Needs a supported version* — run `agy update` and
+refresh status. Sign in with `agy login`; until you do, Antigravity reads
+*Signed out*. The **+** menu's Antigravity tab still opens `agy` itself.
 
 **Devin** is Cognition's Devin CLI, the same `devin` command in a tab and in
 a chat. Its installers leave it off your `PATH`, so Koru also looks where

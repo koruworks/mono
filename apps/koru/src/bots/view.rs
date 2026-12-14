@@ -97,6 +97,7 @@ use crate::ai_chat_view::AiChatView;
 
 mod actions;
 pub(crate) mod agent;
+pub(crate) mod assignment;
 pub(crate) mod context_library;
 pub(crate) mod context_routines;
 pub(crate) mod controls;
@@ -283,6 +284,7 @@ pub(crate) enum Opening {
 }
 
 pub(crate) struct BotView {
+    assignment: Option<Box<assignment::State>>,
     /// The Bot, once known. `None` only on a tab the window opened on a
     /// conversation before it knew whose it was ([`Self::resolving`]).
     bot: Option<BotId>,
@@ -554,6 +556,7 @@ impl BotView {
             cache: Box::new(RefCell::new(ViewLayoutCache::default())),
             stale: false,
             header_bottom: Cell::new(f32::INFINITY),
+            assignment: None,
             settings: Box::default(),
             library: Box::default(),
             routines: Box::default(),
@@ -716,6 +719,18 @@ impl BotView {
         // moving operation, an archived Bot's holder and the settings are
         // the owner's from the start, not from the roster's row.
         view.know(BotFacts::from(bot));
+        view.know_listed_holder(bot);
+        view
+    }
+
+    pub(crate) fn opened_assignment(
+        bot: &RosterBot,
+        chat: ChatId,
+        surface: Box<koru_ai_ui::ChatSurface>,
+    ) -> Self {
+        let mut view = Self::blank(Some(bot.id), chat);
+        view.conversation = Some(AiChatView::wrapping(surface));
+        view.bind_facts(BotFacts::from(bot), false);
         view.know_listed_holder(bot);
         view
     }
@@ -1118,6 +1133,10 @@ impl BotView {
     /// Take `facts` as what the tab knows, and bind the conversation to the
     /// Bot's — the main one, unless this tab is on another of its chats.
     fn know(&mut self, facts: BotFacts) {
+        self.bind_facts(facts, true)
+    }
+
+    fn bind_facts(&mut self, facts: BotFacts, refresh_accounts: bool) {
         self.conversations.set_bot(facts.id);
         self.artifacts.set_bot(facts.id);
         self.lifecycle.set_bot(facts.id);
@@ -1147,7 +1166,7 @@ impl BotView {
             offers: BOT_OFFERS,
             refusals: BOT_REFUSALS,
         };
-        let bot_accounts = (!cfg!(test)).then(|| {
+        let bot_accounts = (refresh_accounts && !cfg!(test)).then(|| {
             crate::agent_accounts::bot_chat_views(&facts.id.as_uuid().hyphenated().to_string())
         });
         match &mut self.conversation {
@@ -1820,8 +1839,8 @@ impl BotView {
         ))
     }
 
-    /// Transient loading, recovery and operation notices. A settled Bot
-    /// has no header; identity and conversation controls live in the navigator.
+    /// The assignment origin and transient recovery or operation notices.
+    /// A settled ordinary conversation uses the full tab.
     fn header(&self, engine: &mut koru_draw::text::TextEngine) -> El {
         if self.facts.is_some()
             && self.lifecycle_block(engine).is_none()
@@ -1829,7 +1848,10 @@ impl BotView {
             && self.conversations.create_refused().is_none()
             && self.list_notice().is_none()
         {
-            return col("Bot notices").id(HEADER);
+            return match self.assignment_header() {
+                Some(header) => self.origin_bar(engine, header),
+                None => col("Bot notices").id(HEADER),
+            };
         }
         let mut header = col("Bot header")
             .id(HEADER)
@@ -2001,6 +2023,9 @@ impl BotView {
             0u8.hash(&mut h);
         }
         self.notice().map(|w| w as usize).hash(&mut h);
+        self.assignment_header()
+            .map(|a| a.display_key())
+            .hash(&mut h);
         if let Some(said) = self.lifecycle_said() {
             (said.words as usize).hash(&mut h);
             said.refused.hash(&mut h);

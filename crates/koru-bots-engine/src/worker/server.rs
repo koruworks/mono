@@ -9,15 +9,19 @@ use std::sync::{
 use super::*;
 use crate::Database;
 mod context;
+mod metrics;
+mod purge;
 mod recovery;
 
 enum ActorCommand {
     ClockChanged,
     Hello(mpsc::SyncSender<Reply>),
     Status(mpsc::SyncSender<Reply>),
+    AssignmentStatus(mpsc::SyncSender<Reply>),
     Capacity(mpsc::SyncSender<Reply>),
     RefreshCapacity(mpsc::SyncSender<Reply>),
     Person(crate::person::Request, mpsc::SyncSender<Reply>),
+    Purge(purge::Request),
     Attachment(crate::attachments::Request, mpsc::SyncSender<Reply>),
     Creation(crate::creation::Request, mpsc::SyncSender<Reply>),
     Operation(crate::operations::control::Command, mpsc::SyncSender<Reply>),
@@ -75,6 +79,7 @@ pub(super) fn serve(
     )?;
     let (sender, receiver) = mpsc::sync_channel(64);
     let launch_id = bootstrap.launch_id;
+    let metrics_root = bootstrap.root.clone();
     let mut contexts = context::Jobs::new(
         crate::workspace::endpoint(&bootstrap.root, &bootstrap.segment)?,
         crate::authority::Secret::parse(bootstrap.authority.clone())?,
@@ -115,10 +120,12 @@ pub(super) fn serve(
         .map_err(|_| Error::EngineUnavailable)?;
     let mut pending = std::collections::VecDeque::new();
     let mut observations = crate::observations::LiveEvents::default();
+    let mut metrics = metrics::Reader::start(&metrics_root, observations.boot())?;
     let mut answers = crate::questions::Transient::default();
     let mut admission = crate::capacity::Admission::new(launcher.capacity());
     let mut dispatch = true;
     let mut retry_dispatch = None;
+    let mut pending_purges = purge::Pending::default();
     let mut routine_clock = crate::routines::clock::Clock::new();
     loop {
         match routine_clock.poll(&mut database, now_ms(), std::time::Instant::now()) {
@@ -174,7 +181,7 @@ pub(super) fn serve(
             };
             let changes = matches!(&request.command,
                 crate::carrier::Command::OwnTool { tool, .. }
-                    if matches!(tool.as_str(), "message_bot" | "create_routine" | "edit_routine" | "run_routine" | "delete_routine" | "set_routine_attention" | "show_card" | "clear_routine_reviews"))
+                    if matches!(tool.as_str(), "message_bot" | "handoff_in_room" | "suggest_participant" | "create_routine" | "edit_routine" | "run_routine" | "delete_routine" | "set_routine_attention" | "show_card" | "clear_routine_reviews"))
                 || !matches!(
                     request.command,
                     crate::carrier::Command::Poll
@@ -219,6 +226,19 @@ pub(super) fn serve(
             );
             let _ = request.reply.try_send(response);
         }
+        // The registration stream stays open until Retired commits its last
+        // report or Ended confirms that the worker died independently.
+        if pending_purges.poll(
+            &mut database,
+            &admission,
+            |bot| launcher.stop(bot),
+            std::time::Instant::now,
+        ) {
+            answers.prune(&database);
+            dispatch = true;
+            routine_clock.changed();
+            recovery.changed();
+        }
         dispatch |= retry_dispatch.is_some_and(|deadline| std::time::Instant::now() >= deadline);
         if dispatch {
             // A committed Stop remains discoverable even if the first read
@@ -233,6 +253,10 @@ pub(super) fn serve(
             };
             dispatch = false;
         }
+        metrics.poll(
+            &database,
+            (launcher.capacity(), admission.occupied() as u32),
+        );
         let command = match receiver.recv_timeout(std::time::Duration::from_millis(25)) {
             Ok(command) => command,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -245,16 +269,14 @@ pub(super) fn serve(
                 let result = crate::creation::handle(&mut database, request, now_ms());
                 let _ = reply.try_send(result.map(Reply::Creation).unwrap_or_else(Reply::Refused));
             }
+            ActorCommand::Purge(request) => pending_purges.push(request),
             ActorCommand::Person(request, reply) => {
-                let changes = request.command.changes();
-                // A Bot deleted forever runs nothing first: its worker's
-                // credentials are revoked and the process is asked to end
-                // before its rows go (2026-11-24).
-                if let crate::person::Command::PurgeBot { bot, .. } = &request.command {
-                    let _ = stop_bot(&mut database, launcher.incarnation(*bot), || {
-                        launcher.stop(*bot)
-                    });
+                if matches!(&request.command,crate::person::Command::Read{query} if query.metrics_workspace().is_some())
+                {
+                    metrics.request(request, reply);
+                    continue;
                 }
+                let changes = request.command.changes();
                 let result = crate::person::handle(
                     &mut database,
                     &observations,
@@ -339,6 +361,14 @@ pub(super) fn serve(
                     sessions: launcher.capacity(),
                 });
             }
+            ActorCommand::AssignmentStatus(reply) => {
+                let _ = reply.try_send(Reply::AssignmentStatus {
+                    engine_boot: observations.boot(),
+                    assign_summary_rev: database.assign_summary_rev(),
+                    metrics_rev: Some(metrics.rev),
+                    metrics_live_rev: Some(metrics.live_rev),
+                });
+            }
             ActorCommand::Status(reply) => {
                 let response = database
                     .status()
@@ -386,7 +416,16 @@ fn handle(
     actor: mpsc::SyncSender<ActorCommand>,
 ) {
     koru_ipc::set_timeouts(&stream, Some(TIMEOUT));
-    let Ok((version, request)) = koru_ipc::frame::read_frame::<_, Request>(&mut stream) else {
+    exchange(&mut stream, bootstrap, actor, std::time::Instant::now);
+}
+
+fn exchange(
+    stream: &mut (impl std::io::Read + std::io::Write),
+    bootstrap: &Bootstrap,
+    actor: mpsc::SyncSender<ActorCommand>,
+    now: impl Fn() -> std::time::Instant,
+) {
+    let Ok((version, request)) = koru_ipc::frame::read_frame::<_, Request>(stream) else {
         return;
     };
     if version != WIRE_VERSION {
@@ -408,6 +447,9 @@ fn handle(
                         .recv_timeout(TIMEOUT)
                         .unwrap_or(Reply::Refused(Error::EngineUnavailable))
                 }
+            }
+            Command::Person(request) if request.command.purge().is_some() => {
+                purge::submit(request, &actor, now)
             }
             Command::Person(request) => {
                 let (reply, answer) = mpsc::sync_channel(1);
@@ -523,11 +565,16 @@ fn handle(
                     Reply::Refused(Error::EngineUnavailable)
                 }
             }
-            Command::Hello | Command::Status | Command::Capacity | Command::RefreshCapacity => {
+            Command::Hello
+            | Command::Status
+            | Command::AssignmentStatus
+            | Command::Capacity
+            | Command::RefreshCapacity => {
                 let (reply, answer) = mpsc::sync_channel(1);
                 let command = match request.command {
                     Command::Hello => ActorCommand::Hello(reply),
                     Command::Status => ActorCommand::Status(reply),
+                    Command::AssignmentStatus => ActorCommand::AssignmentStatus(reply),
                     Command::RefreshCapacity => ActorCommand::RefreshCapacity(reply),
                     _ => ActorCommand::Capacity(reply),
                 };
@@ -563,7 +610,7 @@ fn handle(
             }
         }
     };
-    let _ = koru_ipc::frame::write_frame(&mut stream, WIRE_VERSION, &response);
+    let _ = koru_ipc::frame::write_frame(stream, WIRE_VERSION, &response);
 }
 
 fn wake_bot(database: &Database, bot: Uuid, ensure: impl FnOnce() -> Result<(), Error>) -> Reply {

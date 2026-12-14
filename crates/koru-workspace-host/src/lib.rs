@@ -1876,6 +1876,11 @@ pub trait View {
         Vec::new()
     }
 
+    /// Assign succeeded. The thread exists even if this separate edit fails.
+    fn take_wants_assignment_pills(&mut self) -> Vec<runpill::AssignmentPill> {
+        Vec::new()
+    }
+
     /// Schedule references accepted from a document-origin Repeat gesture.
     /// They travel separately from Run pills because the two targets have
     /// different identities and open different product surfaces.
@@ -2397,6 +2402,26 @@ pub trait View {
     fn background_deadline(&self) -> Option<std::time::Instant> {
         None
     }
+    /// A pill insertion received durable confirmation or requires explicit repair.
+    fn assignment_written(
+        &mut self,
+        _workspace: koru_core::WorkspaceId,
+        _document: koru_core::DocumentId,
+        _thread: uuid::Uuid,
+        _result: Result<(), koru_store_core::Code>,
+    ) {
+    }
+
+    fn maintain_assignments(
+        &mut self,
+        _workspace: &koru_workspace::Workspace,
+        _now: std::time::Instant,
+        _visible: bool,
+        _focused: bool,
+    ) -> bool {
+        false
+    }
+
     fn background_maintain(&mut self, _now: std::time::Instant, _app_hidden: bool) -> bool {
         false
     }

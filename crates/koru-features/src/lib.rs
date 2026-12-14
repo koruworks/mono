@@ -10,10 +10,10 @@
 //! | --- | --- | --- |
 //! | [`ENABLE_CLOUD_SYNC`] | `KORU_ENABLE_CLOUD_SYNC` | Koru Cloud: sign-in, OAuth, the Cloud page, subscribe pointers |
 //! | [`ENABLE_AGENTS`] | `KORU_ENABLE_AGENTS` | agent sessions as tabs (shell sessions stay); **on unless set off** |
-//! | [`ENABLE_AGENT_VIEWS`] | `KORU_ENABLE_AGENT_VIEWS` | Explore's Agents and Artifacts views (need agents on as well), and every way to start Delegate ([`delegate`]) |
+//! | [`ENABLE_AGENT_VIEWS`] | `KORU_ENABLE_AGENT_VIEWS` | Explore's Agents and Artifacts views (need agents on as well), and re-runs ([`delegate`]) |
 //! | [`ENABLE_CODE`] | `KORU_ENABLE_CODE` | Koru Code (projects, Git worktrees, worktree sessions, files pane; needs agents); **on on nightly/internal, off on stable/beta** |
 //! | [`ENABLE_TASKS`] | `KORU_ENABLE_TASKS` | the Tasks view and its entry points (`/due` stays) |
-//! | [`ENABLE_AI`] | `KORU_ENABLE_AI` | Koru AI chat and Delegate (runs, results, and starting one with agent views on) |
+//! | [`ENABLE_AI`] | `KORU_ENABLE_AI` | Koru AI chat and run history (including re-runs with agent views on) |
 //! | [`ENABLE_REMINDERS`] | `KORU_ENABLE_REMINDERS` | the reminders UI (the worker still runs) |
 //! | [`ENABLE_CANVAS`] | `KORU_ENABLE_CANVAS` | canvases: the Canvases view and canvas tabs |
 //! | [`ENABLE_SOCIALS`] | `KORU_ENABLE_SOCIALS` | Socials, and the Agent's Socials publisher |
@@ -73,8 +73,7 @@ pub struct Features {
     /// Explore's Agents and Artifacts views (their rail slots), and every
     /// way into them: revealing a run or a schedule, opening a result from
     /// the Artifacts column. Shown only with [`Self::agents`] on as well —
-    /// see [`agent_views`]. With [`Self::ai`] on too, every way to *start*
-    /// Delegate — see [`delegate`].
+    /// see [`agent_views`]. With [`Self::ai`] on too, re-runs are available.
     pub agent_views: bool,
     /// Koru Code: the Code rail view, projects, Git worktrees, worktree
     /// sessions, worktree headers, and the Code files pane. Shown only with
@@ -83,8 +82,7 @@ pub struct Features {
     pub code: bool,
     /// The Tasks view and every way into it.
     pub tasks: bool,
-    /// Koru AI chat, and the runs and schedules Delegate has made. Starting
-    /// Delegate needs [`Self::agent_views`] as well — see [`delegate`].
+    /// Koru AI chat, run history and schedules. Re-runs also require [`Self::agent_views`].
     pub ai: bool,
     /// The reminders UI.
     pub reminders: bool,
@@ -210,7 +208,7 @@ pub const ENABLE_AGENTS: bool = switch_value_or(option_env!("KORU_ENABLE_AGENTS"
 /// Explore's Agents and Artifacts views, as baked into this build. **Off when
 /// unset**: hidden again after the A2UI merge (maintainers, 2026-11-20), as
 /// they were before the 2026-11-15 request turned them on.
-/// `KORU_ENABLE_AGENT_VIEWS=1` shows them. Starting Delegate and the
+/// `KORU_ENABLE_AGENT_VIEWS=1` shows them. Re-runs and the
 /// "Delete project" menu item follow it too. Saved mini-app discovery does
 /// not need it: it runs with Koru AI on as well (`ai() || agent_views()`).
 pub const ENABLE_AGENT_VIEWS: bool = switch_value(option_env!("KORU_ENABLE_AGENT_VIEWS"));
@@ -226,10 +224,7 @@ pub const ENABLE_CODE: bool = switch_value_or(
 /// unset** (the review's note, 2026-10-26, QUESTIONS.md E52): the view ships;
 /// `KORU_ENABLE_TASKS=0` bakes it off.
 pub const ENABLE_TASKS: bool = switch_value_or(option_env!("KORU_ENABLE_TASKS"), true);
-/// Koru AI chat and Delegate, as baked into this build. **On when unset**
-/// (the review's note, 2026-10-26, QUESTIONS.md E54: enable Chats): the Chats
-/// view, the chat tab and Delegate's runs ship; `KORU_ENABLE_AI=0` bakes them
-/// off. Starting Delegate also needs [`ENABLE_AGENT_VIEWS`] ([`delegate`]).
+/// Koru AI chat and run history are on when unset. Re-runs also need [`ENABLE_AGENT_VIEWS`].
 pub const ENABLE_AI: bool = switch_value_or(option_env!("KORU_ENABLE_AI"), true);
 /// The reminders UI, as baked into this build.
 pub const ENABLE_REMINDERS: bool = switch_value(option_env!("KORU_ENABLE_REMINDERS"));
@@ -285,19 +280,11 @@ pub fn code() -> bool {
 pub fn tasks() -> bool {
     features().tasks
 }
-/// Koru AI chat is shown, and so are the runs and schedules Delegate has
-/// made — their pills, Run tabs and menus. Whether a *new* delegation can be
-/// started is [`delegate`].
+/// Koru AI chat, run history and schedules are shown.
 pub fn ai() -> bool {
     features().ai
 }
-/// **Delegate can be started**: `/delegate`, the `+` menu's *Delegate*, a
-/// task's and a document selection's *Delegate…*, a finished run's *Re-run*,
-/// and the modal they all open (`begin_delegation`, its one door). Hidden
-/// with the agent views (the user, 2026-11-03), so it follows
-/// `KORU_ENABLE_AGENT_VIEWS` — on by default — and needs Koru AI and agents
-/// on as well. Runs that already exist keep showing as [`ai`] says; only the
-/// ways to start one go.
+/// Re-running a historical run requires both Koru AI and the agent views.
 pub fn delegate() -> bool {
     ai() && agent_views()
 }

@@ -56,6 +56,7 @@ pub(crate) use koru_ui::menu::EDGE_MARGIN;
 /// because the list it lives in is a cache of a document two processes write to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MenuSubject {
+    Assignment(super::assignment::menu::Target),
     RailOverflow,
     /// The caption `+` button: create or import rather than acting on a tab.
     NewTab,
@@ -238,6 +239,8 @@ impl Social {
 /// What a menu item does. Resolved by the container, not here.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum MenuAction {
+    AssignDocument,
+    Assignment(super::assignment::menu::Verb),
     RailView {
         mode: crate::panes::explore::NavigatorMode,
         slot: usize,
@@ -340,12 +343,8 @@ pub enum MenuAction {
     /// One arm of *Move*: split the focused pane and put the current document
     /// on that side.
     MoveToSplit(koru_editor::SplitSide),
-    /// Start a delegation without a document or task as its context.
-    Delegate,
-    /// *Delegate…* on a task (ROADMAP D7): its title becomes the objective's
-    /// first line. It reaches `MainView::begin_delegation`, the same single
-    /// path the editor's `/delegate` and a document selection's row reach.
-    TaskDelegate,
+    /// Assign a task from its own menu.
+    AssignTask,
     /// **A Tasks page to write a new task on** — the New… launcher's
     /// Shift+T list: the queues, then the person's lists. Choosing one opens
     /// the page with the caret in its *Add a task* row.
@@ -425,7 +424,9 @@ pub enum MenuAction {
     ResumeBot,
     BotNewConversation,
     BotTeamPause(koru_i18n::Key),
+    BotMetrics,
     BotArchived(bool),
+    BotRooms,
     /// Open the Trash tab from a navigator header menu (e.g. Bots `…`).
     OpenTrash,
     /// **Move a Bot to Trash** (S14): asks first; its conversations go with
@@ -443,6 +444,8 @@ pub enum MenuAction {
     /// **Move one Bot conversation to Trash** (S14): asks first; only its
     /// work is stopped.
     TrashBotConversation,
+    /// Read the costs of the conversation captured by the menu subject.
+    ViewMetrics,
     /// *Rename…* on a chat row's menu (koru-ai D86): the field `F2` opens,
     /// over the row. Its own row rather than [`Rename`](Self::Rename)
     /// because this menu shows no chords for now.
@@ -1207,8 +1210,9 @@ impl MenuAction {
                         .nth(index)
                         .is_none_or(|profile| profile.kind != ProfileKind::Agent)
             }
-            // Starting Delegate: with Koru AI *and* the agent views.
-            Self::Delegate | Self::TaskDelegate => f::delegate(),
+            Self::AssignTask | Self::AssignDocument | Self::Assignment(_) | Self::ViewMetrics => {
+                f::bots()
+            }
             // Koru AI chat, with the runs and schedules Delegate has made —
             // those keep their menus whether or not a new one can be started.
             Self::NewAiChat
@@ -1268,6 +1272,7 @@ impl MenuAction {
 
     pub fn label(self) -> Cow<'static, str> {
         match self {
+            MenuAction::Assignment(verb) => return verb.label(),
             MenuAction::RailView { mode, .. } => {
                 return Cow::Borrowed(mode.label_in(crate::format::lang()));
             }
@@ -1371,10 +1376,10 @@ impl MenuAction {
             MenuAction::TerminalProfile(index) => {
                 return Cow::Owned(terminal_profile_label(index));
             }
-            MenuAction::Delegate | MenuAction::TaskDelegate => {
+            MenuAction::AssignDocument | MenuAction::AssignTask => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::DelegateMenuRow,
+                    koru_i18n::Key::AssignToBot,
                 ));
             }
             MenuAction::OpenRunningSession(id) => {
@@ -1487,13 +1492,13 @@ impl MenuAction {
             MenuAction::PauseBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsPause,
+                    koru_i18n::Key::BotsMenuPause,
                 ));
             }
             MenuAction::ResumeBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsResume,
+                    koru_i18n::Key::BotsMenuResume,
                 ));
             }
             MenuAction::BotNewConversation => {
@@ -1502,17 +1507,25 @@ impl MenuAction {
                     koru_i18n::Key::BotsNewConversation,
                 ));
             }
+            MenuAction::BotMetrics => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::MetricsTitle,
+                ));
+            }
             MenuAction::BotTeamPause(words) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
             }
-            MenuAction::BotArchived(on) => {
+            MenuAction::BotRooms => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    if on {
-                        koru_i18n::Key::BotsArchivedOn
-                    } else {
-                        koru_i18n::Key::BotsArchivedOff
-                    },
+                    koru_i18n::Key::RoomPaneRooms,
+                ));
+            }
+            MenuAction::BotArchived(_) => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsMenuShowArchived,
                 ));
             }
             MenuAction::OpenTrash => {
@@ -1524,7 +1537,7 @@ impl MenuAction {
             MenuAction::ArchiveBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsArchive,
+                    koru_i18n::Key::BotsArchiveConfirm,
                 ));
             }
             MenuAction::RoutineRunNow => {
@@ -1548,13 +1561,19 @@ impl MenuAction {
             MenuAction::TrashBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsTrash,
+                    koru_i18n::Key::BotsTrashConfirm,
                 ));
             }
             MenuAction::UnarchiveBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::BotsUnarchive,
+                ));
+            }
+            MenuAction::ViewMetrics => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::MetricsView,
                 ));
             }
             MenuAction::TrashBotConversation => {
@@ -1848,7 +1867,6 @@ impl MenuAction {
             MenuAction::Tasks => Some('t'),
             MenuAction::NewShell => Some('s'),
             MenuAction::NewAgent => Some('a'),
-            MenuAction::Delegate => Some('g'),
             MenuAction::Chats => Some('c'),
             MenuAction::Socials => Some('o'),
             MenuAction::Move => Some('m'),
@@ -1958,6 +1976,17 @@ impl MenuAction {
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::NewBot => Some(koru_draw::icons::ROBOT),
+            MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
+            MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
+            MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
+            MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
+            MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
+            MenuAction::OpenTrash => Some(koru_draw::icons::TRASH),
+            MenuAction::ResumeBot
+            | MenuAction::BotTeamPause(
+                koru_i18n::Key::BotsTeamResumeAll | koru_i18n::Key::BotsTeamResuming,
+            ) => Some(koru_draw::icons::PLAY),
+            MenuAction::PauseBot | MenuAction::BotTeamPause(_) => Some(koru_draw::icons::PAUSE),
             MenuAction::ManageAgents => Some(koru_draw::icons::FADERS),
             // A profile row wears the launched product's mark (Q-E6 P3/P4).
             // A glyph mark — the *System* row's OS logo — answers here; a
@@ -1985,9 +2014,8 @@ impl MenuAction {
             }
             MenuAction::NewTaskIn(_) => Some(koru_draw::icons::LIST),
             MenuAction::ImportAs | MenuAction::ImportFiles => Some(koru_draw::icons::IMPORT),
-            // The Agents identity glyph, the same one the slash row and
-            // the document's row wear: four gestures, one mark.
-            MenuAction::Delegate | MenuAction::TaskDelegate => Some(koru_draw::icons::ROBOT),
+            MenuAction::AssignTask | MenuAction::AssignDocument => Some(koru_draw::icons::ROBOT),
+            MenuAction::Assignment(verb) => Some(verb.icon()),
             // A result is a document, and it opens as one.
             MenuAction::OpenRunResult(_) => Some(koru_draw::icons::FILE),
             MenuAction::Chats => Some(koru_draw::icons::CHATS_CIRCLE),
@@ -2042,6 +2070,7 @@ impl MenuAction {
             | MenuAction::RoutineDelete => Some(koru_draw::icons::TRASH),
             MenuAction::RoutineRunNow => Some(koru_draw::icons::PLAY),
             MenuAction::RoutineInstructions => Some(koru_draw::icons::NOTE),
+            MenuAction::ViewMetrics => Some(koru_draw::icons::ACTIVITY),
             MenuAction::Attributes => Some(koru_draw::icons::FADERS),
             MenuAction::AttributeTags => Some(koru_draw::icons::TAG),
             MenuAction::AttributeColor => Some(koru_draw::icons::PALETTE),
@@ -2119,22 +2148,23 @@ impl MenuAction {
     /// does not come back. That the tasks in it do is what its confirmation is
     /// for, not something a quiet row could say.
     pub fn destructive(self) -> bool {
-        matches!(
-            self,
-            MenuAction::Delete
-                | MenuAction::DeleteProject
-                | MenuAction::CodeRemoveWorktree
-                | MenuAction::DeleteRun
-                | MenuAction::DeleteAiChat
-                | MenuAction::TrashBot
-                | MenuAction::TrashBotConversation
-                | MenuAction::RoutineDelete
-                | MenuAction::DeletePermanently
-                | MenuAction::EmptyTrash
-                | MenuAction::SessionTerminate
-                | MenuAction::TaskRemove
-                | MenuAction::ListDelete
-        )
+        matches!(self, Self::Assignment(verb) if verb.destructive())
+            || matches!(
+                self,
+                MenuAction::Delete
+                    | MenuAction::DeleteProject
+                    | MenuAction::CodeRemoveWorktree
+                    | MenuAction::DeleteRun
+                    | MenuAction::DeleteAiChat
+                    | MenuAction::TrashBot
+                    | MenuAction::TrashBotConversation
+                    | MenuAction::RoutineDelete
+                    | MenuAction::DeletePermanently
+                    | MenuAction::EmptyTrash
+                    | MenuAction::SessionTerminate
+                    | MenuAction::TaskRemove
+                    | MenuAction::ListDelete
+            )
     }
 }
 
@@ -2151,7 +2181,24 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::HeaderZoom
                 | Self::HeaderSettings
                 | Self::HeaderBranch
+                | Self::BotSettings
+                | Self::BotMetrics
+                | Self::BotRooms
+                | Self::BotArchived(_)
+                | Self::OpenTrash
+                | Self::BotTeamPause(_)
+                | Self::PauseBot
+                | Self::ResumeBot
+                | Self::ArchiveBot
+                | Self::UnarchiveBot
+                | Self::TrashBot
         )
+    }
+    fn checked(&self) -> Option<bool> {
+        match self {
+            Self::BotArchived(on) => Some(*on),
+            _ => None,
+        }
     }
     fn label(&self) -> Cow<'_, str> {
         (*self).label()
@@ -2234,12 +2281,8 @@ impl koru_ui::MenuItem for MenuAction {
             // A touch shorter than a real row so the caption sits as a heading.
             MenuAction::SelectionHeader(_) => theme::ROW_H - 4.0,
             MenuAction::Divider => koru_ui::menu::MenuDivider::HEIGHT,
-            MenuAction::HeaderTheme
-            | MenuAction::HeaderZoom
-            | MenuAction::HeaderSettings
-            | MenuAction::WindowAlwaysOnTop
-            | MenuAction::WindowUnpinTop => koru_ui::menu::ActionRow::height(),
             MenuAction::HeaderBranch => theme::ROW_H + 8.0,
+            _ if self.padded_action() => koru_ui::menu::ActionRow::height(),
             _ => theme::ROW_H,
         }
     }
@@ -2340,6 +2383,40 @@ impl koru_ui::MenuItem for MenuAction {
             _ => None,
         }
     }
+}
+
+/// The team control is absent until its state is known.
+pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> Vec<MenuAction> {
+    use MenuAction::*;
+    let mut items = vec![
+        BotMetrics,
+        BotRooms,
+        Divider,
+        BotArchived(archived),
+        OpenTrash,
+    ];
+    if let Some(words) = team {
+        items.extend([Divider, BotTeamPause(words)]);
+    }
+    items
+}
+
+pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> {
+    use MenuAction::*;
+    vec![
+        BotSettings,
+        BotMetrics,
+        Divider,
+        // An archived Bot cannot run. The host disables Pause until unarchive.
+        if paused && !archived {
+            ResumeBot
+        } else {
+            PauseBot
+        },
+        if archived { UnarchiveBot } else { ArchiveBot },
+        Divider,
+        TrashBot,
+    ]
 }
 
 /// The tab menu.
@@ -2596,7 +2673,6 @@ pub fn new_tab_items() -> Vec<MenuAction> {
         MenuAction::Tasks,
         MenuAction::NewShell,
         MenuAction::NewAgent,
-        MenuAction::Delegate,
         MenuAction::Chats,
         MenuAction::NewBot,
         MenuAction::Socials,
@@ -3021,9 +3097,9 @@ pub fn trash_items() -> Vec<MenuAction> {
     vec![MenuAction::EmptyTrash]
 }
 
-/// A document's `…`, in its title row. One row for now.
+/// A document's `…`, in its title row.
 pub fn document_items() -> Vec<MenuAction> {
-    vec![MenuAction::OpenInChat]
+    shown(vec![MenuAction::OpenInChat, MenuAction::AssignDocument])
 }
 
 /// A rail list's menu: the three things you can do to a list.
@@ -3588,9 +3664,16 @@ impl ContextMenu {
     ) -> Self {
         let items = shown(items);
         Self {
-            subject,
             instance: mint_menu_instance(items.len() + controls_total(&items)),
-            inner: koru_ui::Menu::aligned(engine, anchor, items, align),
+            inner: if matches!(subject, MenuSubject::BotRoster { .. }) {
+                // Both Bots menus use the same base width. Longer translations
+                // and larger text can still widen the panel.
+                let width = koru_ui::menu::measure_width(engine, &items).max(208.0);
+                koru_ui::Menu::at_width(anchor, items, align, width)
+            } else {
+                koru_ui::Menu::aligned(engine, anchor, items, align)
+            },
+            subject,
         }
     }
 

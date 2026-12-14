@@ -157,6 +157,7 @@ pub(crate) enum Act {
     /// The header's *Conversations*, while the tab is compact: the list in
     /// the conversation's place, or back.
     ToggleConversations,
+    Assignment(Key),
     SaveName,
     Avatar(u8),
     OpenRole,
@@ -1208,6 +1209,7 @@ impl BotView {
         let act = match key {
             k if k == SETTINGS_BUTTON => Act::ToggleSettings,
             k if k == super::list::CONVERSATIONS_BUTTON => Act::ToggleConversations,
+            k if super::assignment::BUTTONS.contains(&k) => Act::Assignment(k),
             k if k == SAVE_NAME => Act::SaveName,
             k if k == OPEN_ROLE => Act::OpenRole,
             k if k == ADD_PAGE => Act::AddPage,
@@ -1254,6 +1256,7 @@ impl BotView {
                 return true;
             }
             Act::ToggleConversations => return self.toggle_conversation_list(),
+            Act::Assignment(key) => return self.activate_assignment(key),
             Act::OpenRole => return self.open_role(),
             Act::AddPage => {
                 if self.settings.is_pending(Change::Access) || self.settings.bot().is_none() {
@@ -1781,6 +1784,8 @@ impl BotView {
                     && key != super::list::NEW_CONVERSATION
                     && key != super::list::MORE_CONVERSATIONS
                     && key != super::list::TRASH_NOTICE
+                    && key != super::assignment::NOTICE
+                    && !super::assignment::BUTTONS.contains(&key)
                     && !Self::is_lifecycle_control(key)
                 {
                     continue;
@@ -1945,6 +1950,9 @@ impl BotView {
 
     /// The words of a sentence in the region, by its key.
     fn line_words(&self, key: Key) -> Option<String> {
+        if key == super::assignment::NOTICE {
+            return self.assignment_header().map(|a| a.words(self.lang));
+        }
         if let Some(words) = self.library_line(key) {
             return Some(words);
         }

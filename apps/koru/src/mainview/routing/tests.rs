@@ -463,6 +463,7 @@ fn tab_kind(v: &MainView) -> &'static str {
         TabView::Settings(_) => "settings",
         TabView::Tasks(_) => "tasks",
         TabView::Reminders(_) => "reminders",
+        TabView::BotMetrics(_) => "bot_metrics",
         TabView::Feedback(_) => "feedback",
         TabView::CodeHome(_) => "code-home",
         TabView::CodeWorktree(_) => "code-worktree",
