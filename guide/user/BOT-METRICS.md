@@ -1,6 +1,8 @@
 # Bot metrics on Windows
 
-Open **Bots → … → Metrics** beside the team pause control. The tab shows consumption for the current workspace. Right-click a Bot and choose **Metrics** for that Bot alone. Choose **View metrics** on a conversation or assignment, or the activity icon in a Room, to see everyone’s share of that conversation. These actions reuse the same tab. Clear the scope chip to return to all Bots.
+Open **Bots → … → Metrics** at the top of the menu to see usage for the current workspace. For one Bot, open **…** on its row or right-click it and choose **Metrics** below **Settings**. To include archived Bots in the sidebar, turn on **Show archived** in the Bots menu. A checkmark shows when it’s on.
+
+Choose **View metrics** on a conversation or assignment, or the activity icon in a Room, to see everyone’s share of that conversation. These actions reuse the same tab. Check **Filters** under the Metrics heading to see the current selection. Select the chip to return to all Bots.
 
 A conversation with five Bots might have spent 100,000 tokens. If CTO spent 25,000 of those and another 60,000 in a separate chat, this conversation shows 25,000 for CTO. Opening CTO’s own metrics includes both chats. Select a surviving Bot row to open that Bot.
 
@@ -20,7 +22,9 @@ Choose **View metrics** on a Routine’s details or result card. Select a Routin
 
 Runs are counted on their occurrence date. Each has one outcome, and manual runs are also marked separately. A missed run can have no turn, and multiple firings can share one turn. Sources count settled turns. The tools panel shows measured time and successful calls out of recorded calls for each category. Calls without timing are listed separately.
 
-Expand a tool category to see which services and operations took the most time, how often they ran and how many calls failed. **Other** includes calls the provider did not classify. For example, a Treg call can appear under **Other** with the operation `call`. Metrics shows the recorded operation name without its arguments, so the specific request behind a generic operation may be unavailable.
+Expand a tool category to see service totals. Each service starts collapsed. Select its row to see the time, call count and failures for each operation. You can expand several services to compare them. Closing the category collapses its services.
+
+**Other** includes calls the provider did not classify. For example, a Treg call can appear under **Other** with the operation `call`. Metrics shows the recorded operation name without its arguments, so the specific request behind a generic operation may be unavailable.
 
 Each category lists up to 64 operations by total time. **Unknown** includes the remaining calls, calls without a recognizable tool name and calls from permanently deleted work.
 

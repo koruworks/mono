@@ -226,6 +226,46 @@ pub(super) fn tree(
         labels.reverse();
         index = 3 - index;
     }
+    let clear =
+        state.scope != super::MetricsScope::Workspace && state.notice != Some(MetricsForbidden);
+    let mut heading = col("Metrics heading")
+        .gap(Space::S1)
+        .child(text(w(MetricsTitle)).role(roles::PAGE_TITLE))
+        .child(note(w(MetricsSubtitle)));
+    let filter = if clear {
+        let name = state
+            .data
+            .as_ref()
+            .and_then(|d| d.overview.scope_title.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(w(Key::MetricsScope));
+        let style = koru_draw::theme::role::row();
+        let max_width = (width * 0.55).clamp(84., 440.);
+        let suffix = Chip::new(" ×", true).width(engine);
+        let short = engine.elided(name, style, (max_width - suffix).max(1.));
+        let label = format!("{short} ×");
+        let chip = FilterChip(label.clone(), Chip::new(&label, true).width(engine), true);
+        Some(target(
+            leaf("Scope filter", chip).semantic(),
+            Action::Clear,
+            format!("{name} · {}", w(MetricsAllBots)),
+            actions,
+            cx,
+        ))
+    } else {
+        state.data.as_ref().map(|data| {
+            note(format!(
+                "{} ({})",
+                w(MetricsAllBots),
+                n(data.overview.bot_count)
+            ))
+        })
+    };
+    if let Some(filter) = filter {
+        heading = heading.child(
+            across(l, "Metrics filters", vec![note(w(A11yTaskFilters)), filter]).items_center(),
+        );
+    }
     let range = target(
         leaf(
             "Reporting period",
@@ -242,40 +282,7 @@ pub(super) fn tree(
         actions,
         cx,
     );
-    let clear =
-        state.scope != super::MetricsScope::Workspace && state.notice != Some(MetricsForbidden);
-    let name = state
-        .data
-        .as_ref()
-        .and_then(|d| d.overview.scope_title.clone());
     let mut controls = vec![range];
-    if clear {
-        let label = if let Some(name) = name {
-            format!("{} ×", name.chars().take(26).collect::<String>())
-        } else {
-            w(MetricsAllBots).into()
-        };
-        let chip = FilterChip(
-            label.clone(),
-            Chip::new(&label, true)
-                .width(engine)
-                .min((width * 0.46).max(64.)),
-            true,
-        );
-        controls.push(target(
-            leaf("Scope filter", chip).semantic(),
-            Action::Clear,
-            w(MetricsAllBots).into(),
-            actions,
-            cx,
-        ));
-    } else if let Some(data) = &state.data {
-        controls.push(note(format!(
-            "{} ({})",
-            w(MetricsAllBots),
-            n(data.overview.bot_count)
-        )));
-    }
     controls.push(target(
         leaf(
             "Refresh metrics",
@@ -293,10 +300,6 @@ pub(super) fn tree(
         actions,
         cx,
     ));
-    let heading = col("Metrics heading")
-        .gap(Space::S1)
-        .child(text(w(MetricsTitle)).role(roles::PAGE_TITLE))
-        .child(note(w(MetricsSubtitle)));
     let toolbar = if width < 680. {
         col("Reporting controls")
             .items_start()
@@ -308,7 +311,7 @@ pub(super) fn tree(
     let header = if width < 1100. {
         col("Header").gap(Space::S2).child(heading).child(toolbar)
     } else {
-        across(l, "Header", vec![heading.fill(), toolbar]).items_center()
+        across(l, "Header", vec![heading.fill(), toolbar]).items_start()
     };
     let mut page = scroll_y("Bots Metrics")
         .id(LIST)
@@ -448,7 +451,7 @@ pub(super) fn tree(
             o,
             l,
             width,
-            state.expanded,
+            &state.expanded,
             actions,
             cx,
         ));

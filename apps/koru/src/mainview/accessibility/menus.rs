@@ -367,15 +367,23 @@ impl MainView {
             .enumerate()
             .filter(|(_, action)| action.selectable())
             .map(|(i, action)| {
-                let node = SemanticNode::new(
+                let checked = action.checked();
+                let mut node = SemanticNode::new(
                     cx.instance(MENU, menu.row_instance(i), ITEM),
-                    Role::MenuItem,
+                    if checked.is_some() {
+                        Role::MenuItemCheckBox
+                    } else {
+                        Role::MenuItem
+                    },
                 )
                 .with_label(action.label().to_string())
                 .with_bounds(menu.item_rect(cx.viewport, i))
                 .with_actions([Action::Click, Action::Focus])
                 .disabled(!enabled.get(i).copied().unwrap_or(true))
                 .with_position(index);
+                if let Some(on) = checked {
+                    node = node.with_toggled(on);
+                }
                 index += 1;
                 node
             })

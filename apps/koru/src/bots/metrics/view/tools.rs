@@ -63,7 +63,29 @@ fn line(l: Lang, name: &str, stats: &MetricsTools, category_ms: Option<u64>) -> 
     text
 }
 
-pub(super) fn details(o: &MetricsOverview, index: usize, l: Lang) -> El {
+pub(super) fn disclosure(l: Lang, open: bool, label: El) -> El {
+    let arrow = if open {
+        "▾"
+    } else if l.is_rtl() {
+        "◂"
+    } else {
+        "▸"
+    };
+    across(
+        l,
+        "Tool summary",
+        vec![title(arrow).ink(Ink::Accent), label.fill()],
+    )
+}
+
+pub(super) fn details(
+    o: &MetricsOverview,
+    index: usize,
+    l: Lang,
+    expanded: &state::ToolExpansion,
+    actions: &mut Vec<Action>,
+    cx: Interaction,
+) -> El {
     let mut groups = BTreeMap::<&str, Group>::new();
     let mut remaining = o.tools[index].clone();
     for (key, stat) in &o.tool_details[index] {
@@ -88,34 +110,54 @@ pub(super) fn details(o: &MetricsOverview, index: usize, l: Lang) -> El {
         ));
     }
     let mut panel = col("Tool breakdown").pad_x(Space::S2).gap(Space::S2);
-    for (n, (name, mut group)) in sorted.into_iter().enumerate() {
+    for (name, mut group) in sorted {
         let label = line(l, name, &group.totals, Some(o.tools[index].duration_ms));
-        let mut accessible = label.clone();
-        let mut row = col("Tool provider")
+        // Live updates can reorder services by duration.
+        let mut revision = koru_workspace_host::accessibility::Revision::new();
+        revision.u64(index as u64).str(name);
+        let key = revision.finish();
+        let open = expanded.services.contains(&key);
+        let heading = if group.methods.is_empty() {
+            title(&label)
+        } else {
+            disclosure(l, open, title(&label))
+        };
+        let row = col("Tool provider")
             .gap(Space::S1)
-            .child(title(label))
+            .child(heading)
             .child(meter(
                 l,
                 group.totals.duration_ms,
                 o.tools[index].duration_ms,
                 index,
             ));
+        if group.methods.is_empty() {
+            panel = panel.child(
+                row.id(Id::model(key.into(), "tool-summary"))
+                    .semantics(Role::Image)
+                    .name_text(label),
+            );
+            continue;
+        }
+        panel = panel.child(target(row, Action::ToolService(key), label, actions, cx));
+        if !open {
+            continue;
+        }
+        let mut methods = col("Tool operations").pad_x(Space::S2).gap(Space::S1);
+        let mut accessible = vec![];
         group
             .methods
             .sort_by_key(|(_, m)| std::cmp::Reverse(m.duration_ms));
         for (method, stat) in group.methods {
             let text = line(l, method, stat, None);
-            accessible.push_str(" · ");
-            accessible.push_str(&text);
-            row = row.child(note(text));
+            methods = methods.child(note(&text));
+            accessible.push(text);
         }
         panel = panel.child(
-            row.id(Id::model(
-                ((index as u128) << 64) | n as u128,
-                "tool-provider",
-            ))
-            .semantics(Role::Image)
-            .name_text(accessible),
+            methods
+                .id(Id::model(key.into(), "tool-operations"))
+                .semantics(Role::Image)
+                .name_text(accessible.join(" · ")),
         );
     }
     let total = &o.tools[index];

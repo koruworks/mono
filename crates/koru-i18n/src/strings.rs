@@ -121,6 +121,8 @@ pub enum Key {
     UpdateInstallInProgress,
     AiResponseRecoveryFailed,
 
+    ContextPaneEmpty,
+
     // ------ the caption's store-status chip. **Not a dialog**: the two rows
     // ------ above are a modal that stops the app, and these are the quiet chip
     // ------ a store restart puts in the corner for a second at a time. They
@@ -2445,8 +2447,9 @@ pub enum Key {
     BotsUnarchiveNamed,
     /// The roster's Archived filter, closed: shows the workspace's archived Bots (`ListLifecycle`).
     BotsShowArchived,
-    BotsArchivedOn,
-    BotsArchivedOff,
+    BotsMenuShowArchived,
+    BotsMenuPause,
+    BotsMenuResume,
     BotsEditIdentity,
     BotsEditRole,
     /// The roster's Archived filter, open: hides the archived Bots again.
@@ -6210,7 +6213,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4544] = [
+    pub const ALL: [Key; 4546] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6249,6 +6252,7 @@ impl Key {
         Key::LinkUnsupported,
         Key::UpdateInstallInProgress,
         Key::AiResponseRecoveryFailed,
+        Key::ContextPaneEmpty,
         Key::StoreOfflineChip,
         Key::StoreOfflineTitle,
         Key::StoreOfflineNothingWaiting,
@@ -7912,8 +7916,9 @@ impl Key {
         Key::BotsArchivedUnavailable,
         Key::BotsUnarchiveNamed,
         Key::BotsShowArchived,
-        Key::BotsArchivedOn,
-        Key::BotsArchivedOff,
+        Key::BotsMenuShowArchived,
+        Key::BotsMenuPause,
+        Key::BotsMenuResume,
         Key::BotsEditIdentity,
         Key::BotsEditRole,
         Key::BotsHideArchived,
@@ -11198,6 +11203,18 @@ pub const ROWS: &[Row] = &[
         ar: "تعذر استرداد هذا الرد. يمكنك المحاولة مرة أخرى.",
         zh_hans: "无法恢复此响应。你可以重试。",
         ja: "この応答を復元できませんでした。もう一度試すことができます。",
+    },
+
+    Row {
+        key: Key::ContextPaneEmpty,
+        en: "No context for this tab.",
+        es: "Esta pestaña no tiene contexto.",
+        pt_br: "Esta aba não tem contexto.",
+        de: "Für diesen Tab gibt es keinen Kontext.",
+        fr: "Aucun contexte pour cet onglet.",
+        ar: "لا يوجد سياق لعلامة التبويب هذه.",
+        zh_hans: "此标签页没有上下文。",
+        ja: "このタブにはコンテキストがありません。",
     },
 
     // ------------------------------------------------- caption store-status chip
@@ -22974,8 +22991,9 @@ pub const ROWS: &[Row] = &[
         zh_hans: "显示已归档的 Bot",
         ja: "アーカイブ済みの Bot を表示",
     },
-    Row { key: Key::BotsArchivedOn, en: "Show archived: On", es: "Mostrar archivados: Sí", pt_br: "Mostrar arquivados: Sim", de: "Archivierte anzeigen: Ein", fr: "Afficher les archivés : Oui", ar: "إظهار المؤرشف: مفعّل", zh_hans: "显示已归档：开", ja: "アーカイブを表示：オン" },
-    Row { key: Key::BotsArchivedOff, en: "Show archived: Off", es: "Mostrar archivados: No", pt_br: "Mostrar arquivados: Não", de: "Archivierte anzeigen: Aus", fr: "Afficher les archivés : Non", ar: "إظهار المؤرشف: متوقف", zh_hans: "显示已归档：关", ja: "アーカイブを表示：オフ" },
+    Row { key: Key::BotsMenuShowArchived, en: "Show archived", es: "Mostrar archivados", pt_br: "Mostrar arquivados", de: "Archivierte anzeigen", fr: "Afficher les archivés", ar: "إظهار المؤرشف", zh_hans: "显示已归档", ja: "アーカイブ済みを表示" },
+    Row { key: Key::BotsMenuPause, en: "Pause", es: "Pausar", pt_br: "Pausar", de: "Pausieren", fr: "Mettre en pause", ar: "إيقاف مؤقت", zh_hans: "暂停", ja: "一時停止" },
+    Row { key: Key::BotsMenuResume, en: "Resume", es: "Reanudar", pt_br: "Retomar", de: "Fortsetzen", fr: "Reprendre", ar: "استئناف", zh_hans: "恢复", ja: "再開" },
     Row { key: Key::BotsEditIdentity, en: "Edit name and avatar", es: "Editar nombre y avatar", pt_br: "Editar nome e avatar", de: "Name und Avatar bearbeiten", fr: "Modifier le nom et l’avatar", ar: "تعديل الاسم والصورة الرمزية", zh_hans: "编辑名称和头像", ja: "名前とアバターを編集" },
     Row { key: Key::BotsEditRole, en: "Edit role", es: "Editar rol", pt_br: "Editar função", de: "Rolle bearbeiten", fr: "Modifier le rôle", ar: "تعديل الدور", zh_hans: "编辑角色", ja: "役割を編集" },
     Row {
@@ -26515,8 +26533,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::RunStepWaitingForBot, en: "The run asked another bot and is waiting for its result", es: "La ejecución pidió trabajo a otro bot y espera su resultado", pt_br: "A execução pediu trabalho a outro bot e aguarda o resultado", de: "Der Lauf hat einen anderen Bot gefragt und wartet auf dessen Ergebnis", fr: "Le travail a sollicité un autre bot et attend son résultat", ar: "طلب التشغيل من بوت آخر وينتظر نتيجته", zh_hans: "运行已请另一个机器人处理，正在等待结果", ja: "別のボットに依頼し、その結果を待っています" },
     Row { key: Key::BotsChildRequests, en: "Requests to other bots", es: "Solicitudes a otros bots", pt_br: "Solicitações a outros bots", de: "Anfragen an andere Bots", fr: "Demandes à d’autres bots", ar: "طلبات إلى بوتات أخرى", zh_hans: "给其他机器人的请求", ja: "他のボットへの依頼" },
     // ------------------------------------ the team pause (M8, contract 6.1)
-    Row { key: Key::BotsTeamPauseAll, en: "Pause all Bots", es: "Pausar todos los bots", pt_br: "Pausar todos os bots", de: "Alle Bots pausieren", fr: "Mettre tous les bots en pause", ar: "إيقاف كل البوتات مؤقتًا", zh_hans: "暂停所有机器人", ja: "すべてのボットを一時停止" },
-    Row { key: Key::BotsTeamResumeAll, en: "Resume all Bots", es: "Reanudar todos los bots", pt_br: "Retomar todos os bots", de: "Alle Bots fortsetzen", fr: "Reprendre tous les bots", ar: "استئناف كل البوتات", zh_hans: "恢复所有机器人", ja: "すべてのボットを再開" },
+    Row { key: Key::BotsTeamPauseAll, en: "Pause all bots", es: "Pausar todos los bots", pt_br: "Pausar todos os bots", de: "Alle Bots pausieren", fr: "Mettre tous les bots en pause", ar: "إيقاف كل البوتات مؤقتًا", zh_hans: "暂停所有机器人", ja: "すべてのボットを一時停止" },
+    Row { key: Key::BotsTeamResumeAll, en: "Resume all bots", es: "Reanudar todos los bots", pt_br: "Retomar todos os bots", de: "Alle Bots fortsetzen", fr: "Reprendre tous les bots", ar: "استئناف كل البوتات", zh_hans: "恢复所有机器人", ja: "すべてのボットを再開" },
     Row { key: Key::BotsTeamPausing, en: "Pausing…", es: "Pausando…", pt_br: "Pausando…", de: "Wird pausiert…", fr: "Mise en pause…", ar: "جارٍ الإيقاف المؤقت…", zh_hans: "正在暂停…", ja: "一時停止しています…" },
     Row { key: Key::BotsTeamResuming, en: "Resuming…", es: "Reanudando…", pt_br: "Retomando…", de: "Wird fortgesetzt…", fr: "Reprise…", ar: "جارٍ الاستئناف…", zh_hans: "正在恢复…", ja: "再開しています…" },
     Row { key: Key::BotsTeamWaitingConfirm, en: "Waiting for Koru on this computer to confirm.", es: "Esperando a que Koru lo confirme en este equipo.", pt_br: "Aguardando o Koru confirmar neste computador.", de: "Warten auf die Bestätigung von Koru auf diesem Computer.", fr: "En attente de la confirmation de Koru sur cet ordinateur.", ar: "في انتظار تأكيد Koru على هذا الكمبيوتر.", zh_hans: "正在等待此电脑上的 Koru 确认。", ja: "このコンピューターの Koru による確認を待っています。" },

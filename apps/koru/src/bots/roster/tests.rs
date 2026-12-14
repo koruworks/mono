@@ -2109,8 +2109,8 @@ fn m8_ui_team_pause_the_roster_draws_the_control_and_never_an_unconfirmed_state(
         Words::BotsTeamPausing
     );
     assert!(labels.contains(&"Waiting for Koru on this computer to confirm.".to_owned()));
-    assert!(!labels.contains(&"Pause all Bots".to_owned()));
-    assert!(!labels.contains(&"Resume all Bots".to_owned()));
+    assert!(!labels.contains(&"Pause all bots".to_owned()));
+    assert!(!labels.contains(&"Resume all bots".to_owned()));
     assert!(
         !f.roster.keyboard_stops().contains(&TEAM_CONTROL),
         "a disabled control is no keyboard stop"

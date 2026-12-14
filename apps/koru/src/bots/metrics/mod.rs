@@ -39,6 +39,7 @@ const RANGES: [MetricsRange; 4] = [
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Action {
     Tools(usize),
+    ToolService(u64),
     Account(usize, Option<u64>),
     Range,
     Clear,
@@ -57,6 +58,7 @@ impl Action {
             "metrics",
             match self {
                 Self::Tools(i) => return Id::model(i as u128, "tool"),
+                Self::ToolService(key) => return Id::model(key.into(), "tool-provider"),
                 Self::Range => return RANGE,
                 Self::Account(i, key) => {
                     return Id::model(
@@ -232,11 +234,16 @@ impl MetricsView {
     fn activate(&mut self, a: Action) -> bool {
         match a {
             Action::Tools(i) => {
-                self.state.expanded = if self.state.expanded == Some(i) {
-                    None
-                } else {
-                    Some(i)
-                };
+                let expanded = &mut self.state.expanded;
+                expanded.category = (expanded.category != Some(i)).then_some(i);
+                expanded.services.clear();
+                self.focus = Some(a);
+            }
+            Action::ToolService(key) => {
+                let services = &mut self.state.expanded.services;
+                if !services.remove(&key) {
+                    services.insert(key);
+                }
                 self.focus = Some(a);
             }
             Action::Account(i, key) => {

@@ -38,6 +38,12 @@ struct Saved {
     selected: [Option<u64>; 3],
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ToolExpansion {
+    pub category: Option<usize>,
+    pub services: std::collections::BTreeSet<u64>,
+}
+
 pub(super) struct State {
     pub workspace: WorkspaceId,
     pub scope: MetricsScope,
@@ -53,7 +59,7 @@ pub(super) struct State {
     pub cursor: Option<MetricsCursor>,
     pub previous: Vec<Option<MetricsCursor>>,
     pub selected: [Option<u64>; 3],
-    pub expanded: Option<usize>,
+    pub expanded: ToolExpansion,
     pub sort: MetricsSort,
     pub descending: bool,
     requester: Uuid,
@@ -80,7 +86,7 @@ impl State {
             routine_cursor: None,
             routine_previous: vec![],
             selected: [None; 3],
-            expanded: None,
+            expanded: ToolExpansion::default(),
             sort: MetricsSort::Tokens,
             descending: true,
             requester: Uuid::new_v4(),
@@ -92,7 +98,7 @@ impl State {
     }
     pub fn clear(&mut self) {
         self.saved = Default::default();
-        self.expanded = None;
+        self.expanded = ToolExpansion::default();
         self.confirmed = None;
         self.detach();
     }

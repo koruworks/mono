@@ -6711,6 +6711,10 @@ on Windows and macOS.
 
 ## Document history
 
+The context pane follows the active tab. If you switch to a tab like Metrics
+while the pane is open, it says “No context for this tab.” Switch back to a
+document or Bot to see its context again.
+
 Open the context column with `Ctrl+J` and choose the clock icon. History follows
 the active document. Koru saves versions automatically after two quiet minutes
 and every ten minutes while editing continues; **Save version** adds a permanent

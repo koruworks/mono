@@ -585,6 +585,32 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
     assert!(!v.sync_bot_faces(later + Duration::from_secs(1)));
 }
 
+#[test]
+fn the_bots_menu_exposes_show_archived_as_a_single_checked_item() {
+    let (mut v, _) = on_bots();
+    for on in [false, true, false] {
+        v.explore.bots_mut().request_menu((40.0, 60.0));
+        assert!(v.maintain_bot_roster_actions());
+        let nodes = all_nodes(&v);
+        let mut toggles = nodes.iter().filter(|n| n.role == Role::MenuItemCheckBox);
+        let item = toggles.next().expect("Show archived");
+        assert!(toggles.next().is_none());
+        assert_eq!(
+            item.toggled,
+            Some(if on {
+                accesskit::Toggled::True
+            } else {
+                accesskit::Toggled::False
+            })
+        );
+        assert_eq!(
+            item.label.as_deref(),
+            Some(MenuAction::BotArchived(on).label().as_ref())
+        );
+        assert!(v.choose_bot_roster_action(None, MenuAction::BotArchived(on)));
+    }
+}
+
 /// **The Bots header `…` menu opens the Trash**, where trashed Bots are listed
 /// with their Restore, and no Trash row is pinned at the foot of the Bots
 /// column.

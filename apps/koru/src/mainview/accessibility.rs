@@ -128,6 +128,7 @@ pub(crate) mod parts {
     /// The Koru AI column. Named, and empty: its contents are `koru-ai-ui`'s
     /// surface, and this plan neither owns nor verifies them.
     pub const AI: ControlPart = ControlPart::new("ai");
+    pub const EMPTY_CONTEXT: ControlPart = ControlPart::new("empty-context");
     /// A surface that owns everything beneath it. Used only as the fall-back
     /// keyword; a standing blocker's part is the kind it *is*
     /// (`#confirm`, `#rename`) — see `menus::blocker_keyword`.
@@ -264,6 +265,13 @@ impl MainView {
         }
         let mut out = Vec::new();
         out.extend(self.bot_context_semantics(cx));
+        if let Some(area) = self.empty_context_rect() {
+            out.push(
+                SemanticNode::new(cx.surface(SHELL, parts::EMPTY_CONTEXT), Role::Label)
+                    .with_label(t(cx.lang, Key::ContextPaneEmpty))
+                    .with_bounds(area),
+            );
+        }
         out.push(self.explore.semantics(&self.explore_context(cx)));
         out.push(self.tabs_semantics(cx));
         out.extend(self.caption_semantics(cx));
@@ -547,6 +555,7 @@ impl MainView {
         rev.bool(self.sidebar.is_open());
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
+        rev.bool(self.empty_context_rect().is_some());
         self.revise_assignment_pane(rev);
         self.revise_artifacts(rev);
         self.explore.revise(rev);

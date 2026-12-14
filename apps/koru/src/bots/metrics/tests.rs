@@ -218,6 +218,43 @@ fn a_range_hit_never_bypasses_expiry_or_refresh() {
 }
 
 #[test]
+fn scope_filter_sits_under_the_heading_and_clears_to_all_bots() {
+    let mut v = fixture();
+    v.state.scope = MetricsScope::Bot(BotId::mint());
+    Arc::get_mut(v.state.data.as_mut().unwrap())
+        .unwrap()
+        .overview
+        .scope_title = Some("Growth".into());
+    for width in [355., 1220., 2500.] {
+        v.set_viewport(width, 620.);
+        v.paint_report(&mut Scene::new(), Affine::IDENTITY, Lang::En);
+        let frame = v.frame.as_ref().unwrap();
+        let heading = frame.named("Metrics heading").next().unwrap().rect;
+        let filter = frame.node(Action::Clear.id()).unwrap().rect;
+        let period = frame.node(RANGE).unwrap().rect;
+        assert!(filter.y > heading.y && filter.y + filter.h <= heading.y + heading.h + 0.1);
+        assert!(filter.x < width / 2. && filter.x + filter.w <= width);
+        if width > 1100. {
+            assert!(period.x > width / 2.);
+        } else {
+            assert!(period.y >= filter.y + filter.h);
+        }
+        assert_eq!(
+            v.hit(filter.x + filter.w / 2., filter.y + filter.h / 2.),
+            Some(Action::Clear)
+        );
+    }
+    let id = v.instance(Action::Clear.id());
+    assert!(
+        v.controls()
+            .iter()
+            .any(|(k, label, _, _)| *k == id && label.contains("Growth"))
+    );
+    assert!(v.accessible_action(id, accesskit::Action::Click));
+    assert_eq!(v.state.scope, MetricsScope::Workspace);
+}
+
+#[test]
 fn tools_expand_locally_and_include_the_unnamed_remainder() {
     let mut v = fixture();
     let o = &mut Arc::get_mut(v.state.data.as_mut().unwrap())
@@ -265,6 +302,15 @@ fn tools_expand_locally_and_include_the_unnamed_remainder() {
             },
         );
     }
+    o.tool_details[6].insert(
+        "Koru/message_bot".into(),
+        MetricsTools {
+            calls: 1,
+            succeeded: 1,
+            duration_ms: 1000,
+            ..Default::default()
+        },
+    );
     v.set_viewport(900., 620.);
     let paint =
         |v: &mut MetricsView| v.paint_report(&mut Scene::new(), Affine::IDENTITY, Lang::ALL[0]);
@@ -272,7 +318,22 @@ fn tools_expand_locally_and_include_the_unnamed_remainder() {
     let id = v.instance(Action::Tools(6).id());
     assert!(v.accessible_action(id, accesskit::Action::Click));
     paint(&mut v);
-    assert_eq!(v.frame.as_ref().unwrap().named("Tool provider").count(), 2);
+    assert_eq!(v.frame.as_ref().unwrap().named("Tool provider").count(), 3);
+    let service = |v: &MetricsView, name: &str| {
+        v.controls()
+            .into_iter()
+            .find(|(_, label, _, focusable)| *focusable && label.starts_with(name))
+            .unwrap()
+            .0
+    };
+    let treg = service(&v, "Treg");
+    let koru = service(&v, "Koru");
+    let visible = |v: &MetricsView, method: &str| {
+        v.controls()
+            .iter()
+            .any(|(_, label, _, _)| label.contains(method))
+    };
+    assert!(!visible(&v, "balance") && !visible(&v, "message_bot"));
     assert!(
         v.controls()
             .iter()
@@ -281,19 +342,31 @@ fn tools_expand_locally_and_include_the_unnamed_remainder() {
                 && label.contains("≈80.8k tokens/call")
                 && label.contains("Cache reads ≈92.9%")
                 && label.contains("Avg result")
-                && label.contains("(1/2)")
-                && label.contains("≈100k tokens/call")
-                && label.contains("call")
-                && label.contains("balance"))
+                && label.contains("(1/2)"))
     );
     assert!(
         v.controls()
             .iter()
-            .any(|(_, label, _, _)| label.starts_with("Unknown") && !label.contains("tokens/call"))
+            .any(|(_, label, _, focusable)| label.starts_with("Unknown")
+                && !focusable
+                && !label.contains("tokens/call"))
     );
+    assert!(v.accessible_action(treg, accesskit::Action::Click));
+    paint(&mut v);
+    assert!(visible(&v, "balance") && visible(&v, "≈100k tokens/call"));
+    assert!(!visible(&v, "message_bot"));
+    assert!(v.accessible_action(koru, accesskit::Action::Click));
+    paint(&mut v);
+    assert!(visible(&v, "balance") && visible(&v, "message_bot"));
+    assert!(v.accessible_action(treg, accesskit::Action::Click));
+    paint(&mut v);
+    assert!(!visible(&v, "balance") && visible(&v, "message_bot"));
     assert!(v.accessible_action(id, accesskit::Action::Click));
     paint(&mut v);
     assert_eq!(v.frame.as_ref().unwrap().named("Tool provider").count(), 0);
+    assert!(v.accessible_action(id, accesskit::Action::Click));
+    paint(&mut v);
+    assert!(!visible(&v, "balance") && !visible(&v, "message_bot"));
 }
 
 #[test]

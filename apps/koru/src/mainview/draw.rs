@@ -687,6 +687,14 @@ impl MainView {
             let subject = self.document_root();
             self.context_view
                 .draw(scene, root, &mut self.engine, cx, subject, &workspace.ws);
+        } else if let Some(area) = self.empty_context_rect() {
+            self.context_view.draw_empty(
+                scene,
+                root,
+                &mut self.engine,
+                area,
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::ContextPaneEmpty),
+            );
         }
         // Paint the right/bottom ground lanes, card borders and rounded corners
         // after every column so nothing overwrites the corner arcs.

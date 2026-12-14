@@ -52,8 +52,13 @@ impl MainView {
             _ => None,
         }
     }
+    // Check the subject without building the Bot's rows just to test availability.
+    fn has_bot_context(&self) -> bool {
+        let tab = self.tabs().active_tab();
+        matches!(&tab.view, TabView::Bot(view) if view.context_subject(tab.id).is_some())
+    }
     pub(super) fn context_sections(&self) -> Vec<Section> {
-        if self.active_context_library().is_some() {
+        if self.has_bot_context() {
             vec![Section::Artifacts, Section::Routines]
         } else if self.snapshot_target_agrees() {
             Section::visible()
@@ -62,7 +67,7 @@ impl MainView {
         }
     }
     pub(super) fn context_has_sections(&self) -> bool {
-        !self.context_sections().is_empty()
+        self.snapshot_target_agrees() || self.has_bot_context()
     }
     pub(super) fn bot_context_stands(&self) -> bool {
         self.context.is_open() && self.active_context_library().is_some()

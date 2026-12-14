@@ -696,6 +696,26 @@ impl MainView {
         )
     }
 
+    /// Only the open, unclaimed column gets a message. The AI pane shares
+    /// its slot, and a document or Bot owns its own section empty states.
+    pub(super) fn empty_context_rect(&self) -> Option<Rect> {
+        let slot = self.regions.context;
+        if !self.context.is_open()
+            || self.ai_panel.is_open()
+            || slot.w <= 0.0
+            || self.context_has_sections()
+        {
+            return None;
+        }
+        // In a cramped window the layout may have given some of the
+        // requested width back to the tab. Keep the notice in its slot.
+        Some(if slot.w < self.context.layout_width() {
+            slot
+        } else {
+            self.context_rect()
+        })
+    }
+
     /// Lay every visible group's active tab out at its view rect.
     pub(super) fn size_visible_groups(&mut self) {
         let content = self.content();

@@ -122,7 +122,7 @@ pub(super) fn breakdown(
     o: &MetricsOverview,
     l: Lang,
     width: f32,
-    expanded: Option<usize>,
+    expanded: &state::ToolExpansion,
     actions: &mut Vec<Action>,
     cx: Interaction,
 ) -> El {
@@ -201,26 +201,15 @@ pub(super) fn breakdown(
             tools = tools.child(note(label)).child(meter(l, 0, total, i));
             continue;
         }
-        let open = expanded == Some(i);
-        let arrow = if open {
-            "▾"
-        } else if l.is_rtl() {
-            "◂"
-        } else {
-            "▸"
-        };
+        let open = expanded.category == Some(i);
         let line = col("Tool category")
             .pad_y(Space::S1)
             .gap(Space::S1)
-            .child(across(
-                l,
-                "Tool summary",
-                vec![title(arrow).ink(Ink::Accent), note(&label).fill()],
-            ))
+            .child(super::tools::disclosure(l, open, note(&label)))
             .child(meter(l, r.duration_ms, total, i));
         tools = tools.child(target(line, Action::Tools(i), label, actions, cx));
         if open {
-            tools = tools.child(super::tools::details(o, i, l));
+            tools = tools.child(super::tools::details(o, i, l, expanded, actions, cx));
         }
     }
     tools = tools.child(note(t(l, MetricsToolNote))).child(note(format!(

@@ -132,6 +132,7 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
         "last document is not Bot authority"
     );
     assert!(v.bot_context_current());
+    assert!(v.empty_context_rect().is_none());
     let old = v.bot_context.occurrence(ARTIFACTS_SECTION).unwrap();
     let second = bot();
     let _second_link = install(&mut v, &second, vec![], None);

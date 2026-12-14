@@ -20,7 +20,7 @@ struct Style {
     sort: MetricsSort,
     descending: bool,
     scroll: f32,
-    expanded: Option<usize>,
+    expanded: state::ToolExpansion,
 }
 pub(super) struct Cached {
     style: Style,
@@ -52,7 +52,7 @@ impl MetricsView {
             sort: self.state.sort,
             descending: self.state.descending,
             scroll: self.scroll,
-            expanded: self.state.expanded,
+            expanded: self.state.expanded.clone(),
         };
         let cacheable = self
             .state

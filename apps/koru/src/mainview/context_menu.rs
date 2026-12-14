@@ -1425,13 +1425,13 @@ impl MenuAction {
             MenuAction::PauseBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsPause,
+                    koru_i18n::Key::BotsMenuPause,
                 ));
             }
             MenuAction::ResumeBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsResume,
+                    koru_i18n::Key::BotsMenuResume,
                 ));
             }
             MenuAction::BotNewConversation => {
@@ -1455,14 +1455,10 @@ impl MenuAction {
                     koru_i18n::Key::RoomPaneRooms,
                 ));
             }
-            MenuAction::BotArchived(on) => {
+            MenuAction::BotArchived(_) => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    if on {
-                        koru_i18n::Key::BotsArchivedOn
-                    } else {
-                        koru_i18n::Key::BotsArchivedOff
-                    },
+                    koru_i18n::Key::BotsMenuShowArchived,
                 ));
             }
             MenuAction::OpenTrash => {
@@ -1474,7 +1470,7 @@ impl MenuAction {
             MenuAction::ArchiveBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsArchive,
+                    koru_i18n::Key::BotsArchiveConfirm,
                 ));
             }
             MenuAction::RoutineRunNow => {
@@ -1498,7 +1494,7 @@ impl MenuAction {
             MenuAction::TrashBot => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsTrash,
+                    koru_i18n::Key::BotsTrashConfirm,
                 ));
             }
             MenuAction::UnarchiveBot => {
@@ -1910,6 +1906,17 @@ impl MenuAction {
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::NewBot => Some(koru_draw::icons::ROBOT),
+            MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
+            MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
+            MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
+            MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
+            MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
+            MenuAction::OpenTrash => Some(koru_draw::icons::TRASH),
+            MenuAction::ResumeBot
+            | MenuAction::BotTeamPause(
+                koru_i18n::Key::BotsTeamResumeAll | koru_i18n::Key::BotsTeamResuming,
+            ) => Some(koru_draw::icons::PLAY),
+            MenuAction::PauseBot | MenuAction::BotTeamPause(_) => Some(koru_draw::icons::PAUSE),
             MenuAction::ManageAgents => Some(koru_draw::icons::FADERS),
             // A profile row wears the launched product's mark (Q-E6 P3/P4).
             // A glyph mark — the *System* row's OS logo — answers here; a
@@ -2093,7 +2100,24 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::HeaderZoom
                 | Self::HeaderSettings
                 | Self::HeaderBranch
+                | Self::BotSettings
+                | Self::BotMetrics
+                | Self::BotRooms
+                | Self::BotArchived(_)
+                | Self::OpenTrash
+                | Self::BotTeamPause(_)
+                | Self::PauseBot
+                | Self::ResumeBot
+                | Self::ArchiveBot
+                | Self::UnarchiveBot
+                | Self::TrashBot
         )
+    }
+    fn checked(&self) -> Option<bool> {
+        match self {
+            Self::BotArchived(on) => Some(*on),
+            _ => None,
+        }
     }
     fn label(&self) -> Cow<'_, str> {
         (*self).label()
@@ -2176,12 +2200,8 @@ impl koru_ui::MenuItem for MenuAction {
             // A touch shorter than a real row so the caption sits as a heading.
             MenuAction::SelectionHeader(_) => theme::ROW_H - 4.0,
             MenuAction::Divider => koru_ui::menu::MenuDivider::HEIGHT,
-            MenuAction::HeaderTheme
-            | MenuAction::HeaderZoom
-            | MenuAction::HeaderSettings
-            | MenuAction::WindowAlwaysOnTop
-            | MenuAction::WindowUnpinTop => koru_ui::menu::ActionRow::height(),
             MenuAction::HeaderBranch => theme::ROW_H + 8.0,
+            _ if self.padded_action() => koru_ui::menu::ActionRow::height(),
             _ => theme::ROW_H,
         }
     }
@@ -2282,6 +2302,40 @@ impl koru_ui::MenuItem for MenuAction {
             _ => None,
         }
     }
+}
+
+/// The team control is absent until its state is known.
+pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> Vec<MenuAction> {
+    use MenuAction::*;
+    let mut items = vec![
+        BotMetrics,
+        BotRooms,
+        Divider,
+        BotArchived(archived),
+        OpenTrash,
+    ];
+    if let Some(words) = team {
+        items.extend([Divider, BotTeamPause(words)]);
+    }
+    items
+}
+
+pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> {
+    use MenuAction::*;
+    vec![
+        BotSettings,
+        BotMetrics,
+        Divider,
+        // An archived Bot cannot run. The host disables Pause until unarchive.
+        if paused && !archived {
+            ResumeBot
+        } else {
+            PauseBot
+        },
+        if archived { UnarchiveBot } else { ArchiveBot },
+        Divider,
+        TrashBot,
+    ]
 }
 
 /// The tab menu.
@@ -3483,9 +3537,16 @@ impl ContextMenu {
     ) -> Self {
         let items = shown(items);
         Self {
-            subject,
             instance: mint_menu_instance(items.len() + controls_total(&items)),
-            inner: koru_ui::Menu::aligned(engine, anchor, items, align),
+            inner: if matches!(subject, MenuSubject::BotRoster { .. }) {
+                // Both Bots menus use the same base width. Longer translations
+                // and larger text can still widen the panel.
+                let width = koru_ui::menu::measure_width(engine, &items).max(208.0);
+                koru_ui::Menu::at_width(anchor, items, align, width)
+            } else {
+                koru_ui::Menu::aligned(engine, anchor, items, align)
+            },
+            subject,
         }
     }
 
