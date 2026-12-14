@@ -88,6 +88,26 @@ fn f6_and_rail_arrow_focus_moves_invalidate_the_native_projection() {
     });
 }
 
+#[test]
+fn bot_settings_controls_keep_their_key_through_accessibility() {
+    use crate::bots::view::{new_bot, region};
+    use koru_draw::el::Key as ElementKey;
+    let (v, _) = seated();
+    let cx = v.shell(VIEW);
+    for key in [
+        region::GENERAL,
+        new_bot::STYLE,
+        new_bot::CLOSE,
+        new_bot::JOIN_WAITLIST,
+        region::identity_face_key(7),
+        ElementKey::model(2, "avatar-style"),
+        ElementKey::model(21, "knowledge-open"),
+        ElementKey::model(21, "knowledge-remove"),
+    ] {
+        assert_eq!(super::bot_key(super::bot_occurrence(&cx, key)), Some(key));
+    }
+}
+
 /// The tree this window would publish right now, flattened for searching.
 fn nodes(v: &MainView) -> Vec<SemanticNode> {
     let mut out = Vec::new();

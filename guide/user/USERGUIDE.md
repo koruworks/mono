@@ -7257,12 +7257,35 @@ resume work. Move a Room to Trash to set it aside. From the Rooms
 list, open **Trash** to restore it or confirm **Delete room**. Permanent
 deletion removes the conversation and its shared files.
 
+## Bot settings on Windows
+
+Choose **Settings** from the Bot’s **…** menu. Switch between **General**,
+**Library**, and **Access** without losing your edits. A dot beside another
+tab means it still has unsaved changes. **Save changes** and **Discard changes**
+apply to the tab you’re viewing.
+
+In **General**, edit the name, pick a quick avatar, or choose **Change avatar**
+to browse styles. **Use avatar** previews your choice in General. Save to
+update the Bot everywhere. You can also change the model and permission
+defaults for new conversations. The Bot keeps the provider chosen at creation.
+The model picker shows favorites for that provider. Starring a model updates
+your favorites immediately. Switching accounts applies to this Bot’s next run.
+
+**Pause bot** and **Resume bot** take effect independently of Save. You can
+copy the working folder path or choose **Change…** to start a folder change.
+Moving the folder can move the Bot’s files and start new chat sessions.
+Discarding edits won’t undo a folder move.
+
+Use **Access** to choose which pages the Bot can edit through Koru and whether
+it may ask other Bots for help. The provider controls its own tools and
+connections separately.
+
 ## A Bot's Library
 
 Open a Bot, then **Settings → Library**. **Open role page** opens its standing
 instructions as an ordinary page. Under **Knowledge**, add up to 16 pages from
 the Bot's home workspace and use the arrow controls to put them in order.
-**Save** applies this list to new tasks; an existing task keeps the versions
+**Save changes** applies this list to new tasks. An existing task keeps the versions
 captured when it started. A page can be both the Role and a Knowledge source.
 
 Retrying a task reads its context again. When Koru automatically retries a
@@ -7273,7 +7296,7 @@ reply for you to retry.
 
 Knowledge supplies context. It does not grant permission to edit those pages;
 the separate **Access** settings control that permission. The Knowledge draft
-also stays separate from unsaved Access changes. **Discard edits** returns to
+also stays separate from unsaved Access changes. **Discard changes** returns to
 the last list read from the Bot, and **Reload Library** reads its current list
 without throwing away a different draft.
 
@@ -7283,17 +7306,10 @@ If someone else changed the Bot, your draft stays visible while its current
 settings reload. Archived Bots let you read and open their Library pages,
 but cannot change the list. A Bot in Trash has no Library editor.
 
-In a Bot conversation, open the context pane to see **Library**. It lists the
-saved Role and Knowledge pages; **Manage Library** opens the same Settings
-draft. Changes waiting in Settings are identified separately from the saved
-list. A bound Memory page also has an ordinary page link.
-
-The context pane becomes a floating disclosure when the window is narrow.
-Escape or an outside press dismisses it. F6 reaches its controls while it is
-open and stays within the narrow disclosure; Tab and Shift+Tab move through
-the controls. Document History remains available
-when a document is selected. The desktop Bot context pane currently provides
-Library; Upcoming and Computer sections are not available yet.
+In a Bot conversation the context pane shows **Threads**, **Routines** and
+**Artifacts**. Open **Settings → Library** to manage pages. On narrow windows
+the context pane floats over the conversation. Press Escape or click outside
+to dismiss it. F6 reaches its controls. Tab and Shift+Tab move between them.
 
 ### A Bot's Memory
 

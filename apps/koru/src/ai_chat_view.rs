@@ -691,6 +691,14 @@ impl AiChatView {
         self.surface.set_agent_accounts(accounts)
     }
 
+    /// The holder’s account, from the same snapshot shown by the picker.
+    pub(crate) fn active_account_label(
+        &self,
+        provider: &koru_ai_core::AiProviderId,
+    ) -> Option<String> {
+        self.surface.active_account_label(provider)
+    }
+
     /// Re-read cached agent readiness from the service (e.g. after a managed
     /// provider re-probe finishes).
     pub fn refresh_agent_status(&mut self) {

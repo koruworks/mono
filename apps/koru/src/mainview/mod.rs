@@ -18421,6 +18421,7 @@ impl View for MainView {
             | self.deliver_pending_forward()
             | self.open_pending_routine_edit()
             | self.open_pending_bot_role()
+            | self.open_pending_bot_providers()
             | self.drain_bot_lifecycle_asks()
             | self.drain_bot_create_asks()
             | self.drain_assignment_origin()

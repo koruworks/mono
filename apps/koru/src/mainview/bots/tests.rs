@@ -335,17 +335,30 @@ fn a_bot_tabs_settings_are_published_and_answer_a_clients_press() {
     }
     let mut all = Vec::new();
     flatten(&v.semantics(ViewSlot::from_raw(1), Scope::Whole), &mut all);
-    let radios: Vec<&SemanticNode> = all.iter().filter(|n| n.role == Role::RadioButton).collect();
-    assert_eq!(radios.len(), 2, "exactly the two access choices");
+    assert!(!all.iter().any(|n| n.role == Role::RadioButton));
     assert!(
         all.iter().any(|n| n.role == Role::TextInput
             && n.label.as_deref()
                 == Some(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsName
+                    koru_i18n::Key::BotsSettingsName
                 ))),
         "the name field is published by its name"
     );
+    let access = all
+        .iter()
+        .find(|n| n.occurrence.part.name() == crate::bots::view::region::ACCESS.part)
+        .expect("Access tab")
+        .occurrence;
+    assert!(v.accessibility_action(&mut w.ws, access, Action::Click, None));
+    all.clear();
+    flatten(&v.semantics(ViewSlot::from_raw(1), Scope::Whole), &mut all);
+    assert!(
+        !all.iter()
+            .any(|n| n.occurrence.part.name() == crate::bots::view::region::NAME_FIELD.part)
+    );
+    let radios: Vec<&SemanticNode> = all.iter().filter(|n| n.role == Role::RadioButton).collect();
+    assert_eq!(radios.len(), 2, "exactly the two access choices");
     let broader = radios[1].occurrence;
     assert!(v.accessibility_action(&mut w.ws, broader, Action::Click, None));
     let TabView::Bot(view) = v.active_view() else {
