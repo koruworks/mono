@@ -1790,6 +1790,9 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: hands the chat's diagram requests to the diagram worker",
                 ),
             ),
+            // Koru Code hosts the Code Home tab, worktree headers, files pane,
+            // and project/worktree dialogs. Dedicated UI Lab records await follow-up.
+            ("code", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "console",
                 Module::Excluded("support: attaches a console on Windows; a no-op elsewhere"),
@@ -2250,6 +2253,12 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "cloud_sync",
                 Module::Excluded("data: the Cloud sync panel's state, drawn by the context column"),
+            ),
+            (
+                "code",
+                Module::Excluded(
+                    "orchestration: opening, labelling and routing Code projects, worktrees and tabs in the pane tree; draws nothing of its own",
+                ),
             ),
             ("context_menu", Module::Records(&["C-APP-MENUS"])),
             ("delegate", Module::Records(&["C-DELEGATE-FORM"])),

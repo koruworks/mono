@@ -7281,7 +7281,7 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
     view.agent_projects = vec![ProjectSummary {
         id: project_id,
         name: "koru-mono".into(),
-        root_directory: Some("D:/projects/koru-mono".into()),
+        root_directory: Some("D:/work/koru-mono".into()),
         workspace_scope: None,
         created_at_ms: 0,
     }];
@@ -7290,7 +7290,7 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
         WorktreeListOutcome::Worktrees {
             worktrees: vec![
                 WorktreeSummary {
-                    path: "D:/projects/koru-mono".into(),
+                    path: "D:/work/koru-mono".into(),
                     name: "main".into(),
                     home: true,
                     locked: false,
@@ -7310,7 +7310,7 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
                     }),
                 },
                 WorktreeSummary {
-                    path: "D:/projects/orca-workspaces/koru-mono/bots".into(),
+                    path: "D:/work/orca-workspaces/koru-mono/bots".into(),
                     name: "sliechti/bots".into(),
                     home: false,
                     locked: false,
@@ -7357,7 +7357,7 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
 
     // Recorded chat titles on a worktree are also searchable even when the
     // worktree's branch name is different.
-    let wt_node = ExploreView::code_worktree_node(project_id, "D:/projects/koru-mono");
+    let wt_node = ExploreView::code_worktree_node(project_id, "D:/work/koru-mono");
     view.agent_collapsed.remove(&project_node);
     view.rebuild_agent_rows();
     view.code_worktree_chat_titles
@@ -7381,7 +7381,7 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
     view.agent_projects = vec![ProjectSummary {
         id: project_id,
         name: "Koru".into(),
-        root_directory: Some("D:/projects/koru-mono".into()),
+        root_directory: Some("D:/work/koru-mono".into()),
         workspace_scope: None,
         created_at_ms: 0,
     }];
@@ -7389,7 +7389,7 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
         project_id,
         WorktreeListOutcome::Worktrees {
             worktrees: vec![WorktreeSummary {
-                path: "D:/projects/koru-mono".into(),
+                path: "D:/work/koru-mono".into(),
                 name: "main".into(),
                 home: true,
                 locked: false,

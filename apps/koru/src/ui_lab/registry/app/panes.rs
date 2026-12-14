@@ -49,7 +49,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Files"),
                         literal("Tasks"),
                         literal("Chats"),
-                        literal("Agents"),
+                        literal("Code"),
                         literal("Artifacts"),
                         literal("Canvases"),
                         literal("Socials"),

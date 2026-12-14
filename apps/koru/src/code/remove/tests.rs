@@ -32,7 +32,7 @@ fn ignored_files_and_warning_wrap_inside_panel_without_overlapping_controls() {
     let viewport = (1280.0, 800.0);
     let mut dialog = dialog_with_check(
         "sliechti/runit",
-        "D:/projects/orca-workspaces/koru-mono/runit",
+        "D:/work/orca-workspaces/koru-mono/runit",
         sample_check_with_ignored(),
     );
 
@@ -166,7 +166,7 @@ fn pointer_press_uses_live_measured_layout_for_toggle_confirm_and_cancel() {
     let viewport = (1280.0, 800.0);
     let mut dialog = dialog_with_check(
         "sliechti/runit",
-        "D:/projects/koru/runit",
+        "D:/work/koru/runit",
         sample_check_with_ignored(),
     );
     // Do NOT call draw first: pointer_press must still resolve exact live rects.

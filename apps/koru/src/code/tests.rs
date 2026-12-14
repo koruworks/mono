@@ -894,9 +894,9 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
         NewWorktreeContext {
             project_id,
             project_name: "Koru".into(),
-            project_root: PathBuf::from("D:/projects/koru-mono"),
+            project_root: PathBuf::from("D:/work/koru-mono"),
             base: "origin/main".into(),
-            parent_folder: PathBuf::from("D:/projects/koru-mono/.wt"),
+            parent_folder: PathBuf::from("D:/work/koru-mono/.wt"),
             custom_folder: false,
         },
         None,
@@ -982,17 +982,17 @@ fn worktree_session_discovery_helpers_and_cache() {
 
     // Path normalization strips Windows verbatim prefixes and matches file:/// URIs.
     assert!(same_worktree_path(
-        r"\\?\D:\projects\orca-workspaces\koru-mono\drive",
-        "D:/projects/orca-workspaces/koru-mono/drive",
+        r"\\?\D:\work\orca-workspaces\koru-mono\drive",
+        "D:/work/orca-workspaces/koru-mono/drive",
         true,
     ));
     assert_eq!(
-        file_uri_to_path("file:///D:/projects/orca-workspaces/koru-mono/drive").as_deref(),
-        Some("D:/projects/orca-workspaces/koru-mono/drive")
+        file_uri_to_path("file:///D:/work/orca-workspaces/koru-mono/drive").as_deref(),
+        Some("D:/work/orca-workspaces/koru-mono/drive")
     );
     assert_eq!(
-        encode_claude_project_dir(r"D:\projects\orca-workspaces\koru-mono\drive"),
-        "D--projects-orca-workspaces-koru-mono-drive"
+        encode_claude_project_dir(r"D:\work\orca-workspaces\koru-mono\drive"),
+        "D--work-orca-workspaces-koru-mono-drive"
     );
     // Long paths match both full bucket names and Claude's `<first 200 chars>-<hash>` cut.
     let long_encoded = "a".repeat(220);
@@ -1051,11 +1051,11 @@ fn worktree_session_discovery_helpers_and_cache() {
 
     // Per-worktree cache stores non-live sessions, stays fresh, and invalidates cleanly.
     let mut state = super::CodeState::default();
-    let wt = "D:/projects/orca-workspaces/koru-mono/drive";
+    let wt = "D:/work/orca-workspaces/koru-mono/drive";
     assert!(state.cached_worktree_sessions(wt).is_none());
     state.cache_worktree_sessions(wt, &[codex_for_cache]);
     let (cached, fresh, _age) = state
-        .cached_worktree_sessions(r"D:\projects\orca-workspaces\koru-mono\drive")
+        .cached_worktree_sessions(r"D:\work\orca-workspaces\koru-mono\drive")
         .expect("cache hit across separator normalization");
     assert!(fresh);
     assert_eq!(cached.len(), 1);
@@ -1308,10 +1308,10 @@ fn footer_folder_path_abbreviates_in_middle_to_20_chars() {
     use crate::code::header::abbreviate_middle;
 
     assert_eq!(abbreviate_middle("D:/repo", 20), "D:/repo");
-    let long = "D:/projects/orca-workspaces/koru-mono/bots";
+    let long = "D:/work/orca-workspaces/koru-mono/bots";
     let short = abbreviate_middle(long, 20);
     assert_eq!(short.chars().count(), 20);
-    assert!(short.starts_with("D:/pro"), "{short}");
+    assert!(short.starts_with("D:/wor"), "{short}");
     assert!(short.contains('…'), "{short}");
     assert!(
         short.ends_with("koru-mono/bots") || short.ends_with("oru-mono/bots"),
