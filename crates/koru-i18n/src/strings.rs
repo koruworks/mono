@@ -4337,14 +4337,8 @@ pub enum Key {
     BotsCreateAgentNotReady,
     /// Create was refused because the chosen agent (`{}`) is still listing its models (`agent_models_listing`). Non-English columns machine-written, awaiting a native read.
     BotsCreateAgentStillListing,
-    /// The Bots panel's one line while the person has no Bot (first-bot piece 2). The pitch is in the main area. Non-English columns machine-written, awaiting a native read.
+    /// The Bots panel's one line while the person has no Bot (first-bot piece 2). Non-English columns machine-written, awaiting a native read.
     BotsNoneYet,
-    /// The heading of the main area's empty view while the person has no Bot. Non-English columns machine-written, awaiting a native read.
-    BotsIntroTitle,
-    /// The empty view's paragraph. Says only what is true: a Bot runs on this computer while Koru is open (no cloud Bot exists). Non-English columns machine-written, awaiting a native read.
-    BotsIntroBody,
-    /// The empty view's examples line: jobs, never schedules or triggers (a new Bot does neither without a Routine). Non-English columns machine-written, awaiting a native read.
-    BotsIntroExamples,
     /// The *New bot* dialog's close button, by name. Non-English columns machine-written, awaiting a native read.
     BotsNewBotClose,
     /// The *New bot* dialog's name field: its placeholder and its accessible name. Non-English columns machine-written, awaiting a native read.
@@ -6237,7 +6231,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4570] = [
+    pub const ALL: [Key; 4567] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -9252,9 +9246,6 @@ impl Key {
         Key::BotsCreateAgentNotReady,
         Key::BotsCreateAgentStillListing,
         Key::BotsNoneYet,
-        Key::BotsIntroTitle,
-        Key::BotsIntroBody,
-        Key::BotsIntroExamples,
         Key::BotsNewBotClose,
         Key::BotsNewBotNamePlaceholder,
         Key::BotsNewBotPreview,
@@ -26331,11 +26322,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsAgentReadinessUnknown, en: "Koru couldn't tell whether {} is ready on this computer. Check that it's installed and signed in, then try again.", es: "Koru no pudo saber si {} está listo en este equipo. Comprueba que esté instalado y con la sesión iniciada, y vuelve a intentarlo.", pt_br: "O Koru não conseguiu saber se {} está pronto neste computador. Verifique se está instalado e com a sessão iniciada e tente de novo.", de: "Koru konnte nicht feststellen, ob {} auf diesem Computer bereit ist. Prüfen Sie, ob es installiert und angemeldet ist, und versuchen Sie es erneut.", fr: "Koru n'a pas pu déterminer si {} est prêt sur cet ordinateur. Vérifiez qu'il est installé et connecté, puis réessayez.", ar: "تعذّر على Koru معرفة ما إذا كان {} جاهزًا على هذا الكمبيوتر. تحقّق من أنه مثبّت وأنك سجّلت الدخول فيه، ثم حاول مرة أخرى.", zh_hans: "Koru 无法确定 {} 在这台电脑上是否已就绪。请检查它是否已安装并已登录，然后重试。", ja: "Koru は、{} がこのコンピューターで準備できているかを確認できませんでした。インストールされ、サインインしているかを確認してから、もう一度お試しください。" },
     Row { key: Key::BotsCreateAgentNotReady, en: "{} isn't ready on this computer, so the bot wasn't created. Set it up, then create the bot again.", es: "{} no está listo en este equipo, así que el bot no se creó. Configúralo y vuelve a crear el bot.", pt_br: "{} não está pronto neste computador, então o bot não foi criado. Configure-o e crie o bot de novo.", de: "{} ist auf diesem Computer nicht bereit, daher wurde der Bot nicht erstellt. Richten Sie es ein und erstellen Sie den Bot erneut.", fr: "{} n'est pas prêt sur cet ordinateur, le bot n'a donc pas été créé. Configurez-le, puis créez à nouveau le bot.", ar: "{} غير جاهز على هذا الكمبيوتر، لذا لم يُنشأ البوت. أعدّه ثم أنشئ البوت مرة أخرى.", zh_hans: "{} 在这台电脑上尚未就绪，因此未创建机器人。请先设置它，然后重新创建机器人。", ja: "{} はこのコンピューターで準備ができていないため、ボットは作成されませんでした。設定してから、もう一度ボットを作成してください。" },
     Row { key: Key::BotsCreateAgentStillListing, en: "{} is still listing its models, so the bot wasn't created. Try again in a moment.", es: "{} todavía está obteniendo la lista de sus modelos, así que el bot no se creó. Inténtalo de nuevo en un momento.", pt_br: "{} ainda está listando os modelos, então o bot não foi criado. Tente de novo em instantes.", de: "{} listet seine Modelle noch auf, daher wurde der Bot nicht erstellt. Versuchen Sie es gleich noch einmal.", fr: "{} est encore en train de lister ses modèles, le bot n'a donc pas été créé. Réessayez dans un instant.", ar: "لا يزال {} يعرض قائمة نماذجه، لذا لم يُنشأ البوت. حاول مجددًا بعد لحظة.", zh_hans: "{} 仍在列出其模型，因此未创建机器人。请稍后再试。", ja: "{} はまだモデルを一覧にしているため、ボットは作成されませんでした。少し待ってからもう一度お試しください。" },
-    // ------------------------------------------- Bots: the first-bot experience (QUESTIONS O155), piece 2: the empty view and the New bot dialog
+    // ------------------------------------------- Bots: the first-bot experience (QUESTIONS O155), piece 2: the New bot surface
     Row { key: Key::BotsNoneYet, en: "No bots yet", es: "Aún no hay bots", pt_br: "Ainda não há bots", de: "Noch keine Bots", fr: "Aucun bot pour l’instant", ar: "لا توجد بوتات بعد", zh_hans: "还没有机器人", ja: "ボットはまだありません" },
-    Row { key: Key::BotsIntroTitle, en: "A bot is a chat that works on its own", es: "Un bot es un chat que trabaja por su cuenta", pt_br: "Um bot é uma conversa que trabalha por conta própria", de: "Ein Bot ist ein Chat, der selbstständig arbeitet", fr: "Un bot est une discussion qui travaille toute seule", ar: "البوت محادثة تعمل من تلقاء نفسها", zh_hans: "机器人是能自行工作的对话", ja: "ボットは、自分で作業を進めるチャットです" },
-    Row { key: Key::BotsIntroBody, en: "Give it a job and it keeps at it on this computer while Koru is open. What it makes lands in your workspace.", es: "Dale un trabajo y seguirá con él en este equipo mientras Koru esté abierto. Lo que produce llega a tu espacio de trabajo.", pt_br: "Dê a ele uma tarefa e ele continua nela neste computador enquanto o Koru estiver aberto. O que ele produz vai para o seu espaço de trabalho.", de: "Gib ihm eine Aufgabe, und er bleibt auf diesem Computer daran, solange Koru geöffnet ist. Was er erstellt, landet in deinem Arbeitsbereich.", fr: "Confiez-lui une mission et il s’y tient sur cet ordinateur tant que Koru est ouvert. Ce qu’il produit arrive dans votre espace de travail.", ar: "أعطه مهمة وسيواصل العمل عليها على هذا الكمبيوتر ما دام Koru مفتوحًا. ما ينتجه يصل إلى مساحة عملك.", zh_hans: "给它一项任务，只要 Koru 开着，它就会在这台电脑上持续处理。它的成果会放进你的工作区。", ja: "仕事を任せると、Koru を開いている間、このコンピューターで作業を続けます。作ったものはワークスペースに届きます。" },
-    Row { key: Key::BotsIntroExamples, en: "People use bots to put together a research digest, turn notes into tasks, or review a spec.", es: "La gente usa bots para preparar un resumen de investigación, convertir notas en tareas o revisar una especificación.", pt_br: "As pessoas usam bots para montar um resumo de pesquisa, transformar notas em tarefas ou revisar uma especificação.", de: "Bots werden zum Beispiel genutzt, um eine Recherche zusammenzufassen, Notizen in Aufgaben zu verwandeln oder eine Spezifikation zu prüfen.", fr: "On utilise des bots pour préparer une synthèse de recherche, transformer des notes en tâches ou relire une spécification.", ar: "يستخدم الناس البوتات لإعداد ملخص بحثي، أو تحويل الملاحظات إلى مهام، أو مراجعة مواصفة.", zh_hans: "人们用机器人整理研究摘要、把笔记变成任务，或审阅规格文档。", ja: "ボットは、調査のまとめの作成、メモからのタスク作成、仕様書のレビューなどに使われています。" },
     Row { key: Key::BotsNewBotClose, en: "Close", es: "Cerrar", pt_br: "Fechar", de: "Schließen", fr: "Fermer", ar: "إغلاق", zh_hans: "关闭", ja: "閉じる" },
     Row { key: Key::BotsNewBotNamePlaceholder, en: "Name your bot", es: "Ponle nombre a tu bot", pt_br: "Dê um nome ao seu bot", de: "Gib deinem Bot einen Namen", fr: "Nommez votre bot", ar: "سمِّ البوت", zh_hans: "给机器人起个名字", ja: "ボットに名前を付ける" },
     Row { key: Key::BotsNewBotPreview, en: "Selected avatar", es: "Avatar seleccionado", pt_br: "Avatar selecionado", de: "Ausgewählter Avatar", fr: "Avatar sélectionné", ar: "الصورة الرمزية المحددة", zh_hans: "已选头像", ja: "選択中のアバター" },

@@ -338,6 +338,10 @@ impl Workspace {
 
     // ---------------------------------------------------------- the turn
 
+    pub(crate) fn has_page_entry(&self, id: DocumentId) -> bool {
+        self.pages.entries.contains_key(&id)
+    }
+
     pub(crate) fn page_doc(&self, id: DocumentId) -> Option<&WorkspaceDoc> {
         if self.active == Some(id) {
             return Some(&self.ws);

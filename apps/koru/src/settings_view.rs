@@ -256,6 +256,11 @@ impl SettingsView {
         if self.reader.as_ref().is_some_and(|link| link.send(command)) {
             self.reader_asked_at = Some(std::time::Instant::now());
             self.reader_pending += 1;
+        } else {
+            // Disconnected or absent reader thread: clear pending deadlines so
+            // `reader_deadline` cannot spin on a stale timestamp.
+            self.reader_asked_at = None;
+            self.reader_pending = 0;
         }
     }
 

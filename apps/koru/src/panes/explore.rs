@@ -6893,16 +6893,15 @@ impl ExploreView {
         let on_popover = self.popover_part_at(area, viewport, x, y);
         let popover = on_popover.map(|(i, _, _)| i);
         let popover_part = on_popover.map(|(_, _, part)| part);
-        let actions =
-            popover.is_none() && !self.showing_bots_rail(area) && self.actions_at(area, x, y);
-        let code_new = popover.is_none()
-            && self.mode == NavigatorMode::Code
+        let in_heading = popover.is_none()
             && !self.showing_bots_rail(area)
-            && self.code_new_at(area, x, y);
+            && self.heading_band(area).contains(x, y);
+        let actions = in_heading && self.actions_at(area, x, y);
+        let code_new =
+            in_heading && self.mode == NavigatorMode::Code && self.code_new_at(area, x, y);
         let code_new_moved = std::mem::replace(&mut self.code_new_hover, code_new) != code_new;
-        let bots_more = popover.is_none()
+        let bots_more = in_heading
             && self.mode == NavigatorMode::Bots
-            && !self.showing_bots_rail(area)
             && self
                 .heading_part_rect(area, heading_elements::BOTS_MORE)
                 .contains(x, y);
@@ -8751,14 +8750,13 @@ impl ExploreView {
         let text_x = parts.label.x;
         // Bounded by the `…`'s reserved lane, so the label is the same width
         // hovered and idle and cannot shuffle as the pointer goes past.
-        let fitted = engine.elided(&row.label, theme::role::ui(), parts.label.w);
         // **One signal, not two.** The open document used to be semibold as well
         // as full-strength, which earned its keep while "open" was a slightly
         // darker stripe. It is a card now — filled, outlined, lifted off the
         // column — and a weight change on top of that is a second answer to a
         // question already answered, and one that makes the row jump as the
         // selection moves.
-        let label = engine.simple_layout(&fitted, theme::role::ui());
+        let label = engine.elided_layout(&row.label, theme::role::ui(), parts.label.w);
         let label_metrics = label.lines().next().map(|line| *line.metrics());
         let line_h = label_metrics.map_or(0.0, |metrics| metrics.line_height);
         let label_y = r.y + (r.h - line_h) * 0.5;
