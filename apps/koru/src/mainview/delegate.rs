@@ -690,7 +690,7 @@ impl MainView {
             return self.artifact_scroll(true, delta);
         }
         if self.assignments.open() {
-            return self.assignments.scroll(delta);
+            return self.assignments.scroll(delta, self.pointer);
         }
         let viewport = self.viewport;
         let (x, y) = self.pointer;
@@ -799,7 +799,7 @@ impl MainView {
             return self.artifact_hover(true, x, y);
         }
         if self.assignments.open() {
-            return self.assignment_drag(x);
+            return self.assignment_drag(x, y);
         }
         let viewport = self.viewport;
         let Some(modal) = self.delegation.as_mut() else {

@@ -580,6 +580,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_message("owed synthetic work".into(), vec![])
+    }
+    fn with_message(body: String, references: Vec<serde_json::Value>) -> Self {
         let db = Database::in_memory().unwrap();
         let bot = Uuid::new_v4();
         let thread = Uuid::new_v4();
@@ -621,9 +624,9 @@ impl Fixture {
                     to: bot,
                     thread: Some(thread),
                     in_reply_to: None,
-                    body: "owed synthetic work".into(),
+                    body,
                     attachments: vec![],
-                    references: vec![],
+                    references,
                     deadline_ms: None,
                     reply_to: ReplyTo::Thread,
                 },

@@ -229,6 +229,16 @@ impl Leaf {
         d.menu_open()
     }
 
+    pub fn assignment_flyout(&mut self, ws: &WorkspaceDoc) -> Option<(Rect, Rect)> {
+        let Self::Document(d) = self;
+        d.assignment_flyout(ws)
+    }
+
+    pub fn finish_assignment_flyout(&mut self) {
+        let Self::Document(d) = self;
+        d.finish_assignment_flyout();
+    }
+
     /// Draw the document's own open menu, for a host that embeds the leaf
     /// and draws its floating panels after everything else on the page.
     pub fn draw_menu(

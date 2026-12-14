@@ -22,7 +22,7 @@ fn threads(
     // Reserve the page wrapper and cursor as well as array punctuation.
     let mut bytes = 256;
     for key in keys {
-        let item = read::thread(c, who, id(key)?)?;
+        let item = read::display_thread(c, who, id(key)?)?;
         let size = encode(&item)?.len() + 1;
         if bytes + size > MAX_COMMAND_BYTES {
             if items.is_empty() {

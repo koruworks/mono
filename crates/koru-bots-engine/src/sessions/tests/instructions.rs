@@ -3,6 +3,27 @@
 use super::*;
 
 #[test]
+fn page_destination_survives_alongside_earlier_context_in_provider_input() {
+    let page = Uuid::new_v4();
+    let block = Uuid::new_v4();
+    let body = format!("Write our findings under [[koru://doc/{page}#{block}]]");
+    let references = vec![
+        serde_json::json!({"kind":"document","document_id":page}),
+        serde_json::json!({"kind":"document","document_id":Uuid::new_v4()}),
+    ];
+    let f = Fixture::with_message(body.clone(), references.clone());
+    f.run().unwrap();
+    let input = f.input(0);
+    let content = &input["delivery"]["work"][0]["content"];
+    assert_eq!(content["body"], body);
+    assert_eq!(content["references"], serde_json::json!(references));
+    let instructions = input["context"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("[[koru://doc/<document_id>]]"));
+    assert!(instructions.contains("edit it in place"));
+    assert!(instructions.contains("Do not create a substitute page"));
+}
+
+#[test]
 fn assigned_instructions_reach_provider_input_and_refresh_on_resume() {
     let ordinary = Fixture::new();
     ordinary.run().unwrap();

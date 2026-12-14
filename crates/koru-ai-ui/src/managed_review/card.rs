@@ -190,7 +190,13 @@ pub(crate) struct WordsLayout {
 }
 
 impl WordsLayout {
-    fn new(engine: &mut TextEngine, source: &str, width: f32, link_previews: bool) -> Self {
+    fn new(
+        engine: &mut TextEngine,
+        source: &str,
+        width: f32,
+        previews: Option<&std::collections::HashMap<String, crate::ImageLoad>>,
+    ) -> Self {
+        let link_previews = previews.is_some();
         let previews_seen = crate::link_preview::generation();
         let mut text = String::new();
         let mut top = 0.0;
@@ -199,10 +205,8 @@ impl WordsLayout {
             if let Some(previous) = blocks.last() {
                 top += previous.block.gap_after();
             }
-            let markdown = if link_previews {
-                crate::link_preview::project(&block.markdown, &mut |url| {
-                    crate::link_preview::lookup_status(url)
-                })
+            let markdown = if let Some(images) = previews {
+                crate::link_preview::for_display(&block.markdown, images)
             } else {
                 std::borrow::Cow::Borrowed(block.markdown.as_str())
             };
@@ -298,7 +302,7 @@ impl ChatSurface {
                 &mut self.engine,
                 source,
                 width,
-                self.link_previews,
+                self.link_previews.then_some(&self.images),
             ));
             let blocks = self.review.words.as_ref().unwrap().blocks.clone();
             self.ensure_block_link_icons(blocks.iter().map(|card| &card.block));

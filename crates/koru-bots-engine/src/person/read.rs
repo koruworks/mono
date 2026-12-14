@@ -126,6 +126,30 @@ pub(super) fn thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, 
         settings,
     })
 }
+/// Side conversations can start entirely outside a chat window. Give old
+/// and new ones the same display title without renaming anything on disk.
+pub(super) fn display_thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, Error> {
+    let mut item = thread(c, who, key)?;
+    let title = item.title.trim();
+    if title.is_empty() || title == koru_ai_core::NEW_CHAT_TITLE {
+        // One indexed lookup after authorization. Never search the transcript
+        // or fall through to a later reply, attachment or internal setup note.
+        let first: Option<String> = c
+            .query_row(
+                "SELECT substr(json_extract(CAST(payload AS TEXT),'$.body'),1,512)
+             FROM messages WHERE thread=?1 AND sequence=1 AND kind='words' AND state='accepted'",
+                [key.to_string()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(title) = first.as_deref().and_then(koru_ai_core::title_from_message) {
+            item.title = title;
+        }
+    }
+    Ok(item)
+}
+
 pub(super) fn team(c: &Connection, who: &Person) -> Result<Team, Error> {
     Ok(c.query_row(
         "SELECT paused,revision FROM team WHERE owner=?1",
@@ -288,7 +312,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             page(keys, |key| thread(c, who, key))
         }
         Query::Thread { thread: key } => {
-            let thread = thread(c, who, key)?;
+            let thread = display_thread(c, who, key)?;
             // Include the current stopped assignment for explicit retry.
             // Other terminal history stays in the transcript.
             let turns = c.prepare(

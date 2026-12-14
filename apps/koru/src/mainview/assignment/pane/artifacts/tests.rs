@@ -317,6 +317,30 @@ fn only_selecting_artifacts_loads_a_page_and_leaving_drops_the_receiver() {
 }
 
 #[test]
+fn single_result_pill_also_offers_the_thread_before_opening_the_document() {
+    let (mut view, _) = container();
+    let (_, summary) = make(1);
+    let thread = summary.target.thread().as_uuid();
+    view.viewport = (720., 450.);
+    view.set_assignment_summaries(&[summary]);
+    assert!(view.request_artifact(thread, Some(Rect::new(30., 40., 80., 24.))));
+    let list = view.assignment_slot.list_mut(true).unwrap();
+    list.page = channel(Ok(page(1, false)));
+    assert!(view.maintain_assignment_pane());
+    paint(&mut view, true);
+    let list = view.assignment_slot.list(true).unwrap();
+    assert_eq!(
+        list.hits.iter().map(|(r, _, _)| *r).collect::<Vec<_>>(),
+        [Row::Thread, Row::Item(0)]
+    );
+    let (x, y) = list.hits[1].1.centre();
+    let target = list.items[0].document_id.unwrap();
+    assert!(view.artifact_press(true, x, y));
+    assert_eq!(view.pending_lands.back().unwrap().0.as_uuid(), target);
+    assert!(!view.assignment_slot.artifact_popup());
+}
+
+#[test]
 fn direct_document_skips_listing_and_downloads_keep_bytes_inside_koru() {
     let (mut v, _) = container();
     let (_, mut summary) = make(1);

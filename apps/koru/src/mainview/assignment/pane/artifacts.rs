@@ -58,6 +58,9 @@ pub(super) struct List {
     thread: ChatId,
     nonce: Uuid,
     bot: Option<String>,
+    avatar: Option<u8>,
+    total: u64,
+    updated: HashMap<Uuid, i64>,
     items: Vec<Artifact>,
     authors: HashMap<Uuid, (String, bool)>,
     next: Option<ArtifactCursor>,
@@ -88,6 +91,9 @@ impl List {
         Self {
             thread,
             bot,
+            avatar: None,
+            total: 0,
+            updated: HashMap::new(),
             nonce: Uuid::new_v4(),
             items: vec![],
             authors: HashMap::new(),
@@ -163,6 +169,7 @@ impl List {
                 Ok(Page { items, next }) => {
                     self.next = next;
                     for item in items {
+                        self.updated.insert(item.id, item.updated_at_ms);
                         if !item.bot_name_snapshot.is_empty() {
                             self.authors
                                 .insert(item.id, (item.bot_name_snapshot, item.bot.is_none()));
@@ -374,17 +381,19 @@ impl MainView {
         let Some(item) = summary.primary_artifact.clone() else {
             return false;
         };
-        let multiple = anchor.is_some() && summary.artifact_count > 1;
+        let show_list = anchor.is_some();
         let name = summary
             .participants
             .first()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| summary.title.clone());
-        if !multiple && item.kind == ArtifactKind::Document {
+        if !show_list && item.kind == ArtifactKind::Document {
             return self.open_artifact_document(&item);
         }
         let mut list = List::new(ChatId::from_uuid(thread), Some(name));
-        if multiple {
+        list.avatar = summary.participants.first().and_then(|p| p.avatar);
+        list.total = summary.artifact_count;
+        if show_list {
             list.fetch();
         } else {
             list.download(item);

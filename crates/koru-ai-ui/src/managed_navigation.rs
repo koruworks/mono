@@ -1025,7 +1025,12 @@ impl ChatSurface {
             }
         }
         for row in &mut rows {
-            reply::prepare(row, &mut self.engine, width, self.link_previews);
+            reply::prepare(
+                row,
+                &mut self.engine,
+                width,
+                self.link_previews.then_some(&self.images),
+            );
             if let Some(card) = &mut row.handoff {
                 card.wrap = handoff::wraps(&mut self.engine, card, width);
             }
@@ -1099,7 +1104,7 @@ impl ChatSurface {
             .cursor
             .min(state.navigation.rows.len().saturating_sub(1));
         for icon in reply_icons {
-            self.ensure_remote_image(&icon);
+            self.ensure_link_icon(&icon);
         }
     }
     pub(crate) fn place_managed_navigation(

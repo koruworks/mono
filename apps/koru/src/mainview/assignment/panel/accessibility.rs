@@ -12,7 +12,7 @@ const SURFACE: &str = "bot-assignment";
 
 impl Composer {
     fn enabled(&self, action: Action) -> bool {
-        self.job.is_none() || (!self.submitting && action == Action::Cancel)
+        self.job.is_none() || (!self.submitting && matches!(action, Action::Cancel | Action::Close))
     }
 
     // Never bind an action to just a row index. The roster can refresh and
@@ -57,7 +57,7 @@ impl MainView {
         let owner = &self.assignments;
         let modal = owner.modal.as_ref()?;
         let rows = modal.rows(owner, cx.lang);
-        let layout = Layout::new(modal, cx.viewport, cx.lang.is_rtl(), rows.len());
+        let layout = Layout::new(modal, cx.viewport, cx.lang.is_rtl(), &rows);
         let mut title = t(cx.lang, Key::AssignToBot).to_owned();
         for (i, bot) in modal.draft.bots.iter().enumerate() {
             if i > 0 {
@@ -202,7 +202,7 @@ impl MainView {
                     m,
                     self.viewport,
                     crate::format::lang().is_rtl(),
-                    m.rows(&self.assignments, crate::format::lang()).len(),
+                    &m.rows(&self.assignments, crate::format::lang()),
                 )
                 .reveal(index)
             })

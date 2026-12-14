@@ -1149,7 +1149,7 @@ impl koru_draw::el::Leaf for Words {
         &self,
         canvas: &mut Scene,
         root: Affine,
-        engine: &mut TextEngine,
+        _: &mut TextEngine,
         at: Rect,
         _: &FrameCx,
         _: koru_draw::el::ElState,
@@ -1227,20 +1227,12 @@ impl koru_draw::el::Leaf for Words {
                     pointer,
                 );
                 if self.link_previews {
-                    crate::draw_link_icons_with(
-                        canvas,
-                        root,
-                        engine,
-                        block,
-                        at.x + dx,
-                        y + dy,
-                        |url| {
-                            self.icons
-                                .get(url)
-                                .cloned()
-                                .unwrap_or(crate::IconSlot::Fallback)
-                        },
-                    );
+                    crate::draw_link_icons_with(canvas, root, block, at.x + dx, y + dy, |url| {
+                        self.icons
+                            .get(url)
+                            .cloned()
+                            .unwrap_or(crate::IconSlot::Hidden)
+                    });
                 }
             }
         }

@@ -855,6 +855,11 @@ fn full_rows(
         .enabled(has_reminder_target),
         menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::AssignToBot))
             .with_icon(icons::ROBOT)
+            .with_trailing(menu::Trailing::Note(if lang.is_rtl() {
+                "‹"
+            } else {
+                "›"
+            }))
             .enabled(has_target),
         // **The last row of the row menu, below a hairline, in red** — the
         // design's card, and the only place in this menu something is taken

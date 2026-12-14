@@ -1917,8 +1917,8 @@ fn timeline_card_reply_links_project_previews_and_open_og_card() {
     let row = &view.managed.as_ref().unwrap().navigation.rows[0];
     let block = &row.replies[0].blocks[0];
     assert!(
-        block.text.contains(crate::link_preview::LEAD),
-        "timeline card link must keep preview icon room: {:?}",
+        !block.text.contains(crate::link_preview::LEAD),
+        "a timeline link without an icon must start with its label: {:?}",
         block.text
     );
     assert!(

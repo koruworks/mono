@@ -305,7 +305,7 @@ fn routine_reply_and_link_share_one_measured_parent_at_narrow_widths() {
         .truncated = true;
     for width in [180.0, 420.0] {
         let mut entry = row(&card, None, view.lang).unwrap();
-        reply::prepare(&mut entry, &mut view.engine, width, false);
+        reply::prepare(&mut entry, &mut view.engine, width, None);
         entry.height = entry.compact_height(&mut view.engine, &view.bot_faces, width);
         let tree = entry.compact_tree(
             &mut view.engine,

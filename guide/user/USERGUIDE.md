@@ -4394,10 +4394,17 @@ routine’s access.
 
 #### A Bot’s routines
 
-Open a Bot, open the context pane and choose **Routines**. Each routine shows
+Open a Bot, open the context pane and choose **Routines**. All routines
+appear in one scrollable list, with the next ones to run at the top. Each routine shows
 its name, a switch and, while it is on, its next time. Paused routines say
-**Paused**. Choose the name to open its details and runs; **All routines**
-returns to the list. The segmented control also keeps **Library** available.
+**Paused**. Choose the name to open its details and runs. **All routines**
+returns to the list.
+
+In the routine details, **Bot’s seen lists** shows what the Bot has already
+reported, if it tracks those items. Each count shows how many items the list
+contains. Choose a list to read or edit it, one item per line. The Bot shares
+these lists across its routines. Removing an item can make it appear again
+in a later report.
 
 Choose **Add routine**, enter a name and what the Bot should do, then choose
 its timing and **Create routine**. It starts on, with default access; you can
@@ -7035,6 +7042,21 @@ fixed after creation.
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 
+Each Bot has its own **Main** chat with you. A shared Room has its
+own conversation. Only the Bots you add to that Room participate.
+
+In the Bot’s context pane, choose **Threads** to see its conversations
+and Rooms. A conversation without a title uses the first line of its
+opening request. Select a thread to open it in a tab and keep **Threads**
+selected. **Routines** shows the
+Bot’s recurring work and **Artifacts** lists its results.
+
+To write in an existing document, type “Write our findings under” followed
+by a space, then use `@` to choose the page. The Bot receives the link
+where you placed it. Linking a page leaves the Bot’s **Access** settings
+unchanged. If the Bot can’t edit the page, it should ask for access.
+It should create a separate page only when you request one.
+
 In ordinary chats a Bot can ask other Bots in side conversations.
 A small grouped receipt shows who was messaged and how many have
 replied. Returned answers appear beneath it, named by their sender. Click a Bot
@@ -7055,6 +7077,9 @@ in-progress reply and its Stop control.
 
 Bot references show a subtle background on hover. Click them to navigate;
 they do not open a URL preview tooltip.
+
+Web links in replies keep their text and destination if the site icon
+cannot be loaded. Links in tables use the full cell width for text.
 
 Bot replies default to concise, conversational answers. Ask for more detail
 when you want it. This guidance lives in the editable shared session
@@ -7136,11 +7161,13 @@ Trash. In Trash, you can restore it or delete it permanently.
 
 On Windows, open the **…** menu beside the document title and choose
 **Assign to @** to hand over the whole page. For a smaller request,
-right-click a paragraph, selection or task and choose **Assign to @**.
+right-click a paragraph or selection and point to **Assign to @** to
+see the Bots beside the menu. On a task, choose **Assign to @** to
+open the same list.
 Pick a Bot or choose **New bot** to create one. You can also type
 `@` in a paragraph and choose a Bot. Review the quoted
 text and add instructions if you want to. Work starts when you
-submit the dialog. You can also press Ctrl+Enter to submit.
+submit the dialog. Enter adds a new line. Ctrl+Enter submits.
 
 The containing document or task list appears under **Context**. Remove
 its chip to leave it out of the prompt. Use **Add context** to supply
@@ -7190,7 +7217,8 @@ If there is no page, it shows the latest file or image. A count such
 as **+2** means there are two more results.
 
 Select the Bot's name to read the conversation. Select the result title
-to open a single result or choose from a list when there are several.
+to see all linked results, even when there’s only one. Choose a result
+to open it, or use the first row to read and reply in the thread.
 You can also switch between **Thread** and **Artifacts** in the pane.
 Stopping a reply keeps results that the Bot has already published.
 
@@ -7201,14 +7229,18 @@ in another specialist. You can select up to eight Bots. They share the
 conversation and its context. The first Bot is the lead and answers
 first unless you select a different reply order. Choose the members
 before attaching files. To change the list, remove the files first
-and attach them again after your changes. Choose **Start Room**.
+and attach them again after your changes. Choose **Assign & open room**
+to start the work and open the shared conversation beside its source.
 You can also use **+** in the conversation pane to add another Bot later.
 
 Select a participant with `@` to direct your reply. When you address
-several participants, they take turns in the order you chose. Without
-an address, the last Bot to speak answers, or the lead if nobody has
-spoken yet. Typing a name in ordinary text adds nobody. When a Bot
-suggests another specialist, you decide whether to add them.
+several participants, they take turns in the order you chose. If you
+leave the message unaddressed, Koru sends it to whoever posted the
+last completed reply. The lead answers if nobody has replied yet.
+Messages sent while a Bot is working wait for the next turn.
+
+Typing a name in ordinary text adds nobody. When a Bot suggests
+another specialist, you decide whether to add them.
 
 After four handoffs between Bots, the Room waits for you before the
 next one. Choose **Continue 4 more rounds** to let them carry on or

@@ -22,7 +22,7 @@ use koru_editor::components::{
     entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection},
 };
 use koru_i18n::{Key, t};
-use koru_ui::text_input::TextInput;
+use koru_ui::TextArea;
 use koru_workspace_host::runpill::AssignmentPill;
 use panel::{Action, Page};
 use uuid::Uuid;
@@ -85,15 +85,17 @@ struct Composer {
     document: DocumentId,
     node: NodeId,
     anchor: (f32, f32),
+    parent_menu: Option<(Rect, Rect)>,
     draft: Draft,
     pages: Vec<SuppliedContextRef>,
-    input: TextInput,
+    input: TextArea,
     job: Pending<(Draft, Result<Option<Uuid>, Key>)>,
     submitting: bool,
     error: Option<Key>,
     page: Page,
     focus: Action,
     offset: usize,
+    thumb: Option<f32>,
     bounds: Option<Rect>,
     hits: Vec<(Action, Rect)>,
 }
@@ -204,6 +206,7 @@ impl MainView {
             document,
             node,
             anchor,
+            parent_menu: None,
             pages,
             draft: Draft {
                 id: Uuid::new_v4(),
@@ -222,7 +225,7 @@ impl MainView {
                 },
                 context: vec![parent],
             },
-            input: TextInput::new(&mut self.engine, theme::role::row()),
+            input: TextArea::new(&mut self.engine, theme::role::row()),
             job: None,
             submitting: false,
             error: None,
@@ -233,6 +236,7 @@ impl MainView {
                 Action::Choose(0)
             },
             offset: 0,
+            thumb: None,
             bounds: None,
             hits: Vec::new(),
         });
@@ -272,7 +276,6 @@ impl MainView {
                         id: bot.id,
                         name: bot.name.clone(),
                         avatar: bot.avatar,
-                        role: Uuid::nil(),
                     })
                     .collect();
             }
@@ -314,6 +317,37 @@ impl MainView {
         changed
     }
 
+    pub(super) fn assignment_flyout(&mut self, ws: &koru_core::schema::WorkspaceDoc) -> bool {
+        if !koru_features::bots() || self.assignments.open() {
+            return false;
+        }
+        let Some(document) = self.tabs().active_tab().edits() else {
+            return false;
+        };
+        let Some(leaf) = self.active_editing_leaf() else {
+            return false;
+        };
+        let Some((mut parent, mut row)) = leaf.assignment_flyout(ws) else {
+            return false;
+        };
+        let Some((node, excerpt, bot)) = leaf.view_mut().wants_assignment.take() else {
+            return false;
+        };
+        let pane = self.focused_view_rect();
+        for r in [&mut row, &mut parent] {
+            r.x += pane.x;
+            r.y += pane.y;
+        }
+        if self.begin_assignment(document, node, excerpt, bot, false)
+            && let Some(m) = self.assignments.modal.as_mut()
+        {
+            m.parent_menu = Some((parent, row));
+            m.anchor = (parent.x, row.y + row.h);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn maintain_assignments(&mut self) -> bool {
         if !koru_features::bots() {
             return false;
@@ -352,6 +386,7 @@ impl MainView {
                     result
                 });
                 if let Ok(Some(thread)) = result {
+                    let open_room = modal.draft.bots.len() > 1;
                     self.pending_assignment_pills.push(AssignmentPill {
                         remove: None,
                         workspace: modal.workspace,
@@ -365,6 +400,9 @@ impl MainView {
                         },
                     });
                     self.assignments.modal = None;
+                    if open_room {
+                        self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+                    }
                 } else {
                     modal.error = result.err();
                     if modal.draft.bots.is_empty() {
@@ -384,14 +422,27 @@ impl MainView {
     }
 
     fn assignment_action(&mut self, action: Action) {
+        if matches!(action, Action::Cancel | Action::Choose(_) | Action::New)
+            && self
+                .assignments
+                .modal
+                .as_mut()
+                .and_then(|m| m.parent_menu.take())
+                .is_some()
+            && let Some(leaf) = self.active_editing_leaf()
+        {
+            leaf.finish_assignment_flyout();
+        }
         let Some(modal) = self.assignments.modal.as_mut() else {
             return;
         };
-        if modal.job.is_some() && (modal.submitting || action != Action::Cancel) {
+        if modal.job.is_some()
+            && (modal.submitting || !matches!(action, Action::Cancel | Action::Close))
+        {
             return;
         }
         let job = match action {
-            Action::Cancel | Action::New => {
+            Action::Cancel | Action::Close | Action::New => {
                 let waiting = modal.job.take();
                 let cancel = modal.draft.cancel();
                 if waiting.is_some() || cancel.is_some() {

@@ -3877,6 +3877,41 @@ fn context_menu_on_row(view: &mut BuiltInDocument, ws: &mut WorkspaceDoc, i: usi
 }
 
 #[test]
+fn assignment_flyout_keeps_the_menu_and_selected_text_until_choice() {
+    koru_features::testing::with(koru_features::Features::ALL_ON, || {
+        let (mut ws, mut view) = laid_out();
+        select_rows(&mut view, 1, 2);
+        let target = view.editor.body.rows[2].id;
+        context_menu_on_row(&mut view, &mut ws, 1);
+        let rows = view.menu_shape();
+        let lang =
+            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
+        let name = koru_i18n::t(lang, koru_i18n::Key::AssignToBot);
+        let index = rows
+            .iter()
+            .position(
+                |r| matches!(r,menu::Row::Item{label,enabled:true,..} if label.as_ref()==name),
+            )
+            .unwrap();
+        let rect = view
+            .menu
+            .unwrap()
+            .menu()
+            .row_rect(&rows, view.menu_viewport(), index);
+        let (x, y) = rect.centre();
+        view.mouse_move(x, y);
+        let (_, anchor) = view.assignment_flyout(&ws).unwrap();
+        assert_eq!(anchor, rect);
+        assert!(view.menu_open());
+        let (node, excerpt, bot) = view.editor.view.wants_assignment.take().unwrap();
+        assert_eq!(node, target);
+        assert!(!excerpt.is_empty() && bot.is_none());
+        view.finish_assignment_flyout();
+        assert!(!view.menu_open());
+    });
+}
+
+#[test]
 fn context_menu_add_reminder_routes_the_exact_right_clicked_object() {
     let (mut ws, mut view) = laid_out();
     let clicked = view.editor.body.rows[1].id;
