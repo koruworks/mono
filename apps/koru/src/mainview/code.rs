@@ -2183,7 +2183,7 @@ impl MainView {
     pub(super) fn code_modal_mouse_down(&mut self, x: f32, y: f32) -> bool {
         let viewport = self.viewport;
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
-            let action = dialog.pointer_press(x, y, viewport);
+            let action = dialog.pointer_press(&mut self.engine, x, y, viewport);
             self.settle_remove_action(action);
             return true;
         }
