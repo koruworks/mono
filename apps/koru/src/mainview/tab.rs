@@ -56,7 +56,7 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
-    /// Koru Code home (*What do you want to build?* / *Set up project*).
+    /// Koru Code home (*Open a project* / *Set up project*).
     CodeHome(crate::code::home::CodeHomeView),
     /// Koru Code Worktree Overview (*Worktree · Sessions* / *No sessions*).
     CodeWorktree(crate::code::worktree_view::WorktreeOverviewView),
@@ -1313,8 +1313,9 @@ impl Tab {
 
     pub fn code_home(agents: Vec<crate::code::dialog::AgentOption>) -> Self {
         let mut tab = Self::welcome();
-        tab.view = TabView::CodeHome(crate::code::home::CodeHomeView::new(agents));
-        tab.label = "New project".to_string();
+        let view = crate::code::home::CodeHomeView::new(agents);
+        tab.label = view.tab_title().to_string();
+        tab.view = TabView::CodeHome(view);
         tab
     }
 

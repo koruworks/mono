@@ -770,10 +770,12 @@ fn exited_and_failed_sessions_never_linger_in_code_projection() {
 }
 
 #[test]
-fn code_home_step_transitions_non_clickable_cards_and_existing_folder() {
+fn code_home_open_project_chooser_and_existing_folder_setup() {
     use std::path::PathBuf;
 
     use koru_workspace_host::View;
+    use vello::Scene;
+    use vello::kurbo::Affine;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
     use super::dialog::AgentOption;
@@ -785,64 +787,78 @@ fn code_home_step_transitions_non_clickable_cards_and_existing_folder() {
         model: "default".to_owned(),
         mode: "agent".to_owned(),
         ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
         reasoning: koru_ai_core::ReasoningChoice::Default,
         fast: None,
     }];
     let mut home = CodeHomeView::new(agents);
     let mut ws =
         koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+    let workspace = koru_workspace::Workspace::new(
+        koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap(),
+    );
+    let images = koru_draw::ImageCache::new();
     home.set_viewport(1100.0, 800.0);
 
     assert_eq!(home.step(), CodeHomeStep::Start);
+    assert_eq!(home.tab_title(), "Open project");
     assert_eq!(home.source(), FolderSource::NewFolder);
     assert_eq!(home.start_in(), StartSurface::Chat);
 
-    // Type a prompt and press Enter -> moves to Step 2 (Set up project) with slugged name.
-    home.key(
-        &mut ws,
-        &Key::Character("Pottery studio site".into()),
-        Some("Pottery studio site"),
-        ModifiersState::empty(),
+    // Draw the chooser and verify the standard primary "Open a folder" button.
+    let mut scene = Scene::new();
+    home.draw(
+        &mut scene,
+        &workspace,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
     );
-    home.key(
+    let open_rect = home.start_open_folder_rect();
+    assert!(open_rect.w >= koru_ui::button::MIN_W && open_rect.h == koru_ui::button::H);
+    assert!(((open_rect.x + open_rect.w * 0.5) - 550.0).abs() < 1.0);
+
+    // Clicking "Open a folder" asks for the native folder picker.
+    assert!(home.mouse_down(
+        &mut ws,
+        open_rect.x + open_rect.w * 0.5,
+        open_rect.y + open_rect.h * 0.5,
+        false,
+    ));
+    assert_eq!(
+        home.take_action(),
+        Some(CodeHomeAction::PickFolder {
+            open_existing: true,
+            start: None,
+        })
+    );
+
+    // Pressing Enter on Start triggers the same "Open a folder" action.
+    assert!(home.key(
         &mut ws,
         &Key::Named(NamedKey::Enter),
         None,
         ModifiersState::empty(),
+    ));
+    assert_eq!(
+        home.take_action(),
+        Some(CodeHomeAction::PickFolder {
+            open_existing: true,
+            start: None,
+        })
     );
-    assert_eq!(home.step(), CodeHomeStep::Setup);
-    assert!(home.take_action().is_none());
 
-    // Ctrl+Enter submits CreateProject with NewFolder + Chat.
+    // Applying an "Open a folder" pick enters Step 2 in ExistingFolder mode.
+    home.apply_picked_folder(PathBuf::from("D:/repos/my-existing-app"), true);
+    assert_eq!(home.step(), CodeHomeStep::Setup);
+    assert_eq!(home.tab_title(), "New project");
+    assert_eq!(home.source(), FolderSource::ExistingFolder);
+
     #[cfg(target_os = "macos")]
     let primary = ModifiersState::SUPER;
     #[cfg(not(target_os = "macos"))]
     let primary = ModifiersState::CONTROL;
-
-    home.key(&mut ws, &Key::Named(NamedKey::Enter), None, primary);
-    let action = home.take_action().expect("expected CreateProject action");
-    match action {
-        CodeHomeAction::CreateProject {
-            name,
-            create_new_folder,
-            task,
-            start_in,
-            ..
-        } => {
-            assert_eq!(name, "pottery-studio-site");
-            assert!(create_new_folder);
-            assert_eq!(task.as_deref(), Some("Pottery studio site"));
-            assert_eq!(start_in, StartSurface::Chat);
-        }
-        other => panic!("unexpected action: {other:?}"),
-    }
-
-    // Resetting and applying an "Open a folder" pick enters Step 2 in ExistingFolder mode.
-    home.reset_to_start();
-    assert_eq!(home.step(), CodeHomeStep::Start);
-    home.apply_picked_folder(PathBuf::from("D:/repos/my-existing-app"), true);
-    assert_eq!(home.step(), CodeHomeStep::Setup);
-    assert_eq!(home.source(), FolderSource::ExistingFolder);
 
     home.key(&mut ws, &Key::Named(NamedKey::Enter), None, primary);
     let existing_action = home
@@ -853,14 +869,23 @@ fn code_home_step_transitions_non_clickable_cards_and_existing_folder() {
             name,
             folder,
             create_new_folder,
+            task,
+            start_in,
             ..
         } => {
             assert_eq!(name, "my-existing-app");
             assert_eq!(folder, PathBuf::from("D:/repos/my-existing-app"));
             assert!(!create_new_folder);
+            assert!(task.is_none());
+            assert_eq!(start_in, StartSurface::Chat);
         }
         other => panic!("unexpected action: {other:?}"),
     }
+
+    // Resetting returns to Start with "Open project" tab title.
+    home.reset_to_start();
+    assert_eq!(home.step(), CodeHomeStep::Start);
+    assert_eq!(home.tab_title(), "Open project");
 }
 
 #[test]
@@ -882,6 +907,7 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
         model: "default".into(),
         mode: String::new(),
         ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
         reasoning: koru_ai_core::ReasoningChoice::Default,
         fast: None,
     }];
@@ -1342,6 +1368,7 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
             model: koru_ai_core::AGENT_DEFAULT_MODEL.to_owned(),
             mode: "agent".to_owned(),
             ready: true,
+            readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
             reasoning: koru_ai_core::ReasoningChoice::Default,
             fast: None,
         },
@@ -1351,6 +1378,7 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
             model: koru_ai_core::AGENT_DEFAULT_MODEL.to_owned(),
             mode: "agent".to_owned(),
             ready: true,
+            readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
             reasoning: koru_ai_core::ReasoningChoice::Default,
             fast: None,
         },
@@ -1452,6 +1480,7 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
         model: "gpt-6.2-astra".to_owned(),
         mode: "agent".to_owned(),
         ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
         reasoning: ReasoningChoice::Default,
         fast: None,
     }];
@@ -1699,6 +1728,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
                 model: "default".into(),
                 mode: "agent".into(),
                 ready: true,
+                readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             },
@@ -1708,6 +1738,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
                 model: "default".into(),
                 mode: "agent".into(),
                 ready: true,
+                readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             },

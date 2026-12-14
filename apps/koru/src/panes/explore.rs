@@ -8535,14 +8535,14 @@ impl ExploreView {
         let inner_text_w = (card_w - 32.0).max(40.0);
         let title = engine.simple_layout("No projects yet", theme::role::section_heading());
         let subtitle = engine.simple_layout_wrapped_centered(
-            "Projects you create or open will show up here.",
+            "Projects you open will appear here.",
             theme::role::meta(),
             inner_text_w,
         );
 
-        let badge_s = 36.0_f32;
-        let pad_y = 24.0_f32;
-        let card_h = pad_y + badge_s + 12.0 + title.height() + 4.0 + subtitle.height() + pad_y;
+        let badge_s = 40.0_f32;
+        let pad_y = 22.0_f32;
+        let card_h = pad_y + badge_s + 10.0 + title.height() + 4.0 + subtitle.height() + pad_y;
         let card_rect = Rect::new(card_x, card_y, card_w, card_h);
 
         let _scope = koru_draw::inspect::scope(
@@ -8559,7 +8559,7 @@ impl ExploreView {
 
         let mut cy = card_rect.y + pad_y;
 
-        // Icon badge (36x36 rounded square, fill = p.ground)
+        // Icon badge (40x40 rounded square, fill = p.ground)
         let badge = Rect::new(
             card_rect.x + (card_rect.w - badge_s) * 0.5,
             cy,
@@ -8570,20 +8570,20 @@ impl ExploreView {
             scene,
             root,
             p.ground,
-            &scene::rrect(badge.x, badge.y, badge.w, badge.h, 8.0),
+            &scene::rrect(badge.x, badge.y, badge.w, badge.h, 10.0),
         );
-        let ico = engine.icon_layout(icons::FOLDER, 18.0);
+        let ico = engine.icon_layout(icons::FOLDER, 22.0);
         let ix = badge.x + (badge.w - ico.width()) * 0.5;
         let iy = scene::centre_y_in(&ico, badge);
         scene::draw_layout(scene, root, &ico, ix, iy, Some(p.text_dim));
-        cy += badge_s + 12.0;
+        cy += badge_s + 10.0;
 
         // Title ("No projects yet")
         let tx = card_rect.x + (card_rect.w - title.width()) * 0.5;
         scene::draw_layout(scene, root, &title, tx, cy, Some(p.text));
         cy += title.height() + 4.0;
 
-        // Subtitle ("Projects you create or open will show up here.")
+        // Subtitle ("Projects you open or clone will appear here.")
         let sx = card_rect.x + (card_rect.w - inner_text_w) * 0.5;
         scene::draw_layout(scene, root, &subtitle, sx, cy, Some(p.text_dim));
     }

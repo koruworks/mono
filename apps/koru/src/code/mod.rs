@@ -568,6 +568,7 @@ impl CodeState {
                         model: "default".to_owned(),
                         mode: String::new(),
                         ready: true,
+                        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                         reasoning: ReasoningChoice::Default,
                         fast: None,
                     });
