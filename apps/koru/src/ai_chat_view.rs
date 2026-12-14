@@ -50,6 +50,16 @@ struct ChatFace {
 }
 
 impl AiChatView {
+    /// A pane and a tab share one live session. Move the box, including
+    /// composer, attachments and pending commands, without a second Boot.
+    pub(crate) fn swap_surface(&mut self, surface: &mut Box<ChatSurface>) {
+        std::mem::swap(&mut self.surface, surface);
+    }
+
+    pub(crate) fn into_surface(self) -> Box<ChatSurface> {
+        self.surface
+    }
+
     fn over(mut surface: Box<ChatSurface>) -> Self {
         surface.offer_mini_apps(true);
         surface.set_hidden_agents(hidden_agents());
@@ -68,6 +78,12 @@ impl AiChatView {
         // And it keeps the Voice preferences: the chevron beside the
         // microphone chooses which one, as Settings does.
         surface.offer_microphone_choice(koru_dictation::available());
+        Self::wrapping(surface)
+    }
+
+    /// The right-hand pane already supplied the preferences and Bot's
+    /// accounts. Preserve them and its live reader when promoting the chat.
+    pub(crate) fn wrapping(surface: Box<ChatSurface>) -> Self {
         Self {
             surface,
             diagrams: Default::default(),
@@ -82,6 +98,11 @@ impl AiChatView {
     /// has to know its reply ended to stop its ring and mark it unread.
     pub fn drain_in_background(&mut self) -> bool {
         self.surface.drain_in_background(std::time::Instant::now())
+    }
+
+    /// Accept replies already in transit without scheduling a hidden poll.
+    pub(crate) fn drain_queued_updates(&mut self) -> bool {
+        self.surface.drain_updates()
     }
 
     /// When a tab behind another should next hear its news: while a reply
@@ -595,6 +616,9 @@ impl AiChatView {
     }
     /// The Routine whose *Edit* was pressed on a result card: its Bot, its
     /// id and its name.
+    pub fn take_routine_metrics_request(&mut self) -> Option<uuid::Uuid> {
+        self.surface.take_routine_metrics_request()
+    }
     pub fn take_routine_edit_request(&mut self) -> Option<(uuid::Uuid, uuid::Uuid, String)> {
         self.surface.take_routine_edit_request()
     }

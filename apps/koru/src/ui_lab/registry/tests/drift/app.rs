@@ -38,6 +38,14 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/app_menu.rs"),
     ),
     (
+        "apps/koru/src/bots/view.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view.rs"),
+    ),
+    (
+        "apps/koru/src/bots/view/assignment.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view/assignment.rs"),
+    ),
+    (
         "apps/koru/src/build_stamp.rs",
         include_str!("../../../../../../../apps/koru/src/build_stamp.rs"),
     ),
@@ -168,6 +176,68 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/agent_providers.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/agent_providers.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer/header.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer/transport.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer/transport.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/menu.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/menu.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/accessibility.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/accessibility.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts/access.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/access.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts/draw.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/draw.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/header.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/rooms.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/rooms.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/panel.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/panel.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment_pills.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment_pills.rs"),
     ),
     (
         "apps/koru/src/mainview/canvas.rs",
@@ -1706,12 +1776,9 @@ pub(super) const ROOTS: &[Root] = &[
                 "app_menu",
                 Module::Excluded("io: the Linux desktop entry's worker; draws nothing"),
             ),
-            (
-                "bots",
-                Module::Excluded(
-                    "Bots branch: the Bot tab, roster, context panes and their links; UI Lab record pending",
-                ),
-            ),
+            // The Bot tab hosts the managed conversation and the assignment
+            // origin bar. Roster and context panes still await dedicated records.
+            ("bots", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "build_stamp",
                 Module::Excluded("data: the build's branch, which the caption's branch chip draws"),
@@ -2092,6 +2159,22 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "assign_observer",
+                Module::Excluded(
+                    "orchestration: observes durable document changes and refreshes visible assignment summaries on the worker",
+                ),
+            ),
+            (
+                "assignment",
+                Module::Records(&["C-DELEGATE-FORM", "H-APP-TAB-HOSTS"]),
+            ),
+            (
+                "assignment_pills",
+                Module::Excluded(
+                    "data: maps thread summaries to localized captions and routes activation. P-PILL paints the result in Documents and Tasks",
+                ),
+            ),
+            (
                 "bot_context",
                 Module::Excluded(
                     "Bots branch: a Bot tab's context pane (Library and Routines) beside the conversation; UI Lab record pending",
@@ -2101,6 +2184,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "bot_lifecycle",
                 Module::Excluded(
                     "Bots branch: archive, trash and restore of a Bot from the window; UI Lab record pending",
+                ),
+            ),
+            (
+                "bot_metrics",
+                Module::Excluded(
+                    "Opens the Metrics tab and routes verified conversations. The view is drawn in bots/metrics.",
                 ),
             ),
             (

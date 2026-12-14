@@ -49,6 +49,7 @@ fn conversations_keep_main_first_then_recency_and_cursors_skip_no_ties() {
         f.db.accept_message(
             &f.who,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.bot.id,
                 thread: Some(older.id),
@@ -72,6 +73,7 @@ fn conversations_keep_main_first_then_recency_and_cursors_skip_no_ties() {
         f.db.accept_message(
             &f.who,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.bot.id,
                 thread: Some(older.id),

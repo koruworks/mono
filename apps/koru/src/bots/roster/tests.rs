@@ -751,6 +751,7 @@ fn activity_page(
     truncated: bool,
 ) -> BotActivityPage {
     BotActivityPage {
+        rooms: vec![],
         next_cursor: None,
         entries: entries
             .into_iter()
@@ -2108,8 +2109,8 @@ fn m8_ui_team_pause_the_roster_draws_the_control_and_never_an_unconfirmed_state(
         Words::BotsTeamPausing
     );
     assert!(labels.contains(&"Waiting for Koru on this computer to confirm.".to_owned()));
-    assert!(!labels.contains(&"Pause all Bots".to_owned()));
-    assert!(!labels.contains(&"Resume all Bots".to_owned()));
+    assert!(!labels.contains(&"Pause all bots".to_owned()));
+    assert!(!labels.contains(&"Resume all bots".to_owned()));
     assert!(
         !f.roster.keyboard_stops().contains(&TEAM_CONTROL),
         "a disabled control is no keyboard stop"
@@ -2247,6 +2248,7 @@ fn running_activity_schedules_bounded_reread_until_work_stops() {
         seq,
         workspace,
         Ok(BotActivityPage {
+            rooms: vec![],
             entries: vec![BotActivity {
                 bot_id: bot.id,
                 chat_id: bot.main_chat,
@@ -2268,6 +2270,7 @@ fn running_activity_schedules_bounded_reread_until_work_stops() {
         seq,
         workspace,
         Ok(BotActivityPage {
+            rooms: vec![],
             entries: Vec::new(),
             truncated: false,
             next_cursor: None,

@@ -58,20 +58,24 @@ fn main() {
     ));
     assert!(root.join("bots/engine-owned").is_file());
     handle.stop();
-    assert_eq!(koru_bots_engine::inspect(&root).unwrap().schema_version, 3);
+    let report = koru_bots_engine::inspect(&root).unwrap();
+    assert_eq!(report.schema_version, report.supported_version);
+    let future_version = report.supported_version + 1;
     println!("PASS engine starts, authenticates control, answers status and marks root");
 
     prove_interrupted_recovery(&root);
 
     let connection = rusqlite::Connection::open(root.join("bots/engine.db")).unwrap();
-    connection.execute_batch("PRAGMA user_version=4;").unwrap();
+    connection
+        .pragma_update(None, "user_version", future_version)
+        .unwrap();
     drop(connection);
     let (newer, _) = launch(&root);
     wait(&newer, State::Exhausted);
     assert!(newer.current().is_none());
     newer.stop();
     let report = koru_bots_engine::inspect(&root).unwrap();
-    assert_eq!(report.schema_version, 4);
+    assert_eq!(report.schema_version, future_version);
     assert_eq!(
         report.status_error,
         Some(koru_bots_engine::Error::SchemaTooNew)
@@ -124,6 +128,7 @@ fn prove_interrupted_recovery(root: &Path) {
         assert_eq!(receipt.answer.revision, revision + 1);
     };
     let envelope = Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: Some(thread),

@@ -40,7 +40,13 @@ pub(super) fn run(
     let pages = start.port.context(thread).inspect_err(|error| {
         tracing::warn!(target: "koru::bots", event = "session.context_failed", %thread, %error);
     })?;
-    let context = prompt_context(&orientation.text, pages);
+    let mut context = prompt_context(&orientation.text, pages);
+    let mut notice = orientation.notice;
+    if let Some(assigned) = start.port.assigned_instructions() {
+        context.instructions.push_str("\n\n");
+        context.instructions.push_str(&assigned.text);
+        notice = notice.or(assigned.notice);
+    }
     let context_hash = *blake3::hash(&encode(&context)?).as_bytes();
     let previous = database
         .lock()
@@ -95,6 +101,7 @@ pub(super) fn run(
     };
     tracing::info!(target: "koru::bots", event = "session.started", %thread, %session, provider = %provider_name, resumed);
     let mut claimed = None;
+    let mut final_stats = None;
     let result = drive(
         &start,
         &database,
@@ -106,8 +113,9 @@ pub(super) fn run(
         previous,
         context,
         context_hash,
-        orientation.notice,
+        notice,
         &mut claimed,
+        &mut final_stats,
     );
     if let Err(failure) = &result {
         tracing::warn!(target: "koru::bots", event = "session.failed", %thread, %session, ?failure);
@@ -117,7 +125,7 @@ pub(super) fn run(
         return Err(Failure::RetirementUnconfirmed);
     }
     if let Some(turn) = claimed {
-        start.port.retired(turn)?;
+        start.port.retired(turn, final_stats.take())?;
     }
     tracing::info!(target: "koru::bots", event = "session.ended", %thread, %session, ok = result.is_ok());
     result
@@ -192,6 +200,7 @@ fn drive(
     context_hash: [u8; 32],
     notice: Option<koru_delegate_preamble::Notice>,
     claimed: &mut Option<Turn>,
+    final_stats: &mut Option<crate::messages::RunStats>,
 ) -> Result<(), Failure> {
     if stop.load(Ordering::Acquire) {
         return Ok(());
@@ -348,9 +357,46 @@ fn drive(
             },
         );
     }
-    let result = observe(
-        start, database, stop, commands, control, &delivery, &mut saved,
+    // Keep the latest report even if Stop wins after TurnCompleted, a
+    // carrier call fails, or a provider exits without publishing a reply.
+    let begun = std::time::Instant::now();
+    let mut stats = crate::messages::RunStats {
+        requested_model: start
+            .request
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.model.as_ref())
+            .map(|model| model.as_str().to_owned()),
+        ..Default::default()
+    };
+    let observed = observe(
+        start, database, stop, commands, control, &delivery, &mut saved, &mut stats,
     );
+    stats.active_ms = begun.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let result = match observed {
+        Ok(Some(reply)) => {
+            tracing::info!(
+                target: "koru::bots",
+                event = "turn.completed",
+                turn = %turn.id,
+                active_ms = stats.active_ms,
+                tools = stats.tools.len() + stats.tools_more as usize,
+                input_tokens = stats.usage.as_ref().and_then(|u| u.input_tokens),
+                output_tokens = stats.usage.as_ref().and_then(|u| u.output_tokens),
+            );
+            let result = start
+                .port
+                .publish(turn, Uuid::new_v4(), reply, stats.clone());
+            if result.is_err() {
+                *final_stats = Some(stats);
+            }
+            result.map_err(Failure::from)
+        }
+        other => {
+            *final_stats = Some(stats);
+            other.map(|_| ())
+        }
+    };
     saved.token = control.resume_token();
     save(database, start, session, &saved)?;
     if result.is_err() {
@@ -368,7 +414,8 @@ fn observe(
     control: &mut dyn AgentControl,
     delivery: &Delivery,
     saved: &mut Saved,
-) -> Result<(), Failure> {
+    stats: &mut crate::messages::RunStats,
+) -> Result<Option<String>, Failure> {
     let turn = delivery.turn;
     let id: AgentTurnId = turn
         .id
@@ -377,20 +424,7 @@ fn observe(
         .map_err(|_| Error::InvalidRequest)?;
     let mut accepted = false;
     let mut reply = String::new();
-    // What the turn took and spent (2026-11-26): its start, the agent's
-    // usage report, and each tool call from its start to its end.
-    let begun = std::time::Instant::now();
-    let mut stats = crate::messages::RunStats {
-        requested_model: start
-            .request
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.model.as_ref())
-            .map(|model| model.as_str().to_owned()),
-        ..Default::default()
-    };
-    let mut tools_running: std::collections::HashMap<String, (std::time::Instant, String)> =
-        std::collections::HashMap::new();
+    let mut tools_running = std::collections::HashMap::new();
     let mut steer_at = std::time::Instant::now();
     let mut answer_at = std::time::Instant::now();
     let mut questions = std::collections::BTreeMap::new();
@@ -402,7 +436,7 @@ fn observe(
             if !accepted {
                 start.port.unknown(turn, delivery.id)?;
             }
-            return Ok(());
+            return Ok(None);
         }
         for command in commands.try_iter() {
             if command.turn != turn {
@@ -484,6 +518,51 @@ fn observe(
         {
             continue;
         }
+        // The engine may have fenced ordinary Event commands already. Take
+        // the report before any fallible journal or carrier operation.
+        match &event {
+            AgentEvent::Usage { usage, .. } => stats.usage = Some(usage.clone()),
+            AgentEvent::ContextUsage { used, size } if *size > 0 => {
+                stats.context_usage = Some((*used, *size));
+            }
+            AgentEvent::ToolStarted {
+                tool_call_id,
+                label,
+                ..
+            } => {
+                let label: String = label.chars().take(120).collect();
+                tools_running.insert(
+                    *tool_call_id,
+                    (
+                        std::time::Instant::now(),
+                        label,
+                        control.last_tool_text_bytes(),
+                    ),
+                );
+            }
+            AgentEvent::ToolCompleted {
+                tool_call_id,
+                succeeded,
+                tool,
+                ..
+            } => {
+                if let Some((at, label, request_bytes)) = tools_running.remove(tool_call_id) {
+                    if stats.tools.len() < crate::messages::MAX_TOOL_TIMES {
+                        stats.tools.push(crate::messages::ToolTime {
+                            label,
+                            kind: tool.unwrap_or_default().as_str().to_owned(),
+                            ms: at.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                            succeeded: *succeeded,
+                            request_bytes,
+                            result_bytes: control.last_tool_text_bytes(),
+                        });
+                    } else {
+                        stats.tools_more = stats.tools_more.saturating_add(1);
+                    }
+                }
+            }
+            _ => {}
+        }
         journal(database, turn.id, JournalEntry::Event(&bytes))?;
         // submit/TurnStarted prove a write to the transport, not acceptance.
         // Live processing or a completed response proves the input was read.
@@ -527,40 +606,6 @@ fn observe(
             }
             _ => {}
         }
-        match &event {
-            AgentEvent::Usage { usage, .. } => stats.usage = Some(usage.clone()),
-            AgentEvent::ContextUsage { used, size } if *size > 0 => {
-                stats.context_usage = Some((*used, *size));
-            }
-            AgentEvent::ToolStarted {
-                tool_call_id,
-                label,
-                ..
-            } => {
-                let label: String = label.chars().take(120).collect();
-                tools_running.insert(tool_call_id.to_string(), (std::time::Instant::now(), label));
-            }
-            AgentEvent::ToolCompleted {
-                tool_call_id,
-                succeeded,
-                tool,
-                ..
-            } => {
-                if let Some((at, label)) = tools_running.remove(&tool_call_id.to_string()) {
-                    if stats.tools.len() < crate::messages::MAX_TOOL_TIMES {
-                        stats.tools.push(crate::messages::ToolTime {
-                            label,
-                            kind: tool.unwrap_or_default().as_str().to_owned(),
-                            ms: at.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                            succeeded: *succeeded,
-                        });
-                    } else {
-                        stats.tools_more = stats.tools_more.saturating_add(1);
-                    }
-                }
-            }
-            _ => {}
-        }
         // Event is already journaled above. The engine acknowledgement is
         // control evidence, not another full copy of every text/tool event.
         match event {
@@ -570,22 +615,7 @@ fn observe(
                 }
                 reply.push_str(&text);
             }
-            AgentEvent::TurnCompleted { .. } => {
-                stats.active_ms = begun.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                tracing::info!(
-                    target: "koru::bots",
-                    event = "turn.completed",
-                    turn = %turn.id,
-                    active_ms = stats.active_ms,
-                    tools = stats.tools.len() + stats.tools_more as usize,
-                    input_tokens = stats.usage.as_ref().and_then(|u| u.input_tokens),
-                    output_tokens = stats.usage.as_ref().and_then(|u| u.output_tokens),
-                );
-                start
-                    .port
-                    .publish(turn, Uuid::new_v4(), reply, std::mem::take(&mut stats))?;
-                return Ok(());
-            }
+            AgentEvent::TurnCompleted { .. } => return Ok(Some(reply)),
             AgentEvent::TurnCancelled { .. } | AgentEvent::TurnFailed { .. } => {
                 if !accepted {
                     start.port.unknown(turn, delivery.id)?;

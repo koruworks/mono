@@ -224,7 +224,6 @@ impl Leaf {
 
     /// Whether the document's own menu — a right-click's, the page menu — is
     /// open.
-    #[cfg(test)]
     pub fn menu_open(&self) -> bool {
         let Self::Document(d) = self;
         d.menu_open()
@@ -531,10 +530,6 @@ impl Leaf {
 
     pub fn take_reminder_request(&mut self) -> Option<koru_editor::reminders::Request> {
         Editing::take_reminder_request(self)
-    }
-
-    pub fn take_delegate_request(&mut self) -> Option<koru_editor::DelegateRequest> {
-        Editing::take_delegate_request(self)
     }
 
     pub fn reminder_submitted(

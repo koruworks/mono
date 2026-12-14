@@ -4239,36 +4239,17 @@ command to add by hand.
 
 ### Handing a piece of work over
 
-*Delegating is switched off in this build for now; it returns with the Agents
-views. Runs you have already delegated still show as described below.*
+To hand over new work, use [**Assign to @**](#assign-a-document-paragraph-selection-or-task-to-a-bot)
+on a document, paragraph, selection or task. This replaces **Delegate…**
+and `/delegate`. A link from an older document still opens its original
+run. You can read the results without starting anything.
 
-Delegating is asking an agent to go and do something while you get on with
-something else. There are five ways to start one, and all five open the same
-window:
+#### Existing runs and schedules
 
-- **The + menu** at the end of the tab strip, the row called **Delegate…** —
-  when you have no particular page in mind.
-- **`/delegate`** in a document. Type `/` at the start of a word, pick
-  **Delegate** (or type enough of it), and the row you typed on comes along as
-  context. The typed `/delegate` is removed before the window opens, so
-  cancelling leaves your page exactly as it was — and **anything else on that
-  line becomes the objective**, so writing what you want done and then typing
-  `/delegate` at the end of it is the whole gesture.
-- **Right-click a task** in the Tasks tab and choose **Delegate…**. The task's
-  title becomes the first line of the objective, and the task's own row is
-  attached.
-- **Right-click inside a document** and choose **Delegate…**, beside *Add
-  reminder*. The row you clicked on is attached, and its words become the
-  objective.
-- **Re-run**, on a run that has ended — see *Asking for the same work again*
-  below.
-
-The window first asks **When**. **Run once** is selected by default and keeps
-the ordinary delegation path below. **Repeat** creates a routine instead of a
-run. Nothing runs at the moment the routine is created. When Repeat began
-from a document or task, Koru leaves one routine pill on that originating
-row; the `+` menu has no document and therefore leaves none. Each later firing
-creates its own separately named run without adding another routine pill.
+Where the Agents view offers **Re-run**, you can start a new run from
+an old one. The window first asks **When**. **Run once** is selected by
+default. **Repeat** creates a routine. Nothing runs at the moment you
+create it. Each later firing creates its own separately named run.
 
 For a repeating delegation, choose **Hourly**, **Daily**, **Weekly** or
 **Monthly**. Weekly rules offer Monday-through-Sunday chips, while daily,
@@ -4645,16 +4626,10 @@ result, the machine running it — and there is nothing to press. Only the
 device actually running the work can act on it.
 #### The pill it leaves behind
 
-Delegating leaves a small pill in the document you started from, so the line
-you were working on remembers that you handed it to an agent. Where it lands
-depends on where you started:
-
-- **`/delegate`** and **Delegate… in a document** put it at the end of the row
-  you were on, after your words. Nothing you typed is changed.
-- **Delegate… on a task** puts it on the task's own row, so the task itself
-  tells you it has been handed over.
-- **The + menu** leaves none — it was not about any page, so there is nowhere
-  in your writing it belongs. Those runs are found from the runs list.
+Older documents can have a link to a delegated run at the end of a
+paragraph or on a task. Select the link to read the recorded run.
+The link stays attached to that run even if you assign the same
+paragraph to a Bot later.
 
 The pill says **Delegated run** for a moment, then starts saying how the run is
 going: *Starting…*, *Working…*, *Needs you* when the agent is waiting on an
@@ -4702,6 +4677,13 @@ how to find available Koru tools. Its shipped copy is
 `Contents/Resources`). It is separate from a Bot's Role and from the delegated
 artifact instructions below. Editing instructions does not grant additional
 tool access.
+
+When you assign work to a Bot, Koru also supplies
+`docs/prompts/assigned-bot.md` from the installation. It tells the Bot how
+to use the selected text and the background documents you supplied. By
+default the Bot leaves the source text intact and tasks unchecked. The
+file also explains how to report completed work. Updates can replace this
+installed file. The override locations below apply to `session.md`.
 
 To keep your own version across updates, copy that file into the `prompts`
 folder beside `preferences.conf` and edit it as UTF-8:
@@ -6729,6 +6711,10 @@ on Windows and macOS.
 
 ## Document history
 
+The context pane follows the active tab. If you switch to a tab like Metrics
+while the pane is open, it says “No context for this tab.” Switch back to a
+document or Bot to see its context again.
+
 Open the context column with `Ctrl+J` and choose the clock icon. History follows
 the active document. Koru saves versions automatically after two quiet minutes
 and every ten minutes while editing continues; **Save version** adds a permanent
@@ -7049,13 +7035,13 @@ fixed after creation.
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 
-A Bot can ask other Bots in side
-conversations. A small grouped receipt shows who was messaged and how many have
+In ordinary chats a Bot can ask other Bots in side conversations.
+A small grouped receipt shows who was messaged and how many have
 replied. Returned answers appear beneath it, named by their sender. Click a Bot
 in the receipt or reply heading to observe that exchange. Conversations between
 Bots are read-only; continue your own discussion in the originating chat.
-Use `@` in your composer to address particular Bots. Without a mention, the
-conversation's starting Bot receives your message.
+Assigned work stays with the Bots you choose. In a shared Room, you
+can address a participant with `@`. See [Working with several Bots](#working-with-several-bots).
 
 Bot chats follow new replies at the bottom. Scroll up to read earlier messages
 without being pulled away; return to the bottom to follow again. Sending does
@@ -7143,8 +7129,101 @@ not run later to catch up.
 
 Bots use the native engine in ordinary builds. Old Bot data is not converted
 or deleted; it does not appear in this runtime. Connection screens and remote
-Bot access remain later work. Archive, Trash and Restore are available;
-permanent Bot deletion is not yet implemented.
+Bot access remain later work. You can archive a Bot or move it to
+Trash. In Trash, you can restore it or delete it permanently.
+
+### Assign a document, paragraph, selection or task to a Bot
+
+On Windows, open the **…** menu beside the document title and choose
+**Assign to @** to hand over the whole page. For a smaller request,
+right-click a paragraph, selection or task and choose **Assign to @**.
+Pick a Bot or choose **New bot** to create one. You can also type
+`@` in a paragraph and choose a Bot. Review the quoted
+text and add instructions if you want to. Work starts when you
+submit the dialog. You can also press Ctrl+Enter to submit.
+
+The containing document or task list appears under **Context**. Remove
+its chip to leave it out of the prompt. Use **Add context** to supply
+other documents, files or images. These choices leave the Bot's existing
+workspace permissions in place. If sending fails, retry from the same
+draft to keep your instructions and files.
+
+Koru adds a link on the document title, at the end of the last selected
+paragraph or on the task. Your text stays in place and the task keeps
+its check state. The link shows progress and the result.
+If the Bot is unavailable, you can
+still read the saved label. Removing the link keeps the conversation
+and its results.
+
+To link to an existing conversation, type `@`, highlight a Bot, then
+type `#` and choose the thread. This adds a link without sending a
+message. Backspace over the `#` returns to the Bot list. Escape cancels.
+
+Select the link to open the conversation beside your document or task.
+Drag the divider to resize the pane. Use **Open in tab** when you need
+more room. Escape closes the pane and returns focus to the source.
+
+Right-click the link for more actions. **Add follow-up…** puts the
+cursor in the reply field. **Copy thread link** gives you a link to
+the conversation. You can also open the current result or stop active
+work. Removing a link affects only the copy you selected.
+
+When the link says **Needs you**, select it to see the decision.
+The same question or approval appears in the Bot's Main chat. You only
+need to respond once. To read the conversation first, use **Back to
+thread** in the pane or **Back to chat** in Main chat.
+
+Use the conversation to ask a follow-up or stop the Bot.
+If work stops or fails, review any partial results before choosing
+**Retry**. The conversation keeps the files you sent. You can also
+find the conversation in the Bot's Main chat.
+
+If the source still exists but its link is missing, open the conversation
+and choose **Link to origin** to put the link back. If the source is
+unavailable, check access to its workspace. A removed paragraph or task
+must be restored before you can link it again.
+
+### Find results from a Bot
+
+The link shows the most recently updated Koru page the Bot produced.
+If there is no page, it shows the latest file or image. A count such
+as **+2** means there are two more results.
+
+Select the Bot's name to read the conversation. Select the result title
+to open a single result or choose from a list when there are several.
+You can also switch between **Thread** and **Artifacts** in the pane.
+Stopping a reply keeps results that the Bot has already published.
+
+### Working with several Bots
+
+Choose **Assign to @**, select a Bot, then choose **Add bot** to bring
+in another specialist. You can select up to eight Bots. They share the
+conversation and its context. The first Bot is the lead and answers
+first unless you select a different reply order. Choose the members
+before attaching files. To change the list, remove the files first
+and attach them again after your changes. Choose **Start Room**.
+You can also use **+** in the conversation pane to add another Bot later.
+
+Select a participant with `@` to direct your reply. When you address
+several participants, they take turns in the order you chose. Without
+an address, the last Bot to speak answers, or the lead if nobody has
+spoken yet. Typing a name in ordinary text adds nobody. When a Bot
+suggests another specialist, you decide whether to add them.
+
+After four handoffs between Bots, the Room waits for you before the
+next one. Choose **Continue 4 more rounds** to let them carry on or
+**Stop here** to clear the pending handoffs. Sending your own reply
+also starts a new allowance. Work you send takes priority over Bot
+handoffs waiting in the queue.
+
+Permanently deleting a Bot leaves the shared history and results in
+the Room. If the lead is gone, pick a replacement or address a
+remaining participant. If no Bots remain, you can still read the
+conversation and open its results. Choose **… → Rooms** in the Bots
+heading to find it even if the original link is gone. Add a Bot to
+resume work. Move a Room to Trash to set it aside. From the Rooms
+list, open **Trash** to restore it or confirm **Delete room**. Permanent
+deletion removes the conversation and its shared files.
 
 ## A Bot's Library
 

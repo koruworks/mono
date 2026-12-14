@@ -154,7 +154,7 @@ impl MainView {
         let sidebar_w = self.sidebar_layout_width();
         self.sidebar_layout_w = sidebar_w;
         self.explore.set_floating(!self.sidebar.is_open());
-        let ai_w = self.ai_panel.layout_width();
+        let ai_w = self.ai_panel.layout_width().min(self.viewport.0.max(0.0));
         self.regions = regions::solve(
             self.viewport.0,
             self.viewport.1,
@@ -351,6 +351,7 @@ impl MainView {
     pub(super) fn set_ai_width(&mut self, w: f32) -> bool {
         let moved = self.ai_panel.set_full(w.clamp(AI_MIN_W, AI_MAX_W));
         if moved {
+            self.assignment_slot.resized();
             self.resolve_regions();
         }
         moved
@@ -445,7 +446,10 @@ impl MainView {
     /// left edge.
     pub(super) fn ai_rect(&self) -> Rect {
         let r = self.regions.context;
-        let w = self.ai_panel.drawn_width();
+        let w = self
+            .ai_panel
+            .drawn_width()
+            .min(self.regions.edge.x.max(0.0));
         Rect::new(
             self.regions.edge.x - w + self.ai_panel.slide_offset(),
             r.y,
@@ -690,6 +694,26 @@ impl MainView {
             w,
             r.h,
         )
+    }
+
+    /// Only the open, unclaimed column gets a message. The AI pane shares
+    /// its slot, and a document or Bot owns its own section empty states.
+    pub(super) fn empty_context_rect(&self) -> Option<Rect> {
+        let slot = self.regions.context;
+        if !self.context.is_open()
+            || self.ai_panel.is_open()
+            || slot.w <= 0.0
+            || self.context_has_sections()
+        {
+            return None;
+        }
+        // In a cramped window the layout may have given some of the
+        // requested width back to the tab. Keep the notice in its slot.
+        Some(if slot.w < self.context.layout_width() {
+            slot
+        } else {
+            self.context_rect()
+        })
     }
 
     /// Lay every visible group's active tab out at its view rect.
@@ -1106,6 +1130,8 @@ impl MainView {
             return false;
         }
         if opening {
+            self.close_assignment_pane();
+            self.context.set_immediately(false);
             self.ai_panel.set_immediately(false);
             self.ai_focused = false;
         }
@@ -1120,6 +1146,9 @@ impl MainView {
     }
 
     pub(super) fn toggle_ai(&mut self) -> bool {
+        if self.close_assignment_pane() {
+            return true;
+        }
         // The one door the pane opens by; a build that hides Koru AI has no
         // pane to open (koru-features).
         if !koru_features::ai() {
