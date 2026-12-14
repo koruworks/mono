@@ -3711,19 +3711,53 @@ impl MainView {
         true
     }
 
-    /// Delete a project, behind Koru Terminal's own confirmation: the record
-    /// and its folder setting go, nothing on disk does (ADR-264). The verb is
-    /// sent by `settle_confirm` on a yes, so cancel costs nothing.
+    /// Remove a project from Koru Code, behind a confirmation dialog: nothing on
+    /// disk is deleted. If the project has running sessions, asks the user
+    /// whether to stop them and remove the project; cancelling leaves everything
+    /// untouched so the user can wait.
     fn confirm_delete_agent_project(&mut self, id: koru_session_protocol::ProjectId) -> bool {
         let lang = crate::format::lang();
         self.menu = None;
+        let running = self.explore.agent_project_running_sessions(id);
+        let cancel = koru_i18n::code::t(lang, koru_i18n::code::Key::Cancel);
+        let (confirm, terminate_sessions) = if running.is_empty() {
+            (
+                koru_ui::Confirm::localized(
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectTitle),
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectBody),
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProject),
+                    cancel,
+                ),
+                false,
+            )
+        } else {
+            let mut summary = running
+                .iter()
+                .take(5)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if running.len() > 5 {
+                summary.push_str(&format!(" (+{})", running.len() - 5));
+            }
+            let body = koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectRunningBody)
+                .replace("{sessions}", &summary);
+            (
+                koru_ui::Confirm::localized(
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectRunningTitle),
+                    body,
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::StopSessionsAndRemove),
+                    cancel,
+                ),
+                true,
+            )
+        };
         self.confirm = Some((
-            koru_ui::Confirm::new(
-                koru_i18n::t(lang, koru_i18n::Key::TerminalDeleteProjectTitle),
-                koru_i18n::t(lang, koru_i18n::Key::TerminalDeleteProjectBody),
-                koru_i18n::t(lang, koru_i18n::Key::TerminalDeleteProject),
-            ),
-            crate::mainview::trash::ConfirmSubject::DeleteAgentProject(id),
+            confirm,
+            crate::mainview::trash::ConfirmSubject::DeleteAgentProject {
+                id,
+                terminate_sessions,
+            },
         ));
         true
     }
@@ -5292,13 +5326,10 @@ impl MainView {
                     project.is_some_and(|id| self.explore.agent_project_root(id).is_some())
                 }
                 MenuAction::CodeViewInGitHub => project.is_some(),
-                // Koru Terminal's refusal, in this window's local answer: a
-                // project with running sessions dims Delete and says why. The
-                // host still refuses on the wire, and that refusal is
-                // surfaced rather than swallowed.
-                MenuAction::DeleteProject => {
-                    project.is_some_and(|id| !self.explore.agent_project_has_running(id))
-                }
+                // Always offered on a project row: if sessions are running, the
+                // confirmation dialog asks whether to stop them and remove the
+                // project (otherwise the user can cancel and wait).
+                MenuAction::DeleteProject => project.is_some(),
                 _ => false,
             },
             MenuSubject::Worktree { .. } => match action {

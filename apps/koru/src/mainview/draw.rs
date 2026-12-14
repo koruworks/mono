@@ -134,6 +134,9 @@ impl MainView {
                 scene::rect(pane.x, pane.y, pane.w, pane.h),
                 |_| {},
             );
+            if self.menu.is_none() {
+                self.explore.close_row_menu();
+            }
             self.explore.draw(scene, root, &mut self.engine, pane);
         }
         self.draw_lane(scene, root, sidebar);
@@ -601,6 +604,9 @@ impl MainView {
                 // A chat row being renamed stands aside for the field drawn
                 // over it (koru-ai D89), said from the one field the window
                 // holds.
+                if self.menu.is_none() {
+                    self.explore.close_row_menu();
+                }
                 self.explore.draw(scene, root, &mut self.engine, pane);
             }
             // The lane, over the column's top band: window chrome, so it is
@@ -748,6 +754,9 @@ impl MainView {
                     .borderless(),
             );
             scene.push_clip_layer(Fill::NonZero, root, &shape);
+            if self.menu.is_none() {
+                self.explore.close_row_menu();
+            }
             self.explore.draw(scene, root, &mut self.engine, drawn);
             scene.pop_layer();
             scene::stroke(

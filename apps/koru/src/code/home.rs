@@ -352,6 +352,15 @@ impl CodeHomeView {
         }
     }
 
+    /// Project targeted when this tab is in `NewWorktree` or `NewSession` mode.
+    pub fn target_project_id(&self) -> Option<ProjectId> {
+        match self.step {
+            CodeHomeStep::NewWorktree => self.new_worktree.as_ref().map(|c| c.project_id),
+            CodeHomeStep::NewSession => self.new_session.as_ref().map(|c| c.project_id),
+            CodeHomeStep::Start | CodeHomeStep::Setup => None,
+        }
+    }
+
     /// Enter the simplified **New worktree** page for an existing Git project.
     pub fn enter_new_worktree(&mut self, ctx: NewWorktreeContext, default_agent: Option<&str>) {
         self.step = CodeHomeStep::NewWorktree;
