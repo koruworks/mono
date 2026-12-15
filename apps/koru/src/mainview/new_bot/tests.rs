@@ -982,3 +982,25 @@ fn bots_pane_snaps_to_avatar_rail_below_300_and_expands_back() {
     assert_eq!(v.regions.sidebar.w, SIDEBAR_MIN_W);
     assert!(!v.explore.showing_bots_rail(v.explore_area()));
 }
+
+#[test]
+fn selecting_a_tab_dismisses_the_empty_bots_surface_until_bots_is_chosen_again() {
+    let (mut v, _w) = on_bots();
+    listed(&mut v, Vec::new());
+    v.tabs_mut().push(Tab::welcome());
+    assert!(v.bots_empty_visible());
+
+    // Switching to another tab dismisses the embedded New bot surface.
+    assert!(v.select(0));
+    assert!(!v.bots_empty_visible());
+    assert!(v.explore.showing_bots(), "Bots sidebar stays open");
+
+    // Re-selecting Bots brings the embedded New bot surface back.
+    assert!(v.show_navigator(crate::panes::explore::NavigatorMode::Bots));
+    assert!(v.bots_empty_visible());
+
+    // Clicking the already-active tab also dismisses it so the tab is reachable.
+    let active = v.tabs().active();
+    assert!(v.select(active));
+    assert!(!v.bots_empty_visible());
+}

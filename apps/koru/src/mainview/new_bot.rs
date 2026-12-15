@@ -60,6 +60,10 @@ pub(super) struct FirstBot {
     /// `RefCell` lets read-only accessibility and cursor queries lazily seed it
     /// for the current workspace without spawning threads or touching disk.
     pub(super) embedded: RefCell<Option<(Box<NewBotDialog>, koru_store_core::ids::WorkspaceId)>>,
+    /// Set when the user switches to or opens a tab while the empty Bots
+    /// surface is standing, so the tab they asked for is not hidden behind it.
+    /// Cleared when returning to (or re-clicking) the Bots rail view.
+    pub(super) embedded_dismissed: bool,
     /// **The window's one face clock.** Every face in the roster and in a
     /// Bot tab's header is posed from it, so they share one deadline.
     pub(super) faces: koru_draw::face::FaceClock,
@@ -492,6 +496,7 @@ impl MainView {
         crate::bots::shown()
             && self.sidebar.is_open()
             && self.explore.showing_bots()
+            && !self.first_bot.embedded_dismissed
             && self.current_workspace().is_some()
             && !self.profile_wait_visible()
             && {
@@ -505,6 +510,27 @@ impl MainView {
                 self.tabs().active_tab().view,
                 TabView::Bot(_) | TabView::Settings(_) | TabView::Feedback(_) | TabView::Trash(_)
             )
+    }
+
+    /// Hide the embedded *New bot* surface when the user switches to or opens
+    /// a tab, so the tab they chose is immediately visible instead of staying
+    /// covered by the empty Bots screen. Returns whether the surface was
+    /// visible.
+    pub(super) fn dismiss_bots_empty(&mut self) -> bool {
+        let was_visible = self.bots_empty_visible();
+        if self.explore.showing_bots() {
+            self.first_bot.embedded_dismissed = true;
+        }
+        was_visible
+    }
+
+    /// Allow the embedded *New bot* surface to show again (when the user
+    /// selects or re-selects the Bots rail view). Returns whether it became
+    /// visible.
+    pub(super) fn reveal_bots_empty(&mut self) -> bool {
+        let was_dismissed = self.first_bot.embedded_dismissed;
+        self.first_bot.embedded_dismissed = false;
+        was_dismissed && self.bots_empty_visible()
     }
 
     /// Whether the embedded surface currently owns keyboard focus (not the

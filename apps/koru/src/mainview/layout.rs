@@ -572,6 +572,7 @@ impl MainView {
                     Mode::Socials => self.explore.show_socials(),
                     Mode::Bots => self.explore.show_bots(),
                 }
+                self.reveal_bots_empty();
                 self.sync_code_visibility();
                 self.explore_stale = true;
             }
