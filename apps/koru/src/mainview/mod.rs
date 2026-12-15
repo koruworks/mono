@@ -4701,6 +4701,7 @@ impl MainView {
     }
 
     fn select(&mut self, i: usize) -> bool {
+        let dismissed_bots_empty = self.dismiss_bots_empty();
         if i != self.tabs().active()
             && let Some(surface) = self.bot_work_surface_mut()
         {
@@ -4713,7 +4714,7 @@ impl MainView {
             self.record_jump();
         }
         if !self.tabs_mut().select(i) {
-            return false;
+            return dismissed_bots_empty;
         }
         self.dismiss_stale_assignment_pane();
         self.sync_metrics();
@@ -12574,7 +12575,12 @@ impl MainView {
             let shut = !door && self.explore.close_popover();
             let was_code =
                 self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
+            let hit_app = matches!(
+                self.explore.rail_hit(self.rail_area(), x, y),
+                Some(crate::panes::sidebar::apps_rail::Hit::App(_))
+            );
             let out = self.explore.apps_rail_mouse_down(self.rail_area(), x, y);
+            let revealed_bots_empty = hit_app && self.reveal_bots_empty();
             let now_code =
                 self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
             self.sync_code_visibility();
@@ -12585,7 +12591,7 @@ impl MainView {
             };
             let applied = self.apply(ws, out);
             let resized = self.sync_sidebar_mode_width();
-            return applied || shut || resized || opened_home;
+            return applied || shut || resized || opened_home || revealed_bots_empty;
         }
         if hit == Hit::Sidebar {
             // Reached only by a press that landed in the column, so it is on
@@ -21800,6 +21806,7 @@ impl MainView {
             self.select(i);
             return true;
         }
+        self.dismiss_bots_empty();
         self.record_jump();
         self.tabs_mut().push(Tab::home());
         self.slides_mut().clear();
@@ -22105,6 +22112,7 @@ impl MainView {
             }
         }
         self.retain_rail_focus(rail_focus);
+        self.reveal_bots_empty();
         self.sync_code_visibility();
         self.explore_stale = true;
         self.sync_sidebar_mode_width();

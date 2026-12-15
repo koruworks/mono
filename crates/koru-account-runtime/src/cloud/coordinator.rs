@@ -628,6 +628,15 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         self.failure_code = None;
         self.retry_at_millis = None;
         self.publish_progress();
+        if !self.host.is_ready() {
+            tracing::info!(
+                target: "koru_cloud",
+                "cloud pass: local Store control channel is not ready yet; deferring pass"
+            );
+            self.stage = Stage::Connecting;
+            self.settle(clock, Some(Failure::Unavailable));
+            return;
+        }
         let mut failure: Option<Failure> = None;
 
         // **Replay the last check rather than repeat it**, when nothing asked
