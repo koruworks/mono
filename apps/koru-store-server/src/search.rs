@@ -283,11 +283,19 @@ pub fn spawn(
             if let Err(why) = indexer.index().warm_fuzzy_vocabulary() {
                 tracing::error!("the fuzzy vocabulary could not be warmed: {why}");
             }
+            // Publish once at startup, after every busy tick, and once more on
+            // the first settled idle tick so `/v1/debug/search` stays current
+            // without running `COUNT(*)` over `documents`/`fragments` four
+            // times a second while idle.
+            let mut stats_dirty = true;
             while !stop.load(std::sync::atomic::Ordering::Acquire) {
                 let now = koru_store_core::model::Timestamp::now().millis();
                 let busy = indexer.tick(now);
-                if let Ok(mut slot) = published.lock() {
-                    *slot = report(&search.stats());
+                if busy || stats_dirty {
+                    if let Ok(mut slot) = published.lock() {
+                        *slot = report(&search.stats());
+                    }
+                    stats_dirty = busy;
                 }
                 if !busy {
                     // A vocabulary that has lost a fifth of its terms is worth

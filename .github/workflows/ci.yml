@@ -436,6 +436,13 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $packages.Count -eq 0) {
             throw 'Failed to select test shard ${{ matrix.shard }}/${{ matrix.total }}'
           }
+          if ($packages -contains 'koru-store-server') {
+            # `koru-store-server --test reading_privacy` spawns the sibling
+            # `koru-read-worker` binary from `target/debug/`; sharded runs
+            # do not build it unless it happens to share this shard.
+            cargo build -p koru-read-worker --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $pkgArgs = @()
           foreach ($pkg in $packages) { $pkgArgs += @('-p', $pkg) }
           Write-Host "Running cargo test for $($packages.Count) packages in shard ${{ matrix.shard }}/${{ matrix.total }}"
