@@ -802,7 +802,7 @@ impl LauncherSurface {
     fn verdict(&self, build: &mut Builder) -> (Section, Vec<Link>) {
         let lang = koru_i18n::current();
         let say = |title: String, detail: Option<String>| Section::Message { title, detail };
-        if self.replacing_results() {
+        if self.first_answer_pending() {
             return (
                 say(t(lang, Word::LchSearching).to_owned(), None),
                 Vec::new(),
@@ -830,7 +830,11 @@ impl LauncherSurface {
                 Vec::new(),
             );
         }
-        let typed = self.query.raw_text().trim();
+        // The words that were looked for, which may be a letter behind.
+        let typed = match &self.answered {
+            Some(answered) if self.replacing_results() => answered.words.as_str(),
+            _ => self.query.raw_text().trim(),
+        };
         let title = if self.archived_only {
             t(lang, Word::LchNoneArchived).to_owned()
         } else if self.create_shown() {

@@ -324,3 +324,79 @@ fn ai_result_keeps_exact_block_identity_and_can_be_excluded_immediately() {
         }
     ));
 }
+
+/// Every key asks again. The page emptied to *Searching…* and filled again
+/// each time: its heading, the places left to look and the line about pictures
+/// all went and came back.
+#[test]
+fn the_page_stands_still_between_the_answers_to_two_keys() {
+    let (reader, response_tx, _request_rx) = SearchReader::test_pair();
+    let mut surface = in_app(LauncherFrame::Compact);
+    surface.reader = Some(reader);
+    let (profile, workspace) = (ProfileId::new(), WorkspaceId::new());
+    with_catalog(&mut surface, profile, workspace);
+    surface.scope = SearchScope::Workspace {
+        profile,
+        workspace,
+        name: "Roadmap".into(),
+    };
+    surface
+        .offer
+        .answered(offer::tests::offered(), Instant::now());
+
+    let nothing = |seq| SearchReadResponse {
+        seq,
+        result: SearchReadResult::Page {
+            append: false,
+            result: Ok(SearchResponse {
+                page: SearchPage {
+                    hits: Vec::new(),
+                    next_offset: None,
+                    updating_workspaces: Vec::new(),
+                    corrected_query: None,
+                    reading: Some(koru_store_wire::search::ReadingCounts {
+                        unread: 1,
+                        total: 1,
+                        needs_reader: 1,
+                        not_here: 0,
+                        offer: true,
+                    }),
+                    request_seq: seq,
+                },
+                facets: None,
+                recent_queries: None,
+            }),
+        },
+    };
+    // What is under the search box: the first new thing's place, and the line
+    // about pictures.
+    let under = |surface: &mut LauncherSurface| {
+        let task = middle_of(surface, view::Press::Stop(Stop::Create(0)));
+        (task, surface.offer_view().map(|line| line.sentence))
+    };
+
+    type_str(&mut surface, "cal");
+    assert!(surface.first_answer_pending());
+    response_tx.send(nothing(surface.request_seq)).unwrap();
+    assert!(surface.apply_ready_reads());
+    let before = under(&mut surface);
+    assert!(before.1.is_some(), "the line about pictures is there");
+
+    type_str(&mut surface, "l");
+    assert!(surface.replacing_results());
+    assert_eq!(under(&mut surface), before, "waiting moves nothing");
+    let answered = surface.answered.as_ref().map(|old| old.words.as_str());
+    assert_eq!(
+        answered,
+        Some("cal"),
+        "nothing is claimed about the new word"
+    );
+
+    response_tx.send(nothing(surface.request_seq)).unwrap();
+    assert!(surface.apply_ready_reads());
+    assert_eq!(under(&mut surface), before);
+
+    // Looking somewhere else is another question.
+    surface.toggle_deleted_pages();
+    assert!(surface.first_answer_pending());
+}

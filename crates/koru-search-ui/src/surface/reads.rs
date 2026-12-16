@@ -140,6 +140,7 @@ impl LauncherSurface {
         if matches!(self.scope, SearchScope::Global) && !self.catalog_ready && self.reader.is_some()
         {
             self.pending_read = None;
+            self.answered = None;
             self.set_replacing(Some(self.request_seq));
             return;
         }
@@ -171,8 +172,19 @@ impl LauncherSurface {
         // new query text.
         self.page.next_offset = None;
         self.next_cursor = None;
-        self.page.updating_workspaces.clear();
         self.page.corrected_query = None;
+        // What the page says besides its rows stays too, while only the words
+        // changed: taken away and put back on every key, it flickers. An
+        // answer about another place says nothing about this one.
+        let looked = without_words(query.clone());
+        if self
+            .answered
+            .as_ref()
+            .is_none_or(|old| old.looked != looked)
+        {
+            self.answered = None;
+            self.page.updating_workspaces.clear();
+        }
         self.request_read(SearchReadKind::FederatedPage {
             query,
             append: false,
@@ -208,6 +220,19 @@ impl LauncherSurface {
     pub(crate) fn set_replacing(&mut self, seq: Option<u64>) {
         self.pending_replace = seq;
         self.replacing_since = seq.map(|_| self.replacing_since.unwrap_or_else(Instant::now));
+        if seq.is_none() {
+            // Every edit asks again, so the answer is to the words there now.
+            self.answered = Some(Answered {
+                words: self.query.raw_text().trim().to_owned(),
+                looked: without_words(self.search_query(0)),
+            });
+        }
+    }
+
+    /// Nothing on screen answers the question being asked: the first one, or
+    /// one about another place.
+    pub(crate) fn first_answer_pending(&self) -> bool {
+        self.replacing_results() && self.answered.is_none()
     }
 
     pub(crate) fn replacing_results(&self) -> bool {
@@ -579,5 +604,14 @@ impl LauncherSurface {
 
     pub(crate) fn filters_resettable(&self) -> bool {
         self.filters.active() || self.archived_only || self.lifecycle != LifecycleFilter::Live
+    }
+}
+
+/// `query` as it would be with any other words.
+fn without_words(query: SearchQuery) -> SearchQuery {
+    SearchQuery {
+        text: String::new(),
+        request_seq: 0,
+        ..query
     }
 }

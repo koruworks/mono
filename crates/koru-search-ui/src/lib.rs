@@ -283,6 +283,9 @@ pub struct LauncherSurface {
     pending_replace: Option<u64>,
     /// Since when the rows on screen have been an older answer's.
     replacing_since: Option<Instant>,
+    /// What the page on screen answers, which is what its words are about
+    /// until the next answer. `None` while it answers another kind of question.
+    answered: Option<Answered>,
     /// The footer says *Searching…*.
     said_searching: bool,
     /// The lifecycle catalog is read on the background channel. While it is
@@ -296,6 +299,13 @@ pub struct LauncherSurface {
     offer: offer::Offer,
     target: Option<Target>,
     window_request: Option<WindowRequest>,
+}
+
+/// The question a page answers.
+struct Answered {
+    words: String,
+    /// Where it looked and what it left out, without the words.
+    looked: SearchQuery,
 }
 
 impl Default for LauncherSurface {

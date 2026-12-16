@@ -238,6 +238,7 @@ impl LauncherSurface {
             pending_read: None,
             pending_replace: None,
             replacing_since: None,
+            answered: None,
             said_searching: false,
             pending_catalog: reader.is_some(),
             selection_restore: session.selection,

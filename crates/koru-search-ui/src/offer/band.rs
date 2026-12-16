@@ -21,10 +21,11 @@ pub(crate) fn offer_style(action: offer::LineAction) -> koru_ui::ActionStyle {
 /// ([`elements`]'s tree).
 impl LauncherSurface {
     /// The line this page shows, or `None`. Never over the landing page,
-    /// a warning, or a page still being replaced; below *No results* only on
-    /// the real verdict, not while a workspace is still indexing.
+    /// a warning, or before the first answer; below *No results* only on the
+    /// real verdict, not while a workspace is still indexing.
     pub(crate) fn offer_view(&self) -> Option<offer::LineView> {
-        if self.query.is_empty() || self.warning_message().is_some() || self.replacing_results() {
+        if self.query.is_empty() || self.warning_message().is_some() || self.first_answer_pending()
+        {
             return None;
         }
         let with_results = !self.page.hits.is_empty();

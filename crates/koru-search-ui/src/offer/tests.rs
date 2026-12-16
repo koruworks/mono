@@ -27,7 +27,7 @@ fn terms() -> ReaderTerms {
     }
 }
 
-fn offered() -> ReaderState {
+pub(crate) fn offered() -> ReaderState {
     ReaderState {
         offer: Some(terms()),
         catalog: CatalogState {
