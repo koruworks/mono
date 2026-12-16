@@ -187,6 +187,8 @@ pub(crate) struct RowContent {
     pub due: Option<String>,
     pub place: Words,
     pub place_w: f32,
+    /// The keys that do the same without going to it.
+    pub chord: Option<KeyChipLeaf>,
 }
 
 /// Words no chat took, and the two things to do with them.
@@ -734,6 +736,9 @@ fn list_row(spec: Row, height: f32) -> El {
     }
     if content.place_w > 0.0 {
         el = el.child(line("Row place", content.place, content.place_w, false));
+    }
+    if let Some(chord) = content.chord {
+        el = el.child(leaf("Row chord", chord).decorative());
     }
     el
 }

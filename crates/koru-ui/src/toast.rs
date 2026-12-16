@@ -858,7 +858,7 @@ impl Toast {
                 let colour = if self.line_hover == Some(index) {
                     p.on_accent
                 } else {
-                    p.accent
+                    p.bubble_accent
                 };
                 scene::draw_layout(
                     scene,
@@ -884,7 +884,7 @@ impl Toast {
                     let colour = if self.hover == Some(hit) {
                         p.on_accent
                     } else {
-                        p.accent
+                        p.bubble_accent
                     };
                     scene::draw_layout(
                         scene,

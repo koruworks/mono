@@ -2817,6 +2817,61 @@ impl View for ManagerView {
         }
     }
 
+    fn begin_image_import(
+        &mut self,
+        ws: &WorkspaceDoc,
+        ticket: koru_workspace_host::ImageTicket,
+        place: &koru_workspace_host::ImagePlace,
+    ) {
+        match self {
+            Self::Container(v) => v.begin_image_import(ws, ticket, place),
+            Self::Document(v) => v.begin_image_import(ws, ticket, place),
+            Self::Task(t) => t.page_mut().begin_image_import(ws, ticket, place),
+        }
+    }
+
+    fn size_image_import(
+        &mut self,
+        ticket: koru_workspace_host::ImageTicket,
+        sizes: &[(u32, u32)],
+    ) {
+        match self {
+            Self::Container(v) => v.size_image_import(ticket, sizes),
+            Self::Document(v) => v.size_image_import(ticket, sizes),
+            Self::Task(t) => t.page_mut().size_image_import(ticket, sizes),
+        }
+    }
+
+    fn finish_image_import(
+        &mut self,
+        ws: &mut WorkspaceDoc,
+        ticket: koru_workspace_host::ImageTicket,
+        place: koru_workspace_host::ImagePlace,
+        images: &[koru_workspace_host::PastedImage],
+    ) {
+        match self {
+            Self::Container(v) => v.finish_image_import(ws, ticket, place, images),
+            Self::Document(v) => v.finish_image_import(ws, ticket, place, images),
+            Self::Task(t) => t.page_mut().finish_image_import(ws, ticket, place, images),
+        }
+    }
+
+    fn end_image_import(&mut self, ticket: koru_workspace_host::ImageTicket) -> bool {
+        match self {
+            Self::Container(v) => v.end_image_import(ticket),
+            Self::Document(v) => v.end_image_import(ticket),
+            Self::Task(t) => t.page_mut().end_image_import(ticket),
+        }
+    }
+
+    fn image_mip_side(&self) -> Option<koru_workspace_host::ImageMipSide> {
+        match self {
+            Self::Container(v) => v.image_mip_side(),
+            Self::Document(v) => v.image_mip_side(),
+            Self::Task(t) => t.page().image_mip_side(),
+        }
+    }
+
     fn paste_rich(
         &mut self,
         ws: &mut WorkspaceDoc,

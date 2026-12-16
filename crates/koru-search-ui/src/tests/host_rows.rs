@@ -166,7 +166,8 @@ fn a_date_at_the_end_is_taken_by_the_task_and_shown_on_it() {
     assert_eq!(surface.create_rows()[0].due, None);
 }
 
-/// **Chords take the typed words with them**, a chat's unsent.
+/// **Chords take the typed words with them**, and do what the row that shows
+/// them does.
 #[test]
 fn a_chord_makes_its_thing_from_the_typed_words() {
     let mut surface = command_bar();
@@ -184,12 +185,12 @@ fn a_chord_makes_its_thing_from_the_typed_words() {
         Some(a_task("fix login"))
     );
     chord(&mut surface, "c");
+    let asked = create(&mut surface).map(|(create, _)| create);
+    assert_eq!(asked, Some(surface.create_rows()[2].create.clone()));
     assert_eq!(
-        surface.take_action(),
-        Some(LauncherAction::New {
-            item: NewItem::Chat,
-            words: Some("fix login".into()),
-            disposition: Disposition::CurrentWindow,
+        asked,
+        Some(Create::Ask {
+            text: "fix login".into()
         })
     );
 }

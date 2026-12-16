@@ -102,6 +102,10 @@ impl KeyChipLeaf {
         let width = KeyChip::width(engine, &text);
         Self { text, width }
     }
+
+    pub fn width(&self) -> f32 {
+        self.width
+    }
 }
 
 impl Leaf for KeyChipLeaf {

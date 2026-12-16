@@ -345,7 +345,12 @@ fn ctrl_shift_w_does_not_close_a_standalone_document_window() {
 #[test]
 fn every_view_method_the_container_implements_is_forwarded() {
     let container = include_str!("../mainview/mod.rs");
+    // From its own impl on: `DocumentPane` stands before it in the same file,
+    // and five picture calls it forwards were taken for this one's.
     let manager = include_str!("../manager_view.rs");
+    let manager = &manager[manager
+        .find("impl View for ManagerView")
+        .expect("the window's own impl")..];
 
     // Only what the *trait* declares: `MainView` also has private helpers whose
     // names look the same, and forwarding one of those would not compile.

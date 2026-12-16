@@ -170,7 +170,8 @@ pub(crate) enum Offered {
 pub(crate) struct CreateRow {
     pub create: Create,
     pub part: &'static str,
-    pub glyph: char,
+    /// The tile that makes the same thing, and so whose chord does.
+    pub item: NewItem,
     pub title: String,
     /// The date read from the end of the words.
     pub due: Option<String>,
@@ -275,7 +276,7 @@ impl LauncherSurface {
                 title: fill(t(lang, Word::LchNewTaskNamed), &[title]),
                 due: due.map(|due| due_words(due, now)),
                 part: "create-task",
-                glyph: NewItem::Task.glyph(),
+                item: NewItem::Task,
                 place: self.tile_default(NewItem::Task),
                 create,
             });
@@ -284,7 +285,7 @@ impl LauncherSurface {
             title: fill(t(lang, Word::LchNewDocumentNamed), &[&words]),
             due: None,
             part: "create-document",
-            glyph: NewItem::Document.glyph(),
+            item: NewItem::Document,
             place: String::new(),
             create: Create::Document {
                 title: words.clone(),
@@ -295,7 +296,7 @@ impl LauncherSurface {
                 title: fill(t(lang, Word::LchAskNamed), &[&words]),
                 due: None,
                 part: "create-ask",
-                glyph: NewItem::Chat.glyph(),
+                item: NewItem::Chat,
                 place: String::new(),
                 create: Create::Ask { text: words },
             });
@@ -312,9 +313,10 @@ impl LauncherSurface {
         1 + usize::from(NewItem::Task.offered()) + usize::from(NewItem::Chat.offered())
     }
 
-    /// A tile pressed, or its chord. **Words typed this time go with it**: a
-    /// document and a task take them as their name, a chat gets them in its
-    /// message box. The last search offered again is not such words.
+    /// A tile pressed, or its chord. **Words typed this time go with it**, the
+    /// way the row that shows the chord takes them: a document and a task as
+    /// their name, a chat as its question. The last search offered again is not
+    /// such words.
     pub(crate) fn start(&mut self, item: NewItem, disposition: Disposition) {
         let words = self.typed_words();
         if words.is_some() {
@@ -327,6 +329,10 @@ impl LauncherSurface {
             },
             (NewItem::Task, Some(words)) => LauncherAction::Create {
                 create: task_of(&words, (self.clock)()),
+                disposition,
+            },
+            (NewItem::Chat, Some(text)) => LauncherAction::Create {
+                create: Create::Ask { text },
                 disposition,
             },
             (item, words) => LauncherAction::New {

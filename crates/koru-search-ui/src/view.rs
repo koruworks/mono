@@ -739,6 +739,7 @@ impl LauncherSurface {
                 }),
                 None,
                 Words::plain(age),
+                None,
             )
         });
         Row {
@@ -891,13 +892,15 @@ impl LauncherSurface {
         excerpt: Option<Excerpt>,
         due: Option<String>,
         place: Words,
+        chord: Option<KeyChipLeaf>,
     ) -> RowContent {
         // The date's chip: its icon, its insets and the gaps round them.
         let due_w = due.as_ref().map_or(0.0, |due| {
             Words::plain(due.clone()).width(&mut self.engine, theme::roles::META) + 44.0
         });
+        let chord_w = chord.as_ref().map_or(0.0, |chord| chord.width() + 10.0);
         // The row's insets, the mark, and the gap after it.
-        let room = (self.list_width() - 20.0 - 26.0 - due_w).max(1.0);
+        let room = (self.list_width() - 20.0 - 26.0 - due_w - chord_w).max(1.0);
         let place_w = if place.text.is_empty() {
             0.0
         } else {
@@ -920,6 +923,7 @@ impl LauncherSurface {
             due,
             place,
             place_w,
+            chord,
         }
     }
 
@@ -969,7 +973,7 @@ impl LauncherSurface {
                 text: place,
             };
             let mark = self.hit_mark(&hit);
-            self.row_content(mark, title, excerpt, None, place)
+            self.row_content(mark, title, excerpt, None, place, None)
         });
         Row {
             key,
@@ -1019,6 +1023,7 @@ impl LauncherSurface {
                 None,
                 None,
                 Words::default(),
+                None,
             )
         });
         Row {
@@ -1069,7 +1074,7 @@ impl LauncherSurface {
                 ),
                 text: name,
             };
-            self.row_content(mark, title, None, None, Words::plain(detail))
+            self.row_content(mark, title, None, None, Words::plain(detail), None)
         });
         Row {
             key,
@@ -1096,12 +1101,15 @@ impl LauncherSurface {
         .collect::<Vec<_>>()
         .join(", ");
         let content = build.row_in_sight().then(|| {
+            let chord = self.tile_chord(row.item);
+            let chord = self.chord_chip(chord);
             self.row_content(
-                Mark::Glyph(row.glyph),
+                Mark::Glyph(row.item.glyph()),
                 Words::plain(row.title),
                 None,
                 row.due,
                 Words::plain(row.place),
+                chord,
             )
         });
         Row {
