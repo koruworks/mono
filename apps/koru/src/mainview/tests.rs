@@ -476,11 +476,13 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         "Import started".into(),
         koru_workspace_host::ImportNoticeProgress::Indeterminate,
     ));
-    assert!(matches!(
-        v.toast.as_ref().map(|(_, payload)| payload),
-        Some(ToastPayload::ImportProgress)
-    ));
-    assert_eq!(v.toast.as_ref().unwrap().0.action(), Some("Stop"));
+    assert_eq!(v.import_toast.as_ref().unwrap().action(), Some("Stop"));
+
+    // A separate notice (e.g. Cloud sync paused) uses `self.toast` and must
+    // never overwrite or hide the active import progress bar.
+    assert!(v.show_cloud_note_limit_notice());
+    assert!(v.toast.is_some());
+    assert!(v.import_toast.is_some());
 
     assert!(View::update_import_progress(
         &mut v,
@@ -488,7 +490,7 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         koru_workspace_host::ImportNoticeProgress::Determinate(0.5),
     ));
     assert_eq!(
-        v.toast.as_ref().unwrap().0.message(),
+        v.import_toast.as_ref().unwrap().message(),
         "Importing content… Converting 50%"
     );
 
@@ -497,18 +499,21 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         "Importing content… Canceling".into(),
     ));
     assert_eq!(
-        v.toast.as_ref().unwrap().0.message(),
+        v.import_toast.as_ref().unwrap().message(),
         "Importing content… Canceling"
     );
-    assert_eq!(v.toast.as_ref().unwrap().0.action(), None);
+    assert_eq!(v.import_toast.as_ref().unwrap().action(), None);
 
-    v.toast = None;
+    v.import_toast = None;
     assert!(View::update_import_progress(
         &mut v,
         "Importing content… Converting 75%".into(),
         koru_workspace_host::ImportNoticeProgress::Determinate(0.75),
     ));
-    assert!(v.toast.is_none(), "a worker update must not reopen it");
+    assert!(
+        v.import_toast.is_none(),
+        "a worker update must not reopen it"
+    );
 }
 
 #[test]

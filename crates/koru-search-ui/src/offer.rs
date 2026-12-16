@@ -93,6 +93,7 @@ pub(crate) const STATE_FRESH: Duration = Duration::from_secs(30);
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LineAction {
     TurnOn,
+    TurnOff,
     NotNow,
     Stop,
     TryAgain,
@@ -103,6 +104,7 @@ impl LineAction {
     pub fn label(self, lang: Lang) -> &'static str {
         match self {
             Self::TurnOn => t(lang, Key::ReaderTurnOn),
+            Self::TurnOff => t(lang, Key::SettingsReaderTurnOff),
             Self::NotNow => t(lang, Key::ReaderNotNow),
             // The words voice's download uses for its own Stop.
             Self::Stop => t(lang, Key::VoiceStop),
@@ -162,7 +164,11 @@ pub(crate) fn view(
         // of the unread counts, which is the part that mattered.
         return None;
     }
-    (left > 0).then(|| quiet(still_reading(lang, left, counts.total)))
+    (left > 0).then(|| LineView {
+        sentence: still_reading(lang, left, counts.total),
+        actions: vec![LineAction::TurnOff],
+        fraction: None,
+    })
 }
 
 /// **What a search that found nothing shows in place of *No results*** while
@@ -466,6 +472,7 @@ pub(crate) enum ReaderCommand {
     Read,
     /// **Turn on** or **Try again**: the terms the person was shown.
     Install(InstallReader),
+    TurnOff,
     Stop,
     Decline,
 }
@@ -577,6 +584,7 @@ impl Offer {
                     from: InstallFrom::Offer,
                 }))
             }
+            LineAction::TurnOff => Some(ReaderCommand::TurnOff),
             LineAction::NotNow => Some(ReaderCommand::Decline),
             LineAction::Stop => Some(ReaderCommand::Stop),
         }
