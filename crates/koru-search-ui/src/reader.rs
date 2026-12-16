@@ -367,6 +367,7 @@ impl SearchReader {
                                     ReaderCommand::Install(request) => {
                                         store.install_reader(request)
                                     }
+                                    ReaderCommand::TurnOff => store.turn_reader_off(),
                                     ReaderCommand::Stop => store.stop_reader_install(),
                                     ReaderCommand::Decline => store.decline_reader(),
                                 }

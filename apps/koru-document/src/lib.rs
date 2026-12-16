@@ -2753,6 +2753,48 @@ impl BuiltInDocument {
         }
     }
 
+    /// Capture the focused row or selection for the `AssignToBot` keyboard
+    /// shortcut (`Ctrl+Shift+A`).
+    ///
+    /// Refuses read-only views, open overlays/find bars/viewers/confirmations,
+    /// and non-context menus. Dismisses an open right-click context menu first
+    /// so pressing the chord while that menu shows its hint goes straight to
+    /// the Bot picker. Returns `(node, excerpt, is_title_document, caret_rect)`.
+    pub fn request_keyboard_bot_assignment(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<(NodeId, String, bool, Option<Rect>)> {
+        if !koru_features::bots()
+            || !self.owns_document(ws)
+            || self.editor.view.read_only
+            || self.confirm.is_some()
+            || self.viewer.is_some()
+            || self.search.is_open()
+            || self.editor.view.overlay.is_open()
+            || !self.editor.view.active
+        {
+            return None;
+        }
+        match self.menu {
+            None => {}
+            Some(OpenMenu::Context(_)) => self.finish_assignment_flyout(),
+            Some(_) => return None,
+        }
+        let body = &self.editor.body;
+        let node = body.rows.get(body.focus).map(|row| row.id)?;
+        let caret = Editing::caret_screen_rect(&self.editor);
+        let is_title = body.focus_is_title()
+            && body.text_selection_span().is_none()
+            && body.selected_ids().len() <= 1;
+        if is_title {
+            let title = koru_editor::objective::row_words(ws, node);
+            return Some((node, title, true, caret));
+        }
+        Editing::request_bot_assignment(&mut self.editor, ws, node, None);
+        let (target, excerpt, _) = self.editor.view.wants_assignment.take()?;
+        Some((target, excerpt, false, caret))
+    }
+
     fn menu_key(&mut self, ws: &mut WorkspaceDoc, key: &Key) -> bool {
         let rows = self.menu_rows(ws);
         match key {
@@ -2973,6 +3015,14 @@ impl BuiltInDocument {
                             } = self;
                             spelling.add_to_workspace(editor, &snap.word);
                         }
+                        None
+                    }
+                    Some(context_menu::Choice::SpellingDisable) => {
+                        self.context_spelling = None;
+                        let Self {
+                            spelling, editor, ..
+                        } = self;
+                        spelling.disable(editor);
                         None
                     }
                     Some(context_menu::Choice::Open) => {

@@ -183,7 +183,7 @@ pub use attachments::{AttachmentOpenRequest, AttachmentPreview};
 pub use composer::{ChatComposer, ComposedMessage};
 pub use composer_plus::ComputerPickerKind;
 pub use composer_plus::WorkspaceImportRequest;
-pub use dictation::{DictationPress, DictationShown};
+pub use dictation::{DictationDownload, DictationPress, DictationShown};
 /// What a host feeds the composer's `@` picker beside the pages
 /// ([`ChatSurface::set_mention_choices`]): the editor's own generic section.
 pub use koru_editor::components::entity_picker::{ExtraChoice, ExtraSection};
@@ -321,6 +321,11 @@ const COMPOSER_TOOLBAR_H: f32 = BUTTON_H;
 /// chrome field padding, 7 px, which left the words flush with the border.
 const COMPOSER_PAD_X: f32 = 12.0;
 const COMPOSER_PAD_TOP: f32 = 6.0;
+/// Stacked (two-row) composer text insets: double top breathing room and wider
+/// horizontal inset so the first line stays comfortably clear of the 18 px
+/// rounded top corners while the toolbar row below keeps `COMPOSER_PAD_X`.
+const COMPOSER_STACKED_TEXT_PAD_X: f32 = 16.0;
+const COMPOSER_STACKED_TEXT_PAD_TOP: f32 = 12.0;
 const COMPOSER_TEXT_GAP: f32 = 6.0;
 const COMPOSER_PAD_BOTTOM: f32 = 8.0;
 /// Bottom breathing room beneath the docked composer pill.
@@ -2631,7 +2636,11 @@ impl ChatSurface {
         }
         if !self.showing_setup()
             && self.composer_text_rect().contains(p.0, p.1)
-            && self.composer.over_inline_pill()
+            && (self.composer.over_inline_pill()
+                || self.dictation_downloading()
+                || self
+                    .dictation_switch_link_for_host_test()
+                    .is_some_and(|r| r.contains(p.0, p.1)))
         {
             return CursorIcon::Default;
         }
@@ -3510,6 +3519,11 @@ impl ChatSurface {
         if let Some(handled) = self.picker_mouse_down(x, y) {
             return handled;
         }
+        // The Routine filter / Clear all popover floats over the conversation
+        // and composer: its rows take the press, and a press outside closes it.
+        if let Some(handled) = self.review_menu_press(x, y) {
+            return handled;
+        }
         if let Some(handled) = self.strip_mouse_down(x, y) {
             return handled;
         }
@@ -3968,6 +3982,7 @@ impl ChatSurface {
             changed = true;
         }
         changed |= self.close_microphones();
+        changed |= self.dismiss_review_menu();
         if self.destination_open.take().is_some() {
             changed = true;
         }
@@ -7639,28 +7654,59 @@ impl ChatSurface {
         let review_width = review_label
             .as_ref()
             .map_or(0.0, |label| self.review_control_width(label));
+        let right = if self.dictation_pill_active() {
+            let width = self.dictation_pill_width(Instant::now());
+            composer_shell::RightControls::Pill {
+                name: self.dictation_pill_name(),
+                width,
+            }
+        } else {
+            composer_shell::RightControls::Idle {
+                microphone: self
+                    .dictation
+                    .offered
+                    .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiDictate)),
+            }
+        };
         let compact_width = available
             - review_width
-            - composer_shell::controls_width(self.dictation.offered)
+            - composer_shell::controls_width_for(&right)
             - COMPOSER_PAD_X * 2.0;
         let inline = self.transcript.as_ref().is_some_and(|transcript| {
             agents::is_agent_provider(&transcript.chat.current_model.provider)
         }) && self.strip_band() == 0.0
-            && !self.dictating()
+            && !self.dictating_compact_with_draft()
             && compact_width >= 80.0
             && self.composer.fits_single_line(compact_width);
+        let band = self.strip_band();
+        let text_pad_x = if inline {
+            COMPOSER_PAD_X
+        } else {
+            COMPOSER_STACKED_TEXT_PAD_X
+        };
+        let text_pad_top = if !inline && band == 0.0 {
+            COMPOSER_STACKED_TEXT_PAD_TOP
+        } else {
+            COMPOSER_PAD_TOP
+        };
+        let stacked_available = (width - text_pad_x * 2.0).max(1.0);
         // One to eight visual lines of the composer's own text, then it
         // scrolls — measured by the editor at this width.
         let text_h = self
             .composer
             .text_height(
-                if inline { compact_width } else { available }.max(1.0),
+                if inline {
+                    compact_width
+                } else {
+                    stacked_available
+                }
+                .max(1.0),
                 COMPOSER_MIN_LINES,
                 COMPOSER_MAX_LINES,
             )
             .ceil();
-        let height = self.strip_band()
-            + COMPOSER_PAD_TOP
+        let height = band
+            + text_pad_top
             + text_h
             + COMPOSER_TEXT_GAP
             + if inline { 0.0 } else { COMPOSER_TOOLBAR_H }
@@ -7681,16 +7727,14 @@ impl ChatSurface {
         };
         let rect = Rect::new(content.x, y, width, height);
         self.composer_hit_rect = rect;
-        self.composer_shell = Some(composer_shell::layout_with_review(
+        self.composer_shell = Some(composer_shell::layout_with_controls(
             rect,
             self.strip_band(),
             text_h,
             inline,
             koru_i18n::t(self.lang, koru_i18n::Key::AiComposerAddContext),
             self.send_button_name(),
-            self.dictation
-                .offered
-                .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiDictate)),
+            right,
             review_name
                 .as_ref()
                 .map(|label| (label.as_str(), review_width)),
@@ -7715,7 +7759,8 @@ impl ChatSurface {
             self.viewport.w,
             (text.y + text.h - top).max(1.0),
         );
-        self.composer.place(text, panels);
+        self.composer
+            .place_with_padding(text, panels, text_pad_x, text_pad_top);
         rect
     }
 
@@ -8707,10 +8752,32 @@ impl ChatSurface {
         // One caret at a time: none here while the host's own content in
         // the empty transcript holds the keyboard.
         let focused = self.focus == Focus::Composer && !self.host_holds_keyboard();
-        // An attached result card asks about that result, by the Bot's name.
-        let placeholder = self
-            .review_placeholder()
-            .unwrap_or_else(|| koru_i18n::t(self.lang, self.composer_placeholder_key()).to_owned());
+        if self.dictation_downloading() {
+            self.composer.set_focused(false);
+            self.composer.draw(canvas, root, false, self.pointer, "");
+            let inner = self.composer.inner_rect();
+            self.draw_dictation_download_row(canvas, root, inner);
+            return;
+        }
+        if self.dictating_compact_empty() {
+            self.composer.set_focused(focused);
+            self.composer
+                .draw(canvas, root, focused && caret_on, self.pointer, "");
+            let inner = self.composer.inner_rect();
+            self.draw_dictation_batch_hint(canvas, root, inner, false);
+            return;
+        }
+        // An attached result card asks about that result, by the Bot's name;
+        // active realtime/finishing dictation substitutes its own calm cue.
+        let placeholder = if self.dictating_finishing() {
+            koru_i18n::t(self.lang, koru_i18n::Key::AiDictationAddingWords).to_owned()
+        } else if self.dictating_realtime() {
+            koru_i18n::t(self.lang, koru_i18n::Key::AiDictationListening).to_owned()
+        } else {
+            self.review_placeholder().unwrap_or_else(|| {
+                koru_i18n::t(self.lang, self.composer_placeholder_key()).to_owned()
+            })
+        };
         self.composer.set_focused(focused);
         self.composer.draw(
             canvas,
@@ -8747,7 +8814,7 @@ impl ChatSurface {
         model_button: Rect,
         mode_button: Option<Rect>,
     ) -> bool {
-        if self.draw_dictation_row(canvas, root) {
+        if self.dictation_pill_active() {
             self.draw_reasoning_drawer(canvas, root, composer);
             return true;
         }
@@ -8955,13 +9022,24 @@ impl ChatSurface {
     }
 
     fn paint_composer_send(&mut self, canvas: &mut Scene, root: Affine, send: Rect) {
-        let mode = self.send_mode();
-        let enabled = match mode {
-            queue::SendMode::Stop => true,
-            queue::SendMode::Queue => self.composer_has_content(),
-            queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
+        let (mode, enabled) = if self.dictation_pill_active() {
+            let enabled = self.dictation_send_enabled();
+            let mode = if self.reply_busy() && enabled {
+                queue::SendMode::Queue
+            } else {
+                queue::SendMode::Send
+            };
+            (mode, enabled)
+        } else {
+            let mode = self.send_mode();
+            let enabled = match mode {
+                queue::SendMode::Stop => true,
+                queue::SendMode::Queue => self.composer_has_content(),
+                queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
+            };
+            (mode, enabled)
         };
-        let tone = (mode != queue::SendMode::Stop)
+        let tone = (mode != queue::SendMode::Stop && !self.dictation_pill_active())
             .then(|| self.approval_presentation().map(|(_, tone)| tone))
             .flatten();
         draw_composer_action(
@@ -8988,6 +9066,7 @@ impl ChatSurface {
         {
             self.response_menu = None;
             self.response_menu_anchor = None;
+            self.dismiss_review_menu();
             self.suppress_composer_dwell(ComposerDwellTarget::Microphone);
             self.dictation.tooltip_clear();
             return if self.microphone_panel_open() {
@@ -9002,12 +9081,22 @@ impl ChatSurface {
         {
             self.response_menu = None;
             self.response_menu_anchor = None;
+            self.dismiss_review_menu();
             self.suppress_composer_dwell(ComposerDwellTarget::ApprovalMode);
             return if self.approval_mode_open {
                 self.close_approval_modes()
             } else {
                 self.open_approval_modes()
             };
+        }
+        if !self.dictating()
+            && self
+                .composer_shell
+                .as_ref()
+                .and_then(|shell| shell.review())
+                .is_some_and(|review| review.contains(x, y))
+        {
+            return self.review_pill_context_menu();
         }
         false
     }
@@ -9028,6 +9117,7 @@ impl ChatSurface {
             || self.tool_access_open
             || self.tool_mode_open
             || self.destination_open.is_some()
+            || self.review_menu_open()
         {
             return None;
         }
@@ -9151,7 +9241,7 @@ impl ChatSurface {
         let model_button = self.chat_model_button();
         let mode_button = self.tool_mode_button();
         let shell = self.composer_shell.take().expect("composer was laid out");
-        let mut recording = false;
+        let mut pill_active = false;
         shell
             .frame
             .paint_host(&shell.tree, canvas, root, |node, canvas, root| {
@@ -9160,7 +9250,7 @@ impl ChatSurface {
                     "ComposerContextBand" => self.draw_strip(canvas, root, node.rect),
                     "ComposerText" => self.paint_composer_text(canvas, root, caret_on),
                     "ComposerToolbar" => {
-                        recording = self.paint_composer_toolbar_content(
+                        pill_active = self.paint_composer_toolbar_content(
                             canvas,
                             root,
                             composer,
@@ -9168,12 +9258,30 @@ impl ChatSurface {
                             mode_button,
                         );
                     }
-                    "ComposerMicrophone" if !recording => self.draw_mic(canvas, root, node.rect),
-                    "ComposerAddContext" if !recording => {
+                    "ComposerFooterSlot" if self.dictating_compact_with_draft() => {
+                        let pad = theme::Space::S2.px(theme::Profile::Desktop);
+                        let inner = Rect::new(
+                            node.rect.x + pad,
+                            node.rect.y,
+                            (node.rect.w - pad * 2.0).max(0.0),
+                            node.rect.h,
+                        );
+                        if inner.w > 0.0 {
+                            self.draw_dictation_batch_hint(canvas, root, inner, true);
+                        }
+                    }
+                    "ComposerMicrophone" => {
+                        if pill_active {
+                            self.draw_dictation_pill(canvas, root, node.rect);
+                        } else {
+                            self.draw_mic(canvas, root, node.rect);
+                        }
+                    }
+                    "ComposerAddContext" => {
                         self.paint_composer_plus(canvas, root, node.rect);
                     }
                     "ComposerReview" => self.draw_review_control(canvas, root, node.rect),
-                    "ComposerSend" if !recording => {
+                    "ComposerSend" => {
                         self.paint_composer_send(canvas, root, node.rect);
                     }
                     _ => {}
@@ -16650,7 +16758,7 @@ pub(crate) mod tests {
             grown
                 <= line * COMPOSER_MAX_LINES as f32
                     + gaps
-                    + COMPOSER_PAD_TOP
+                    + COMPOSER_STACKED_TEXT_PAD_TOP
                     + COMPOSER_TEXT_GAP
                     + COMPOSER_TOOLBAR_H
                     + COMPOSER_PAD_BOTTOM

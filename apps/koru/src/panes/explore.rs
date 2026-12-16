@@ -4702,6 +4702,9 @@ impl ExploreView {
         viewport: (f32, f32),
         id: ProfileId,
     ) -> Option<Rect> {
+        if self.live().map(|p| p.kind) != Some(PopoverKind::Profiles) {
+            return None;
+        }
         let band = self.popover_list_band(area, viewport)?;
         let k = self
             .rows_for(PopoverKind::Profiles)
@@ -4737,10 +4740,25 @@ impl ExploreView {
         changed
     }
 
-    /// A right-click on the popover. A workspace row asks the container for
-    /// its menu and the page stays, the row lit as the menu's subject; any
-    /// other row, and the panel itself, swallow the press — a right-click
-    /// is not a gesture a Profile row or a heading has.
+    /// Keep the profile that owns an open context menu visibly hot.
+    pub fn highlight_popover_profile(&mut self, id: ProfileId) -> bool {
+        let Some(index) = self.popover_rows().iter().position(|row| {
+            matches!(row, PopoverRow::Profile(i)
+                if self.profiles.get(*i).is_some_and(|p| p.id == id))
+        }) else {
+            return false;
+        };
+        let Some(popover) = self.popover.as_mut().filter(|p| !p.closing) else {
+            return false;
+        };
+        let changed = popover.hover != Some(index);
+        popover.hover = Some(index);
+        changed
+    }
+
+    /// A right-click on the popover. A workspace or profile row asks the
+    /// container for its menu and the page stays, the row lit as the menu's
+    /// subject; any other row, and the panel itself, swallow the press.
     pub fn popover_context_menu(
         &mut self,
         area: Rect,
@@ -4751,18 +4769,32 @@ impl ExploreView {
         let Some((i, row, _)) = self.popover_part_at(area, viewport, x, y) else {
             return Outcome::Consumed;
         };
-        let PopoverRow::Workspace(index) = row else {
-            return Outcome::Consumed;
-        };
-        let Some(workspace) = self.workspaces.get(index).map(|w| w.id) else {
-            return Outcome::Consumed;
-        };
-        if let Some(p) = self.popover.as_mut() {
-            p.hover = Some(i);
-        }
-        Outcome::WorkspaceMenu {
-            workspace,
-            at: (x, y),
+        match row {
+            PopoverRow::Workspace(index) => {
+                let Some(workspace) = self.workspaces.get(index).map(|w| w.id) else {
+                    return Outcome::Consumed;
+                };
+                if let Some(p) = self.popover.as_mut() {
+                    p.hover = Some(i);
+                }
+                Outcome::WorkspaceMenu {
+                    workspace,
+                    at: (x, y),
+                }
+            }
+            PopoverRow::Profile(index) => {
+                let Some(profile) = self.profiles.get(index).map(|p| p.id) else {
+                    return Outcome::Consumed;
+                };
+                if let Some(p) = self.popover.as_mut() {
+                    p.hover = Some(i);
+                }
+                Outcome::ProfileMenu {
+                    profile,
+                    at: (x, y),
+                }
+            }
+            _ => Outcome::Consumed,
         }
     }
 
@@ -6556,6 +6588,25 @@ impl ExploreView {
         }
     }
 
+    /// A right-click on the apps rail: workspace tiles open their workspace
+    /// menu and the profile tile opens the current profile's menu.
+    pub fn apps_rail_context_menu(&mut self, rail: Rect, x: f32, y: f32) -> Outcome {
+        match self.rail_hit(rail, x, y) {
+            Some(apps_rail::Hit::Workspace(workspace)) => Outcome::WorkspaceMenu {
+                workspace,
+                at: (x, y),
+            },
+            Some(apps_rail::Hit::Profile) => match self.current_profile {
+                Some(profile) => Outcome::ProfileMenu {
+                    profile,
+                    at: (x, y),
+                },
+                None => Outcome::Consumed,
+            },
+            _ => Outcome::Consumed,
+        }
+    }
+
     /// What a right-click in the column means.
     ///
     /// A row wants its node menu. Empty space in the rows band offers importing;
@@ -6564,12 +6615,9 @@ impl ExploreView {
     /// Opening a menu is the container's job; this updates the pane's selection
     /// and reports the nodes the menu is about.
     pub fn context_menu(&mut self, area: Rect, x: f32, y: f32) -> Outcome {
-        if let Some(apps_rail::Hit::Workspace(workspace)) = self.rail_hit(self.rail_of(area), x, y)
-        {
-            return Outcome::WorkspaceMenu {
-                workspace,
-                at: (x, y),
-            };
+        let rail = self.rail_of(area);
+        if rail.contains(x, y) {
+            return self.apps_rail_context_menu(rail, x, y);
         }
         // The rail owns everything below the heading in tasks mode, on this
         // gesture for the reason it owns `mouse_down`: `self.rows` is the

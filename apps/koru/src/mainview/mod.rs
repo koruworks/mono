@@ -589,9 +589,6 @@ pub(crate) enum ToastPayload {
     Open(koru_core::DocumentId),
     /// Switch Explore to Files and reveal the imported file there.
     ShowFile(koru_core::DocumentId),
-    /// A running import. Its action asks the shell to cancel; the marker also
-    /// prevents worker updates from recreating the toast after it is closed.
-    ImportProgress,
     /// A running speech-model download. Its action is **Stop** and asks the
     /// shell for cooperative cancellation; the marker keeps a stage update
     /// from recreating the toast somebody closed, exactly as the import's
@@ -1067,6 +1064,9 @@ pub struct MainView {
     /// with a path to reveal. A plain notice (including Move to… undo) carries
     /// [`ToastPayload::None`].
     toast: Option<(koru_ui::Toast, ToastPayload)>,
+    /// Dedicated slot for an active import's progress bar so transient notices
+    /// (such as Cloud sync paused / note limit) never overwrite or hide it.
+    import_toast: Option<koru_ui::Toast>,
     /// The registration of Koru's bridge in an agent's configuration that is
     /// running (`agent_mcp.rs`), and what it will answer.
     agent_mcp: agent_mcp::Install,
@@ -1513,6 +1513,9 @@ pub struct MainView {
     /// nothing is being said. See [`dictation`] for why that `None` is the
     /// lifetime rule rather than a flag anybody has to remember to clear.
     listening: Option<dictation::Listening>,
+    /// Chat composer that initiated a *Switch to High accuracy* upgrade and
+    /// owns inline voice model download progress instead of the global toast.
+    chat_voice_download: Option<dictation::chat::ChatDictation>,
     /// Store-backed title search for the inline `@` picker. Presentation and
     /// anchoring stay in the editor; this owns the non-blocking service seam.
     entity_search: koru_search_ui::EntitySearch,
@@ -2247,6 +2250,7 @@ impl MainView {
             file_images: file_images::FileImages::default(),
             pending_file_paste_draft: None,
             toast: None,
+            import_toast: None,
             agent_mcp: agent_mcp::Install::default(),
             move_undo: None,
             move_to: None,
@@ -2362,6 +2366,7 @@ impl MainView {
             search: None,
             dictation: None,
             listening: None,
+            chat_voice_download: None,
             // The window's own store, like the global-search overlay — never
             // the channel default, or a rooted window's mention picker would
             // offer another profile's workspaces and documents.
@@ -5197,6 +5202,7 @@ impl MainView {
             // (`workspace_menu`): a workspace archived in another window while
             // the menu stands open dims what it can no longer do.
             MenuSubject::Workspace(id) => self.workspace_refusal(*id, action).is_none(),
+            MenuSubject::Profile(id) => self.profile_menu_enabled(*id, action),
             MenuSubject::AgentTree { project } => match action {
                 MenuAction::NewShell
                 | MenuAction::NewAgent
@@ -5725,6 +5731,7 @@ impl MainView {
                 _ => false,
             },
             MenuSubject::Workspace(id) => self.run_workspace_menu_action(id, action),
+            MenuSubject::Profile(id) => self.run_profile_menu_action(id, action),
             // Every mutation is a typed backend verb; the tree only reflects
             // the `ProjectsChanged`/catalog that answers (ADR-264). *Shell*
             // and *Agents* act through their flyouts, so the parent rows
@@ -7792,6 +7799,25 @@ impl MainView {
         else {
             return false;
         };
+        // Match `start_workspace_rename`: the field draws over the Profile row
+        // in an open Profiles popover or over the Profile header in Settings.
+        // Started from the rail with neither visible, open that Profile's
+        // settings page first so the field has its anchor and focus.
+        let on_the_page = self
+            .explore
+            .popover_profile_rect(self.explore_popover_area(), self.viewport, id)
+            .is_some();
+        let on_a_manage_row = matches!(
+            &self.tabs().active_tab().view,
+            TabView::Settings(view) if view.manage_visible() && view.manage.profile_name_rect(id).is_some()
+        );
+        if !on_the_page && !on_a_manage_row {
+            self.open_manage(crate::manage::Page::Profile(id));
+        } else if !on_the_page
+            && let TabView::Settings(view) = &mut self.tabs_mut().active_mut().view
+        {
+            view.manage.reveal_profile_header(id);
+        }
         self.workspace_rename = Some(WorkspaceRename::for_profile(&mut self.engine, id, &name));
         true
     }
@@ -7825,12 +7851,13 @@ impl MainView {
                 }
                 // The Manage tab's Profile header, out of the view's
                 // coordinates into the window's.
-                let TabView::Settings(crate::settings_view::SettingsView { manage, .. }) =
-                    &self.tabs().active_tab().view
-                else {
+                let TabView::Settings(view) = &self.tabs().active_tab().view else {
                     return None;
                 };
-                let local = manage.profile_name_rect(id)?;
+                if !view.manage_visible() {
+                    return None;
+                }
+                let local = view.manage.profile_name_rect(id)?;
                 let view = self.focused_view_rect();
                 return Some(Rect::new(
                     view.x + local.x,
@@ -7893,12 +7920,13 @@ impl MainView {
         };
         // A Profile page's row, out of the view's coordinates into the
         // window's.
-        let TabView::Settings(crate::settings_view::SettingsView { manage, .. }) =
-            &self.tabs().active_tab().view
-        else {
+        let TabView::Settings(view) = &self.tabs().active_tab().view else {
             return None;
         };
-        let local = manage.workspace_name_rect(id)?;
+        if !view.manage_visible() {
+            return None;
+        }
+        let local = view.manage.workspace_name_rect(id)?;
         let view = self.focused_view_rect();
         Some(Rect::new(
             view.x + local.x,
@@ -9564,6 +9592,7 @@ impl MainView {
             Outcome::WorkspaceMenu { workspace, at } => {
                 self.open_workspace_menu(workspace, at, false)
             }
+            Outcome::ProfileMenu { profile, at } => self.open_profile_menu(profile, at),
             Outcome::OpenSettings => self.open_settings_tab(),
             Outcome::OpenHome => self.open_home_tab(),
             Outcome::OpenRecentDocument(id) => self.open_recent_document(id),
@@ -13163,6 +13192,22 @@ impl View for MainView {
         self.chat_dictation_press(x, y) == Some(koru_ai_ui::DictationPress::Cancel)
     }
 
+    fn dictation_send_hit(&self, x: f32, y: f32) -> bool {
+        self.chat_dictation_press(x, y) == Some(koru_ai_ui::DictationPress::StopAndSend)
+    }
+
+    fn arm_dictation_send(&mut self) {
+        self.arm_chat_dictation_send();
+    }
+
+    fn dictation_switch_high_accuracy_hit(&self, x: f32, y: f32) -> bool {
+        self.chat_dictation_press(x, y) == Some(koru_ai_ui::DictationPress::SwitchToHighAccuracy)
+    }
+
+    fn arm_chat_voice_download(&mut self) {
+        MainView::arm_chat_voice_download(self);
+    }
+
     fn dictation_records(&self) -> bool {
         self.chat_dictation().is_some()
     }
@@ -13579,9 +13624,14 @@ impl View for MainView {
                 true
             }
             // A library row's menu — the same one its `…` opens, anchored at
-            // the cursor rather than under a button.
+            // the cursor rather than under a button. Route rail hits directly
+            // to the apps rail, matching `mouse_down` and `mouse_move`.
             Hit::Sidebar => {
                 self.refresh_explore(ws, true);
+                if self.rail_area().contains(x, y) {
+                    let out = self.explore.apps_rail_context_menu(self.rail_area(), x, y);
+                    return self.apply(ws, out);
+                }
                 let out = self.explore.context_menu(self.explore_area(), x, y);
                 self.apply(ws, out)
             }
@@ -14456,6 +14506,11 @@ impl View for MainView {
         }
         // The toast sits over the document: the plain arrow across the whole
         // chip — never the I-beam the row underneath would earn.
+        if let Some(toast) = &self.import_toast
+            && toast.over_chip()
+        {
+            return toast.cursor();
+        }
         if let Some((toast, _)) = &self.toast
             && toast.over_chip()
         {
@@ -16908,6 +16963,11 @@ impl View for MainView {
     }
 
     fn show_voice_download(&mut self, message: String, fraction: Option<f32>) -> bool {
+        if self.chat_voice_download.is_some()
+            && self.set_chat_voice_download(Some(koru_ai_ui::DictationDownload { fraction }))
+        {
+            return true;
+        }
         self.toast = Some((
             koru_ui::Toast::new(
                 message,
@@ -16925,6 +16985,11 @@ impl View for MainView {
     }
 
     fn update_voice_download(&mut self, message: String, fraction: Option<f32>) -> bool {
+        if self.chat_voice_download.is_some()
+            && self.set_chat_voice_download(Some(koru_ai_ui::DictationDownload { fraction }))
+        {
+            return true;
+        }
         if let Some((toast, ToastPayload::VoiceDownload)) = self.toast.as_mut() {
             toast.set_progress(message, voice_progress(fraction), Instant::now());
         }
@@ -16935,6 +17000,9 @@ impl View for MainView {
     }
 
     fn cancel_voice_download(&mut self, message: String) -> bool {
+        if self.chat_voice_download.is_some() {
+            return self.set_chat_voice_download(None);
+        }
         if let Some((toast, ToastPayload::VoiceDownload)) = self.toast.as_mut() {
             toast.set_progress(
                 message,
@@ -16949,6 +17017,7 @@ impl View for MainView {
     }
 
     fn clear_voice_download(&mut self) -> bool {
+        let chat = self.set_chat_voice_download(None);
         if matches!(
             self.toast.as_ref().map(|(_, payload)| payload),
             Some(ToastPayload::VoiceDownload)
@@ -16956,7 +17025,7 @@ impl View for MainView {
             self.toast = None;
             return true;
         }
-        false
+        chat
     }
 
     fn show_import_progress(
@@ -16972,15 +17041,14 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        self.toast = Some((
+        self.import_toast = Some(
             koru_ui::Toast::new(message, Some("Stop"), Instant::now()).with_progress(progress),
-            ToastPayload::ImportProgress,
-        ));
+        );
         true
     }
 
     fn cancel_import_progress(&mut self, message: String) -> bool {
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(toast) = self.import_toast.as_mut() {
             toast.set_progress(
                 message,
                 koru_ui::ProgressMode::Indeterminate,
@@ -17004,7 +17072,7 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(toast) = self.import_toast.as_mut() {
             toast.set_progress(message, progress, Instant::now());
         }
         // This container owns import feedback even when the person dismissed
@@ -17013,14 +17081,7 @@ impl View for MainView {
     }
 
     fn clear_import_progress(&mut self) -> bool {
-        if matches!(
-            self.toast.as_ref().map(|(_, payload)| payload),
-            Some(ToastPayload::ImportProgress)
-        ) {
-            self.toast = None;
-            return true;
-        }
-        false
+        self.import_toast.take().is_some()
     }
 
     fn show_import_notice(
@@ -19080,6 +19141,7 @@ impl View for MainView {
             || self.quick_switch.is_some()
             || self.tooltip.is_present()
             || self.toast.is_some()
+            || self.import_toast.is_some()
             || self.split_intent.is_some()
             || self.divider_drag.is_some()
             || self.sidebar_drag.is_some()
@@ -19684,6 +19746,7 @@ impl MainView {
                 Chord::FocusChromeBack => self.focus_chrome_back(),
                 Chord::ToggleRecording => self.toggle_recording(),
                 Chord::Reminders => self.open_reminders_here(ws),
+                Chord::AssignToBot => self.open_assignment_here(ws),
             };
         }
         if self.profile_wait_key(key, mods) {

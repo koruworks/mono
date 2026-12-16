@@ -2374,6 +2374,38 @@ impl View for ManagerView {
         }
     }
 
+    fn dictation_send_hit(&self, x: f32, y: f32) -> bool {
+        match self {
+            Self::Container(v) => v.dictation_send_hit(x, y),
+            Self::Document(v) => v.dictation_send_hit(x, y),
+            Self::Task(t) => t.page().dictation_send_hit(x, y),
+        }
+    }
+
+    fn arm_dictation_send(&mut self) {
+        match self {
+            Self::Container(v) => v.arm_dictation_send(),
+            Self::Document(v) => v.arm_dictation_send(),
+            Self::Task(t) => t.page_mut().arm_dictation_send(),
+        }
+    }
+
+    fn dictation_switch_high_accuracy_hit(&self, x: f32, y: f32) -> bool {
+        match self {
+            Self::Container(v) => v.dictation_switch_high_accuracy_hit(x, y),
+            Self::Document(v) => v.dictation_switch_high_accuracy_hit(x, y),
+            Self::Task(t) => t.page().dictation_switch_high_accuracy_hit(x, y),
+        }
+    }
+
+    fn arm_chat_voice_download(&mut self) {
+        match self {
+            Self::Container(v) => v.arm_chat_voice_download(),
+            Self::Document(v) => v.arm_chat_voice_download(),
+            Self::Task(t) => t.page_mut().arm_chat_voice_download(),
+        }
+    }
+
     fn dictation_records(&self) -> bool {
         match self {
             Self::Container(v) => v.dictation_records(),

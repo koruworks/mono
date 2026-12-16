@@ -247,6 +247,16 @@ pub enum ShortcutId {
     /// `Ctrl+Shift+R` because the plain form is the editor's Align right and
     /// the shifted form is bound at no layer.
     Reminders,
+    /// **Assign the focused item, selection, document or task to a Bot** —
+    /// open the Bot assignment picker for whatever is currently focused.
+    ///
+    /// **The container, not the editor**, for `Reminders`'s reason: an
+    /// assignment is about the focused item (a document paragraph, selection,
+    /// whole document from its title, or a selected task in Tasks), and the
+    /// picker/composer is the container's own floating surface. `Ctrl+Shift+A`
+    /// because the plain form is the editor's Select all, `Ctrl+Alt+A` is the
+    /// shell's Keep window on top, and the shifted form is bound at no layer.
+    AssignToBot,
     // **There is deliberately no `TrashDocument`.** Trashing is offered by the
     // explore pane's context menu and by nothing else; the container binds no
     // chord for it, and `move_to_trash_has_no_keyboard_shortcut_and_fits_its_label`
@@ -891,6 +901,12 @@ pub const REGISTRY: &[Shortcut] = &[
         Chord::new(On::Letter('r'), PRIMARY_SHIFT),
     ),
     s(
+        ShortcutId::AssignToBot,
+        Layer::Container,
+        "Assign to Bot",
+        Chord::new(On::Letter('a'), PRIMARY_SHIFT),
+    ),
+    s(
         ShortcutId::SaveSnapshot,
         Layer::Container,
         "Save or rename a snapshot",
@@ -1330,6 +1346,7 @@ impl ShortcutId {
             Self::LaunchTask => koru_features::tasks(),
             Self::LaunchBot => koru_features::bots(),
             Self::LaunchAgentTerminal => koru_features::agents(),
+            Self::AssignToBot => koru_features::bots(),
             // The rail's slots (`ShowRailView1`…) are never hidden by a
             // switch: a slot's chord is taught by whichever view sits in it,
             // and a slot with no view in it is never asked (`rail_slot`).

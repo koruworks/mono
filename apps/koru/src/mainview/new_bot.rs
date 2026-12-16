@@ -76,25 +76,39 @@ impl MainView {
     // ------------------------------------------------------------ the dialog
 
     /// **Open the *New bot* surface** for the window's workspace: the
-    /// navigator heading's `+`, the launcher, the menu, or the welcome card.
-    /// When the embedded surface is already visible in the content area, focus
-    /// its name field rather than stacking a duplicate modal over it. Any menu
-    /// goes; a modal already standing stays as it is. `false` with no
-    /// workspace to create in.
+    /// navigator heading's `+`, the launcher, the menu, the welcome card, or
+    /// the Assign to Bot picker's *New bot* row. When the embedded surface is
+    /// already visible in the content area for this workspace, focus its name
+    /// field rather than stacking a duplicate modal over it. Any menu goes; a
+    /// modal already standing stays as it is. `false` with no workspace to
+    /// create in.
     pub(super) fn open_new_bot_dialog(&mut self) -> bool {
-        if !crate::bots::shown() {
-            return false;
-        }
-        if self.first_bot.dialog.is_some() {
-            return true;
-        }
         let Some(home) = self
             .current_workspace()
             .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
         else {
             return false;
         };
-        if self.bots_empty_visible() {
+        self.open_new_bot_dialog_in(home)
+    }
+
+    /// Open the *New bot* modal (or focus the embedded empty-Bots surface when
+    /// it is already visible for `home`) for a specific workspace.
+    pub(super) fn open_new_bot_dialog_in(
+        &mut self,
+        home: koru_store_core::ids::WorkspaceId,
+    ) -> bool {
+        if !crate::bots::shown() {
+            return false;
+        }
+        if self.first_bot.dialog.is_some() {
+            return true;
+        }
+        let embedded_here = self.bots_empty_visible()
+            && self
+                .current_workspace()
+                .is_some_and(|id| id.as_uuid() == home.as_uuid());
+        if embedded_here {
             self.dismiss_settings_menus();
             self.nested = None;
             self.submenu = None;
@@ -112,17 +126,24 @@ impl MainView {
             self.sync_bot_faces(Instant::now());
             return true;
         }
-        // A draft put aside for Settings comes back in its own workspace;
-        // another workspace starts afresh, and the draft is let go.
-        let parked = self.first_bot.parked.take().filter(|(_, at)| *at == home);
+        // A draft put aside for Settings or parked while held comes back in its
+        // own workspace; another workspace starts afresh, and an unheld draft
+        // is let go.
+        let parked = self.first_bot.parked.take();
+        let (reused, keep_parked) = match parked {
+            Some((dialog, at)) if at == home => (Some(dialog), None),
+            Some((dialog, at)) if dialog.held() => (None, Some((dialog, at))),
+            _ => (None, None),
+        };
+        self.first_bot.parked = keep_parked;
         self.dismiss_settings_menus();
         self.nested = None;
         self.submenu = None;
         self.menu = None;
         self.place_chooser = None;
         self.tooltip.clear();
-        let dialog = match parked {
-            Some((mut dialog, _)) => {
+        let dialog = match reused {
+            Some(mut dialog) => {
                 dialog.set_viewport(self.viewport);
                 dialog
             }
@@ -156,17 +177,31 @@ impl MainView {
                 self.first_bot.dialog = None;
                 true
             }
-            Outcome::OpenForm => self.new_bot_into_tab(),
+            Outcome::Park => {
+                // Keep a held creation parked instead of opening the retired
+                // full-tab create screen: `maintain_new_bot` keeps advancing it
+                // and *New bot* brings the modal back on the same draft.
+                if let Some(dialog) = self.first_bot.dialog.take()
+                    && let Some(home) = dialog.home().or_else(|| {
+                        self.current_workspace()
+                            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
+                    })
+                {
+                    self.first_bot.parked = Some((dialog, home));
+                }
+                true
+            }
             Outcome::ManageAgents => {
                 // **Settings, and only Settings** (Steven, 2026-12-03): the
                 // dialog steps aside with its draft — name, face, agent —
                 // and *New bot* brings it back as it was. It no longer
                 // becomes the old create tab.
-                if let (Some(dialog), Some(home)) = (
-                    self.first_bot.dialog.take(),
-                    self.current_workspace()
-                        .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid())),
-                ) {
+                if let Some(dialog) = self.first_bot.dialog.take()
+                    && let Some(home) = dialog.home().or_else(|| {
+                        self.current_workspace()
+                            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
+                    })
+                {
                     self.first_bot.parked = Some((dialog, home));
                 }
                 self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
@@ -179,13 +214,7 @@ impl MainView {
         match outcome {
             Outcome::Ignored => false,
             Outcome::Changed => true,
-            Outcome::Cancel => false,
-            Outcome::OpenForm => {
-                let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().take() else {
-                    return false;
-                };
-                self.push_bot_dialog_tab(*dialog)
-            }
+            Outcome::Cancel | Outcome::Park => false,
             Outcome::ManageAgents => {
                 // Keep the embedded draft in place while Settings opens; when
                 // Settings is closed, the draft returns as the user left it.
@@ -197,18 +226,16 @@ impl MainView {
         }
     }
 
-    /// Put a completed Bot tab (or a held create form) into the tab strip.
+    /// Put a completed Bot tab into the tab strip.
     fn push_bot_dialog_tab(&mut self, dialog: NewBotDialog) -> bool {
+        debug_assert!(dialog.created(), "only completed Bots enter the tab strip");
         self.record_jump();
         self.tabs_mut().push(Tab::bot(dialog.into_tab()));
         self.mark_tab_widths_stale();
         true
     }
 
-    /// **The modal dialog's draft, or the Bot it made, as a tab in front**:
-    /// the new Bot's tab on its main conversation once the owner made it; the
-    /// create form on the same draft when the person closed the dialog while
-    /// the owner may hold the creation.
+    /// Put the modal dialog's newly created Bot tab in front.
     fn new_bot_into_tab(&mut self) -> bool {
         let Some(dialog) = self.first_bot.dialog.take() else {
             return false;
@@ -254,6 +281,18 @@ impl MainView {
                 // The roster lists the new Bot once the tab says it was made
                 // (`refresh_bot_tabs`, `take_created`).
                 changed |= self.new_bot_into_tab();
+            }
+        }
+        if let Some((mut dialog, ws)) = self.first_bot.parked.take() {
+            if dialog.held() {
+                changed |= self.pass_new_bot_dialog(&mut dialog);
+                if dialog.created() {
+                    changed |= self.push_bot_dialog_tab(*dialog);
+                } else {
+                    self.first_bot.parked = Some((dialog, ws));
+                }
+            } else {
+                self.first_bot.parked = Some((dialog, ws));
             }
         }
         if self.bots_empty_visible() {
@@ -310,6 +349,12 @@ impl MainView {
             .dialog
             .as_ref()
             .and_then(|dialog| dialog.deadline(now));
+        let parked = self
+            .first_bot
+            .parked
+            .as_ref()
+            .filter(|(dialog, _)| dialog.held())
+            .and_then(|(dialog, _)| dialog.deadline(now));
         let embedded = self
             .first_bot
             .embedded
@@ -317,18 +362,23 @@ impl MainView {
             .as_ref()
             .filter(|(dialog, _)| self.bots_empty_visible() || dialog.held())
             .and_then(|(dialog, _)| dialog.deadline(now));
-        [modal, embedded].into_iter().flatten().min()
+        [modal, parked, embedded].into_iter().flatten().min()
     }
 
     /// The folder dialog answered for `draft`: `Some` when the draft is the
-    /// standing modal's or the embedded surface's, with whether the folder
-    /// joined it.
+    /// standing modal's, a parked modal's, or the embedded surface's, with
+    /// whether the folder joined it.
     pub(super) fn new_bot_folder_chosen(
         &mut self,
         draft: BotId,
         chosen: &std::path::Path,
     ) -> Option<bool> {
         if let Some(dialog) = self.first_bot.dialog.as_mut()
+            && dialog.draft_bot() == Some(draft)
+        {
+            return Some(dialog.folder_chosen(chosen));
+        }
+        if let Some((dialog, _)) = self.first_bot.parked.as_mut()
             && dialog.draft_bot() == Some(draft)
         {
             return Some(dialog.folder_chosen(chosen));
@@ -485,8 +535,8 @@ impl MainView {
     /// **Whether the embedded *New bot* surface is what the content area
     /// shows**: the Bots panel is the navigator's view and is open, its roster
     /// answered that this workspace has no Bot, and the tab in front is not
-    /// one the view would be wrong to cover — a Bot tab (the create form, or a
-    /// Bot's conversation a link opened), settings, feedback, or the Trash. A
+    /// one the view would be wrong to cover — a Bot tab (e.g. a Bot's
+    /// conversation a link opened), settings, feedback, or the Trash. A
     /// roster still loading, or one the service did not answer, is never
     /// *no Bots*.
     pub(super) fn bots_empty_visible(&self) -> bool {

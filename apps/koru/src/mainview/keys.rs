@@ -95,6 +95,12 @@ pub enum Chord {
     /// would silently remove alignment, which is the `Ctrl+Shift+N` trap the
     /// comment below spells out.
     Reminders,
+    /// Ctrl+Shift+A — assign the focused paragraph, selection, document title
+    /// or task row to a Bot.
+    ///
+    /// **The shifted form, and only the shifted form.** `Ctrl+A` is the
+    /// editor's Select all and `Ctrl+Alt+A` is the shell's Keep window on top.
+    AssignToBot,
     /// Ctrl+Shift+T - bring back the tab closed last.
     ReopenClosedTab,
 }
@@ -116,6 +122,7 @@ impl Chord {
             Chord::ShowNavigator(mode) => mode.shown_in_product(),
             Chord::ToggleAi => koru_features::ai(),
             Chord::Reminders => koru_features::reminders(),
+            Chord::AssignToBot => koru_features::bots(),
             Chord::CopyCloudDetails => koru_features::cloud_sync(),
             _ => true,
         }
@@ -232,6 +239,7 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
             'f' => Some(Chord::Search),
             'j' => Some(Chord::ToggleAi),
             'r' => Some(Chord::Reminders),
+            'a' => Some(Chord::AssignToBot),
             't' => Some(Chord::ReopenClosedTab),
             _ => None,
         };

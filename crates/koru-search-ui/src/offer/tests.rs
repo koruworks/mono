@@ -263,7 +263,7 @@ fn reading_under_way_is_a_quiet_line_below_results_only() {
         line.sentence,
         "Still reading 1,200 of 8,300 pictures and PDFs."
     );
-    assert!(line.actions.is_empty());
+    assert_eq!(line.actions, [LineAction::TurnOff]);
     assert_eq!(view(Lang::En, Some(&reading), None, false), None);
     // Nothing left to read: no line.
     assert_eq!(
@@ -299,6 +299,10 @@ fn each_action_asks_the_store_what_the_design_says() {
         Some(ReaderCommand::Decline)
     );
     assert_eq!(offer.command(LineAction::Stop), Some(ReaderCommand::Stop));
+    assert_eq!(
+        offer.command(LineAction::TurnOff),
+        Some(ReaderCommand::TurnOff)
+    );
 }
 
 /// **Nothing polls a settled line.** A running download is asked about on a

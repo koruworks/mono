@@ -823,6 +823,10 @@ enum DictationKey {
     /// Stop the recording and keep its words; `spent` when the key was
     /// pressed in the window that records and goes no further.
     Stop { spent: bool },
+    /// Cancel the recording and discard its words (Escape during a recording);
+    /// `spent` when pressed in the window that records so Escape cannot arm
+    /// stopping a running chat reply.
+    Cancel { spent: bool },
     /// Throw the dictation away and let the key land — an ordinary local
     /// event, the rule for every dictation that is not a recording.
     Discard,
@@ -831,18 +835,25 @@ enum DictationKey {
 /// **What a key does to a running dictation**, as a value, so the input loop
 /// and its test read one description.
 ///
-/// A recording — a chat composer's dictation, with its own Stop and Cancel
-/// (koru-ai D103) — stops on Escape and on every other key and keeps its
-/// words. In the window that records, the key is spent on the stop: the
-/// composer cannot take a key mid-composition, and Escape must not reach the
-/// chat and arm the stop of a running reply. A modifier pressed on its own is
-/// not typing — it is the start of a chord, the dictation chord included — so
-/// it stops nothing. Every other dictation keeps the settled rule: the key
+/// A recording — a chat composer's dictation (koru-ai D103) — cancels and
+/// discards on Escape, and stops and keeps its words on any other non-modifier
+/// key. In the window that records, the key is spent on the cancel or stop:
+/// the composer cannot take a key mid-composition, and Escape must not reach
+/// the chat and arm the stop of a running reply. A modifier pressed on its own
+/// is not typing — it is the start of a chord, the dictation chord included —
+/// so it stops nothing. Every other dictation keeps the settled rule: the key
 /// discards it and lands.
-fn dictation_key_outcome(live: bool, records: bool, in_pane: bool, modifier: bool) -> DictationKey {
+fn dictation_key_outcome(
+    live: bool,
+    records: bool,
+    in_pane: bool,
+    modifier: bool,
+    escape: bool,
+) -> DictationKey {
     match (live, records) {
         (false, _) => DictationKey::Ignore,
         (true, true) if modifier => DictationKey::Ignore,
+        (true, true) if escape => DictationKey::Cancel { spent: in_pane },
         (true, true) => DictationKey::Stop { spent: in_pane },
         (true, false) => DictationKey::Discard,
     }
@@ -2026,11 +2037,15 @@ fn workspace_remote_files(
 ) -> Result<Vec<koru_core::DocumentId>, String> {
     let began = Instant::now();
     let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid());
+    let connect_began = Instant::now();
     let client = client_at_segment(segment, root).map_err(|e| e.to_string())?;
+    let connect_ms = connect_began.elapsed().as_millis() as u64;
     // The Store answers from its own index in one request. Only the files it
     // cannot describe yet are read one by one, and those are the few that
     // arrived since the index last caught up.
+    let locality_began = Instant::now();
     let answer = client.file_locality(store_ws).map_err(|e| e.to_string())?;
+    let file_locality_ms = locality_began.elapsed().as_millis() as u64;
     let core =
         |id: &koru_store_core::ids::DocumentId| koru_core::DocumentId::from_uuid(id.as_uuid());
     let remote: std::collections::HashSet<koru_core::DocumentId> =
@@ -2048,13 +2063,18 @@ fn workspace_remote_files(
         .filter(|file| unindexed.contains(file))
         .collect();
     let mut read = 0;
+    let mut blobs_ms = 0u64;
+    let mut sweep_ms = 0u64;
     if !unanswered.is_empty() {
+        let blobs_began = Instant::now();
         let local: std::collections::HashSet<String> = client
             .blobs(store_ws)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|blob| blob.hash.as_str().to_owned())
             .collect();
+        blobs_ms = blobs_began.elapsed().as_millis() as u64;
+        let sweep_began = Instant::now();
         let sweep = known
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2063,6 +2083,7 @@ fn workspace_remote_files(
                 let snapshot = client.snapshot(store_ws, store_id).ok()?;
                 snapshot_blob_hash(&snapshot)
             });
+        sweep_ms = sweep_began.elapsed().as_millis() as u64;
         read = sweep.read;
         remote.extend(sweep.remote);
     }
@@ -2075,6 +2096,10 @@ fn workspace_remote_files(
             unindexed = unanswered.len(),
             read,
             remote = remote.len(),
+            connect_ms,
+            file_locality_ms,
+            blobs_ms,
+            sweep_ms,
             took_ms = began.elapsed().as_millis() as u64,
             "the window asked the Store which files this device holds"
         );
@@ -6168,7 +6193,13 @@ impl<H: Host> App<H> {
             let mut waited = false;
             loop {
                 match open_store(selected) {
-                    Err(error) if store_open_should_wait(error.code(), started.elapsed()) => {
+                    Err(error)
+                        if store_open_should_wait(
+                            error.code(),
+                            &error.to_string(),
+                            started.elapsed(),
+                        ) =>
+                    {
                         // **Once, on the first retry.** Waiting for a store
                         // that is still binding is ordinary and says nothing;
                         // waiting *at all* is what distinguishes a launch that
@@ -19832,6 +19863,41 @@ impl<H: Host> App<H> {
         }
     }
 
+    /// Persist High accuracy as the active dictation tier and refresh every
+    /// surface that mirrors voice preferences.
+    fn apply_high_accuracy_tier(&mut self) {
+        crate::voice_prefs::set_tier(crate::voice_prefs::ModelTier::HighAccuracy);
+        self.sync_dictation_mode();
+        self.capture_preferences();
+        self.persist_if_changed();
+        self.voice_models_changed();
+        self.invalidate_everywhere();
+    }
+
+    /// **Switch from Compact batch recording to High accuracy realtime
+    /// dictation**, triggered by the inline *Switch to High accuracy* link in a
+    /// chat composer. If the High accuracy model is already installed, switch
+    /// immediately and restart realtime dictation in the same composer; if it
+    /// must be downloaded first, arm inline composer progress and run the
+    /// normal model consent + download flow.
+    fn switch_dictation_to_high_accuracy(&mut self, id: WindowId) {
+        self.interrupt_dictation(Interruption::LocalEvent);
+        if crate::voice_install::installed_models_at(self.voice.root.as_deref())
+            .has_tier(koru_voice::ModelTier::HighAccuracy)
+        {
+            self.apply_high_accuracy_tier();
+            self.dictation_command(id);
+            return;
+        }
+        if !self.voice.busy() && !koru_dictation::disabled() {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.view.arm_chat_voice_download();
+            }
+            self.voice.select_high_accuracy_on_finish = true;
+        }
+        self.offer_voice_model(id);
+    }
+
     /// Whether the running dictation is a recording that stops rather than
     /// discards — see [`View::dictation_records`].
     fn dictation_records(&self) -> bool {
@@ -20131,6 +20197,7 @@ impl<H: Host> App<H> {
         };
         if !accepted {
             self.voice.settle();
+            self.clear_voice_download();
             return;
         }
         // **Recorded before the download starts**, not after it succeeds. The
@@ -20169,6 +20236,7 @@ impl<H: Host> App<H> {
             });
         if let Err(error) = started {
             self.voice.settle();
+            self.clear_voice_download();
             tracing::warn!(
                 target: "koru::voice",
                 error = %error,
@@ -20245,8 +20313,18 @@ impl<H: Host> App<H> {
         match message {
             VoiceMessage::Offered(chosen) => match *chosen {
                 Ok(entries) if entries.is_empty() => {
+                    let switch = self.voice.select_high_accuracy_on_finish;
+                    let source = self.voice.source;
                     self.voice.settle();
-                    self.voice_ready_notice();
+                    self.clear_voice_download();
+                    if switch {
+                        self.apply_high_accuracy_tier();
+                        if let Some(id) = source {
+                            self.dictation_command(id);
+                        }
+                    } else {
+                        self.voice_ready_notice();
+                    }
                 }
                 Ok(entries) => {
                     let offer = crate::voice_install::VoiceOffer {
@@ -20291,6 +20369,7 @@ impl<H: Host> App<H> {
                         // cannot show it -- which somebody who pressed a
                         // button is owed a sentence about.
                         self.voice.settle();
+                        self.clear_voice_download();
                         tracing::info!(
                             target: "koru::voice",
                             cause = match outcome {
@@ -20320,6 +20399,7 @@ impl<H: Host> App<H> {
                 }
                 Err(error) => {
                     self.voice.settle();
+                    self.clear_voice_download();
                     tracing::info!(
                         target: "koru::voice",
                         code = error.code.as_str(),
@@ -20353,6 +20433,7 @@ impl<H: Host> App<H> {
                     .as_ref()
                     .err()
                     .is_some_and(crate::voice_install::was_cancelled);
+                let switch = std::mem::take(&mut self.voice.select_high_accuracy_on_finish);
                 self.voice.installing = false;
                 self.voice.cancel = None;
                 self.voice.entries = None;
@@ -20367,6 +20448,9 @@ impl<H: Host> App<H> {
                 match *done {
                     Ok(()) => {
                         tracing::info!(target: "koru::voice", "a voice model was installed");
+                        if switch {
+                            self.apply_high_accuracy_tier();
+                        }
                         self.voice_ready_notice();
                     }
                     Err(error) => {
@@ -21081,10 +21165,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     self.dictation_records(),
                     self.dictation_pane == Some(id),
                     is_modifier_key(event.physical_key, &logical_key),
+                    matches!(logical_key, Key::Named(NamedKey::Escape)),
                 ) {
                     DictationKey::Ignore => {}
                     DictationKey::Stop { spent } => {
                         self.stop_dictation();
+                        if spent {
+                            return;
+                        }
+                    }
+                    DictationKey::Cancel { spent } => {
+                        self.interrupt_dictation(Interruption::Escape);
                         if spent {
                             return;
                         }
@@ -21260,8 +21351,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // Font roles and density are process-global and baked into every
                 // parley layout — a change has to relay out every window.
                 let was_shown = AppearanceShown::now();
-                // Voice preferences use the same process-global path as typography.
+                // Voice and spelling preferences use the same process-global path as typography.
                 let was_voice = crate::voice_prefs::snapshot();
+                let was_spelling = crate::spelling::prefs_version();
                 let document_before = self.runtime.workspace.ws.version();
                 let Some(pane) = self.panes.get_mut(&id) else {
                     return;
@@ -21310,16 +21402,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let shown = AppearanceShown::now();
                 let typography_moved = shown.typography_moved(&was_shown);
                 let voice_moved = crate::voice_prefs::snapshot() != was_voice;
+                let spelling_moved = crate::spelling::prefs_version() != was_spelling;
                 let choice_moved = shown.choice_moved(&was_shown);
                 if !typography_moved && shown.paint_moved(&was_shown) {
                     self.repaint_everywhere();
                 }
-                if typography_moved || voice_moved || choice_moved {
+                if typography_moved || voice_moved || spelling_moved || choice_moved {
                     // A font, size or density change is baked into every layout,
-                    // and a voice preference change has to be visible in every
-                    // Settings tab — so every window has to relay out, not just
-                    // this one. A choice that changed nothing drawn only saves.
-                    if typography_moved || voice_moved {
+                    // and a voice or spelling preference change has to be
+                    // visible in every open tab and window. A choice that
+                    // changed nothing drawn only saves.
+                    if typography_moved || voice_moved || spelling_moved {
                         self.invalidate_everywhere();
                     }
                     // And it is committed by the keystroke that made it, for
@@ -21335,10 +21428,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     // looking at the same document.
                     self.adopt_others(id);
                 }
-                if voice_moved {
-                    // Voice preferences live in process globals; write them back
-                    // to Settings immediately so a restart does not lose a choice
-                    // made in this session.
+                if voice_moved || spelling_moved {
+                    // Voice and spelling preferences live in process globals;
+                    // write them back to Settings immediately so a restart does
+                    // not lose a choice made in this session.
                     self.persist_if_changed();
                 }
                 self.wake(id);
@@ -21428,8 +21521,33 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // would throw away the sentence the button exists to keep; the
                 // press is consumed by the surface and reaches no view.
                 if state == ElementState::Pressed {
-                    // A recording's ✕ (koru-ai D103) is the one press that
-                    // throws the words away on purpose, and it is spent there.
+                    let on_switch = self.dictation.is_live()
+                        && self.panes.get(&id).is_some_and(|pane| {
+                            pane.view.dictation_switch_high_accuracy_hit(
+                                pane.cursor.0 / self.zoom,
+                                pane.cursor.1 / self.zoom,
+                            )
+                        });
+                    if on_switch {
+                        self.switch_dictation_to_high_accuracy(id);
+                        return;
+                    }
+                    let on_send = self.dictation.is_live()
+                        && self.panes.get(&id).is_some_and(|pane| {
+                            pane.view.dictation_send_hit(
+                                pane.cursor.0 / self.zoom,
+                                pane.cursor.1 / self.zoom,
+                            )
+                        });
+                    if on_send {
+                        if let Some(pane) = self.panes.get_mut(&id) {
+                            pane.view.arm_dictation_send();
+                        }
+                        self.stop_dictation();
+                        return;
+                    }
+                    // A recording's Cancel (if exposed) throws the words away
+                    // on purpose, and is spent there.
                     let on_cancel = self.dictation.is_live()
                         && self.panes.get(&id).is_some_and(|pane| {
                             pane.view.dictation_cancel_hit(
@@ -21564,6 +21682,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // snapshot, so a guard extended for two of them cannot
                         // silently miss the third.
                         let was_voice = crate::voice_prefs::snapshot();
+                        let was_spelling = crate::spelling::prefs_version();
                         pane.view.mouse_down(
                             &mut self.runtime.workspace.ws,
                             x / self.zoom,
@@ -21580,6 +21699,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                             || theme::caret_width() != was_caret_w
                             || theme::caret_height() != was_caret_h;
                         let voice_moved = crate::voice_prefs::snapshot() != was_voice;
+                        let spelling_moved = crate::spelling::prefs_version() != was_spelling;
                         let choice_moved = shown.choice_moved(&was_shown);
                         let layout_moved = theme::default_view_mode() != was_view_mode
                             || theme::default_canvas_bg() != was_canvas_bg;
@@ -21736,7 +21856,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // all panes; theme also retargets window chrome).
                         if theme_pref_moved {
                             self.apply_theme_preference();
-                        } else if typography_moved || voice_moved {
+                        } else if typography_moved || voice_moved || spelling_moved {
                             self.invalidate_everywhere();
                         }
                         // **Saved as you click, not on the next tick.** The
@@ -21751,6 +21871,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         if theme_pref_moved
                             || typography_moved
                             || voice_moved
+                            || spelling_moved
                             || layout_moved
                             || choice_moved
                         {
@@ -21804,7 +21925,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 if self.dictation_records() {
                     let on_surface = self.panes.get(&id).is_some_and(|pane| {
                         let (x, y) = (pane.cursor.0 / self.zoom, pane.cursor.1 / self.zoom);
-                        pane.view.dictation_hit(x, y) || pane.view.dictation_cancel_hit(x, y)
+                        pane.view.dictation_hit(x, y)
+                            || pane.view.dictation_cancel_hit(x, y)
+                            || pane.view.dictation_send_hit(x, y)
+                            || pane.view.dictation_switch_high_accuracy_hit(x, y)
                     });
                     self.stop_dictation();
                     if on_surface {
@@ -21994,13 +22118,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now)));
             return;
         }
-        // When a `WaitUntil` wake requested a frame, Windows delivers
-        // `RedrawRequested` right away and winit invokes `about_to_wait` a
-        // second time milliseconds later with no intervening events. Re-arm
-        // the already-computed deadline instead of running full maintenance
-        // twice per frame.
+        // When `about_to_wait` fires again before `last_maintain_deadline` with
+        // no intervening events (e.g. Windows delivering `RedrawRequested` right
+        // after a `WaitUntil` wake, or macOS `CFRunLoopBeforeWaiting` waking on
+        // an internal AppKit source), re-arm the already-computed deadline
+        // instead of running full maintenance again.
         if !self.events_since_maintain
-            && self.redrew_since_maintain
             && !self
                 .panes
                 .values()
@@ -22537,6 +22660,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             if let Some(due) = background {
                 wake = wake.min(due);
             }
+            self.last_maintain_deadline = Some(wake);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
         }
@@ -23088,20 +23212,32 @@ fn stop_the_store_if_nothing_else_wants_it(root: Option<&std::path::Path>) {
 }
 
 /// How long a window waits for the store it expects its agent to be starting,
-/// and how often it asks again. The bound is `ensure_running`'s own launch
-/// timeout, because the thing being waited for is the same process coming up.
-const STORE_OPEN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+/// and how often it asks again. Large workspaces (tens of thousands of notes)
+/// can take several seconds to open their search index and projection on cold
+/// start before the gateway binds its listener.
+const STORE_OPEN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 const STORE_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Only "nothing is listening" is worth waiting on, and only inside the
-/// patience window. A refused session, a version mismatch or a missing profile
-/// would still be one after a wait, and waiting on those hides the real error
-/// behind ten seconds of nothing.
+/// Only "nothing is listening yet" or a transient `EAGAIN` / `WouldBlock`
+/// (`Resource temporarily unavailable (os error 35)` on macOS while the gateway
+/// socket is still coming up) is worth waiting on, and only inside the patience
+/// window. A refused session, a version mismatch, a missing profile, or a real
+/// storage failure would still fail after a wait, so those surface immediately.
 fn store_open_should_wait(
     code: koru_store_core::errors::Code,
+    message: &str,
     elapsed: std::time::Duration,
 ) -> bool {
-    code == koru_store_core::errors::Code::StoreUnreachable && elapsed < STORE_OPEN_PATIENCE
+    if elapsed >= STORE_OPEN_PATIENCE {
+        return false;
+    }
+    if code == koru_store_core::errors::Code::StoreUnreachable {
+        return true;
+    }
+    code == koru_store_core::errors::Code::StorageFailed
+        && (message.contains("Resource temporarily unavailable")
+            || message.contains("os error 35")
+            || message.contains("WouldBlock"))
 }
 
 /// Whether closing this window is the moment to ask "keep Koru ready?" (or to
@@ -24296,28 +24432,56 @@ mod tests {
         ));
     }
 
-    /// **A recording stops on a key and keeps its words** (koru-ai D103):
-    /// Escape or any other key in the window that records is spent on the
-    /// stop — it never reaches the chat to arm a reply's stop — a key in
-    /// another window stops it and lands, and a modifier alone stops
+    /// **A recording cancels on Escape, stops on any other non-modifier key**
+    /// (koru-ai D103): in the window that records, the key is spent on the
+    /// cancel or stop — Escape never reaches the chat to arm a reply's stop —
+    /// a key in another window acts and lands, and a modifier alone stops
     /// nothing. A document's dictation still discards and lets the key land.
     #[test]
     fn a_key_stops_a_recording_and_discards_any_other_dictation() {
         use DictationKey::*;
-        // (live, records, in the recording window, a modifier alone)
-        assert_eq!(dictation_key_outcome(false, false, true, false), Ignore);
-        assert_eq!(dictation_key_outcome(false, true, true, false), Ignore);
+        // (live, records, in the recording window, a modifier alone, escape)
         assert_eq!(
-            dictation_key_outcome(true, true, true, false),
+            dictation_key_outcome(false, false, true, false, false),
+            Ignore
+        );
+        assert_eq!(
+            dictation_key_outcome(false, true, true, false, false),
+            Ignore
+        );
+        assert_eq!(
+            dictation_key_outcome(false, true, true, false, true),
+            Ignore
+        );
+        assert_eq!(
+            dictation_key_outcome(true, true, true, false, false),
             Stop { spent: true }
         );
         assert_eq!(
-            dictation_key_outcome(true, true, false, false),
+            dictation_key_outcome(true, true, false, false, false),
             Stop { spent: false }
         );
-        assert_eq!(dictation_key_outcome(true, true, true, true), Ignore);
-        assert_eq!(dictation_key_outcome(true, false, true, false), Discard);
-        assert_eq!(dictation_key_outcome(true, false, true, true), Discard);
+        assert_eq!(
+            dictation_key_outcome(true, true, true, false, true),
+            Cancel { spent: true }
+        );
+        assert_eq!(
+            dictation_key_outcome(true, true, false, false, true),
+            Cancel { spent: false }
+        );
+        assert_eq!(dictation_key_outcome(true, true, true, true, false), Ignore);
+        assert_eq!(
+            dictation_key_outcome(true, false, true, false, false),
+            Discard
+        );
+        assert_eq!(
+            dictation_key_outcome(true, false, true, false, true),
+            Discard
+        );
+        assert_eq!(
+            dictation_key_outcome(true, false, true, true, false),
+            Discard
+        );
     }
 
     /// **Q44.** Two windows on one workspace, and the second one holds the
@@ -24391,22 +24555,37 @@ mod tests {
         use std::time::Duration;
         assert!(store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             Duration::ZERO
         ));
         assert!(store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             Duration::from_secs(9)
         ));
         assert!(!store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             STORE_OPEN_PATIENCE
+        ));
+        assert!(store_open_should_wait(
+            Code::StorageFailed,
+            "storage_failed: Resource temporarily unavailable (os error 35)",
+            Duration::from_secs(5)
+        ));
+        assert!(!store_open_should_wait(
+            Code::StorageFailed,
+            "storage_failed: database disk image is malformed",
+            Duration::ZERO
         ));
         assert!(!store_open_should_wait(
             Code::ProfileNotFound,
+            "",
             Duration::ZERO
         ));
         assert!(!store_open_should_wait(
             Code::Unauthenticated,
+            "",
             Duration::ZERO
         ));
     }
@@ -24645,15 +24824,15 @@ mod tests {
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 0, 1, false),
-            "File is already known."
+            "File is already in this workspace (skipped)."
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1, true),
-            "Import succeeded. One file was already known. See Import report for items that need attention."
+            "Import succeeded. One file was already in this workspace and was skipped. See Import report for items that need attention."
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1_204, false),
-            "Import succeeded. 1,204 files were already known."
+            "Import succeeded. 1,204 files were already in this workspace and were skipped."
         );
         for lang in koru_i18n::Lang::ALL {
             let forms = [

@@ -125,8 +125,10 @@ class RootArguments(unittest.TestCase):
         self.assertEqual(self.calls("cargo"), [[
             "build", "--target-dir", str(self.repo / "target"),
             "-p", "koru-agent", "-p", "koru", "-p", "koru-mcp",
-            "-p", "koru-read-worker", "--features", "koru-read-worker/recognition",
+            "-p", "koru-voice-worker", "-p", "koru-read-worker",
+            "--features", "koru-read-worker/recognition",
         ]])
+        self.assertIn(str(self.repo / "target/debug/koru-voice-worker.exe"), result.stdout)
         for cli in ["claude", "codex", "gemini"]:
             call = self.calls(cli)[0]
             self.assertIn("koru_sliechti_a2ui", call)
