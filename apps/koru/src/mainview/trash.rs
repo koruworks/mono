@@ -38,7 +38,7 @@ use super::MainView;
 
 /// What a confirmation is about. The dialog carries only strings; this is what
 /// the container matches on when the answer comes back.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(super) enum ConfirmSubject {
     Trash(NodeId),
     /// A whole gesture's worth of documents, already counted.
@@ -690,6 +690,14 @@ impl MainView {
                     } => {
                         self.view_added_task(document, node, target);
                     }
+                    super::ToastPayload::TaskSaved {
+                        document,
+                        node,
+                        target,
+                        ..
+                    } => {
+                        self.view_added_task(document, node, target);
+                    }
                     super::ToastPayload::None | super::ToastPayload::BotChatInTrash { .. } => {}
                 }
                 self.toast = None;
@@ -703,6 +711,12 @@ impl MainView {
                     super::ToastPayload::TaskAdded { document, node, .. } => {
                         self.undo_added_task(document, node);
                     }
+                    super::ToastPayload::TaskSaved {
+                        document,
+                        node,
+                        target,
+                        planted: Some(planted),
+                    } => self.take_back_task(document, node, planted, target),
                     // *Not now* after a download that ended.
                     super::ToastPayload::ReaderEnded { .. } => {
                         self.decline_reader_from_toast();

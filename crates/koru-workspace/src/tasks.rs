@@ -132,6 +132,51 @@ pub struct Landed {
     /// keep an optimistic row waiting for an event that will never come.
     pub receipt: Option<WriteReceipt>,
     pub published: bool,
+    /// The task a native create planted, as it was saved: what an *Undo*
+    /// hands back to [`take_back`].
+    pub planted: Option<Box<PlantedTask>>,
+}
+
+/// **A task exactly as it was saved**: its words, everything set on it and
+/// what is under it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlantedTask {
+    node: koru_core::Node,
+    children: Vec<NodeId>,
+}
+
+impl PlantedTask {
+    pub fn read(doc: &WorkspaceDoc, node: NodeId) -> Result<Self, koru_core::StoreError> {
+        Ok(Self {
+            node: doc.read(node)?,
+            children: doc.children(Parent::Node(node))?,
+        })
+    }
+
+    pub fn node(&self) -> NodeId {
+        self.node.id
+    }
+}
+
+/// **Undo a create**: delete the task, when it is still exactly what was
+/// saved. `false` when anything about it has changed since — its words, a
+/// date, a level, a tick, a note or a subtask under it — and then nothing is
+/// touched, because what was added is not the create's to take away. A task
+/// that has gone already is `false` too: there is nothing to take back.
+pub fn take_back(
+    doc: &mut WorkspaceDoc,
+    planted: &PlantedTask,
+) -> Result<bool, koru_core::StoreError> {
+    let node = planted.node.id;
+    match PlantedTask::read(doc, node) {
+        Ok(now) if now == *planted => {
+            doc.checkpoint();
+            doc.delete(node)?;
+            doc.checkpoint();
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// **One write, named by the session that made it.**
@@ -182,6 +227,7 @@ impl Landed {
                 counter: after,
             }),
             published,
+            planted: None,
         }
     }
 }
@@ -294,7 +340,10 @@ impl Workspace {
             let before = own_counter(&self.ws);
             let planted = plant_native_task_ranked(&mut self.ws, title, due, list, priority, rank)?;
             let published = self.publish_active();
-            let landed = Landed::of(current, document, &self.ws, published, before);
+            let landed = Landed {
+                planted: PlantedTask::read(&self.ws, planted.0).ok().map(Box::new),
+                ..Landed::of(current, document, &self.ws, published, before)
+            };
             (planted, landed)
         } else {
             let doc = self.others.get_mut(&document).ok_or_else(|| {
@@ -312,7 +361,10 @@ impl Workspace {
                 Some(session) => session.publish(doc).is_ok(),
                 None => false,
             };
-            let landed = Landed::of(current, document, doc, published, before);
+            let landed = Landed {
+                planted: PlantedTask::read(doc, planted.0).ok().map(Box::new),
+                ..Landed::of(current, document, doc, published, before)
+            };
             (planted, landed)
         };
         let landed = Landed {

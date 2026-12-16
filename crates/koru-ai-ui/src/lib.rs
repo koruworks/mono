@@ -114,6 +114,7 @@ fn paint_turning_caret(
 pub mod agent_catalog;
 mod agents;
 mod approval_modes;
+mod asked;
 mod attachments;
 mod bot_presentation;
 mod bot_work;
@@ -816,6 +817,8 @@ pub struct ChatSurface {
     /// current chat, and a tab that wanted a new one must not take it.
     /// Cleared when the chat it asked for arrives.
     fresh_chat_wanted: bool,
+    /// Words handed over to be sent as soon as the chat can ([`asked`]).
+    asked: Option<asked::Asked>,
     /// **A new chat not made yet**: the id of the transcript on screen when
     /// it is a stand-in this surface built ([`ChatSurface::begin_unmade_chat`])
     /// rather than one the service holds. Its model, folder, privacy and
@@ -1495,6 +1498,7 @@ impl ChatSurface {
             conversation_hit_rect: Rect::new(14.0, PAD, 432.0, 500.0),
             workspace_search,
             fresh_chat_wanted: false,
+            asked: None,
             unmade_chat: None,
             paste_after_create: None,
             openai_key,
@@ -2289,6 +2293,7 @@ impl ChatSurface {
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
         changed |= self.drain_updates();
+        changed |= self.maintain_asked(_now);
         self.maintain_managed(_now);
         changed |= self.maintain_stream_pacing(_now);
         changed |= self.maintain_observation(_now);
@@ -14145,7 +14150,7 @@ fn preferred_openai_model(models: &[String]) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use koru_ai_core::ReasoningLevel;
     use std::time::Duration;
@@ -14163,7 +14168,7 @@ mod tests {
 
     use koru_ai_core::{ProfileId, ToolApproval, UsageTotals};
 
-    fn transcript() -> ChatTranscript {
+    pub(crate) fn transcript() -> ChatTranscript {
         let now = koru_ai_core::Timestamp::from_millis(1);
         let chat_id = ChatId::new();
         ChatTranscript {
@@ -15234,7 +15239,7 @@ mod tests {
 
     /// Settings where nothing was ever chosen: no provider, no OpenAI key,
     /// no Ollama model, and the agents named.
-    fn unchosen_settings(agents: &[&str]) -> ProviderSettingsResponse {
+    pub(crate) fn unchosen_settings(agents: &[&str]) -> ProviderSettingsResponse {
         ProviderSettingsResponse {
             selected_provider: None,
             openai: koru_ai_wire::OpenAiSettingsView {

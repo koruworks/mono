@@ -384,6 +384,7 @@ fn command_document(command: &crate::tasks::TaskCommand) -> Option<koru_core::Do
         Complete { document, .. }
         | PinToday { document, .. }
         | Remove { document, .. }
+        | TakeBack { document, .. }
         | SetList { document, .. }
         | SetDue { document, .. }
         | SetPriority { document, .. }

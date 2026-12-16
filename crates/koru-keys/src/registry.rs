@@ -143,9 +143,9 @@ pub enum ShortcutId {
     TerminateSession,
     // ---------------------------------------------------------- the container
     NewTab,
-    /// The New… launcher: a document, a task, an agent or a shell, each
-    /// chosen by its letter, opened with Ctrl+N.
-    New,
+    /// Another window on this workspace, opening on a New Tab. It takes none
+    /// of this window's tabs or pins.
+    NewWindow,
     CloseTab,
     CloseAllTabs,
     /// Global search in this window.
@@ -663,9 +663,9 @@ pub const REGISTRY: &[Shortcut] = &[
         Chord::new(On::Letter('t'), PRIMARY),
     ),
     s(
-        ShortcutId::New,
+        ShortcutId::NewWindow,
         Layer::Container,
-        "New…",
+        "New window",
         Chord::new(On::Letter('n'), PRIMARY),
     ),
     Shortcut {

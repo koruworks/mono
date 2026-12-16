@@ -1960,7 +1960,7 @@ impl MainView {
             return false;
         };
         self.profile_probe.refresh(self.agent.wake_proxy());
-        self.snapshot_plus_menu();
+        self.snapshot_session_menus();
         let can_rename = !wt.home
             && !wt.missing
             && matches!(wt.head, koru_session_protocol::WorktreeHead::Branch { .. });

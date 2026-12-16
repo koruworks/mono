@@ -316,6 +316,27 @@ impl LauncherSurface {
         self.recents_cleared
     }
 
+    /// The page is in front again: ask once more for what it lists. Words
+    /// being typed are left alone.
+    pub fn revisit(&mut self) {
+        if self.query.is_empty() {
+            self.refresh();
+        }
+    }
+
+    /// Whether nothing is typed.
+    pub fn query_is_empty(&self) -> bool {
+        self.query.is_empty()
+    }
+
+    /// What was typed has been made into something here: the box is empty
+    /// again, and the words are not offered as the last search.
+    pub fn clear_words(&mut self) {
+        self.forget_captured();
+        self.set_query_text("");
+        self.refresh();
+    }
+
     /// The host's words in the empty box (*Search or type a command*), in
     /// place of the surface's scope-shaped ones.
     pub fn set_placeholder(&mut self, placeholder: Option<String>) {

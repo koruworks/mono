@@ -1788,7 +1788,7 @@ impl ExploreView {
     /// Every session this window has heard of, running and not. What a run
     /// view's pass reads `handover` off, so the surface is told where a
     /// takeover stands by the session's own catalog rather than by guessing —
-    /// and what the `+` menu filters into live shells and agents.
+    /// and what the session menu filters into live shells and agents.
     pub fn agent_sessions(&self) -> &[SessionSummary] {
         &self.agent_sessions
     }
@@ -8342,7 +8342,7 @@ impl ExploreView {
             // it. A column that only explains why it is empty leaves you to
             // find the answer somewhere else. **No button for Agents**: its
             // sentence already names the way out, and a second launcher beside
-            // the `+` menu would be a second place to keep the profile list
+            // the session menu would be a second place to keep the profile list
             // correct.
             //
             // **Measured here and remembered**, because the hint's height

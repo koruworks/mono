@@ -99,7 +99,6 @@ impl MainView {
             self.nested = None;
             self.submenu = None;
             self.menu = None;
-            self.launcher = None;
             self.place_chooser = None;
             self.tooltip.clear();
             self.explore.clear_focus();
@@ -120,7 +119,6 @@ impl MainView {
         self.nested = None;
         self.submenu = None;
         self.menu = None;
-        self.launcher = None;
         self.place_chooser = None;
         self.tooltip.clear();
         let dialog = match parked {

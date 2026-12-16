@@ -17422,6 +17422,41 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
+    /// Open the windows views asked for, one each, in the order asked.
+    fn drain_new_windows(&mut self, event_loop: &ActiveEventLoop) {
+        let mut asked = Vec::new();
+        for (_, pane) in self.panes.iter_mut() {
+            while let Some(opens_on) = pane.view.take_wants_new_window() {
+                asked.push(opens_on);
+            }
+        }
+        for opens_on in asked {
+            self.open_new_tab_window(event_loop, opens_on);
+        }
+    }
+
+    /// Another window of this process, in front. It is never the primary one:
+    /// that window's tabs and pins are the session, and stay as they are.
+    fn open_new_tab_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        opens_on: Box<dyn std::any::Any>,
+    ) {
+        let Some(view) = self
+            .host
+            .duplicate_new_tab(&self.runtime.workspace.ws, opens_on)
+        else {
+            return;
+        };
+        let title = self.app_window_title();
+        let id = self.open_pane(event_loop, view, &title);
+        self.reveal_pane(id);
+        if let Some(pane) = self.panes.get(&id) {
+            pane.window.focus_window();
+        }
+        self.request_redraw(id);
+    }
+
     /// A new container window seated on `session` — the receiving end of *Move
     /// to new window*. Mirrors [`open_documents_in_new_window`]: `duplicate` a
     /// container, seat the session in it, reveal and focus it. The new window's
@@ -22323,6 +22358,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.popouts");
             self.drain_popouts(event_loop);
             self.drain_session_popouts(event_loop);
+            self.drain_new_windows(event_loop);
         }
         self.loop_watch.step("settings and popouts");
         // `/image` requests (a blocking file dialog) and any images not yet

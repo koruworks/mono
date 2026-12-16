@@ -363,6 +363,11 @@ impl SettingsView {
         self.surface.agent_defaults()
     }
 
+    /// The account page it shows in place of one of its own.
+    pub(crate) fn manage_page(&self) -> Option<crate::manage::Page> {
+        self.manage_shown
+    }
+
     /// The page showing.
     pub fn page(&self) -> koru_settings_ui::PageId {
         self.surface.page()
@@ -1203,7 +1208,7 @@ fn close_behavior_to(behavior: koru_window::CloseBehavior) -> CloseBehaviorChoic
 /// providers card without Koru AI and the Reminders page without reminders
 /// (`koru_features`, guide/contributing/FEATURE-FLAGS.md). The host decides; the
 /// settings crate only draws what it is given.
-fn sections() -> Sections {
+pub(crate) fn sections() -> Sections {
     Sections {
         ai: koru_features::ai(),
         reminders: koru_features::reminders(),

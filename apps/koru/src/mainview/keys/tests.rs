@@ -79,7 +79,10 @@ fn the_container_chords_resolve() {
         Some(Chord::FocusChromeBack)
     );
     assert_eq!(resolve(&ch("t"), Some("t"), PRIMARY), Some(Chord::NewTab));
-    assert_eq!(resolve(&ch("n"), Some("n"), PRIMARY), Some(Chord::New));
+    assert_eq!(
+        resolve(&ch("n"), Some("n"), PRIMARY),
+        Some(Chord::NewWindow)
+    );
     assert_eq!(resolve(&ch("a"), Some("a"), PRIMARY_SHIFT), None);
     assert_eq!(resolve(&ch("w"), Some("w"), PRIMARY), Some(Chord::CloseTab));
     assert_eq!(resolve(&ch("k"), Some("k"), PRIMARY), Some(Chord::Search));

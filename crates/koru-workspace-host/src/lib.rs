@@ -995,6 +995,13 @@ pub trait View {
         None
     }
 
+    /// Another window, when the view asked for one: what it is to open on, in
+    /// the host's own terms ([`Host::duplicate_new_tab`]). Cleared by the
+    /// asking.
+    fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
     /// Seat an existing `session` as a tab in this container — the receiving
     /// end of another window's *Move to new window*, and of the notification
     /// area's Agents rows. Default no-op: only a container that owns session
@@ -4188,8 +4195,18 @@ pub trait Host {
     /// first view may have to seed an empty one, which is a real edit.
     fn initial(&mut self, workspace: &mut Workspace) -> Self::V;
 
-    /// Another window on the same thing — Ctrl+N.
+    /// Another window on the same thing, for the host to put something in.
     fn duplicate(&mut self, ws: &WorkspaceDoc) -> Self::V;
+
+    /// Another window a view asked for ([`View::take_wants_new_window`]), with
+    /// what it passed along. `None` if this host has only the one.
+    fn duplicate_new_tab(
+        &mut self,
+        _ws: &WorkspaceDoc,
+        _opens_on: Box<dyn std::any::Any>,
+    ) -> Option<Self::V> {
+        None
+    }
 
     /// The process switched workspaces.
     ///

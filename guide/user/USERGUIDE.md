@@ -9,7 +9,7 @@ The [user guide index](README.md) also links MCP client and social-account setup
 ## Socials (experimental desktop MVP)
 
 Choose the **Socials megaphone** in the left navigator, or press **Alt+8** (`⌃⌘8` on a Mac), in
-a workspace. **+ → Socials** also opens it. The left pane has Scheduled,
+a workspace. Typing *socials* on a new tab also opens it. The left pane has Scheduled,
 Drafts, expandable Channels and Connect account. This prototype saves
 authoring work, connects X, LinkedIn profiles and Pages, and Reddit, and publishes
 scheduled text posts from an assigned device while Koru Agent is running.
@@ -100,7 +100,7 @@ unsaved composer work first. A blocked New post or close request brings that
 composer back into view with **Unsaved changes**. Save it, or use **Close inside the composer** to
 discard the current unsaved changes. **Delete** asks for confirmation and
 removes the post from ordinary lists. Saved content remains available after
-restart, but reopen Socials through its navigator icon, Alt+8 or the + menu;
+restart, but reopen Socials through its navigator icon, Alt+8 or a new tab;
 its content tab does not yet restore.
 
 These instructions describe the experimental implementation. X single posts,
@@ -786,9 +786,9 @@ chord really is Control, not Command: a global shortcut has to dodge the
 the one place Koru's Ctrl does not become Cmd. The global shortcut opens a dedicated
 search window. Drag the small rail above the query to reposition it; Koru
 remembers that location on this computer. Drag its top or bottom edge to
-increase its height; Koru remembers that height too. The in-app entries remain a fixed
-640-by-400 modal over your current window, shrinking to fit smaller windows.
-The modal lists matching results without New task or New document actions.
+increase its height; Koru remembers that height too. The in-app entries open a
+panel over your current window, shrinking to fit smaller windows. It is the same
+Launcher a new tab shows: see *The Launcher* below.
 Each result's selection box includes its title, location and matching excerpt.
 Clicking outside either search closes
 it. If Koru is waiting in the notification area, the shortcut opens only search;
@@ -902,10 +902,10 @@ workspace owned by the current profile. `Ctrl+Shift+K` starts in this
 profile-wide scope.
 
 An empty search shows pinned documents as a horizontal row (title only when
-that pin shows its title), then up to three recently opened items; global
-search also shows recent global queries. Left and Right move among pins; Down
-leaves them into recents. Workspace-scoped search never surfaces query
-history from another profile or workspace.
+that pin shows its title), what you can start, what you opened lately, and
+recent searches. In the search window you reach from anywhere, the arrows walk
+pins, recent documents and recent searches. Recent searches are one list for
+this computer, whichever workspace or profile they were made in.
 A query joins the recent-search list only after you open one of its results;
 merely typing private text does not add it to history. A document- or workspace-title
 match uses two lines: the matching title is highlighted, followed by its
@@ -939,7 +939,7 @@ rows cannot be opened until they match the current input.
 other text prompts.
 Use `Up`/`Down` or the mouse to focus a result, and `Enter` or a single click to
 open it. A workspace-scoped in-app result opens in that same
-window. File results use the same MIME-aware icons as Explore; opening one
+window; `Shift+Enter` puts it beside the page you are on, in a split. File results use the same MIME-aware icons as Explore; opening one
 switches Explore to Files, selects it, and scrolls its row into view without
 launching an external application. After widening to profile-wide scope, another workspace follows the
 routing described below. Switching the footer profile control searches that profile
@@ -1008,6 +1008,51 @@ through to `Ctrl+Alt+Space`, then `Ctrl+Shift+O`. **Whichever
 it ended up with is written beside *Search* in the agent's right-click menu** —
 that is the place to look, because a released Koru has no console to print it
 to. `Ctrl+K` always works while Koru is focused.
+
+### The Launcher
+
+`Ctrl+T`, the `+` beside the tabs and `Ctrl+K` all show the same thing: a search
+box, and under it everything you can start or go back to. `Ctrl+T` and `+` show
+it as a tab. `Ctrl+K` and `Ctrl+Shift+F` show it as a panel over the page you
+are on.
+
+**With nothing typed** it shows:
+
+- your **pinned** pages;
+- **New**: Document, Chat, Task, Bot, Shell and Agent terminal. `Alt+D`,
+  `Alt+C`, `Alt+T`, `Alt+B`, `Alt+S` and `Alt+A` start them from the keyboard. A
+  kind this copy of Koru does not include is left out;
+- **Recent**: the last five things you opened in this workspace, of every kind —
+  pages, canvases, task lists, tasks, chats, Bots, settings pages and terminals.
+  Going back to a tab that is already open does not count, and neither does Koru
+  reopening your tabs when it starts;
+- your recent searches, whichever workspace they were made in.
+
+**Clear** beside *Recent* empties it for the whole profile, in every workspace
+and every window, together with *Recent* in the sidebar's Home and in the
+taskbar menu. Your other profiles keep theirs. The list is kept on this computer
+only.
+
+**Type and it becomes a search.** Running terminals whose name matches come
+first, then what is in the workspace, then commands and settings pages — type
+*appearance* and `Enter` opens that page of Settings. Below them the words
+themselves can become something:
+
+- **New task** saves a task to your Inbox, or to the list you chose as the
+  default. A date at the end is understood: *Call the bank tomorrow* becomes a
+  task called *Call the bank*, due tomorrow. You stay where you are, and a
+  message offers **Open** and **Undo**. Undo removes the task only while nobody
+  has changed it since.
+- **New document** makes a page with that title and opens it.
+- **Ask** opens a chat and sends the question. If the chat cannot start, the
+  words stay in its message box.
+
+Words used that way are not kept as a search. `Ctrl+K` otherwise brings back the
+last search, selected, so typing replaces it.
+
+`Enter` opens in this window, `Shift+Enter` in a split beside the page, and
+`Ctrl+Enter` in a window of its own. `Esc` clears the words first and then closes
+the panel.
 
 ### Words inside pictures, PDFs and text files
 
@@ -1228,7 +1273,7 @@ A window holds **tabs**, in the same row as the minimise, maximise and close
 buttons. It opens on a welcome tab showing what you had open recently, and every
 tab closes — **including the last one, which closes the window**, the way a
 browser does. *Close All Tabs* is the exception: it means *start again*, so it
-leaves you on a fresh welcome tab rather than going away. Closing the tab you
+leaves you on a fresh New tab rather than going away. Closing the tab you
 are looking at takes you **back to the tab you were in before it** — the trail
 of what you actually visited — not to whichever tab happens to sit beside it.
 
@@ -1371,8 +1416,8 @@ wrong.
 
 | | |
 | --- | --- |
-| `Ctrl+T` | a new tab — a blank page, ready to type in |
-| tab strip **+** | open the New menu and its submenus |
+| `Ctrl+T`, or the tab strip **+** | a new tab: search, start something, or go back to something recent |
+| `Ctrl+N` | a new window, on a new tab |
 | `Ctrl+W` | close this one — not a pinned tab; unpin or right-click Close |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | the next tab, or the previous |
 | `Ctrl+Shift+T` | reopen the tab closed last (a document or a terminal; this window only) |
@@ -1382,17 +1427,17 @@ wrong.
 
 **In Explore:** a single click opens a document in the current tab. Ctrl+click (or Shift+click) builds a multi-selection; right-click then offers **Open in new tab** (one tab each) and **Open in new window** (the whole set in one window).
 
-**Right-click any tab to pin it** — a document, a task list, the Trash, a terminal, Settings. Pinned tabs sit on the left, show the page icon (and the title if you ask), and stay at the front of the strip. **A pinned tab keeps what it shows** — clicking another page in the pane, or a link on the pin, never replaces it, and a pinned task list stays on its list: choosing another list in the Tasks column opens it beside the pin. Pins come back after a restart, except Settings, Feedback, a version comparison, Socials and a run's pages, which stay pinned until you quit. Unpin from the tab menu or *Remove from this list* on the Jump List. If pins are open, Welcome is not auto-opened. **+ → Welcome** selects the Welcome tab, or brings it back when it is closed. Your recent documents are under **+ → Documents**, with **Clear recents** at the bottom of the list. Settings controls whether pins show a title: selecting an option updates all open pins and sets the default for new pins. Each pin can override that choice until an option is selected again. Opening a page from search prefers a window that already has that tab.
+**Right-click any tab to pin it** — a document, a task list, the Trash, a terminal, Settings. Pinned tabs sit on the left, show the page icon (and the title if you ask), and stay at the front of the strip. **A pinned tab keeps what it shows** — clicking another page in the pane, or a link on the pin, never replaces it, and a pinned task list stays on its list: choosing another list in the Tasks column opens it beside the pin. Pins come back after a restart, except Settings, Feedback, a version comparison, Socials and a run's pages, which stay pinned until you quit. Unpin from the tab menu or *Remove from this list* on the Jump List. If pins are open, Welcome is not auto-opened. **Welcome**, at the bottom of a new tab, selects the Welcome tab, or brings it back when it is closed. Settings controls whether pins show a title: selecting an option updates all open pins and sets the default for new pins. Each pin can override that choice until an option is selected again. Opening a page from search prefers a window that already has that tab.
 
-**Workspace tabs** (Settings → Appearance → Interface, under *Pinned tabs*) decides what happens to your tabs when you switch workspace. **Shared**, the default, keeps every open tab as you switch. **Per workspace** gives each workspace its own tabs: the ones you had open are put aside when you leave a workspace and come back when you return, and a workspace you have not opened this way starts on its own document. Pinned tabs stay in every workspace either way. With a split view, it is the column you are working in that changes; the other columns stay.
+**Workspace tabs** (Settings → Appearance → Interface, under *Pinned tabs*) decides what happens to your tabs when you switch workspace. **Shared**, the default, keeps every open tab as you switch. **Per workspace** gives each workspace its own tabs: the ones you had open are put aside when you leave a workspace and come back when you return, and a workspace you have not opened this way starts on a new tab. Pinned tabs stay in every workspace either way. With a split view, it is the column you are working in that changes; the other columns stay.
 
-**`+` and `Ctrl+Shift+A` open Add…**. Documents offers **New** (`Ctrl+T`) and
-your ten most recent pages. Agents and Shell each offer **Active** when a
-session of that kind is running — pick one to switch to it — then the same
-new-profile rows as before. Chats offers **New** and your
-ten most recent conversations. Import sits below a divider. `Ctrl+T` is still
-the direct route to a blank page, ready to type in —
-the caret opens on the first line, which shows a *Title* placeholder until you
+**The `+` and `Ctrl+T` open a new tab**, which is the Launcher: search the
+workspace, start something new, or go back to something recent. What you choose
+takes the new tab's place. Opening one creates nothing, and a new tab is not
+brought back when Koru restarts. **Import…** and **Welcome** are at its bottom.
+
+`Enter` on a new tab, or **Document**, gives a blank page ready to type in — the
+caret opens on the first line, which shows a *Title* placeholder until you
 name it, so the first thing you type is the page's name. **Nothing is saved
 until you start typing**: the page appears in the library the moment you write
 the first character, wherever on it the caret is. **It appears directly below
@@ -1405,8 +1450,7 @@ happened — no empty document is left behind.
 **Drag a tab sideways to reorder it.** It comes with you and leaves its place
 empty behind it; once you have carried it over half of a neighbour, that
 neighbour slides back into the gap. Change your mind mid-drag and the same half
-a tab the other way puts it back. Let go and it drops in. Click the `+` at the
-end of the strip to open **Add…**. **When there are too many tabs to fit**, the
+a tab the other way puts it back. Let go and it drops in. **When there are too many tabs to fit**, the
 strip scrolls sideways — use the wheel over the tabs, or drag the thin bar that
 appears under them while the pointer is there. **A tab's ✕ appears when you
 point at it**, so the strip is labels until you want to close something.
@@ -1456,12 +1500,12 @@ there instead of opening a new window. You can also drag a page straight out
 of the library into any of these places.
 
 **Right-click a tab for a menu**: Close, Close Other Tabs, Close Tabs to the
-Left, Close Tabs to the Right, Close All Tabs, and — below a divider — Move to
-New Window. The closing verbs are grouped together; the one row that *keeps* the
+Left, Close Tabs to the Right, Close All Tabs, and — below a divider — **Move to
+split**, with Up, Right, Down and Left, and Move to New Window. The closing verbs are grouped together; the one row that *keeps* the
 tab sits apart from them. *Close All Tabs* means *start again* and leaves you on
-a fresh welcome tab; it is dimmed when only one tab is open, because starting
+a fresh new tab; it is dimmed when only one tab is open, because starting
 again where you already are does nothing you can see. An item with nothing to do
-is dimmed — Move to New Window
+is dimmed — Move to split on a pane's only tab, Move to New Window
 on a welcome tab, Close Tabs to the Left on the first one. The menu opens under
 the pointer and clamps inside the window; click an item to run it, or click away
 (or press `Esc`) to dismiss. Drive it from the keyboard too: `↑`/`↓` move the
@@ -2230,7 +2274,7 @@ even when creation began in the Manage tab. It offers:
   (System, Inter, Source Sans, Plex) and **Size** (14 to 18). **All
   settings…** opens Settings for everything else.
 - **Your first five minutes** — *Make your first document* opens a new tab
-  with a page to type on straight away, as Ctrl+T does. **set up your mic**
+  with a page to type on straight away. **set up your mic**
   starts voice setup there and then: it asks before downloading whichever
   voice model is missing, and when both are installed it says *Voice input is
   ready* and names the dictation shortcut (⌘⇧D on a Mac, Ctrl+Shift+D
@@ -2256,7 +2300,7 @@ even when creation began in the Manage tab. It offers:
 - **Work with bots** — *Create your first bot*; **New bot…** opens the New bot
   dialog.
 - **When you're ready to go further** — *Run an agent in a terminal* opens the
-  list of agents from the **+** menu; choosing one starts it in a new tab.
+  list of agents; choosing one starts it in a new tab.
   *Manage documents over MCP* asks which agent you use — one chip each,
   Claude Code to Antigravity, and *Other* — on one line that scrolls sideways
   when it is wider than the page (the mouse wheel over it, or Tab to a chip).
@@ -4176,23 +4220,17 @@ nothing behind.
 ## Shells and agents
 
 Koru runs terminal shells and coding agents as tabs, right beside your
-documents. Press **+** at the end of the tab strip and
-pick **Shell** or **Agents**. **Active** lists running sessions of that kind
-you can switch to; below it are the same new-profile rows as before
-(System, PowerShell, Bash; Claude, OpenCode, Codex, Grok, Kimi). The session
-opens as its own tab and starts running. **Agents** lists only the agents
-that are turned on and installed on this computer, then **Manage…**, which
-opens **Settings → Coding → Agent runtimes** to turn the others on or
-install them; with none installed it is **Manage…** alone. A shell that is
-not installed is shown greyed out with *Not installed*.
+documents. Press **+** at the end of the tab strip and choose **Shell** or
+**Agent terminal**. It opens as its own tab and starts running: the one you
+used last in this window, or else the first one installed. To choose another,
+type *new shell* or *new agent terminal* and press `Enter`: a list opens with
+System, PowerShell and Bash, or Claude, OpenCode, Codex, Grok and Kimi. Type a
+running terminal's name to go back to it.
 
-The **+** opens a popover beneath the button. It lists **Welcome**,
-**Documents**, **Canvases**, **Shell**, **Agents**, **Delegate**, **Chats**,
-**Socials**, and **Import**, where those features are available. Submenus
-offer recent documents, running sessions, installed profiles, and import
-formats. Welcome reuses its existing tab. Opening the menu creates nothing.
-**Ctrl+N** opens the separate New launcher, with the same dimmed background
-as Search; **Ctrl+T** creates a document tab.
+The list of agents holds only those that are turned on and installed on this
+computer, then **Manage…**, which opens **Settings → Coding → Agent runtimes**
+to turn the others on or install them. A shell that is not installed is shown
+greyed out with *Not installed*.
 
 The left navigator's fourth mode — the robot icon, beside Documents, Files
 and Tasks — is **Agents**: every running session, grouped by project. Click one to open or
@@ -4834,14 +4872,15 @@ A **canvas** is a surface you lay cards and pictures out on, rather than a page
 you write down — and where you build a small chain of agents that writes a page
 for you.
 
-- **Making one.** **+ → Canvases → New canvas**, or **New canvas** in the empty
+- **Making one.** Type *new canvas* on a new tab, or choose **New canvas** in the empty
   Canvases section. It is made the moment you choose it — unlike a new page,
   which waits for your first keystroke — at the top level of the workspace,
   untitled, and opens in a tab of its own.
 - **Finding one.** The Explore column's seventh icon, or **Alt+7**, shows
   **Canvases**: every canvas in the workspace in one flat list. Canvases hold no
   pages, so nothing nests there. The Documents section lists pages only. The
-  `+` menu's Canvases flyout lists your recent canvases under **New canvas**.
+  canvases you opened lately are also under **Recent** on a new tab, and typing
+  *new canvas* there makes one.
 - **Opening, moving and binning one.** Click its row to open it; drag the row
   onto a pane to open it there, or onto **Trash** to bin it. The list is not
   reordered by dragging — the order is the order they were made. A canvas tab
@@ -4893,7 +4932,7 @@ for you.
 
 ## Documents
 
-Choose **Document** in the **+** launcher to begin a new page. The first text
+Choose **Document** on a new tab to begin a new page. The first text
 you type or paste is kept in its draft while Koru creates the saved document.
 Native composition finishes before that handoff; you do not need to type an
 extra character to save the completed input. If creation fails, the draft stays
@@ -5533,7 +5572,7 @@ OneNote files), a Notion Markdown & CSV export (`.zip`), local Evernote exports
 (`.enex`), or Google Docs into the
 workspace you have open. The format choices are available in three places:
 
-- click the `+` beside the tabs, then **Import…** and choose a format
+- open a new tab (the `+` beside the tabs), then **Import…** at its bottom, and choose a format
   (Markdown, TextBundle, Microsoft OneNote, Evernote, Google Docs, or Notion);
 - click the workspace name, then **Import content…**, and choose a format
   (or **Import…** under the open profile's workspaces in the **Manage** tab,
@@ -6957,7 +6996,8 @@ paragraph ready for typing. The title remains unchanged.
 
 | | |
 | --- | --- |
-| `Ctrl+K` / `Ctrl+Shift+F` | open global search inside Koru |
+| `Ctrl+K` / `Ctrl+Shift+F` | search, or start something, over the page you are on |
+| `Alt+D` / `C` / `T` / `B` / `S` / `A` | in the Launcher: a new document, chat, task, Bot, shell or agent terminal |
 | `Ctrl+F` | find text in the current document |
 | `Ctrl+H` | open local search with Replace expanded |
 | `Ctrl+Alt+F` | alternate Replace shortcut when the keyboard layout delivers it |
@@ -6977,8 +7017,8 @@ paragraph ready for typing. The title remains unchanged.
 | `F6` | move focus into the window's chrome — a standing reminder-recovery pill first, then the caption bell; `Esc` leaves it |
 | `F7` | document only — page layout: Page → Narrow → Full |
 | `Ctrl+Shift+P` `N` `G` | document only — Page, Narrow, Full width |
-| `Ctrl+Shift+W` | close every tab — one welcome tab is left, never an empty window. Not listed in the tab menu |
-| `Ctrl+N` | open the New launcher |
+| `Ctrl+Shift+W` | close every tab — one new tab is left, never an empty window. Not listed in the tab menu |
+| `Ctrl+N` | a new window, on a new tab |
 | `Alt+←` / `Alt+→` (macOS: `⌘[` / `⌘]`) | back / forward through the places you have been (or the mouse's thumb buttons) |
 | click a document pill | follow it in this tab |
 | `Ctrl+click` a document pill | open in a background tab |
@@ -7004,8 +7044,7 @@ restart.
 
 | | |
 | --- | --- |
-| `Ctrl+T` | new tab (a blank page) |
-| `Ctrl+Shift+A` | open **Add…** — create a document or import content |
+| `Ctrl+T` | new tab: search, start something, or go back to something recent |
 | `F2` | rename the row you are pointing at, or the document showing |
 | `Ctrl+click` a sidebar row | toggle one document in the selection |
 | `Shift+click` a sidebar row | select the full range, including child rows |
@@ -7027,12 +7066,12 @@ restart.
 | `Ctrl+Alt+J` | step the Context column to its next section (opens it first) |
 | `Ctrl+Alt+K` | copy the Cloud sync section's facts to the clipboard |
 | `Alt+1` … `Alt+8` | the views down the Explore column's rail, by place (top is `Alt+1`) |
-| `Ctrl+Shift+J` or **+ → AI Chat** | show / hide Koru AI in the right-hand pane slot (it replaces Context) |
+| `Ctrl+Shift+J` | show / hide Koru AI in the right-hand pane slot (it replaces Context) |
 
 ## Bot conversations
 
-To create a Bot, press **+** in the Bots heading, choose **New bot** from the
-tab's **+** menu, or choose **Bot** in the creation picker. Enter a name, choose an avatar,
+To create a Bot, press **+** in the Bots heading,
+or choose **Bot** on a new tab. Enter a name, choose an avatar,
 and pick its agent/runtime from the pills below **This device**. The selected
 runtime's readiness appears beneath the choices. **Manage agent providers**
 opens agent configuration and keeps your draft in a New bot tab so you can
@@ -7345,7 +7384,7 @@ installer puts it (`%LOCALAPPDATA%\agy\bin\agy.exe` on Windows,
 `~/.local/bin/agy` elsewhere). A chat needs `agy` 1.5.30 or newer; if yours is
 older, Antigravity reads *Needs a supported version* — run `agy update` and
 refresh status. Sign in with `agy login`; until you do, Antigravity reads
-*Signed out*. The **+** menu's Antigravity tab still opens `agy` itself.
+*Signed out*. The Antigravity agent terminal still opens `agy` itself.
 
 **Devin** is Cognition's Devin CLI, the same `devin` command in a tab and in
 a chat. Its installers leave it off your `PATH`, so Koru also looks where
@@ -7495,6 +7534,6 @@ approval cannot be answered: update Koru or the agent, then try again.
 
 ## Retired agent choices
 
-Gemini is no longer offered in the terminal **+** menu or **Delegate**. Older
+Gemini is no longer offered as an agent terminal or in **Delegate**. Older
 run history is preserved. Antigravity opens as a tab and answers in a chat,
 but is not a delegation choice.

@@ -155,7 +155,7 @@ pub struct TabGroup {
 impl TabGroup {
     pub fn new(first: Tab) -> Self {
         Self {
-            tabs: TabStrip::new(first, Tab::welcome),
+            tabs: TabStrip::new(first, Tab::new_tab),
             scroll: 0.0,
             widths: Vec::new(),
             widths_stale: true,

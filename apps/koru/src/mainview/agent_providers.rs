@@ -8,7 +8,7 @@
 //! setup guide is, and the switch that hides it.
 //!
 //! **The status is read, not probed again here.** Whether an agent's
-//! program is on `PATH` is the `+` menu's presence probe
+//! program is on `PATH` is the session menu's presence probe
 //! ([`ProfileProbe`](super::profile_probe::ProfileProbe), off the loop
 //! thread); whether an installed agent is signed out, on a version Koru does
 //! not accept, or missing the program its chats run through is the session

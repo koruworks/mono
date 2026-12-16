@@ -65,6 +65,8 @@ pub(crate) struct Laid {
     /// How far the list reaches past the bottom of its viewport.
     below: f32,
     semantics: Vec<SemNode>,
+    /// Counts the frames that said something else than the one before.
+    spoken: u64,
 }
 
 impl Laid {
@@ -83,6 +85,7 @@ impl Laid {
             bar: frame.scrollbar(BODY_KEY),
             below: below.unwrap_or_default(),
             semantics: frame.semantics(),
+            spoken: 0,
         }
     }
 }
@@ -223,7 +226,9 @@ impl LauncherSurface {
         if let Some((_, offset)) = frame.node(BODY_KEY).and_then(|body| body.scroll) {
             self.scroll = offset;
         }
-        self.laid = Laid::of(&frame, presses);
+        let mut laid = Laid::of(&frame, presses);
+        laid.spoken = self.laid.spoken + u64::from(laid.semantics != self.laid.semantics);
+        self.laid = laid;
         if self
             .hot
             .is_some_and(|key| !self.laid.places.contains_key(&key))
@@ -296,6 +301,40 @@ impl LauncherSurface {
     /// what is announced is what is there.
     pub fn semantics(&self) -> Vec<SemNode> {
         self.laid.semantics.clone()
+    }
+
+    /// Changes whenever [`semantics`](Self::semantics) would.
+    pub fn semantics_revision(&self) -> u64 {
+        self.laid.spoken
+    }
+
+    /// Where the keyboard is: the row the arrows went to, or the box while
+    /// nothing but typing has happened.
+    pub fn semantic_focus(&self) -> ElKey {
+        self.selected
+            .filter(|chosen| self.current_stop() == Some(*chosen))
+            .and_then(|stop| self.key_of(Press::Stop(stop)))
+            .unwrap_or(elements::QUERY_KEY)
+    }
+
+    /// A screen reader goes to the row named `key`, as an arrow would.
+    pub fn focus_semantic(&mut self, key: ElKey) -> bool {
+        match self.press_of(key) {
+            Some(Press::Stop(stop)) => {
+                self.select(stop);
+                self.reveal_selected();
+                true
+            }
+            _ => key == elements::QUERY_KEY,
+        }
+    }
+
+    /// A screen reader presses `key`, as a click on it would.
+    pub fn press_semantic(&mut self, key: ElKey) -> bool {
+        match self.press_of(key) {
+            Some(press) => self.perform(press, Disposition::CurrentWindow),
+            None => false,
+        }
     }
 
     pub(crate) fn paint_tree(&mut self, canvas: &mut Scene, root: Affine, caret_on: bool) {

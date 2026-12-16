@@ -1659,6 +1659,10 @@ pub(super) const CRATES: &[Crate] = &[
                 Module::Records(&["C-AI-CHAT-SURFACE", "H-AI-AGENT-PROVIDERS"]),
             ),
             (
+                "asked",
+                Module::Excluded("state: words waiting for a chat to be ready to send them"),
+            ),
+            (
                 "attachments",
                 Module::Records(&["C-AI-ATTACHMENT-STRIP", "H-AI-VIEWER-LIFT"]),
             ),

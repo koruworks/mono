@@ -1320,6 +1320,14 @@ fn roster_rows_scrolled_out_of_view_are_published_inside_the_list() {
     });
 }
 
+fn choose_bot(v: &mut MainView, bot: uuid::Uuid) {
+    let bot = crate::search::Choice::Bot {
+        bot,
+        workspace: None,
+    };
+    v.choose(bot, koru_search_ui::Disposition::CurrentWindow);
+}
+
 /// **A Bot chosen in search closes the search** (Steven, 2026-11-29:
 /// "close the search when I press enter"): its tab opens and the search is
 /// put away, kept for the next time as it is after a document or a list.
@@ -1331,11 +1339,7 @@ fn a_bot_chosen_in_search_opens_its_tab_and_closes_the_search() {
     v.explore.bots_mut().listed_for_test(vec![scout.clone()]);
     assert!(v.open_search());
 
-    v.search
-        .as_mut()
-        .expect("search is open")
-        .choose_bot_for_test(scout.id.as_uuid());
-    v.service_search_outputs();
+    choose_bot(&mut v, scout.id.as_uuid());
 
     assert!(
         matches!(&v.tabs().active_tab().view, TabView::Bot(view) if view.bot() == Some(scout.id)),
@@ -1346,11 +1350,7 @@ fn a_bot_chosen_in_search_opens_its_tab_and_closes_the_search() {
 
     // A Bot that has gone since the row was listed.
     assert!(v.open_search());
-    v.search
-        .as_mut()
-        .expect("search is open")
-        .choose_bot_for_test(uuid::Uuid::new_v4());
-    v.service_search_outputs();
+    choose_bot(&mut v, uuid::Uuid::new_v4());
     assert!(v.search.is_some(), "nothing opened, so nothing closed");
 }
 

@@ -46,6 +46,7 @@ pub(crate) mod mainview;
 mod manage;
 mod manager_view;
 mod mini_app;
+mod new_tab;
 mod ocr_view;
 pub(crate) mod panes;
 mod reminder_settings;
@@ -644,6 +645,19 @@ impl Host for Manager {
             view.install_reminder_wake_proxy(proxy);
         }
         ManagerView::Container(Box::new(view))
+    }
+
+    fn duplicate_new_tab(
+        &mut self,
+        ws: &WorkspaceDoc,
+        opens_on: Box<dyn std::any::Any>,
+    ) -> Option<ManagerView> {
+        let opens_on = opens_on.downcast().ok()?;
+        let mut view = self.duplicate(ws);
+        if let ManagerView::Container(main) = &mut view {
+            main.seat(*opens_on);
+        }
+        Some(view)
     }
 
     /// The shell swapped the document under every view.

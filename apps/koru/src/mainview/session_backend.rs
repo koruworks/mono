@@ -225,7 +225,7 @@ impl MainView {
     /// because only a sized surface can name the grid it wants.
     ///
     /// `project` is where the session starts — a project row's *New session ▸*
-    /// names its project; the `+` menu and empty tree space pass `None`, which
+    /// names its project; the session menu and empty tree space pass `None`, which
     /// is the Unassigned bucket. The placement rides the creation request
     /// (ADR-264), carried on the tab's [`PendingLaunch`] until the settle pass
     /// sends it.
@@ -309,7 +309,7 @@ impl MainView {
 
     /// **Open a session tab that launches `profile`**, and answer the tab's
     /// id. Every launch surface comes through here once it has decided the
-    /// profile may start — the `+` menu's built-in rows above, and *Agent
+    /// profile may start — the session menu's built-in rows above, and *Agent
     /// providers*' *Install*, whose profile is the vendor's install command.
     /// `split` puts it in a new pane on that side of the focused one, the New…
     /// launcher's Alt answer; `None` opens it as a tab.
@@ -1252,7 +1252,7 @@ impl MainView {
     /// anything visible changed.
     pub(super) fn handle_session_event(&mut self, event: BackendEvent) -> bool {
         match event {
-            // koru.exe's `+` menu reads `built_in_profiles()` directly; the
+            // koru.exe's session menu reads `built_in_profiles()` directly; the
             // probed catalogue feeds a menu-dimming increment, not this one.
             BackendEvent::Profiles(_) => false,
             BackendEvent::ProviderModels { request, result } => self

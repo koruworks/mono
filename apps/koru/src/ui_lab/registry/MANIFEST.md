@@ -240,20 +240,20 @@ batch's counts.
 <!-- counts:begin -->
 | Count | Value |
 | --- | --- |
-| koru-ui public modules | 63 |
+| koru-ui public modules | 62 |
 | koru-ui private modules | 1 |
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
 | domain crate source files | 396 |
-| domain crate lib.rs modules | 299 |
+| domain crate lib.rs modules | 300 |
 | domain crate lib.rs public modules | 127 |
-| domain crate modules excluded | 102 |
+| domain crate modules excluded | 103 |
 | app crates baselined | 5 |
 | app source files | 386 |
 | app files baselined | 24 |
-| app modules classified | 307 |
-| app modules excluded | 168 |
+| app modules classified | 309 |
+| app modules excluded | 171 |
 | records: app crates | 65 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -262,38 +262,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 336 |
+| records | 335 |
 | records: foundations | 61 |
 | records: controls | 89 |
-| records: application compositions | 186 |
+| records: application compositions | 185 |
 | records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
-| kind: widget | 61 |
+| kind: widget | 60 |
 | kind: support | 73 |
 | kind: domain composition | 57 |
 | kind: app-local | 60 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2490 |
+| symbols | 2483 |
 | symbols with typed recipes | 22 |
-| inspector identities | 55 |
-| inspector identity registration sites | 59 |
+| inspector identities | 54 |
+| inspector identity registration sites | 58 |
 | disposition: story exists | 21 |
-| disposition: no story yet | 193 |
+| disposition: no story yet | 192 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 438 |
-| symbol story: nonvisual | 1733 |
+| symbol story: no story yet | 436 |
+| symbol story: nonvisual | 1728 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2438 |
+| A2UI: not supported | 2431 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +302,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 268 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 288 | 0 | 1 | 3 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 288 | 0 | 0 | 7 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 197 | 28 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 34 | 6 | 1 |
+| Windows | 21 | 267 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 287 | 0 | 1 | 3 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 287 | 0 | 0 | 7 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 196 | 28 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 212 | 34 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -334,7 +334,7 @@ minted the same way the catalog's own component IDs are: `C-` and the
 component's name (`C-CHIP`, `C-TOGGLE`). Tokens are `T-`, primitives `P-`,
 support code `H-`. Records the catalog has no row for say so with
 `catalog_family: None`: `C-SPLIT-BUTTON`, `C-LABEL-CHIP`, `C-CONTEXT-CHIP`,
-`C-PROGRESS-RING`, `C-LAUNCHER`, the element layer and four `koru-draw`
+`C-PROGRESS-RING`, the element layer and four `koru-draw`
 support modules.
 
 ### Bounded searches
@@ -1535,7 +1535,7 @@ phases on `C-PROMPT`, all on `C-MODAL`), `C-RECORDING-SETUP`*,
 and new list in place), `C-REMINDER-EDITOR`* (the bell's popovers on
 `C-POPOVER`, and the Reminders tab), `C-UPDATE-PROMPTS`*,
 `C-DICTATION-STRIP`*, `C-PROFILE-WAIT`*, `C-APP-MENUS`* (every container
-menu is `C-MENU` over `context_menu::MenuAction`, with `C-LAUNCHER` and
+menu is `C-MENU` over `context_menu::MenuAction`, with
 `C-PLACE-CHOOSER`).
 
 Identities: `ChatFilePreview`, `QRFloatingPanel` and `KoruDelegateForm`
@@ -2153,7 +2153,6 @@ compositions' helper takes the platforms as every other helper does.
 | `C-TASKS-VIEW` | native partial | not audited | Android: one queue's or one list's rows in the Tasks tab of C-ANDROID-HOME (2026-11-30), from the same store query, read-only, each row opening its page. iOS draws task blocks in its document view, but whether a Tasks page reaches it as a document was not established |
 | `C-CAPTION` | unavailable | unavailable | no window chrome in either phone's source; PLATFORMS.md still owes the native applicability decision (KoruCaption row), which would make this not applicable |
 | `C-WELCOME` | native partial | unavailable | Android: C-ANDROID-ACCOUNT's sign-in choices and its continue-offline action; iOS: CATCHUP *Hosted account parity*: iOS account surfaces remain I6; none in source |
-| `C-LAUNCHER` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-MEDIA-VIEWER` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full): pictures stay inline; Android hands a file to another app |
 | `C-PAGE-SHELL` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-ICON-BUTTON` | native partial | native partial | Material `IconButton` (options, note, edit) / borderless glyph buttons and toolbar labels |

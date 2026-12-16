@@ -30,8 +30,8 @@ pub enum Chord {
     /// the last one by hand — never an empty window.
     CloseAllTabs,
     NewTab,
-    /// Open the New… launcher, the tab strip's `+`.
-    New,
+    /// Another window, on a New Tab of its own.
+    NewWindow,
     CloseTab,
     /// Ctrl+K or Ctrl+Shift+F — global search in this window.
     Search,
@@ -242,9 +242,7 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
     let c = ctrl_letter(key, text)?;
     match c {
         't' => Some(Chord::NewTab),
-        // The New… launcher. The shell gave Ctrl+N up when New window lost
-        // its chord: a second window is the tab menu's *Move to New Window*.
-        'n' => Some(Chord::New),
+        'n' => Some(Chord::NewWindow),
         'w' => Some(Chord::CloseTab),
         'j' => Some(Chord::ToggleContext),
         'k' => Some(Chord::Search),

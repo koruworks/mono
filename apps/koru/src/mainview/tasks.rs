@@ -47,7 +47,7 @@ use super::tab::{Tab, TabView};
 /// ([`koru_workspace_host::tasks::TaskCommand`]); the title rides beside it so
 /// the E-3 confirm can quote the row without re-fetching a page that has since
 /// moved on.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(super) struct PendingTaskEdit {
     pub command: koru_workspace_host::tasks::TaskCommand,
     pub title: String,
@@ -759,7 +759,7 @@ impl MainView {
             | TaskCommand::SetList { document, node, .. }
             | TaskCommand::PinToday { document, node, .. }
             | TaskCommand::CreateHome { document, node } => self.task_row(*document, *node),
-            TaskCommand::Create { .. } => None,
+            TaskCommand::Create { .. } | TaskCommand::TakeBack { .. } => None,
         };
         let delta = crate::tasks_view::echo::delta_of_command(
             &command,
@@ -1014,6 +1014,7 @@ impl MainView {
                     // yet, and the band may be what ends up showing it.
                     self.pending_task_reveal = Some((document, node, Self::gesture_deadline()));
                     self.finish_task_reveal();
+                    self.record_task(document, node);
                     crate::tasks::debug_line(format_args!(
                         "search landing: rule={}",
                         placed.rule.token()
@@ -1327,10 +1328,92 @@ impl MainView {
                     changed = true;
                 }
             }
+            Some(super::Landing::Saved {
+                title,
+                place,
+                target,
+                open,
+            }) => {
+                if let Some(node) = landed.node {
+                    if open {
+                        self.view_added_task(landed.document, node, target);
+                    } else {
+                        self.say_task_saved(&title, &place, landed, node, target);
+                    }
+                    changed = true;
+                }
+            }
+            Some(super::Landing::TakenBack { node, target }) => {
+                self.say_taken_back(landed, node, target);
+                changed = true;
+            }
             Some(super::Landing::Plain) | None => {}
         }
         self.tasks_changed_with(WriteRequirement::of_landed(landed));
         changed
+    }
+
+    /// *Task “Buy milk” saved to Inbox — Open · Undo*.
+    fn say_task_saved(
+        &mut self,
+        title: &str,
+        place: &str,
+        landed: &koru_workspace_host::tasks::Landed,
+        node: NodeId,
+        target: RailTarget,
+    ) {
+        use koru_i18n::{Key, t};
+        let lang = crate::format::lang();
+        let message = koru_i18n::fill(t(lang, Key::LchTaskSaved), &[title, place]);
+        let mut toast = koru_ui::Toast::new(
+            message,
+            Some(t(lang, Key::ReminderNotificationOpen)),
+            std::time::Instant::now(),
+        );
+        if landed.planted.is_some() {
+            toast = toast.with_secondary(t(lang, Key::TrashUndo));
+        }
+        self.toast = Some((
+            toast,
+            super::ToastPayload::TaskSaved {
+                document: landed.document,
+                node,
+                target,
+                planted: landed.planted.clone(),
+            },
+        ));
+    }
+
+    /// Whether *Undo* took the task back, or found it changed and kept it.
+    fn say_taken_back(
+        &mut self,
+        landed: &koru_workspace_host::tasks::Landed,
+        node: NodeId,
+        target: RailTarget,
+    ) {
+        use koru_i18n::{Key, t};
+        let lang = crate::format::lang();
+        let now = std::time::Instant::now();
+        // A receipt that names no write is a task that was kept.
+        self.toast = Some(match landed.receipt {
+            Some(_) => (
+                koru_ui::Toast::new(t(lang, Key::LchTaskRemoved).to_owned(), None, now),
+                super::ToastPayload::None,
+            ),
+            None => (
+                koru_ui::Toast::new(
+                    t(lang, Key::LchTaskKept).to_owned(),
+                    Some(t(lang, Key::ReminderNotificationOpen)),
+                    now,
+                ),
+                super::ToastPayload::TaskSaved {
+                    document: landed.document,
+                    node,
+                    target,
+                    planted: None,
+                },
+            ),
+        });
     }
 
     /// Where a capture lands, against the page it was typed on.
@@ -1411,7 +1494,24 @@ impl MainView {
         self.explore.show_tasks();
         self.pending_task_reveal = Some((document, node, Self::gesture_deadline()));
         self.finish_task_reveal();
+        self.record_task(document, node);
         true
+    }
+
+    /// *Undo* on the Launcher's message: the whole task goes, unless it has
+    /// been changed since it was saved.
+    pub(super) fn take_back_task(
+        &mut self,
+        document: koru_core::DocumentId,
+        node: NodeId,
+        planted: Box<koru_workspace::tasks::PlantedTask>,
+        target: RailTarget,
+    ) {
+        self.queue_task_command_landing(
+            TaskCommand::TakeBack { document, planted },
+            true,
+            Some(super::Landing::TakenBack { node, target }),
+        );
     }
 
     /// *Undo* on the capture's toast: the task comes back off Tasks by the one
@@ -1484,13 +1584,18 @@ impl MainView {
             };
             self.pending_count_deltas.remove(index);
         }
-        let pending = if newest {
-            self.pending_landings.pop_back();
-            self.pending_task_receipts.pop_back()
+        let (landing, pending) = if newest {
+            (
+                self.pending_landings.pop_back(),
+                self.pending_task_receipts.pop_back(),
+            )
         } else {
-            self.pending_landings.pop_front();
-            self.pending_task_receipts.pop_front()
+            (
+                self.pending_landings.pop_front(),
+                self.pending_task_receipts.pop_front(),
+            )
         };
+        let from_launcher = matches!(landing, Some(super::Landing::Saved { .. }));
         let owner = pending.as_ref().and_then(|(owner, _)| *owner);
         self.each_tab_mut(|tab| {
             if owner.is_some_and(|owner| tab.id != owner) {
@@ -1514,6 +1619,8 @@ impl MainView {
         }
         let message = if matches!(self.tabs().active_tab().view, TabView::MiniApp(_)) {
             koru_i18n::t(crate::format::lang(), koru_i18n::Key::MiniAppTaskFailed)
+        } else if from_launcher {
+            koru_i18n::t(crate::format::lang(), koru_i18n::Key::LchTaskNotSaved)
         } else {
             error
         };

@@ -3195,9 +3195,7 @@ pub enum Key {
     LauncherDocument,
     LauncherTask,
     LauncherChat,
-    LauncherImport,
     /// The launcher's footer: what Alt and Shift add to a choice.
-    LauncherHint,
     // ---------------------------------------------------- reminders (Plan 2.2)
     //
     // **Almost everything this surface says already had a row.** `Reminder`,
@@ -5441,8 +5439,6 @@ pub enum Key {
     UiLabCaptionPurpose,
     UiLabWelcomeName,
     UiLabWelcomePurpose,
-    UiLabLauncherName,
-    UiLabLauncherPurpose,
     UiLabMediaViewerName,
     UiLabMediaViewerPurpose,
     UiLabPageShellName,
@@ -6308,6 +6304,11 @@ pub enum Key {
     LchDevicesWords,
     LchProfilesWords,
     LchWorkspacesWords,
+    // ------------------------------------------------- the Launcher, the sides of a split
+    LchSideUp,
+    LchSideRight,
+    LchSideDown,
+    LchSideLeft,
 }
 
 impl Key {
@@ -8522,8 +8523,6 @@ impl Key {
         Key::LauncherDocument,
         Key::LauncherTask,
         Key::LauncherChat,
-        Key::LauncherImport,
-        Key::LauncherHint,
         Key::A11yReminderOnThisItem,
         Key::A11yReminderUnconfirmed,
         Key::A11yReminderNewsSaved,
@@ -10153,8 +10152,6 @@ impl Key {
         Key::UiLabCaptionPurpose,
         Key::UiLabWelcomeName,
         Key::UiLabWelcomePurpose,
-        Key::UiLabLauncherName,
-        Key::UiLabLauncherPurpose,
         Key::UiLabMediaViewerName,
         Key::UiLabMediaViewerPurpose,
         Key::UiLabPageShellName,
@@ -10964,6 +10961,10 @@ impl Key {
         Key::LchDevicesWords,
         Key::LchProfilesWords,
         Key::LchWorkspacesWords,
+        Key::LchSideUp,
+        Key::LchSideRight,
+        Key::LchSideDown,
+        Key::LchSideLeft,
     ];
 }
 
@@ -25231,8 +25232,6 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::LauncherDocument, en: "Document", es: "Documento", pt_br: "Documento", de: "Dokument", fr: "Document", ar: "مستند", zh_hans: "文档", ja: "ドキュメント" },
     Row { key: Key::LauncherTask, en: "Task", es: "Tarea", pt_br: "Tarefa", de: "Aufgabe", fr: "Tâche", ar: "مهمة", zh_hans: "任务", ja: "タスク" },
     Row { key: Key::LauncherChat, en: "Chat", es: "Chat", pt_br: "Chat", de: "Chat", fr: "Discussion", ar: "محادثة", zh_hans: "聊天", ja: "チャット" },
-    Row { key: Key::LauncherImport, en: "Import", es: "Importar", pt_br: "Importar", de: "Importieren", fr: "Importer", ar: "استيراد", zh_hans: "导入", ja: "インポート" },
-    Row { key: Key::LauncherHint, en: "Hold Alt to choose where it opens, Shift to pick a list or profile", es: "Mantén Alt para elegir dónde se abre, Mayús para elegir una lista o un perfil", pt_br: "Segure Alt para escolher onde abre, Shift para escolher uma lista ou um perfil", de: "Alt halten, um den Ort zu wählen, Umschalt für eine Liste oder ein Profil", fr: "Maintenez Alt pour choisir où l’ouvrir, Maj pour choisir une liste ou un profil", ar: "اضغط Alt مطولًا لاختيار مكان الفتح، وShift لاختيار قائمة أو ملف تعريف", zh_hans: "按住 Alt 选择打开位置，按住 Shift 选择列表或配置", ja: "Alt を押したままで開く場所を、Shift でリストまたはプロファイルを選択" },
     Row { key: Key::A11yReminderOnThisItem, en: "Reminders on this item", es: "Recordatorios de este elemento", pt_br: "Lembretes deste item", de: "Erinnerungen zu diesem Eintrag", fr: "Rappels sur cet élément", ar: "التذكيرات على هذا العنصر", zh_hans: "此条目的提醒", ja: "この項目のリマインダー" },
     Row { key: Key::A11yReminderUnconfirmed, en: "Not confirmed by storage yet", es: "Aún no confirmado por el almacenamiento", pt_br: "Ainda não confirmado pelo armazenamento", de: "Vom Speicher noch nicht bestätigt", fr: "Pas encore confirmé par le stockage", ar: "لم يؤكِّده التخزين بعد", zh_hans: "存储尚未确认", ja: "ストレージがまだ確認していません" },
     Row { key: Key::A11yReminderNewsSaved, en: "Reminder saved.", es: "Recordatorio guardado.", pt_br: "Lembrete salvo.", de: "Erinnerung gespeichert.", fr: "Rappel enregistré.", ar: "تم حفظ التذكير.", zh_hans: "提醒已保存。", ja: "リマインダーを保存しました。" },
@@ -27321,8 +27320,6 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabCaptionPurpose, en: "The window’s own minimize, maximize, close and menu controls.", es: "Los controles propios de la ventana para minimizar, maximizar, cerrar y abrir el menú.", pt_br: "Os controles da própria janela para minimizar, maximizar, fechar e abrir o menu.", de: "Die eigenen Fenstersteuerungen zum Minimieren, Maximieren, Schließen und für das Menü.", fr: "Les commandes propres à la fenêtre pour réduire, agrandir, fermer et ouvrir le menu.", ar: "أزرار النافذة الخاصة بالتصغير والتكبير والإغلاق والقائمة.", zh_hans: "窗口自带的最小化、最大化、关闭和菜单按钮。", ja: "ウィンドウ自身の最小化、最大化、閉じる、メニューの操作。" },
     Row { key: Key::UiLabWelcomeName, en: "Welcome screen", es: "Pantalla de bienvenida", pt_br: "Tela de boas-vindas", de: "Willkommensbildschirm", fr: "Écran d’accueil", ar: "شاشة الترحيب", zh_hans: "欢迎页", ja: "ようこそ画面" },
     Row { key: Key::UiLabWelcomePurpose, en: "The first-run surface: sign-in choices, continuing without an account, and legal links.", es: "La superficie del primer inicio: opciones para iniciar sesión, seguir sin cuenta y enlaces legales.", pt_br: "A superfície da primeira execução: opções de login, continuar sem conta e links legais.", de: "Die Oberfläche beim ersten Start: Anmeldeoptionen, ohne Konto fortfahren und rechtliche Links.", fr: "La surface du premier lancement : choix de connexion, continuer sans compte et liens légaux.", ar: "سطح التشغيل الأول: خيارات تسجيل الدخول، والمتابعة دون حساب، والروابط القانونية.", zh_hans: "首次运行界面：登录选项、不使用账户继续以及法律链接。", ja: "初回起動の画面。サインインの選択、アカウントなしで続ける、法的なリンク。" },
-    Row { key: Key::UiLabLauncherName, en: "New item launcher", es: "Lanzador de elementos nuevos", pt_br: "Lançador de itens novos", de: "Starter für Neues", fr: "Lanceur d’éléments", ar: "مشغّل العناصر الجديدة", zh_hans: "新建启动器", ja: "新規作成ランチャー" },
-    Row { key: Key::UiLabLauncherPurpose, en: "A grid of tiles in the middle of the window asking what to make.", es: "Una cuadrícula de mosaicos en el centro de la ventana que pregunta qué crear.", pt_br: "Uma grade de blocos no meio da janela que pergunta o que criar.", de: "Ein Kachelraster mitten im Fenster, das fragt, was erstellt werden soll.", fr: "Une grille de tuiles au milieu de la fenêtre qui demande quoi créer.", ar: "شبكة بلاطات في وسط النافذة تسأل ماذا تُنشئ.", zh_hans: "窗口中央的一组图块，询问要创建什么。", ja: "ウィンドウ中央のタイルのグリッドで、何を作るかを尋ねます。" },
     Row { key: Key::UiLabMediaViewerName, en: "Media viewer", es: "Visor de contenido", pt_br: "Visualizador de mídia", de: "Medienbetrachter", fr: "Visionneuse de médias", ar: "عارض الوسائط", zh_hans: "媒体查看器", ja: "メディアビューアー" },
     Row { key: Key::UiLabMediaViewerPurpose, en: "A diagram or picture shown full window, with zoom, pan and the host’s actions.", es: "Un diagrama o una imagen a ventana completa, con zoom, desplazamiento y las acciones de quien lo abre.", pt_br: "Um diagrama ou uma imagem em janela inteira, com zoom, movimento e as ações de quem o abre.", de: "Ein Diagramm oder Bild fensterfüllend, mit Zoom, Verschieben und den Aktionen des Gastgebers.", fr: "Un diagramme ou une image en plein écran, avec zoom, déplacement et les actions de l’hôte.", ar: "مخطط أو صورة بملء النافذة، مع التكبير والتحريك وإجراءات المضيف.", zh_hans: "全窗口显示图表或图片，支持缩放、平移和宿主提供的操作。", ja: "図や画像をウィンドウ全体に表示。ズーム、移動、ホストの操作付き。" },
     Row { key: Key::UiLabPageShellName, en: "Page layout", es: "Disposición de página", pt_br: "Disposição da página", de: "Seitenaufteilung", fr: "Disposition de page", ar: "تخطيط الصفحة", zh_hans: "页面布局", ja: "ページのレイアウト" },
@@ -28139,4 +28136,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchDevicesWords, en: "device computer phone tablet link pair sync", es: "dispositivo ordenador teléfono tableta vincular emparejar sincronizar", pt_br: "dispositivo computador telefone tablet vincular parear sincronizar", de: "gerät computer telefon tablet verknüpfen koppeln synchronisieren", fr: "appareil ordinateur téléphone tablette associer jumeler synchroniser", ar: "جهاز حاسوب هاتف لوحي ربط إقران مزامنة", zh_hans: "设备 电脑 手机 平板 关联 配对 同步", ja: "デバイス パソコン 電話 タブレット 連携 ペアリング 同期" },
     Row { key: Key::LchProfilesWords, en: "profile person people identity name picture member share", es: "perfil persona personas identidad nombre foto miembro compartir", pt_br: "perfil pessoa pessoas identidade nome foto membro compartilhar", de: "profil person personen identität name bild mitglied teilen", fr: "profil personne personnes identité nom photo membre partager", ar: "ملف تعريف شخص أشخاص هوية اسم صورة عضو مشاركة", zh_hans: "配置文件 个人 人员 身份 姓名 头像 成员 共享", ja: "プロファイル 人 本人 名前 写真 メンバー 共有" },
     Row { key: Key::LchWorkspacesWords, en: "workspace archive rename color icon delete restore", es: "espacio de trabajo archivar renombrar color icono eliminar restaurar", pt_br: "espaço de trabalho arquivar renomear cor ícone excluir restaurar", de: "arbeitsbereich archivieren umbenennen farbe symbol löschen wiederherstellen", fr: "espace de travail archiver renommer couleur icône supprimer restaurer", ar: "مساحة عمل أرشفة إعادة تسمية لون أيقونة حذف استعادة", zh_hans: "工作区 归档 重命名 颜色 图标 删除 恢复", ja: "ワークスペース アーカイブ 名前変更 色 アイコン 削除 復元" },
+    Row { key: Key::LchSideUp, en: "Up", es: "Arriba", pt_br: "Acima", de: "Oben", fr: "En haut", ar: "أعلى", zh_hans: "上", ja: "上" },
+    Row { key: Key::LchSideRight, en: "Right", es: "Derecha", pt_br: "Direita", de: "Rechts", fr: "À droite", ar: "يمين", zh_hans: "右", ja: "右" },
+    Row { key: Key::LchSideDown, en: "Down", es: "Abajo", pt_br: "Abaixo", de: "Unten", fr: "En bas", ar: "أسفل", zh_hans: "下", ja: "下" },
+    Row { key: Key::LchSideLeft, en: "Left", es: "Izquierda", pt_br: "Esquerda", de: "Links", fr: "À gauche", ar: "يسار", zh_hans: "左", ja: "左" },
 ];

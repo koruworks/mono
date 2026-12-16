@@ -365,6 +365,18 @@ impl LauncherSurface {
         let Some(press) = self.press_of(key) else {
             return false;
         };
+        self.perform(
+            press,
+            if ctrl {
+                Disposition::NewWindow
+            } else {
+                Disposition::CurrentWindow
+            },
+        )
+    }
+
+    /// What pressing a target does, however it was pressed.
+    pub(crate) fn perform(&mut self, press: Press, disposition: Disposition) -> bool {
         match press {
             Press::Sort => self.open_menu(SearchMenu::Sort),
             // The chip is Ctrl+Space under the pointer: this workspace only, or
@@ -389,7 +401,7 @@ impl LauncherSurface {
             Press::Command(command) => {
                 self.action = Some(LauncherAction::Command {
                     command,
-                    disposition: Disposition::CurrentWindow,
+                    disposition,
                 });
             }
             Press::OpenTabs => self.action = Some(LauncherAction::OpenTabs),
@@ -399,11 +411,7 @@ impl LauncherSurface {
                     return true;
                 }
                 self.select(stop);
-                self.request_open(if ctrl {
-                    Disposition::NewWindow
-                } else {
-                    Disposition::CurrentWindow
-                });
+                self.request_open(disposition);
             }
         }
         true

@@ -1836,7 +1836,7 @@ fn document_creation_with_no_workspace_open_still_asks_for_the_document() {
 // --------------------------------------------------------------------- tabs
 
 /// Every tab closes now, including the last one — and what `TabSet` is left
-/// holding is a fresh welcome tab rather than nothing. There is no permanent
+/// holding is a fresh New Tab rather than nothing. There is no permanent
 /// tab any more: the outline was the only thing that needed one, and it is
 /// becoming a `TaskGroup` node inside a document.
 ///
@@ -1845,14 +1845,14 @@ fn document_creation_with_no_workspace_open_still_asks_for_the_document() {
 /// closes the window instead — see
 /// `closing_the_last_tab_by_hand_closes_the_window`.
 #[test]
-fn closing_the_only_tab_leaves_a_welcome_tab() {
+fn closing_the_only_tab_leaves_a_new_tab() {
     let (mut v, mut workspace) = on_document();
     // [Welcome, Notes] — close both, from the end.
     assert!(v.close(1));
     assert_eq!(v.tabs().len(), 1);
     assert!(v.close(0), "the last one goes too");
     assert_eq!(v.tabs().len(), 1, "and something is always showing");
-    assert_eq!(v.tabs().get(0).map(|t| t.label.as_str()), Some("Welcome"));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
     let _ = &mut workspace;
 }
 
@@ -1876,30 +1876,17 @@ fn closing_the_active_tab_returns_to_the_previously_shown_tab() {
 }
 
 #[test]
-fn ctrl_t_opens_the_new_menu_and_ctrl_w_closes_a_tab() {
+fn ctrl_t_opens_a_new_tab_and_ctrl_w_closes_a_tab() {
     let (mut v, mut workspace) = container();
     let ws = &mut workspace.ws;
-    // Ctrl+T opens the New menu — the strip's `+` — not a document.
     assert!(v.key(ws, &ch("t"), Some("t"), PRIMARY));
-    assert!(v.menu.is_some(), "Ctrl+T opens the New menu");
-    v.menu = None;
-    // A document made through the menu, then closed by Ctrl+W.
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
+    assert!(v.menu.is_none());
+    // What opens takes its place, and Ctrl+W closes that.
     assert!(v.new_tab());
     let before = v.tabs().len();
     assert!(v.key(ws, &ch("w"), Some("w"), PRIMARY));
     assert_eq!(v.tabs().len(), before - 1);
-}
-
-/// **Ctrl+N opens the New… launcher**; Ctrl+Shift+A,
-/// the old Add… chord, opens nothing.
-#[test]
-fn ctrl_n_opens_the_launcher() {
-    let (mut v, mut workspace) = container();
-    assert!(v.launcher.is_none());
-    let _ = v.key(&mut workspace.ws, &ch("a"), Some("a"), PRIMARY_SHIFT);
-    assert!(v.launcher.is_none() && v.menu.is_none());
-    assert!(v.key(&mut workspace.ws, &ch("n"), Some("n"), PRIMARY));
-    assert!(v.launcher.is_some());
 }
 
 #[test]
@@ -2035,9 +2022,9 @@ fn the_add_menu_opens_a_session_tab_for_the_chosen_profile() {
 }
 
 /// A recent document already in the strip comes forward rather than opening
-/// again; a recent chat does the same even before its transcript has loaded.
+/// again; a chat does the same even before its transcript has loaded.
 #[test]
-fn the_plus_menu_focuses_a_tab_already_showing_the_recent() {
+fn a_recent_document_or_chat_already_in_a_tab_comes_forward() {
     let (mut v, mut workspace) = container();
     let notes = a_document(&mut workspace.ws, "Notes");
     v.open_node(&workspace.ws, notes);
@@ -2048,17 +2035,14 @@ fn the_plus_menu_focuses_a_tab_already_showing_the_recent() {
     let second = a_document(&mut workspace.ws, "Second");
     v.open_node(&workspace.ws, second);
     assert_ne!(v.tabs().active(), notes_tab, "Second is showing");
-    assert!(v.run_menu_action(
-        MenuSubject::NewTab,
-        MenuAction::OpenRecentDocument(notes_id),
-    ));
+    assert!(v.open_recent_document(notes_id));
     assert_eq!(v.tabs().active(), notes_tab);
 
     let chat = koru_ai_ui::ChatId::new();
     let before = v.tabs().len();
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::OpenRecentChat(chat),));
+    assert!(v.open_ai_chat_tab_for(chat));
     assert_eq!(v.tabs().len(), before + 1);
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::OpenRecentChat(chat),));
+    assert!(v.open_ai_chat_tab_for(chat));
     assert_eq!(
         v.tabs().len(),
         before + 1,
@@ -3434,77 +3418,53 @@ fn dragging_a_tab_to_the_right_edge_splits_the_pane() {
     assert!(all_labels.contains(&"Notes".to_string()));
 }
 
-/// The `+` menu's *Move*: the active document moves into a new pane split off
-/// on the chosen side, leaving the rest of its group behind.
+/// *Move to split* on a tab's menu: that tab moves into a new pane on the
+/// chosen side, whichever tab is in front, and the rest of its pane stays. The
+/// arrow that names a side chooses it.
 #[test]
-fn moving_the_active_tab_to_the_right_splits_the_pane() {
-    let (mut v, workspace) = two_document_tabs();
-    let active = v.tabs().active_tab().label.clone();
-    assert!(v.move_active_to_split(koru_editor::SplitSide::Right));
-    assert_eq!(v.panes.iter_groups().count(), 2, "the pane split");
-    let labels: Vec<String> = v
-        .panes
-        .iter_groups()
-        .flat_map(|(_, g)| g.iter_tabs().map(|t| t.label.clone()))
-        .collect();
-    assert!(labels.contains(&active), "the moved tab is still open");
-    assert!(
-        labels.contains(&"Notes".to_string()),
-        "the other tab stayed"
+fn move_to_split_takes_the_right_clicked_tab_to_the_side_its_arrow_names() {
+    use koru_editor::SplitSide;
+    use winit::keyboard::NamedKey;
+    for (arrow, first) in [
+        (NamedKey::ArrowRight, false),
+        (NamedKey::ArrowDown, false),
+        (NamedKey::ArrowLeft, true),
+        (NamedKey::ArrowUp, true),
+    ] {
+        let (mut v, mut workspace) = two_document_tabs();
+        let at = v
+            .tabs()
+            .iter()
+            .position(|tab| tab.label == "Notes")
+            .expect("the Notes tab");
+        assert_ne!(v.tabs().active(), at);
+        right_click_tab(&mut v, &mut workspace.ws, at);
+        assert!(v.menu_key(&ch("m")), "its letter opens the sides");
+        assert!(v.submenu.is_some());
+        assert!(v.menu_key(&Key::Named(arrow)));
+        let panes: Vec<Vec<String>> = v
+            .panes
+            .iter_groups()
+            .map(|(_, group)| group.iter_tabs().map(|tab| tab.label.clone()).collect())
+            .collect();
+        assert_eq!(panes.len(), 2, "{arrow:?} split the pane");
+        let moved = if first { &panes[0] } else { &panes[1] };
+        assert_eq!(moved, &["Notes".to_string()], "{arrow:?}");
+    }
+    assert_eq!(
+        MenuAction::MoveToSplit(SplitSide::Up).label(),
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::LchSideUp)
     );
-    let _ = workspace;
 }
 
-/// The Move flyout's arms answer the arrow that names them: Right selects the
-/// Right arm, and so on — no need to step the highlight first.
+/// *Move to split* is dimmed on a pane's only tab: there is nothing to split
+/// it away from.
 #[test]
-fn the_move_flyout_selects_its_arm_with_the_matching_arrow() {
-    let (mut v, workspace) = two_document_tabs();
-    assert!(v.open_new_tab_menu());
-    // 'm' is Move's mnemonic: it opens the flyout.
-    assert!(v.menu_key(&ch("m")));
-    assert!(v.submenu.is_some(), "the Move flyout is open");
-    // ArrowRight chooses the Right arm.
-    assert!(v.menu_key(&Key::Named(winit::keyboard::NamedKey::ArrowRight)));
-    assert_eq!(v.panes.iter_groups().count(), 2, "the pane split right");
-    let _ = workspace;
-}
-
-/// Ctrl+T while the + menu stands moves it to the next pane's `+`, cycling the
-/// split panes' create points.
-#[test]
-fn ctrl_t_cycles_the_new_menu_through_the_panes() {
+fn move_to_split_is_dimmed_on_a_panes_only_tab() {
+    let (mut v, mut workspace) = container();
+    assert!(!tab_offers(&mut v, &mut workspace.ws, 0, MenuAction::Move));
     let (mut v, mut workspace) = two_document_tabs();
-    assert!(v.move_active_to_split(koru_editor::SplitSide::Right));
-    assert_eq!(v.panes.iter_groups().count(), 2);
-    // First press opens the menu for the focused pane.
-    assert!(v.key(&mut workspace.ws, &ch("t"), Some("t"), PRIMARY));
-    assert!(v.menu.is_some());
-    let first = v.panes.focused_path().clone();
-    // Second press moves the menu to the next pane.
-    assert!(v.key(&mut workspace.ws, &ch("t"), Some("t"), PRIMARY));
-    assert!(v.menu.is_some(), "still a + menu");
-    assert_ne!(
-        v.panes.focused_path(),
-        &first,
-        "focus moved to the next pane"
-    );
-}
-
-/// *Move* is dimmed when the focused pane has a single tab — there is nothing
-/// to split it away from.
-#[test]
-fn move_is_disabled_when_there_is_one_tab() {
-    let (mut v, _workspace) = container();
-    assert!(v.open_new_tab_menu());
-    let menu = v.menu.as_ref().expect("the + menu");
-    let enabled = v.enabled_items(menu);
-    let at = menu
-        .items()
-        .iter()
-        .position(|a| *a == MenuAction::Move)
-        .expect("Move is in the menu");
-    assert!(!enabled[at], "Move is dimmed with a single tab");
+    assert!(tab_offers(&mut v, &mut workspace.ws, 0, MenuAction::Move));
 }
 
 /// Drag a tab to the left edge of the view to create a vertical split with the
@@ -6698,9 +6658,9 @@ fn f2_on_a_welcome_tab_does_nothing() {
 
 /// **Close All is offered even on a lone welcome tab**, because it means *start
 /// again* rather than *close things* — and it lands where closing the last tab
-/// by hand lands, on one fresh welcome tab rather than an empty window.
+/// by hand lands, on one fresh New Tab rather than an empty window.
 #[test]
-fn close_all_leaves_one_welcome_tab() {
+fn close_all_leaves_one_new_tab() {
     let (mut v, mut workspace) = on_document();
     for t in ["a", "b"] {
         let d = a_document(&mut workspace.ws, t);
@@ -6711,7 +6671,7 @@ fn close_all_leaves_one_welcome_tab() {
     right_click_tab(&mut v, &mut workspace.ws, 0);
     assert!(v.run_menu_action(MenuSubject::Tab(0), MenuAction::CloseAll));
     assert_eq!(v.tabs().len(), 1);
-    assert_eq!(v.tabs().get(0).map(|t| t.label.as_str()), Some("Welcome"));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
 }
 
 /// **Dimmed on a lone tab.** *Close All Tabs* means *start again*, and with one
@@ -7932,46 +7892,6 @@ fn the_recent_documents_are_resolved_most_recent_first() {
     );
 }
 
-/// **Clear recents lives in + → Documents now**, under the recents it clears,
-/// and only while there are some. The Welcome page no longer lists them.
-#[test]
-fn clear_recents_is_the_last_row_of_the_documents_flyout_and_clears_them() {
-    use koru_core::explore::ExploreEntry;
-
-    let (mut v, _workspace) = container();
-    let id = koru_core::DocumentId::new();
-    v.recents = vec![id];
-    View::set_entries(
-        &mut v,
-        vec![ExploreEntry {
-            id,
-            parent: None,
-            ordinal: 0,
-            title: "Recent page".into(),
-            kind: koru_core::explore::KIND_DOCUMENT.into(),
-            mime: None,
-            note: None,
-            trashed_at: None,
-            trashed_by: None,
-        }],
-        None,
-    );
-    v.snapshot_plus_menu();
-    let items = context_menu::document_plus_items();
-    assert_eq!(items.last(), Some(&MenuAction::ClearRecents));
-    assert!(items.contains(&MenuAction::OpenRecentDocument(id)));
-
-    v.recents_stale = false;
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::ClearRecents));
-    assert!(v.recents.is_empty());
-    assert!(v.recents_stale, "the Jump List follows");
-    v.snapshot_plus_menu();
-    assert!(
-        !context_menu::document_plus_items().contains(&MenuAction::ClearRecents),
-        "nothing left to clear"
-    );
-}
-
 /// A row ticked on one Welcome tab is ticked on every Welcome tab in the
 /// window, and the action behind it ran: the tick is machine-wide state the
 /// container owns, not the view's.
@@ -9185,62 +9105,6 @@ fn search_modal_keeps_a_margin_in_a_small_window() {
     assert_eq!(bounds, Rect::new(16.0, 16.0, 468.0, 268.0));
 }
 
-/// Search text and result navigation never create a task or document.
-#[test]
-fn search_with_no_results_does_not_create_from_the_typed_text() {
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
-    let (mut view, mut workspace) = container();
-    assert!(view.open_search());
-    {
-        let search = view.search.as_mut().expect("open");
-        for ch in "fix login".chars() {
-            let s = ch.to_string();
-            View::key(
-                search,
-                &mut workspace.ws,
-                &Key::Character(s.clone().into()),
-                Some(&s),
-                ModifiersState::empty(),
-            );
-        }
-        // The old creation shortcuts were reachable by moving above the hits.
-        View::key(
-            search,
-            &mut workspace.ws,
-            &Key::Named(NamedKey::ArrowUp),
-            None,
-            ModifiersState::empty(),
-        );
-        View::key(
-            search,
-            &mut workspace.ws,
-            &Key::Named(NamedKey::ArrowUp),
-            None,
-            ModifiersState::empty(),
-        );
-        View::key(
-            search,
-            &mut workspace.ws,
-            &Key::Named(NamedKey::Enter),
-            None,
-            ModifiersState::empty(),
-        );
-    }
-    view.service_search_outputs();
-    assert!(
-        view.search.is_some(),
-        "Enter without a result leaves search open"
-    );
-    let commands = view.take_wants_task_commands();
-    assert!(!commands.iter().any(|command| matches!(
-        command,
-        koru_workspace_host::tasks::TaskCommand::Create { .. }
-    )));
-    let asked = std::iter::from_fn(|| View::take_pane_request(&mut view))
-        .any(|r| matches!(r, koru_workspace_host::PaneRequest::CreateDocument(_)));
-    assert!(!asked, "search never asks the shell to create a document");
-}
-
 #[test]
 fn clicking_the_scrim_closes_search_without_reaching_the_page() {
     let (mut view, mut workspace) = container();
@@ -10036,21 +9900,6 @@ fn the_plus_tooltip_names_new_tab_and_teaches_its_chord() {
     );
 }
 
-/// A plain letter opens the flyout whose mnemonic it matches — Ctrl+T, then D
-/// opens Documents, the way the launcher's letters choose its tiles.
-#[test]
-fn a_letter_opens_the_flyout_whose_mnemonic_it_matches() {
-    let (mut v, _workspace) = container();
-    assert!(v.open_new_tab_menu());
-    assert!(v.menu_key(&ch("d")));
-    let (_, sub) = v.submenu.as_ref().expect("the Documents flyout");
-    assert_eq!(
-        sub.items(),
-        context_menu::document_plus_items().as_slice(),
-        "the letter opened Documents"
-    );
-}
-
 #[test]
 fn pressing_a_caption_control_clears_its_tooltip() {
     // Drives the sidebar toggle: the search control left the caption for the
@@ -10157,14 +10006,14 @@ fn closing_the_last_tab_of_a_pane_closes_the_pane_not_the_window() {
 }
 
 /// *Close All Tabs* means **start again**, not *go away* — so it lands on a
-/// fresh welcome tab even though it closed the last tab to get there. This is
+/// fresh New Tab even though it closed the last tab to get there. This is
 /// the case the gesture above must not swallow.
 #[test]
-fn close_all_still_leaves_a_welcome_tab_rather_than_closing_the_window() {
+fn close_all_still_leaves_a_new_tab_rather_than_closing_the_window() {
     let (mut v, _workspace) = on_document();
     v.run_menu_action(MenuSubject::Tab(0), MenuAction::CloseAll);
     assert_eq!(v.tabs().len(), 1);
-    assert_eq!(v.tabs().get(0).map(|t| t.label.as_str()), Some("Welcome"));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
     assert_eq!(v.take_window_request(), None, "the window stays");
 }
 
@@ -14335,6 +14184,7 @@ fn a_receipt(
             counter: i64::from(w.ws.version().get(&w.ws.peer_id()).copied().unwrap_or(0)),
         }),
         published,
+        planted: None,
     }
 }
 
@@ -16733,7 +16583,7 @@ fn the_quick_switcher_opens_at_the_mouse() {
 
 /// **Workspace tabs: per workspace** (2026-11-10): on a switch the focused
 /// column's main tabs become the incoming workspace's own — here none, so
-/// the Welcome floor — and with *Shared* tabs they stay as they were.
+/// one New Tab — and with *Shared* tabs they stay as they were.
 #[test]
 fn per_workspace_tabs_replace_the_strip_on_a_switch_and_shared_keeps_it() {
     let (mut v, mut w) = container();
@@ -16757,7 +16607,7 @@ fn per_workspace_tabs_replace_the_strip_on_a_switch_and_shared_keeps_it() {
         1,
         "the incoming workspace had none of its own"
     );
-    assert!(matches!(v.tabs().active_tab().view, TabView::Welcome(_)));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
 }
 
 /// **Show on a *could not be read* item takes the search result's route**

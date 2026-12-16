@@ -2073,6 +2073,13 @@ impl View for ManagerView {
         }
     }
 
+    fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
+        match self {
+            Self::Container(v) => v.take_wants_new_window(),
+            Self::Document(_) => None,
+        }
+    }
+
     fn shows_session(&self, session: koru_session_protocol::SessionId) -> bool {
         match self {
             Self::Container(v) => v.shows_session(session),

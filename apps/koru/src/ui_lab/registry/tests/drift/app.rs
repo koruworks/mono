@@ -1815,6 +1815,12 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Records(&["H-MANAGER-VIEW", "C-POPOUT-CLOSE-DIALOG"]),
             ),
             ("mini_app", Module::Records(&["C-MINI-APP"])),
+            (
+                "new_tab",
+                Module::Excluded(
+                    "host: gives KoruSearchSurface a tab's size and place; the surface draws itself",
+                ),
+            ),
             ("ocr_view", Module::Records(&["C-OCR-TAB"])),
             ("panes", Module::Records(&["C-EXPLORE"])),
             (
@@ -2326,7 +2332,12 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: the chords the container claims before a view sees them",
                 ),
             ),
-            ("launcher", Module::Records(&["C-APP-MENUS"])),
+            (
+                "launcher",
+                Module::Excluded(
+                    "orchestration: feeds KoruSearchSurface its facts on a New Tab and the Ctrl+K panel, and opens what is chosen there; the surface draws itself",
+                ),
+            ),
             ("layout", Module::Records(&["H-MAIN-VIEW"])),
             ("link_device", Module::Records(&["C-LINK-DEVICE-PANEL"])),
             (
@@ -2366,6 +2377,10 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded(
                     "orchestration: how a document arrives in a tab; the drop preview it computes is painted by draw",
                 ),
+            ),
+            (
+                "opened",
+                Module::Excluded("state: what was opened here, told to Recent; it draws nothing"),
             ),
             (
                 "panes",

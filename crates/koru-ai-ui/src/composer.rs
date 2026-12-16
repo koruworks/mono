@@ -513,9 +513,9 @@ impl ChatComposer {
     }
 
     /// Replace the message with `text` as plain text, line breaks becoming
-    /// paragraphs, the caret after the last character. For tests; a recalled
-    /// message is [`set_message`](Self::set_message), which keeps its chips.
-    #[cfg(test)]
+    /// paragraphs, the caret after the last character: words typed elsewhere.
+    /// A recalled message is [`set_message`](Self::set_message), which keeps
+    /// its chips.
     pub(crate) fn set_text(&mut self, text: &str) {
         self.clear();
         if !text.is_empty() {
