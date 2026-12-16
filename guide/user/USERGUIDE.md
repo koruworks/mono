@@ -369,7 +369,7 @@ explains the handful of behaviours that are not what you would guess.
 
 ## Global Koru Voice on Windows
 
-Open notification area > Voice input > Open Koru Voice. Before first enable,
+Open notification area > Voice > Voice settings…. Before first enable,
 the window explains that Koru types into the focused application, refuses
 password/protected fields, and keeps Koru Agent available after sign-in. First
 Enable also enables silent Agent launch; untick Start Koru Agent when I sign in
@@ -1005,7 +1005,7 @@ The main-window magnifying glass identifies itself as **Search — Ctrl+K**.
 
 If the system has already assigned `Ctrl+Shift+K` to another app, Koru falls
 through to `Ctrl+Alt+Space`, then `Ctrl+Shift+O`. **Whichever
-it ended up with is written beside *Search* in the agent's right-click menu** —
+it ended up with is written beside *Open Launcher* in the agent's right-click menu** —
 that is the place to look, because a released Koru has no console to print it
 to. `Ctrl+K` always works while Koru is focused.
 
@@ -2134,33 +2134,37 @@ opened are listed under *Recent*, above *New document*; choosing one brings the
 running Koru forward with that document open, or starts it there if it was not
 running. An entry for a document you have since deleted does nothing.
 
-*Search* opens the same global search overlay the
-shortcut does, and its title names the shortcut this agent actually holds — for
-example *Search (Ctrl+Shift+K)*, or *Search (Ctrl+Alt+Space)* if the first choice
-was already taken. It reads the agent's answer rather than assuming, so it can
-never advertise a chord that does not work; before the answer arrives, or when
-there is no chord, it is simply *Search*.
+In the agent's menu, *Open Launcher* opens the same Launcher the shortcut does,
+and the shortcut this agent actually holds is written beside it: `Ctrl+Shift+K`,
+or `Ctrl+Alt+Space` if the first choice was already taken. It reads the agent's
+answer rather than assuming, so it can never advertise a chord that does not
+work; before the answer arrives it names none.
 
 **`Ctrl` and the ✕ hides Koru behind Koru Agent** instead of quitting it. Every
 workspace window goes; click the agent icon by the clock to open Search, or
-right-click it for *Search*, *Workspaces*, the *Store* submenu, *Data
-locations*, *About Koru*, *Check for updates* and *Quit Koru Agent*.
+right-click it for *Open Launcher*, *Open Koru*, *Workspaces*, *Voice*,
+*Advanced*, *Check for updates*, *Send feedback* and *Quit Koru Agent*.
 
-**The *Search* row names the shortcut this agent actually holds**, not the one
+**The *Open Launcher* row names the shortcut this agent actually holds**, not the one
 it asked for. If `Ctrl+Shift+K` was already taken and it fell through to
 `Ctrl+Alt+Space`, that is what the menu shows — and if every candidate was taken,
 or this agent was started with `--root` and took nothing machine-wide, the row
-reads *Search (no global shortcut)* rather than promising a chord that does
+reads *Open Launcher (no global shortcut)* rather than promising a chord that does
 nothing. It is the one place you can check without guessing, which matters most
 on a machine running two channels at once. The
-*Workspaces* submenu starts with *Open Workspace*; when Koru windows are already
-open, a divider and those workspaces follow, and choosing one brings that
-window to the front. *Data locations* groups *Show root*, *Show local data*
-(machine-specific settings such as window geometry), and *Show remote data*
-(preferences Koru and the Agent share). The *Store*
-submenu reports whether the Store is running
-(click the row to recheck), opens its location or current diagnostic report,
-and writes a consistent one-file backup while the Store remains live. If the
+*Workspaces* submenu starts with *New window*, which opens another window on the
+workspace you used last; when Koru windows are already open, a divider and those
+workspaces follow, and choosing one brings that window to the front. A workspace
+is named with its profile, *Notes · Personal*.
+
+**Advanced** holds what describes the machine. Its first line says whether the
+Store is running. *Open store stats* opens its current diagnostic report, and on
+Windows *Back up Store…* writes a consistent one-file backup while the Store
+remains live. *Use relay* is the switch for this device, and names the relay and
+whether it is reached while it is on. *Data folders* opens the *Koru root*, the
+*Store folder*, *Local data* (machine-specific settings such as window geometry)
+and *Remote data* (preferences Koru and the Agent share). On Windows the last two
+rows say who opens `koru://` links. If the
 Store executable is updated while the old Store is still running, Agent offers
 to restart it; choosing **Yes** stops it gracefully, starts the new image, and
 the open Koru windows reconnect. Koru itself and the Store it starts add no
@@ -2168,7 +2172,7 @@ second
 notification-area icon. The plain ✕ still quits. Your work is saved on the
 way in, so a machine shut down overnight loses nothing.
 
-**Which build is this?** *About Koru* holds one row naming it — *Koru 0.4.0 ·
+**Which build is this?** One row above *Quit* names it — *Koru 0.4.0 ·
 build 214* — and clicking it opens that exact version's release-notes page.
 A build nobody published has no page, so its row is greyed and does nothing;
 the version on it is still readable, which is the point of the row. Below it,
@@ -2205,11 +2209,9 @@ to the people building Koru and a toast thanks you for it. Closing the tab keeps
 opening Feedback again restores it. The tray's **Send feedback** opens the same
 form in its own window.
 
-**Workspaces → Open Workspace opens one even when nothing is running.** It used
-to bring an existing window forward and do nothing at all when there was none —
-which was exactly when you needed it. It now starts Koru, on the profile and
-workspace you were last in. With no Profile yet, it shows the full workspace
-interface behind a centered **Set up your profile and workspace** modal.
+**Open Koru opens a window even when nothing is running.** It starts Koru on the
+profile and workspace you were last in. With no Profile yet, it shows the full
+workspace interface behind a centered **Set up your profile and workspace** modal.
 The card is solid and the workspace behind it is dimmed and inactive. There
 is no separate welcome window, marketing sidebar, or initial sign-in screen.
 Nothing is created until you submit the names. Closing the window leaves
@@ -2745,45 +2747,35 @@ The intended grammar keeps *dot* literal (it is too ambiguous), recognizes
 language-specific punctuation commands, and applies line/paragraph commands as
 structured edits appropriate to the focused surface.
 
-And the notification area's **Voice input** entry is the only place to ask when
-no window is open. Its title stays *Voice input* so the menu remains compact and
-easy to scan; opening it says whether there is no model yet, a download is
-running, or everything is ready, as well as:
+And the notification area's **Voice** entry is the only place to ask when no
+window is open. Before Voice is set up it holds one line, *Not set up*, with the
+size of the download when it is known, then **Set up Voice…** and **Voice
+settings…**. Once it is set up, it says:
 
 - **Whether a dictation is happening now**, while one is.
-- **Whether this works, and with what**: *Ready*, the quality of the model on
-  this machine, and whether the model is currently in memory. A model in memory
-  is why several hundred megabytes are in use; a worker with nothing loaded is
-  why the next dictation pauses for a moment before it hears you.
-- **The selected global Dictation chord** on Windows: the Agent tries
+- **Whether this works, and with what**: *Ready*, the quality installed on this
+  machine (*Compact*, *High accuracy*), and *in memory* while the model is loaded.
+  A model in memory is why several hundred megabytes are in use; without it the
+  next dictation pauses for a moment before it hears you. Koru releases the model
+  by itself after a few minutes without dictation.
+- **Shortcut:** the global Dictation chord on Windows. The Agent tries
   `Ctrl+Shift+D`, then `Ctrl+Alt+D`, then `Ctrl+Shift+M`, and shows the one it
   actually reserved. Global insertion stays off until you accept the Koru Voice
   notice and its enable write is acknowledged; the existing in-Koru
   `Ctrl+Shift+D` and `/dictate` behavior is unchanged.
-- **Input ▸**, which microphone is being listened to and every one this
-  computer can see. Its own title carries the answer — *Input: Yeti Nano* —
-  and says *(not connected)* when the one you chose is not plugged in, so you
-  do not have to open it to find out. Choosing one here is the same choice as
-  in Settings; it brings a window back if none is open, because the choice is
-  yours and the window is what remembers it.
 - **What went wrong last time, when something did** — *Koru is not allowed to
   use the microphone…* names where the switch is. Nothing is said when nothing
   has gone wrong.
 
-Then two things to press. **Start dictation** brings a window forward and warms
-the program that listens, so the first hold is instant; on a machine with no
-model yet the same row offers to set voice input up.
+Then **Start dictation**, which brings a window forward and warms the program
+that listens, so the first hold is instant, and **Voice settings…**.
 
-And, at the bottom, two that look alike and are not:
-
-- **Release model from memory** frees the model and leaves voice working. The
-  next dictation loads it again, which takes a moment you will notice.
-- **Stop voice worker** ends the program that listens altogether. The next
-  dictation starts it again.
-
-Both are greyed out rather than missing when there is nothing for them to do —
-so whether they can be pressed is itself the answer to *is anything running, and
-is the model loaded*.
+Last, **Microphone ▸**: which microphone is being listened to and every one this
+computer can see. Its own title carries the answer — *Microphone: Yeti Nano* —
+and says *(not connected)* when the one you chose is not plugged in, so you do
+not have to open it to find out. Choosing one here is the same choice as in
+Settings; it brings a window back if none is open, because the choice is yours
+and the window is what remembers it.
 
 On an installation where dictation has been switched off, the entry opens on one
 line saying so, and there is nothing to press.
@@ -4314,8 +4306,7 @@ most recent conversation in that folder where the agent can, and **Start new**;
 nothing starts until you choose. If the resume launch fails, Koru tries a fresh
 session once in the same tab and folder and shows a toast: “Session couldn't be
 restored, starting a new one”. If that launch also fails, the error stays visible.
-What was on the screen is not brought back. The Koru Agent's tray menu lists them under **Agents**, so you
-can jump to a session from there too. The composer (for sending a message to a
+What was on the screen is not brought back. The composer (for sending a message to a
 managed agent) is hidden until you need it — **Ctrl+Shift+U** shows it. A message you send to Codex while it is working is added to the turn in progress instead of being refused.
 
 **A terminal's theme and font are yours to set, per agent.** Right-click a
@@ -6341,9 +6332,9 @@ channel"*. **OK**, `Esc` or `Enter` puts it away.
 is registered with Windows machine-wide, so **only one Koru can hold it**. With
 two channels running, whichever agent started first has it; the second falls back
 to `Ctrl+Alt+Space`, then `Ctrl+Shift+O`. **Right-click each
-agent's icon to see which chord it settled on** — the *Search* row names it, so
+agent's icon to see which chord it settled on** — the *Open Launcher* row names it, so
 you do not have to work it out by pressing things. If a build could not get any
-of them, that row says *Search (no global shortcut)* and `Ctrl+K` inside its
+of them, that row says *Open Launcher (no global shortcut)* and `Ctrl+K` inside its
 window is the way in. Registration happens once, when an agent
 starts: quitting the one that holds `Ctrl+Shift+K` does not hand it over, so
 restart the agent you want to have it. Everything else about both installations
@@ -6353,13 +6344,13 @@ works normally — their tray icons, their windows, their own content.
 
 A `koru://` link opens a page — from a browser, a chat message, a note in
 another app. Koru does not claim the link type by itself: right-click the agent
-in the notification area and choose **Links → Handle koru:// links**. The row
+in the notification area and choose **Advanced → Register koru:// links**. The row
 above it always says who has it now — this build, another build by name, or
 nobody — because every channel installs side by side and only one of them can
 answer. Switching it on in one build takes it from whichever had it, and the
 other's menu will still say otherwise until you reopen it.
 
-**Stop handling koru:// links** appears only when *this* build is the one
+**Unregister koru:// links** appears only when *this* build is the one
 registered; removing another program's registration is not Koru's to do. No
 elevation is needed and nothing is claimed unless you ask.
 
@@ -6745,8 +6736,7 @@ An unset emoji falls back to the profile's initials.
 **Koru does not ask you for a folder.** Everything you write — workspaces,
 documents, the images you paste — is kept by the **Koru Store**, under
 `%LOCALAPPDATA%\Koru\<channel>\store\`. The agent's own settings sit beside it in
-`agent\`. *Data locations* in the agent's menu opens either of them, and the
-*Store* submenu opens the store's folder directly.
+`agent\`. *Advanced → Data folders* in the agent's menu opens either of them.
 
 That is deliberately **not** the folder you extracted Koru into: an update
 replaces every program in that folder and never touches this one.

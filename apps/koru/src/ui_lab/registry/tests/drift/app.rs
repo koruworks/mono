@@ -1176,10 +1176,6 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru-agent/src/account/inventory.rs"),
     ),
     (
-        "apps/koru-agent/src/agents_menu.rs",
-        include_str!("../../../../../../../apps/koru-agent/src/agents_menu.rs"),
-    ),
-    (
         "apps/koru-agent/src/app.rs",
         include_str!("../../../../../../../apps/koru-agent/src/app.rs"),
     ),
@@ -1946,10 +1942,6 @@ pub(super) const ROOTS: &[Root] = &[
         own: &[],
         modules: &[
             ("account", Module::Excluded("io: account sync and delivery")),
-            (
-                "agents_menu",
-                Module::Excluded("data: the session catalog behind the tray's Agents rows"),
-            ),
             ("app", Module::Records(&["C-AGENT-SEARCH-WINDOW"])),
             (
                 "bots_host",

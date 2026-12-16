@@ -696,6 +696,27 @@ impl Agent {
         }
     }
 
+    /// Another Koru window, for the tray's *New window*.
+    ///
+    /// **On the workspace of the window last in use**, which is the one a
+    /// person means by *another*. With no window there is nothing to be
+    /// another of, so Koru is opened as it was left.
+    pub(super) fn new_window(&mut self) -> bool {
+        let Some(home) = self
+            .registry
+            .most_recent()
+            .map(|shell| (shell.profile, shell.workspace))
+        else {
+            return self.restore_windows();
+        };
+        self.start_intent(
+            home,
+            Uuid::new_v4(),
+            LauncherIntent::NewWindow { place: place(home) },
+        );
+        false
+    }
+
     /// Hand something started in the Launcher to a window on its workspace, or
     /// start one. The router keeps it until that window says `Hello`.
     pub(super) fn start_intent(

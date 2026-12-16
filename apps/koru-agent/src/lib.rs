@@ -50,7 +50,6 @@
 //! conflicts. Startup and URL registration remain unavailable to that root.
 
 pub mod account;
-pub mod agents_menu;
 pub mod app;
 pub mod bots_host;
 pub mod bots_worker;

@@ -618,24 +618,11 @@ pub struct Agent {
     search_geometry: SearchGeometry,
     deferred_open: Option<DeferredOpen>,
     launching: launcher::Launching,
-    /// An Agents-menu ask made while no Workspace window was connected —
-    /// `Some(Some(id))` is a session to show, `Some(None)` is New. Spent by
-    /// the next Workspace `Hello`, the `feedback_owed` shape: the window the
-    /// ask is addressed to is the one the launch below is producing.
-    pending_workspace_session: Option<Option<koru_session_protocol::SessionId>>,
     /// A chat to open as a tab — a `koru://chat/…` link or an overlay hit —
     /// asked for while no Workspace window of its profile was connected.
     /// Spent by the next Workspace `Hello` of that profile (of any profile
-    /// when the chat's is not known), as [`Self::pending_workspace_session`]
-    /// is by the next of any.
+    /// when the chat's is not known).
     pending_workspace_chat: Option<PendingChat>,
-    /// The last session-host catalog the agents-menu watcher read — what the
-    /// tray's Agents submenu is projected from. Stored whole so the wake path
-    /// only reads; every IPC read happened on the watcher's thread.
-    agents_catalog: crate::agents_menu::AgentsCatalog,
-    /// The watcher's kick: "the catalog may have moved — read it again".
-    /// `None` in direct unit construction, where no watcher runs.
-    agents_menu_kick: Option<std::sync::mpsc::SyncSender<()>>,
     /// How a Store supervisor worker wakes the window loop. Absent only in
     /// direct unit-test construction, where starting services is forbidden.
     event_waker: Option<crate::event::Waker>,
@@ -833,18 +820,6 @@ pub struct Agent {
     /// click-away dismiss must not treat that as "click away".
     ignore_blur_until: Option<Instant>,
     exit: bool,
-}
-
-/// Which of the two control verbs a tray row asked for.
-///
-/// A type rather than a `bool`, because *release* and *stop* are not two
-/// settings of one switch: one of them leaves voice working and costs the next
-/// dictation a model load, the other ends the process. A `bool` parameter at a
-/// call site would read as `true` and say nothing about which.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum VoiceVerb {
-    Release,
-    Stop,
 }
 
 /// **Ask the worker on `root` what it is doing, and keep the three facts a menu
@@ -1070,10 +1045,7 @@ impl Agent {
             search_geometry,
             deferred_open: None,
             launching,
-            pending_workspace_session: None,
             pending_workspace_chat: None,
-            agents_catalog: crate::agents_menu::AgentsCatalog::default(),
-            agents_menu_kick: None,
             event_waker: None,
             store_running: None,
             reminder_report: crate::reminders::SchedulerReport::default(),
@@ -1134,19 +1106,6 @@ impl Agent {
             quarantine: Vec::new(),
             ignore_blur_until: None,
             exit: false,
-        }
-    }
-
-    /// Install the agents-menu watcher's kick — see [`crate::agents_menu`].
-    pub fn set_agents_menu_kick(&mut self, kick: std::sync::mpsc::SyncSender<()>) {
-        self.agents_menu_kick = Some(kick);
-    }
-
-    /// Say the session catalog may have moved. `try_send`, coalesced: two
-    /// kicks owe the same single re-read, and no watcher is no menu to stale.
-    fn kick_agents_menu(&self) {
-        if let Some(kick) = &self.agents_menu_kick {
-            crate::agents_menu::nudge(kick);
         }
     }
 
@@ -4272,9 +4231,6 @@ impl Agent {
                 self.push_voice_setup_to(connection);
                 self.push_voice_input_to(connection);
                 self.push_feedback_to(connection);
-                // An Agents-menu ask made while there was no window to send it
-                // to — the launch this Hello answers.
-                self.push_workspace_session_to(connection);
                 // And a chat link or overlay hit that came in meanwhile.
                 self.push_workspace_chat_to(connection);
                 // A hosted commit survives both processes. Reconnect the
@@ -4285,9 +4241,6 @@ impl Agent {
                 // so a window opened mid-pass does not wait for the next
                 // change to learn it (root-catalog Plan 2.2).
                 self.push_root_sync_to(connection);
-                // A window arriving is one of the moments the session catalog
-                // plausibly moved without the watcher hearing it.
-                self.kick_agents_menu();
             }
             Request::WorkspaceChanged {
                 profile,
@@ -4319,11 +4272,6 @@ impl Agent {
             Request::Active => {
                 self.registry.active(connection);
                 self.reply(connection, id, Response::Ok);
-                // A focus change is the cheapest observable moment at which
-                // sessions were plausibly created or ended in the window the
-                // person just left — the agents-menu gap the module note on
-                // `crate::agents_menu` names. Coalesced; nearly free.
-                self.kick_agents_menu();
             }
             Request::AckLauncherIntent { id: intent, state } => {
                 self.routing_log.event(format_args!(
@@ -5526,12 +5474,6 @@ impl Agent {
         self.registry.open_workspaces()
     }
 
-    /// The session-host catalog the Agents submenu is drawn from — the
-    /// watcher's last answer, stored by [`AgentEvent::AgentsCatalog`].
-    pub(crate) fn agents_catalog(&self) -> &crate::agents_menu::AgentsCatalog {
-        &self.agents_catalog
-    }
-
     pub(crate) fn store_running(&self) -> Option<bool> {
         self.store_running
     }
@@ -5636,51 +5578,6 @@ impl Agent {
             .is_err()
         {
             koru_ipc::ipc_debug!("voice: could not start a thread to read the worker");
-        }
-    }
-
-    /// **Release the model, or stop the worker** -- on a thread, and never a
-    /// third thing.
-    ///
-    /// Both verbs end in the same place: a fresh reading pushed back through
-    /// [`AgentEvent::VoiceWorkerRead`], so the submenu says what is true rather
-    /// than what was asked for. That matters for `release` in particular: the
-    /// worker refuses one during a dictation and answers with a report that
-    /// still says the model is loaded, and the menu has to believe the report.
-    fn ask_voice_worker_off_thread(&mut self, verb: VoiceVerb) {
-        if cfg!(test) || !koru_voice::available() {
-            return;
-        }
-        let Some(waker) = self.event_waker.clone() else {
-            return;
-        };
-        let root = self.paths.store_dir();
-        if std::thread::Builder::new()
-            .name("koru-agent ask voice".into())
-            .spawn(move || {
-                let asked = match verb {
-                    VoiceVerb::Release => koru_voice_client::ask::release(&root),
-                    VoiceVerb::Stop => koru_voice_client::ask::stop(&root),
-                };
-                // **Stopping leaves nothing to read.** The worker answers with
-                // a report and then ends, so re-asking would race the process
-                // exit and usually report `NotRunning` anyway; saying so
-                // directly is both true and one fewer round trip.
-                let worker = match verb {
-                    VoiceVerb::Stop => None,
-                    VoiceVerb::Release => facts_from(asked),
-                };
-                // A stopped worker sees no devices either, and re-dialling to
-                // be told so would be the same race in a second place.
-                let devices = match verb {
-                    VoiceVerb::Stop => Vec::new(),
-                    VoiceVerb::Release => voice_devices(&root),
-                };
-                waker.wake(AgentEvent::VoiceWorkerRead { worker, devices });
-            })
-            .is_err()
-        {
-            koru_ipc::ipc_debug!("voice: could not start a thread to {verb:?} the worker");
         }
     }
 
@@ -6137,92 +6034,6 @@ impl Agent {
                 self.router.pending_count()
             )),
         }
-    }
-
-    /// **Show a session — or offer starting one — in Koru Workspace** (Q-E8
-    /// P9). `Some` is one of the Agents menu's session rows; `None` is its
-    /// New.
-    ///
-    /// The most recently active Workspace window is the one asked — the
-    /// routing rule every other decision here follows. Which *tabs* a
-    /// Workspace window is showing is not presence data — the menu
-    /// stopped being window-fed — so the finer "the exact window showing the
-    /// session" step happens inside koru.exe, which checks its own panes when
-    /// the push arrives. With no Workspace connected at all, the ask is
-    /// latched and a window is launched; the next `Hello` spends it — the
-    /// `feedback_owed` shape, for the same reason.
-    fn show_workspace_session(&mut self, session: Option<koru_session_protocol::SessionId>) {
-        if self.restart_gate_pending() {
-            self.show_restart_gate_warning();
-            return;
-        }
-        let target = self
-            .registry
-            .most_recent()
-            .map(|shell| (shell.connection, shell.pid));
-        match target {
-            Some((connection, pid)) => {
-                let foreground = pid.map(foreground);
-                let foreground = foreground
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| "unavailable".into());
-                self.routing_log.event(format_args!(
-                    "agents decision focus connection={} pid={pid:?} foreground={foreground} new={}",
-                    connection.0,
-                    session.is_none()
-                ));
-                // Permission before the push, the rule every other foreground
-                // hand-off here keeps: receiving it is what makes the shell
-                // focus itself.
-                self.push(
-                    connection,
-                    Push::ShowSession {
-                        session: session.map(|session| session.to_string()),
-                    },
-                );
-            }
-            None => {
-                self.routing_log.event(format_args!(
-                    "agents decision launch new={}",
-                    session.is_none()
-                ));
-                self.pending_workspace_session = Some(session);
-                // Spawned directly rather than through `restore_windows`:
-                // that one pushes `Restore` at *any* connection, and a Koru
-                // Terminal window coming forward is not the Workspace window
-                // this latch is waiting to spend itself on.
-                match spawn_shell_bare(self.paths.explicit_root()) {
-                    Ok(pid) => {
-                        koru_ipc::ipc_debug!("agents: opened a Workspace window (pid {pid})");
-                    }
-                    // Nothing to draw an error in; the tray is still there to
-                    // try again, and the latch keeps the ask for a window
-                    // that does arrive.
-                    Err(error) => {
-                        koru_ipc::ipc_debug!("agents: could not open a Workspace window: {error}");
-                    }
-                }
-            }
-        }
-        // Whatever this opens will change the catalog shortly; ask for a
-        // fresh read rather than waiting for the next observable event.
-        self.kick_agents_menu();
-    }
-
-    /// Hand a latched Agents-menu ask to the window that just arrived.
-    /// Taken, not read — the agent outlives many shells, and an ask left
-    /// latched would reopen a session tab on every later window.
-    fn push_workspace_session_to(&mut self, connection: ConnectionId) {
-        let Some(session) = self.pending_workspace_session.take() else {
-            return;
-        };
-        self.push(
-            connection,
-            Push::ShowSession {
-                session: session.map(|session| session.to_string()),
-            },
-        );
     }
 
     /// Route a missed-summary activation, retaining the open before a cold
@@ -7751,6 +7562,7 @@ impl WindowApp for Agent {
                 self.open_overlay();
                 true
             }
+            AgentEvent::Tray(TrayAsk::NewWindow) => self.new_window(),
             AgentEvent::Tray(TrayAsk::Reminders) => {
                 if let Some(connection) = self.registry.most_recent().map(|shell| shell.connection)
                 {
@@ -7759,21 +7571,6 @@ impl WindowApp for Agent {
                     self.reminder_tray_open_owed = true;
                     self.restore_windows();
                 }
-                false
-            }
-            AgentEvent::Tray(TrayAsk::NewAgent) => {
-                self.show_workspace_session(None);
-                false
-            }
-            AgentEvent::Tray(TrayAsk::ShowAgentSession(session)) => {
-                self.show_workspace_session(Some(session));
-                false
-            }
-            // The watcher read a fresh catalog. Stored, not acted on: the
-            // loop reads it after every wake and re-projects the menu — the
-            // arrangement every other tray row keeps.
-            AgentEvent::AgentsCatalog { catalog } => {
-                self.agents_catalog = *catalog;
                 false
             }
             // Recorded, not acted on: the tray is owned by the loop, which
@@ -8253,10 +8050,6 @@ impl WindowApp for Agent {
                 }
                 false
             }
-            AgentEvent::Tray(TrayAsk::RefreshStore) => {
-                self.ensure_gateway_off_thread(None);
-                false
-            }
             AgentEvent::Tray(TrayAsk::OpenGatewayDocs) => {
                 service::open_gateway_docs(self.paths.clone());
                 false
@@ -8296,22 +8089,6 @@ impl WindowApp for Agent {
             // `--root` is the one thing carried through, because a rooted agent
             // must not open the real installation's content.
             AgentEvent::Tray(TrayAsk::Restore) => self.restore_windows(),
-            // **Re-read, then act.** The row was labelled when the menu was
-            // built and a model can arrive — or be removed by another
-            // channel's process, since the cache is shared — while it sits
-            // there, so what this means is decided now rather than carried on
-            // the ask. See `TrayAsk::Voice`.
-            // **Release and stop are two asks, and the loop keeps them two.**
-            // Freeing the weights leaves voice working and makes the next
-            // dictation pay the model load again; stopping ends the process.
-            // Both dial the worker on a thread and neither starts one -- a row
-            // that could not act because nothing is running was drawn greyed
-            // and raised no event at all.
-            AgentEvent::Tray(TrayAsk::VoiceRelease) => {
-                koru_ipc::ipc_debug!("tray: releasing the voice model");
-                self.ask_voice_worker_off_thread(VoiceVerb::Release);
-                false
-            }
             // **Routed, not applied.** `preferences.conf` has one writer --
             // the shell -- so a microphone chosen in the notification area
             // travels to a window, which sets it and saves. With no window
@@ -8341,11 +8118,6 @@ impl WindowApp for Agent {
                 }
                 false
             }
-            AgentEvent::Tray(TrayAsk::VoiceStop) => {
-                koru_ipc::ipc_debug!("tray: stopping the voice worker");
-                self.ask_voice_worker_off_thread(VoiceVerb::Stop);
-                false
-            }
             // A reading came back. The disk half is re-read beside it, because
             // the two move independently and a menu that refreshed one of them
             // would be half right.
@@ -8356,6 +8128,11 @@ impl WindowApp for Agent {
                     .keeping_devices(devices);
                 false
             }
+            // **Re-read, then act.** The row was labelled when the menu was
+            // built and a model can arrive — or be removed by another
+            // channel's process, since the cache is shared — while it sits
+            // there, so what this means is decided now rather than carried on
+            // the ask. See `TrayAsk::Voice`.
             AgentEvent::Tray(TrayAsk::Voice) => {
                 self.refresh_voice_state();
                 if let Some(changed) = self.handle_installed_voice_tray() {
@@ -8469,8 +8246,6 @@ impl WindowApp for Agent {
                 let left = self.connections.len();
                 self.handoff.shell_gone(left, Instant::now());
                 self.advance_handoff();
-                // A window leaving may have taken sessions with it.
-                self.kick_agents_menu();
                 false
             }
         }

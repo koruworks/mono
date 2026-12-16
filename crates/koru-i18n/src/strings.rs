@@ -589,11 +589,9 @@ pub enum Key {
 
     // --------------------------------------------------------- terminal host
     TerminalTitle,
-    TerminalNew,
     TerminalLaunchFailedTitle,
     TerminalLaunchFailedBody,
     TerminalShells,
-    TerminalAgents,
     TerminalSessions,
     TerminalPlatformShell,
     TerminalCustomProfile,
@@ -1427,7 +1425,6 @@ pub enum Key {
     VoiceGlobalRefused,
     VoiceGlobalSettingRefused,
     VoiceGlobalUnsavedRuntime,
-    RelayStateOff,
 
     // ------------------------------------------- the run views (P1.16)
     // Everything the desktop's Overview, Activity and Result show about a
@@ -6396,7 +6393,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4722] = [
+    pub const ALL: [Key; 4719] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6848,11 +6845,9 @@ impl Key {
         Key::AiFailureGeneric,
         Key::AiResponseInterrupted,
         Key::TerminalTitle,
-        Key::TerminalNew,
         Key::TerminalLaunchFailedTitle,
         Key::TerminalLaunchFailedBody,
         Key::TerminalShells,
-        Key::TerminalAgents,
         Key::TerminalSessions,
         Key::TerminalPlatformShell,
         Key::TerminalCustomProfile,
@@ -7404,7 +7399,6 @@ impl Key {
         Key::VoiceGlobalRefused,
         Key::VoiceGlobalSettingRefused,
         Key::VoiceGlobalUnsavedRuntime,
-        Key::RelayStateOff,
         Key::RunTabOverview,
         Key::RunTabActivity,
         Key::RunTabResult,
@@ -15576,11 +15570,9 @@ pub const ROWS: &[Row] = &[
 
     // --------------------------------------------------------- terminal host
     Row { key: Key::TerminalTitle, en: "Koru Terminal", es: "Terminal de Koru", pt_br: "Terminal do Koru", de: "Koru-Terminal", fr: "Terminal Koru", ar: "طرفية Koru", zh_hans: "Koru 终端", ja: "Koru ターミナル" },
-    Row { key: Key::TerminalNew, en: "New", es: "Nueva", pt_br: "Novo", de: "Neu", fr: "Nouveau", ar: "جديدة", zh_hans: "新建", ja: "新規" },
     Row { key: Key::TerminalLaunchFailedTitle, en: "Koru Terminal couldn’t open", es: "No se pudo abrir Terminal de Koru", pt_br: "Não foi possível abrir o Terminal do Koru", de: "Koru-Terminal konnte nicht geöffnet werden", fr: "Impossible d’ouvrir Terminal Koru", ar: "تعذّر فتح طرفية Koru", zh_hans: "无法打开 Koru 终端", ja: "Koru ターミナルを開けませんでした" },
     Row { key: Key::TerminalLaunchFailedBody, en: "Koru could not start Terminal from this installation. Reinstall or repair Koru, then try again.", es: "Koru no pudo iniciar Terminal desde esta instalación. Reinstala o repara Koru e inténtalo de nuevo.", pt_br: "O Koru não conseguiu iniciar o Terminal desta instalação. Reinstale ou repare o Koru e tente novamente.", de: "Koru konnte das Terminal aus dieser Installation nicht starten. Installieren oder reparieren Sie Koru und versuchen Sie es erneut.", fr: "Koru n’a pas pu démarrer le terminal de cette installation. Réinstallez ou réparez Koru, puis réessayez.", ar: "تعذّر على Koru تشغيل الطرفية من هذا التثبيت. أعد تثبيت Koru أو إصلاحه، ثم حاول مرة أخرى.", zh_hans: "Koru 无法从此安装中启动终端。请重新安装或修复 Koru，然后重试。", ja: "このインストールから Koru ターミナルを起動できませんでした。Koru を再インストールまたは修復してから、もう一度お試しください。" },
     Row { key: Key::TerminalShells, en: "Shells", es: "Shells", pt_br: "Shells", de: "Shells", fr: "Shells", ar: "الأصداف", zh_hans: "Shell", ja: "シェル" },
-    Row { key: Key::TerminalAgents, en: "Agents", es: "Agentes", pt_br: "Agentes", de: "Agenten", fr: "Agents", ar: "الوكلاء", zh_hans: "智能体", ja: "エージェント" },
     Row { key: Key::TerminalSessions, en: "Sessions", es: "Sesiones", pt_br: "Sessões", de: "Sitzungen", fr: "Sessions", ar: "الجلسات", zh_hans: "会话", ja: "セッション" },
     Row { key: Key::TerminalPlatformShell, en: "System", es: "Sistema", pt_br: "Sistema", de: "System", fr: "Système", ar: "النظام", zh_hans: "系统", ja: "システム" },
     Row { key: Key::TerminalCustomProfile, en: "Custom", es: "Personalizado", pt_br: "Personalizado", de: "Benutzerdefiniert", fr: "Personnalisé", ar: "مخصص", zh_hans: "自定义", ja: "カスタム" },
@@ -17519,17 +17511,6 @@ pub const ROWS: &[Row] = &[
         ar: "الإملاء متوقف الآن، لكن التغيير لم يُحفظ لبدء التشغيل التالي. أعد المحاولة.",
         zh_hans: "听写目前已关闭，但此更改未保存到下次启动。请重试。",
         ja: "音声入力は現在オフですが、次回起動用に変更を保存できませんでした。再試行してください。",
-    },
-    Row {
-        key: Key::RelayStateOff,
-        en: "Relay off",
-        es: "Relay desactivado",
-        pt_br: "Relay desativado",
-        de: "Relay aus",
-        fr: "Relais désactivé",
-        ar: "المرحّل متوقف",
-        zh_hans: "中继已关闭",
-        ja: "リレーはオフ",
     },
 
     // ------------------------------------------- the run views (P1.16)
@@ -27970,7 +27951,7 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabAgentToastWindowName, en: "Agent toast", es: "Aviso del agente", pt_br: "Aviso do agente", de: "Hinweis des Agenten", fr: "Message de l’agent", ar: "إشعار الوكيل", zh_hans: "代理提示", ja: "エージェントのトースト" },
     Row { key: Key::UiLabAgentToastWindowPurpose, en: "The small window that says a task from the Launcher was saved, at the foot of the screen, without taking the keyboard.", es: "La pequeña ventana que dice, al pie de la pantalla y sin quitar el teclado, que se guardó una tarea del lanzador.", pt_br: "A pequena janela que diz, ao pé da tela e sem tomar o teclado, que uma tarefa do lançador foi salva.", de: "Das kleine Fenster, das am unteren Bildschirmrand sagt, dass eine Aufgabe aus dem Launcher gespeichert wurde, ohne die Tastatur zu übernehmen.", fr: "La petite fenêtre qui indique, en bas de l’écran et sans prendre le clavier, qu’une tâche du lanceur a été enregistrée.", ar: "النافذة الصغيرة التي تخبر، أسفل الشاشة ودون أخذ لوحة المفاتيح، بأن مهمة من المشغّل قد حُفظت.", zh_hans: "屏幕底部的小窗口，告知启动器中的任务已保存，且不会夺走键盘焦点。", ja: "ランチャーのタスクが保存されたことを、キーボードを奪わずに画面の下で知らせる小さなウィンドウです。" },
     Row { key: Key::UiLabAgentTrayName, en: "Agent tray menu", es: "Menú de la bandeja del agente", pt_br: "Menu da bandeja do agente", de: "Infobereichsmenü des Agenten", fr: "Menu de la zone de notification de l’agent", ar: "قائمة علبة النظام للوكيل", zh_hans: "代理托盘菜单", ja: "エージェントのトレイメニュー" },
-    Row { key: Key::UiLabAgentTrayPurpose, en: "The Agent’s notification-area icon and its system menu: search, voice input, workspaces, store, links, relay, updates and quit.", es: "El icono del área de notificación del agente y su menú del sistema: búsqueda, entrada de voz, espacios de trabajo, almacén, enlaces, relé, actualizaciones y salir.", pt_br: "O ícone da área de notificação do agente e seu menu do sistema: busca, entrada de voz, espaços de trabalho, armazenamento, links, relé, atualizações e sair.", de: "Das Infobereichssymbol des Agenten und sein Systemmenü: Suche, Spracheingabe, Arbeitsbereiche, Speicher, Links, Relais, Updates und Beenden.", fr: "L’icône de la zone de notification de l’agent et son menu système : recherche, saisie vocale, espaces de travail, stockage, liens, relais, mises à jour et quitter.", ar: "أيقونة الوكيل في منطقة الإشعارات وقائمة النظام الخاصة بها: البحث والإدخال الصوتي ومساحات العمل والمخزن والروابط والترحيل والتحديثات والخروج.", zh_hans: "代理在通知区域的图标及其系统菜单：搜索、语音输入、工作区、存储、链接、中继、更新和退出。", ja: "通知領域にあるエージェントのアイコンとシステムメニュー。検索、音声入力、ワークスペース、ストア、リンク、リレー、更新、終了です。" },
+    Row { key: Key::UiLabAgentTrayPurpose, en: "The Agent’s notification-area icon and its system menu: the Launcher, Koru’s windows, voice, and under Advanced the store, relay, data folders and links; then updates and quit.", es: "El icono del área de notificación del agente y su menú del sistema: el lanzador, las ventanas de Koru, la voz y, en Avanzado, el almacén, el relé, las carpetas de datos y los enlaces; después, actualizaciones y salir.", pt_br: "O ícone da área de notificação do agente e seu menu do sistema: o lançador, as janelas do Koru, a voz e, em Avançado, o armazenamento, o relay, as pastas de dados e os links; depois, atualizações e sair.", de: "Das Infobereichssymbol des Agenten und sein Systemmenü: der Launcher, Korus Fenster, Sprache und unter „Erweitert“ der Store, das Relay, die Datenordner und die Links; danach Updates und Beenden.", fr: "L’icône de la zone de notification de l’agent et son menu système : le lanceur, les fenêtres de Koru, la voix et, sous Avancé, le Store, le relais, les dossiers de données et les liens ; puis les mises à jour et Quitter.", ar: "أيقونة الوكيل في منطقة الإشعارات وقائمتها: المشغّل ونوافذ Koru والصوت، وتحت «متقدم» المخزن والمرحّل ومجلدات البيانات والروابط؛ ثم التحديثات والإنهاء.", zh_hans: "代理的通知区域图标及其系统菜单：启动器、Koru 窗口、语音，以及“高级”下的存储、中继、数据文件夹和链接；然后是更新和退出。", ja: "エージェントの通知領域アイコンとそのシステムメニュー：ランチャー、Koru のウィンドウ、音声、「詳細」の下にストア、リレー、データフォルダー、リンク、そしてアップデートと終了。" },
     Row { key: Key::UiLabAndroidThemeName, en: "Android theme and tokens", es: "Tema y tokens de Android", pt_br: "Tema e tokens do Android", de: "Android-Design und Tokens", fr: "Thème et jetons Android", ar: "سمة أندرويد ورموزها", zh_hans: "Android 主题与令牌", ja: "Android のテーマとトークン" },
     Row { key: Key::UiLabAndroidThemePurpose, en: "The Android app’s Material theme in Koru’s colors and fonts, its spacing steps, the theme and font choices it stores, and the named workspace colors.", es: "El tema Material de la aplicación Android con los colores y fuentes de Koru, sus pasos de espaciado, las opciones de tema y fuente que guarda y los colores con nombre de los espacios de trabajo.", pt_br: "O tema Material do aplicativo Android com as cores e fontes do Koru, seus passos de espaçamento, as opções de tema e fonte que guarda e as cores nomeadas dos espaços de trabalho.", de: "Das Material-Design der Android-App in Korus Farben und Schriften, seine Abstandsstufen, die gespeicherten Design- und Schriftwahlen und die benannten Arbeitsbereichsfarben.", fr: "Le thème Material de l’application Android aux couleurs et polices de Koru, ses pas d’espacement, les choix de thème et de police qu’elle enregistre et les couleurs nommées des espaces de travail.", ar: "سمة Material في تطبيق أندرويد بألوان Koru وخطوطه، ودرجات التباعد، وخيارات السمة والخط التي يحفظها، وألوان مساحات العمل المسماة.", zh_hans: "Android 应用采用 Koru 颜色和字体的 Material 主题、间距档位、它保存的主题和字体选择，以及具名的工作区颜色。", ja: "Koru の色とフォントを使った Android アプリの Material テーマ、余白の段階、保存されるテーマとフォントの選択、名前付きのワークスペースの色です。" },
     Row { key: Key::UiLabAndroidAppName, en: "Android app navigation", es: "Navegación de la aplicación Android", pt_br: "Navegação do aplicativo Android", de: "Navigation der Android-App", fr: "Navigation de l’application Android", ar: "التنقل في تطبيق أندرويد", zh_hans: "Android 应用导航", ja: "Android アプリのナビゲーション" },

@@ -29,6 +29,14 @@ pub(crate) fn ask(intent: LauncherIntent, arrival: Arrival) -> Option<AgentAsk> 
             };
             return Some(shown_by_the_shell(target, arrival));
         }
+        // A window with a New Tab and nothing asked of it.
+        LauncherIntent::NewWindow { .. } => {
+            arrival.done();
+            return Some(AgentAsk::Launch {
+                opens_on: Box::new(None::<Seat>),
+                own_window: true,
+            });
+        }
         LauncherIntent::NewBlankDocument { .. } => new(NewItem::Document, None),
         LauncherIntent::NewChat {
             prompt,

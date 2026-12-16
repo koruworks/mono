@@ -2652,99 +2652,6 @@ fn workspace_hello(
     ));
 }
 
-/// **An Agents row routes the show to Koru Workspace** (Q-E8 P9): the most
-/// recently active Workspace window is the one asked, carrying the session id
-/// — the same most-recently-active fallback every routing decision uses,
-/// applied to the process that owns session tabs. Which pane shows the tab is
-/// koru.exe's own knowledge; the Agent routes to the process and the window
-/// sorts its panes.
-#[test]
-fn an_agents_row_routes_the_session_to_the_most_recent_workspace_window() {
-    let mut agent = agent();
-    let first = ConnectionId(60);
-    let second = ConnectionId(61);
-    let (first_connection, first_queue) = Connection::for_test(first);
-    let (second_connection, second_queue) = Connection::for_test(second);
-    agent.connections.push(first_connection);
-    agent.connections.push(second_connection);
-    workspace_hello(&mut agent, first, &first_queue);
-    workspace_hello(&mut agent, second, &second_queue);
-
-    // The second window is the one the person was just in.
-    agent.said(second, 2, Request::Active, std::time::Duration::ZERO);
-    let _ = second_queue.recv();
-
-    let session = koru_session_protocol::SessionId::mint();
-    agent.wake(AgentEvent::Tray(TrayAsk::ShowAgentSession(session)));
-    assert_eq!(
-        second_queue.recv(),
-        Ok(FromAgent::Push {
-            body: Push::ShowSession {
-                session: Some(session.to_string()),
-            },
-        }),
-        "the most recently active Workspace window is the one asked"
-    );
-    assert!(
-        first_queue.try_recv().is_err(),
-        "the other window is not asked too"
-    );
-}
-
-/// **The Agents menu's New asks Workspace to offer a new agent** — the same
-/// push with no session named, which the window answers by opening its `+`
-/// chooser.
-#[test]
-fn tray_agents_new_routes_to_the_workspace_window() {
-    let mut agent = agent();
-    let workspace = ConnectionId(62);
-    let (connection, queue) = Connection::for_test(workspace);
-    agent.connections.push(connection);
-    workspace_hello(&mut agent, workspace, &queue);
-
-    agent.wake(AgentEvent::Tray(TrayAsk::NewAgent));
-    assert_eq!(
-        queue.recv(),
-        Ok(FromAgent::Push {
-            body: Push::ShowSession { session: None },
-        })
-    );
-}
-
-/// **An ask made with no Workspace window is latched, not lost.** The click
-/// launches koru.exe; the window it produces says Hello, and the Hello spends
-/// the latch — the `feedback_owed` shape. Spent exactly once: a second window
-/// must not be greeted by a session tab somebody asked for last week.
-#[test]
-fn a_latched_agents_ask_is_spent_by_the_next_workspace_hello() {
-    let mut agent = agent();
-    let session = koru_session_protocol::SessionId::mint();
-    agent.pending_workspace_session = Some(Some(session));
-
-    let workspace = ConnectionId(63);
-    let (connection, queue) = Connection::for_test(workspace);
-    agent.connections.push(connection);
-    workspace_hello(&mut agent, workspace, &queue);
-    assert_eq!(
-        queue.recv(),
-        Ok(FromAgent::Push {
-            body: Push::ShowSession {
-                session: Some(session.to_string()),
-            },
-        }),
-        "the launched window is handed the ask"
-    );
-
-    let later = ConnectionId(64);
-    let (later_connection, later_queue) = Connection::for_test(later);
-    agent.connections.push(later_connection);
-    workspace_hello(&mut agent, later, &later_queue);
-    assert!(
-        later_queue.try_recv().is_err(),
-        "the latch is spent by the first Hello, not re-read"
-    );
-}
-
 #[test]
 fn replay_discards_a_window_that_already_reconnected_after_an_agent_crash() {
     let directory = tempfile::tempdir().unwrap();
@@ -3382,31 +3289,6 @@ fn tray_start_and_open_voice_settings_remain_distinct_when_enabled_and_idle() {
         "settings is always reopenable"
     );
     assert!(!settings_agent.tray_voice_start);
-}
-
-/// **Two rows, two asks, and the loop can tell them apart.**
-///
-/// *Release model from memory* frees the weights and leaves voice working — the
-/// next dictation pays the model load again — while *Stop voice worker* ends the
-/// process. Collapsing them into one ask would put the choice back on the loop,
-/// which cannot know which of the two somebody pressed.
-///
-/// Neither does any work here: both hand a control verb to a worker thread, and
-/// under test that thread is never started — the reason
-/// `ensure_voice_off_thread` gives at length, applied to a verb that would reach
-/// a developer's own running worker.
-#[test]
-fn releasing_the_model_and_stopping_the_worker_are_two_asks_the_loop_tells_apart() {
-    assert_ne!(TrayAsk::VoiceRelease, TrayAsk::VoiceStop);
-    assert_ne!(TrayAsk::VoiceRelease, TrayAsk::Voice);
-
-    let mut agent = agent();
-    assert!(!agent.wake(AgentEvent::Tray(TrayAsk::VoiceRelease)));
-    assert!(!agent.wake(AgentEvent::Tray(TrayAsk::VoiceStop)));
-    // Neither opened a window, an overlay, or anything else on the agent's own
-    // surface: what they do is a socket conversation somewhere else.
-    assert!(agent.overlay.is_none());
-    assert!(agent.voice().worker.is_none());
 }
 
 /// **A reading is what the submenu draws, and the two halves are read apart.**

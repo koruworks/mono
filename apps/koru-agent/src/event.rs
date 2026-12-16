@@ -359,13 +359,6 @@ pub enum AgentEvent {
     LauncherFacts {
         facts: Box<crate::app::launcher::Facts>,
     },
-    /// The agents-menu watcher read a fresh session-host catalog. The loop
-    /// only stores it; the tray re-projects on the wake that delivered it.
-    /// Boxed for the reason [`AgentEvent::LinkResolved`] is: every other event
-    /// would otherwise pay for the largest variant's size.
-    AgentsCatalog {
-        catalog: Box<crate::agents_menu::AgentsCatalog>,
-    },
 }
 
 /// What the notification area can ask for.
@@ -387,24 +380,16 @@ pub enum TrayAsk {
     IconClick,
     /// Open the overlay, the same as the hotkey.
     Search,
+    /// Another Koru window, on the workspace of the window last in use.
+    NewWindow,
     /// Open the profile-global reminder destination.
     Reminders,
-    /// Focus or launch Koru Workspace and offer starting a new agent session
-    /// there — the Agents menu's **New** row (Q-E8 P9). Which agent to start
-    /// is the person's choice, so the window opens its chooser rather than
-    /// this ask naming a profile.
-    NewAgent,
-    /// Focus or launch Koru Workspace and open this running session's tab —
-    /// one of the Agents menu's session rows.
-    ShowAgentSession(koru_session_protocol::SessionId),
     /// Open the root this agent is running from in the platform file browser.
     OpenLocation,
     /// Open machine-local Koru settings (window geometry and Agent data).
     OpenLocalDataLocation,
     /// Open roaming settings shared with Koru.
     OpenSharedLocation,
-    /// Recheck or start the Store and refresh the status row.
-    RefreshStore,
     /// Open the running API Gateway's generated public documentation.
     OpenGatewayDocs,
     /// Open the Store's physical directory.
@@ -441,19 +426,6 @@ pub enum TrayAsk {
     /// This remains distinct from [`Voice`](Self::Voice), whose installed and
     /// enabled meaning is Start dictation.
     VoiceSettings,
-    /// **Drop the model and keep dictating.** The weights are several hundred
-    /// megabytes and the idle deadline has not fired yet; this frees them now.
-    ///
-    /// **Separate from [`VoiceStop`](Self::VoiceStop) on purpose.** The two
-    /// look alike on a menu and are not alike at all: this one leaves voice
-    /// working and makes the next dictation pay the model load again — about
-    /// eleven seconds, measured — while stopping ends the process. One ask
-    /// covering both would mean the loop deciding which somebody meant, which
-    /// is a decision the person already made by choosing a row.
-    VoiceRelease,
-    /// **End the voice worker.** Nothing is running afterwards and the next
-    /// dictation starts one.
-    VoiceStop,
     /// **Listen with this microphone.**
     ///
     /// Unlike [`Voice`](Self::Voice), this one *does* carry what was pressed,
@@ -532,7 +504,6 @@ impl AgentEvent {
             Self::Capture(_) => "Capture",
             Self::LauncherSaved { .. } => "LauncherSaved",
             Self::LauncherFacts { .. } => "LauncherFacts",
-            Self::AgentsCatalog { .. } => "AgentsCatalog",
         }
     }
 }

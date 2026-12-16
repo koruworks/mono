@@ -112,6 +112,10 @@ pub enum LauncherIntent {
     NewCanvas {
         place: Place,
     },
+    /// Another window on the workspace, with a New Tab.
+    NewWindow {
+        place: Place,
+    },
     /// The *New bot* page.
     NewBot {
         place: Place,
@@ -156,6 +160,7 @@ impl LauncherIntent {
             | Self::NewChat { place, .. }
             | Self::NewTask { place }
             | Self::NewCanvas { place }
+            | Self::NewWindow { place }
             | Self::NewBot { place }
             | Self::OpenBot { place, .. }
             | Self::OpenSession { place, .. }
@@ -175,6 +180,7 @@ impl LauncherIntent {
             | Self::OpenStandaloneTask { .. }
             | Self::NewChat { .. }
             | Self::NewCanvas { .. }
+            | Self::NewWindow { .. }
             | Self::OpenSession { .. } => true,
             Self::OpenBot { new_window, .. } => *new_window,
             Self::NewTask { .. }
@@ -195,6 +201,7 @@ impl LauncherIntent {
             Self::NewChat { .. } => "new_chat",
             Self::NewTask { .. } => "new_task",
             Self::NewCanvas { .. } => "new_canvas",
+            Self::NewWindow { .. } => "new_window",
             Self::NewBot { .. } => "new_bot",
             Self::OpenBot { .. } => "open_bot",
             Self::OpenSession { .. } => "open_session",
