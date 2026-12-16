@@ -15603,6 +15603,19 @@ impl View for MainView {
         // Tasks, a search hit — each opens in a tab, and the person stays
         // where they were looking. Only the explicit *show me where this tab
         // lives* switches the view (`reveal_tab_in_explore`).
+        // **A window of its own makes its document the active one**, whenever it
+        // is the one typed into, and tells no other window. The shell then has
+        // nothing to load for a target in that document, and nothing to
+        // announce: what it hands over here is the answer. Without reading it
+        // this window asked for the document again, and was answered the same,
+        // for as long as it was open.
+        let handed = ws.stamped_document_id();
+        if handed.is_some()
+            && handed != self.active_document
+            && document.map(|id| id.as_uuid()) == handed.map(|id| id.as_uuid())
+        {
+            self.active_document = handed;
+        }
         let completing_history_route = self.history_pending_routed && self.restoring;
         if completing_history_route && self.history_pending.is_none() {
             // `show_active_document` already restored the spot. Landing again

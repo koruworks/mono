@@ -9433,6 +9433,38 @@ fn a_title_hit_opens_its_document_and_lands_on_the_title_row() {
     );
 }
 
+/// A document in a window of its own is the active one as soon as that window
+/// is typed into, and the main window is not told. Opening it in Koru then
+/// handed it over, and the main window asked for it again: for good, with Koru
+/// busy all the while and nothing opened.
+#[test]
+fn a_document_that_is_handed_over_is_not_asked_for_again() {
+    let (mut v, mut workspace) = container();
+    let id = koru_core::DocumentId::new();
+    let root = a_document(&mut workspace.ws, "What is a fern");
+    workspace.ws.stamp_document_id(id).unwrap();
+    v.active_document = Some(koru_core::DocumentId::new());
+
+    assert!(View::open_search_target(
+        &mut v,
+        &workspace.ws,
+        Some(NodeId::from_uuid(id.as_uuid())),
+        None,
+        None,
+        None,
+    ));
+    assert!(
+        v.deferred_search_target.is_none(),
+        "nothing left to wait for"
+    );
+    assert!(
+        View::take_pane_request(&mut v).is_none(),
+        "nothing asked for"
+    );
+    assert_eq!(v.active_document, Some(id));
+    assert_eq!(v.document_root(), Some(root));
+}
+
 /// ...but not forever. A target whose document never arrives is one nobody is
 /// waiting for, and firing it minutes later — on a document somebody opened for
 /// their own reasons — is worse than dropping it.

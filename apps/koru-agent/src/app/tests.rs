@@ -806,6 +806,22 @@ fn the_tray_icon_opens_search_when_no_workspace_is_open() {
     assert!(agent.overlay.is_some());
 }
 
+/// On the display the person is working on, whole, whatever its scaling.
+#[test]
+fn the_search_window_starts_in_the_middle_of_the_display_in_front() {
+    let display = |dpi| crate::global_input::TargetDisplay {
+        work_area: (1920, 0, 3840, 1032),
+        dpi,
+    };
+    let at = search_window_position(display(96), 492.0);
+    assert_eq!((at.x, at.y), (1920 + (1920 - 760) / 2, (1032 - 492) / 3));
+    let at = search_window_position(display(120), 492.0);
+    assert_eq!((at.x, at.y), (1920 + (1920 - 950) / 2, (1032 - 615) / 3));
+    // A display smaller than the window: its corner, never beyond it.
+    let at = search_window_position(display(288), 492.0);
+    assert_eq!((at.x, at.y), (1920, 0));
+}
+
 #[test]
 fn only_the_drag_handle_pill_is_a_window_caption() {
     let mut agent = agent();

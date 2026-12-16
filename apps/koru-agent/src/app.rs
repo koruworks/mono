@@ -485,6 +485,22 @@ fn search_window_height(geometry: &SearchGeometry) -> f32 {
         .clamp(search_min_height(), search_max_height())
 }
 
+/// Where the search window appears until somebody has dragged it somewhere: in
+/// the middle of the display they are working on, a little above its center.
+/// Left to Windows it starts in a corner, and one step further down each time.
+fn search_window_position(
+    display: crate::global_input::TargetDisplay,
+    height: f32,
+) -> winit::dpi::PhysicalPosition<i32> {
+    let (left, top, right, bottom) = display.work_area;
+    let scale = f64::from(display.dpi.max(96)) / 96.0;
+    let physical = |logical: f32| (f64::from(logical) * scale).round() as i32;
+    winit::dpi::PhysicalPosition::new(
+        left + (right - left - physical(SEARCH_WIDTH)).max(0) / 2,
+        top + (bottom - top - physical(height)).max(0) / 3,
+    )
+}
+
 /// Whether the quit's gateway stop has finished.
 ///
 /// **The winit thread still never waits for it** — the stop runs on its own
@@ -7228,6 +7244,8 @@ impl WindowApp for Agent {
             .with_window_icon(window_icon());
         if let Some(position) = self.search_geometry.position() {
             attributes = attributes.with_position(position);
+        } else if let Some(display) = crate::toast_window::display_in_front() {
+            attributes = attributes.with_position(search_window_position(display, height));
         }
         // **Borderless everywhere except macOS, where borderless means square
         // corners.** The shell's search panel learned this first: dropping the
