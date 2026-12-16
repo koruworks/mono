@@ -76,6 +76,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     Declared::Enum,
                     &[
                         literal("TurnOn"),
+                        literal("TurnOff"),
                         literal("NotNow"),
                         literal("Stop"),
                         literal("TryAgain"),
