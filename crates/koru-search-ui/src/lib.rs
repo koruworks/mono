@@ -8125,6 +8125,8 @@ mod tests {
                 result: SearchReadResult::FederatedPage {
                     append: false,
                     result: Ok(koru_api_client::FederatedSearchResponse {
+                        recents: None,
+                        recents_cleared_at_ms: None,
                         page: koru_api_client::FederatedSearchPage {
                             hits: vec![koru_api_client::FederatedSearchHit::Ai {
                                 hit: koru_ai_core::AiSearchHit {

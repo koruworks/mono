@@ -204,6 +204,7 @@ impl SearchReader {
                                 include_ai,
                                 cursor,
                                 profile,
+                                include_recents: false,
                             };
                             SearchReadResult::FederatedPage {
                                 append,
