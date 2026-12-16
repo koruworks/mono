@@ -6313,13 +6313,15 @@ pub enum Key {
     LchNewItemsGoTo,
     LchNeedsProfile,
     LchSetUpKoru,
+    // ------------------------------------------------- the Launcher, over the whole screen
+    LchNotKept,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4652] = [
+    pub const ALL: [Key; 4653] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10972,6 +10974,7 @@ impl Key {
         Key::LchNewItemsGoTo,
         Key::LchNeedsProfile,
         Key::LchSetUpKoru,
+        Key::LchNotKept,
     ];
 }
 
@@ -28150,4 +28153,5 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchNewItemsGoTo, en: "New items go to", es: "Lo nuevo va a", pt_br: "Novos itens vão para", de: "Neues geht an", fr: "Nouveautés dans", ar: "العناصر الجديدة تذهب إلى", zh_hans: "新项目保存到", ja: "新しい項目の追加先" },
     Row { key: Key::LchNeedsProfile, en: "Koru needs a profile before you can search or start something.", es: "Koru necesita un perfil antes de que puedas buscar o empezar algo.", pt_br: "O Koru precisa de um perfil antes que você possa pesquisar ou começar algo.", de: "Koru braucht ein Profil, bevor du suchen oder etwas starten kannst.", fr: "Koru a besoin d'un profil avant que vous puissiez rechercher ou commencer quelque chose.", ar: "يحتاج Koru إلى ملف تعريف قبل أن تتمكن من البحث أو بدء أي شيء.", zh_hans: "Koru 需要先有一个配置文件，然后你才能搜索或开始内容。", ja: "検索したり何かを始めたりするには、先に Koru のプロファイルが必要です。" },
     Row { key: Key::LchSetUpKoru, en: "Set up Koru", es: "Configurar Koru", pt_br: "Configurar o Koru", de: "Koru einrichten", fr: "Configurer Koru", ar: "إعداد Koru", zh_hans: "设置 Koru", ja: "Koru を設定する" },
+    Row { key: Key::LchNotKept, en: "Koru could not save this on your computer, so it stays here. Your disk may be full.", es: "Koru no ha podido guardar esto en tu ordenador, así que se queda aquí. Puede que el disco esté lleno.", pt_br: "O Koru não conseguiu salvar isto no seu computador, por isso continua aqui. O disco pode estar cheio.", de: "Koru konnte das nicht auf deinem Computer speichern, deshalb bleibt es hier. Vielleicht ist die Festplatte voll.", fr: "Koru n'a pas pu enregistrer ceci sur votre ordinateur, le texte reste donc ici. Le disque est peut-être plein.", ar: "تعذّر على Koru حفظ هذا على جهازك، لذلك سيبقى هنا. قد يكون القرص ممتلئًا.", zh_hans: "Koru 无法将其保存到你的电脑上，因此内容会留在这里。磁盘可能已满。", ja: "Koru はこれをコンピューターに保存できなかったため、ここに残しています。ディスクがいっぱいの可能性があります。" },
 ];

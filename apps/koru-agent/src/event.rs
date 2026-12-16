@@ -347,6 +347,8 @@ pub enum AgentEvent {
         block: Option<uuid::Uuid>,
         profile: Option<koru_store_core::ids::ProfileId>,
     },
+    /// What became of a task typed into the Launcher.
+    Capture(crate::task_capture::CaptureEvent),
     /// What the Launcher's tiles start, as read for the workspace it named.
     LauncherFacts {
         facts: Box<crate::app::launcher::Facts>,
@@ -521,6 +523,7 @@ impl AgentEvent {
             Self::LinkResolved { .. } => "LinkResolved",
             Self::ChatLink { .. } => "ChatLink",
             Self::ChatPlaced { .. } => "ChatPlaced",
+            Self::Capture(_) => "Capture",
             Self::LauncherFacts { .. } => "LauncherFacts",
             Self::AgentsCatalog { .. } => "AgentsCatalog",
         }

@@ -18,9 +18,14 @@ use koru_search_ui::{
 use koru_session_protocol::ProfileKind;
 use koru_store_core::ids::{DocumentId, ProfileId, WorkspaceId};
 
+use uuid::Uuid;
+
 use super::{Agent, foreground, shell_warning, spawn_shell};
+use crate::capture_spool::{Captured, ChatPrompt, PromptState, Record, Spool};
+use crate::chat_prompts::Prompts;
 use crate::registry::ConnectionId;
 use crate::route::{Intent, Started};
+use crate::task_capture::{CaptureEvent, Captures};
 
 #[cfg(test)]
 mod tests;
@@ -35,10 +40,10 @@ pub(super) enum Chosen {
     Target(Target),
     /// A chat that exists, whole rather than at a message.
     Chat {
-        chat: uuid::Uuid,
+        chat: Uuid,
         profile: ProfileId,
     },
-    Start(Home, LauncherIntent),
+    Start(Home, Uuid, LauncherIntent),
     /// Koru has no profile yet: let it ask for one.
     SetUp,
 }
@@ -49,7 +54,7 @@ impl Chosen {
         match self {
             Self::Target(target) => super::search_target_label(target),
             Self::Chat { .. } => "chat".into(),
-            Self::Start(_, intent) => intent.as_str().into(),
+            Self::Start(_, _, intent) => intent.as_str().into(),
             Self::SetUp => "set_up".into(),
         }
     }
@@ -70,8 +75,15 @@ pub struct Facts {
 }
 
 /// What the Agent keeps for the overlay.
-#[derive(Default)]
 pub(super) struct Launching {
+    /// The first words of chats, until a chat has sent them.
+    pub(super) prompts: Prompts,
+    /// Where tasks and chats' words are written before the overlay closes.
+    spool: Spool,
+    /// Tasks an earlier Agent had not delivered, until this one starts to.
+    left: Vec<Record>,
+    /// What delivers tasks. `None` until the Agent runs.
+    captures: Option<Captures>,
     /// What [`Facts`] were last asked about, while the overlay is open.
     asked: Option<Option<WorkspaceId>>,
     facts: Facts,
@@ -79,6 +91,27 @@ pub(super) struct Launching {
     fed: Option<NewDefaults>,
     /// The last time Recent was cleared that the windows were told of.
     cleared: Option<(ProfileId, i64)>,
+}
+
+impl Launching {
+    /// Takes up what an earlier Agent left on the disk.
+    pub(super) fn new(paths: &crate::Paths) -> Self {
+        let spool = Spool::beside(&paths.store_dir());
+        let (left, prompts) = spool
+            .open()
+            .into_iter()
+            .partition(|record| matches!(record.what, Captured::Task(_)));
+        Self {
+            prompts: Prompts::new(spool.clone(), prompts, Instant::now()),
+            spool,
+            left,
+            captures: None,
+            asked: None,
+            facts: Facts::default(),
+            fed: None,
+            cleared: None,
+        }
+    }
 }
 
 /// Names for what the gateway stores without one.
@@ -182,7 +215,7 @@ fn chosen(action: LauncherAction, home: Option<Home>, window: Option<Home>) -> O
     };
     let in_window = window.or(home);
     let start = |at: Option<Home>, intent: &dyn Fn(koru_agent_wire::Place) -> LauncherIntent| {
-        at.map(|at| Chosen::Start(at, intent(place(at))))
+        at.map(|at| Chosen::Start(at, Uuid::new_v4(), intent(place(at))))
     };
     let terminal = |session, profile_key: Option<String>, working_dir: Option<String>| {
         start(home, &|place| LauncherIntent::OpenSession {
@@ -263,7 +296,7 @@ fn recent(
         },
         RecentKind::Chat => {
             return Some(Chosen::Chat {
-                chat: uuid::Uuid::parse_str(&item.target_id).ok()?,
+                chat: Uuid::parse_str(&item.target_id).ok()?,
                 profile,
             });
         }
@@ -298,7 +331,7 @@ fn recent(
                     working_dir: item.sub_id,
                 },
             };
-            return Some(Chosen::Start(at, intent));
+            return Some(Chosen::Start(at, Uuid::new_v4(), intent));
         }
     };
     Some(Chosen::Target(target))
@@ -384,6 +417,37 @@ impl Agent {
         }
     }
 
+    /// Start delivering tasks: first those an earlier Agent left, whether or
+    /// not a window is ever opened.
+    pub(super) fn start_captures(&mut self, waker: crate::event::Waker) {
+        let paths = self.paths.clone();
+        let connect = std::sync::Arc::new(move || {
+            crate::service::store_client(&paths, None).map_err(|error| {
+                koru_store_core::errors::Error::new(
+                    koru_store_core::errors::Code::StoreUnreachable,
+                    error,
+                )
+            })
+        });
+        let started = Captures::start(
+            self.launching.spool.clone(),
+            self.paths.store_dir(),
+            connect,
+            std::mem::take(&mut self.launching.left),
+            move |event| waker.wake(crate::event::AgentEvent::Capture(event)),
+        );
+        match started {
+            Ok(captures) => self.launching.captures = Some(captures),
+            Err(error) => tracing::error!(%error, "captured tasks cannot be delivered"),
+        }
+    }
+
+    pub(super) fn capture_said(&mut self, event: CaptureEvent) -> bool {
+        // Ids only: what was captured is nobody's business but its writer's.
+        self.routing_log.event(format_args!("capture {event:?}"));
+        false
+    }
+
     /// What was chosen in the overlay since the last input, if anything. A new
     /// place for new things is kept here, and the overlay stays.
     pub(super) fn take_chosen(&mut self) -> Option<Chosen> {
@@ -398,7 +462,7 @@ impl Agent {
                         workspace: at.1.to_storage(),
                     };
                     let intent = LauncherIntent::OpenSettings { place, page: id };
-                    Some(Chosen::Start(at, intent))
+                    Some(Chosen::Start(at, Uuid::new_v4(), intent))
                 }
                 target => Some(Chosen::Target(target)),
             };
@@ -413,7 +477,47 @@ impl Agent {
             self.feed_overlay();
             return None;
         }
-        chosen(action, home, self.profile_window(home))
+        let chosen = chosen(action, home, self.profile_window(home))?;
+        self.kept(chosen)
+    }
+
+    /// `chosen`, once the words in it are on the disk. When the disk refuses
+    /// them the overlay stays, with the words in it and the reason.
+    fn kept(&mut self, chosen: Chosen) -> Option<Chosen> {
+        let Chosen::Start(
+            (profile, workspace),
+            id,
+            LauncherIntent::NewChat {
+                prompt: Some(prompt),
+                auto_send,
+                ..
+            },
+        ) = &chosen
+        else {
+            return Some(chosen);
+        };
+        let mut record = Record::new(
+            *profile,
+            *workspace,
+            Captured::ChatPrompt(ChatPrompt {
+                prompt: prompt.clone(),
+                auto_send: *auto_send,
+                agent_key: None,
+                state: PromptState::PendingDelivery,
+            }),
+        );
+        record.id = *id;
+        if let Err(error) = self.launching.prompts.send(record, Instant::now()) {
+            tracing::warn!(error = %error.kind(), "a chat's words could not be kept");
+            if let Some(surface) = self.overlay.as_mut() {
+                let lang = koru_i18n::current();
+                surface.set_host_warning(Some(
+                    koru_i18n::t(lang, koru_i18n::Key::LchNotKept).to_owned(),
+                ));
+            }
+            return None;
+        }
+        Some(chosen)
     }
 
     /// Where the profile's window is, which is where its settings and other
@@ -429,7 +533,7 @@ impl Agent {
         match chosen {
             Chosen::Target(target) => self.open_target(target),
             Chosen::Chat { chat, profile } => self.show_workspace_chat(chat, None, Some(profile)),
-            Chosen::Start(home, intent) => self.start_intent(home, intent),
+            Chosen::Start(home, id, intent) => self.start_intent(home, id, intent),
             Chosen::SetUp => {
                 self.restore_windows();
             }
@@ -438,15 +542,21 @@ impl Agent {
 
     /// Hand something started in the Launcher to a window on its workspace, or
     /// start one. The router keeps it until that window says `Hello`.
-    pub(super) fn start_intent(&mut self, (profile, workspace): Home, intent: LauncherIntent) {
+    pub(super) fn start_intent(
+        &mut self,
+        (profile, workspace): Home,
+        id: Uuid,
+        intent: LauncherIntent,
+    ) {
         if self.restart_gate_pending() {
+            self.launching.prompts.undelivered(&id.to_string());
             self.show_restart_gate_warning();
             return;
         }
         // Koru opens hidden for what brings a window of its own.
         let background = intent.own_window();
         let intent = Intent {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: id.to_string(),
             intent,
         };
         let kind = intent.intent.as_str();
@@ -480,7 +590,9 @@ impl Agent {
                             profile.to_storage(),
                             workspace.to_storage()
                         ));
-                        self.router.launch_failed(profile, workspace);
+                        for lost in self.router.launch_failed(profile, workspace) {
+                            self.launching.prompts.undelivered(&lost.id);
+                        }
                         self.open_overlay();
                         if let Some(surface) = self.overlay.as_mut() {
                             surface.set_host_warning(Some(shell_warning(&error)));

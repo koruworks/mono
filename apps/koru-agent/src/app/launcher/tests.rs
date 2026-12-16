@@ -75,7 +75,7 @@ fn a_recent(kind: RecentKind, at: Option<Home>, target: &str) -> LauncherAction 
 /// What each thing becomes, and where it goes.
 fn started(action: LauncherAction, home: Home, window: Option<Home>) -> (Home, LauncherIntent) {
     match chosen(action, Some(home), window) {
-        Some(Chosen::Start(at, intent)) => {
+        Some(Chosen::Start(at, _, intent)) => {
             assert_eq!(intent.place().workspace, at.1.to_storage());
             (at, intent)
         }
@@ -229,7 +229,7 @@ fn everything_started_while_koru_opens_reaches_its_first_window() {
 
     // A window that is there gets the next one at once.
     let (_, intent) = started(new(NewItem::Document, None), at, None);
-    agent.start_intent(at, intent);
+    agent.start_intent(at, Uuid::new_v4(), intent);
     assert_eq!(ids(&first).len() + ids(&second).len(), 1);
 }
 
@@ -260,7 +260,7 @@ fn a_launch_that_fails_brings_the_launcher_back_with_a_warning() {
     let mut agent = agent();
     let at = home();
     let (_, intent) = started(new(NewItem::Shell, None), at, None);
-    agent.start_intent(at, intent);
+    agent.start_intent(at, Uuid::new_v4(), intent);
     assert_eq!(agent.router.pending_count(), 0);
     assert!(agent.overlay.is_some());
 }
@@ -334,4 +334,112 @@ fn the_task_tile_names_the_workspaces_own_list() {
         defaults(&facts, &stored, Some(workspace)).task_list,
         "Inbox"
     );
+}
+
+/// An Agent whose disk may be written.
+fn agent_at(root: &std::path::Path) -> Agent {
+    Agent::new(
+        Paths::for_root(root.to_path_buf()),
+        "device".into(),
+        "instance".into(),
+    )
+}
+
+fn on_the_disk(agent: &Agent) -> usize {
+    Spool::beside(&agent.paths.store_dir()).open().len()
+}
+
+fn a_question() -> LauncherIntent {
+    LauncherIntent::NewChat {
+        place: koru_agent_wire::Place {
+            profile: String::new(),
+            workspace: String::new(),
+        },
+        prompt: Some("what is due".into()),
+        auto_send: true,
+    }
+}
+
+/// **The words are on the disk before anything else happens to them**, and go
+/// when a window says they were sent.
+#[test]
+fn a_chats_words_are_kept_until_a_window_is_done_with_them() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = agent_at(root.path());
+    let at = home();
+    let queue = window(&mut agent, 90, at);
+    pushed(&queue);
+    let chosen = Chosen::Start(at, Uuid::new_v4(), a_question());
+    let chosen = agent.kept(chosen).expect("the disk took them");
+    assert_eq!(on_the_disk(&agent), 1);
+    agent.open_chosen(chosen);
+    let [Push::LauncherIntent { id, .. }] = &pushed(&queue)[..] else {
+        panic!("the window was not given the chat");
+    };
+    let mut answer = |state| {
+        agent.said(
+            ConnectionId(90),
+            2,
+            Request::AckLauncherIntent {
+                id: id.clone(),
+                state,
+            },
+            std::time::Duration::ZERO,
+        );
+        (
+            agent.launching.prompts.not_sent().count(),
+            on_the_disk(&agent),
+        )
+    };
+    assert_eq!(answer(koru_agent_wire::AckState::Received), (0, 1));
+    assert_eq!(answer(koru_agent_wire::AckState::Done), (0, 0));
+}
+
+#[test]
+fn words_go_back_to_the_launcher_when_their_window_dies_or_never_comes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = agent_at(root.path());
+    let at = home();
+    let queue = window(&mut agent, 91, at);
+    let chosen = Chosen::Start(at, Uuid::new_v4(), a_question());
+    let chosen = agent.kept(chosen).unwrap();
+    agent.open_chosen(chosen);
+    let id = pushed(&queue)
+        .into_iter()
+        .find_map(|push| match push {
+            Push::LauncherIntent { id, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    agent.said(
+        ConnectionId(91),
+        2,
+        Request::AckLauncherIntent {
+            id,
+            state: koru_agent_wire::AckState::Received,
+        },
+        std::time::Duration::ZERO,
+    );
+    agent.drop_connection(ConnectionId(91));
+    assert_eq!(agent.launching.prompts.not_sent().count(), 1);
+
+    // No window at all, and Koru does not start.
+    let chosen = agent
+        .kept(Chosen::Start(home(), Uuid::new_v4(), a_question()))
+        .unwrap();
+    agent.open_chosen(chosen);
+    assert_eq!(agent.launching.prompts.not_sent().count(), 2);
+}
+
+/// The disk is full: the Launcher stays with the words in it and says why.
+#[test]
+fn words_the_disk_refuses_stay_in_the_launcher() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("local"), b"in the way").unwrap();
+    let mut agent = agent_at(root.path());
+    agent.open_overlay();
+    let chosen = Chosen::Start(home(), Uuid::new_v4(), a_question());
+    assert!(agent.kept(chosen).is_none());
+    let overlay = agent.overlay.as_ref().expect("it is still open");
+    assert!(overlay.host_warning().is_some());
 }

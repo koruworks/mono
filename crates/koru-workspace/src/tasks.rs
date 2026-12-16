@@ -640,67 +640,52 @@ impl Workspace {
         })?;
         let store_ws = explore::store_workspace(workspace);
 
-        if let Some(id) = listed {
-            let (mut session, snapshot) = store::StoreSession::join(
-                &segment,
-                root.as_deref(),
+        // None yet: register one. **No provisional row.**
+        // `register_document_placed` keeps one so a document a person just made
+        // appears in Explore before the manifest broadcast lands; this document
+        // never appears in Explore at all, and a `Pending` carries no kind for
+        // `explore::listed` to filter — so the row would be the one moment the
+        // hidden document was visible, and it would linger until the broadcast
+        // arrived.
+        let id = match listed {
+            Some(id) => id,
+            None => explore::koru_document(create_seeded_task_list(
+                &self.client()?,
                 store_ws,
-                explore::store_document(id),
-            )?;
-            let mut doc = WorkspaceDoc::from_snapshot(&snapshot).map_err(|e| {
-                koru_store_core::errors::Error::new(
-                    koru_store_core::errors::Code::CorruptState,
-                    format!("the tasks document {id:?}: {e}"),
-                )
-            })?;
-            let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
-            crate::window_peer::pin(
-                doc.doc(),
-                self.peer
-                    .first_open(store_root.as_deref(), format!("document:{id:?}")),
-            );
-            self.replay_trouble
-                .extend(session.replay_buffered(&mut doc));
-            // Before undo, and for the reason `open_document_in` states at
-            // length: a stamp is an op like any other, and with undo already on
-            // the first Ctrl+Z would take the workspace id back off.
-            doc.stamp_workspace_id(workspace).map_err(internal)?;
-            doc.enable_undo();
-            if let Some(waker) = &self.waker {
-                session.set_waker(waker.clone());
-            }
-            self.doc_sessions.insert(id, session);
-            self.others.insert(id, doc);
-            return Ok(id);
-        }
-
-        // None yet. Register one, join its room, and seed it locally — the
-        // created document carries the workspace id by construction, and the
-        // store's snapshot is imported on top so a peer that won the same race
-        // in the same room is not overwritten.
-        let client = self.client()?;
-        let store_id =
-            client.create_document_at(store_ws, TASK_LIST_TITLE, KIND_TASK_LIST, None, None)?;
-        let id = explore::koru_document(store_id);
-        let (mut session, snapshot) =
-            store::StoreSession::join(&segment, root.as_deref(), store_ws, store_id)?;
-        let mut doc = WorkspaceDoc::create(workspace, TASK_LIST_TITLE).map_err(internal)?;
-        let _ = doc.import(&snapshot);
+                koru_store_core::ids::DocumentId::new(),
+            )?),
+        };
+        let (mut session, snapshot) = store::StoreSession::join(
+            &segment,
+            root.as_deref(),
+            store_ws,
+            explore::store_document(id),
+        )?;
+        let mut doc = WorkspaceDoc::from_snapshot(&snapshot).map_err(|e| {
+            koru_store_core::errors::Error::new(
+                koru_store_core::errors::Code::CorruptState,
+                format!("the tasks document {id:?}: {e}"),
+            )
+        })?;
+        let store_root = self.store.as_ref().and_then(|(_, root)| root.clone());
+        crate::window_peer::pin(
+            doc.doc(),
+            self.peer
+                .first_open(store_root.as_deref(), format!("document:{id:?}")),
+        );
+        self.replay_trouble
+            .extend(session.replay_buffered(&mut doc));
+        // Before undo, and for the reason `open_document_in` states at
+        // length: a stamp is an op like any other, and with undo already on
+        // the first Ctrl+Z would take the workspace id back off.
+        doc.stamp_workspace_id(workspace).map_err(internal)?;
         seed_task_list(&mut doc)?;
-        doc.stamp_schema_version().map_err(internal)?;
-        let _ = session.publish(&doc);
         doc.enable_undo();
         if let Some(waker) = &self.waker {
             session.set_waker(waker.clone());
         }
         self.doc_sessions.insert(id, session);
         self.others.insert(id, doc);
-        // **No provisional row.** `register_document_placed` keeps one so a
-        // document a person just made appears in Explore before the manifest
-        // broadcast lands; this document never appears in Explore at all, and a
-        // `Pending` carries no kind for `explore::listed` to filter — so the
-        // row would be the one moment the hidden document was visible, and it
-        // would linger until the broadcast arrived.
         Ok(id)
     }
 }
@@ -713,13 +698,68 @@ pub fn pick_task_list(ids: &[DocumentId]) -> Option<DocumentId> {
     ids.iter().copied().min()
 }
 
+/// **The tasks document of a workspace, made when there is none** — for a
+/// writer that holds no open [`Workspace`], such as a task captured while no
+/// window is open.
+///
+/// `chosen` is the document the caller decided on before: it stays the answer
+/// as long as the workspace has it, so a write that is tried again after a
+/// crash looks for its task where it was written. Otherwise it is
+/// [`pick_task_list`]'s. `None` means there is none yet, and
+/// [`create_seeded_task_list`] makes it once the caller has remembered its id.
+pub fn find_task_list(
+    client: &koru_api_client::Client,
+    workspace: koru_store_core::ids::WorkspaceId,
+    chosen: Option<koru_store_core::ids::DocumentId>,
+) -> Result<Option<koru_store_core::ids::DocumentId>, koru_store_core::errors::Error> {
+    let listed: Vec<_> = client
+        .store()
+        .documents(workspace)?
+        .into_iter()
+        .filter(|entry| entry.kind == KIND_TASK_LIST)
+        .map(|entry| entry.id)
+        .collect();
+    Ok(chosen
+        .filter(|chosen| listed.contains(chosen))
+        .or_else(|| listed.into_iter().min()))
+}
+
+/// Create the tasks document `id` **with its title row already in it**. The
+/// Store keeps the content before it lists the document, so nothing ever opens
+/// one that has no row to write under. Asking again for one that was created
+/// answers the same id.
+pub fn create_seeded_task_list(
+    client: &koru_api_client::Client,
+    workspace: koru_store_core::ids::WorkspaceId,
+    id: koru_store_core::ids::DocumentId,
+) -> Result<koru_store_core::ids::DocumentId, koru_store_core::errors::Error> {
+    let mut doc =
+        WorkspaceDoc::create(WorkspaceId::from_uuid(workspace.as_uuid()), TASK_LIST_TITLE)
+            .map_err(internal)?;
+    seed_task_list(&mut doc)?;
+    doc.stamp_schema_version().map_err(internal)?;
+    let content = doc.export_snapshot().map_err(internal)?;
+    match client.store().import_document_at(
+        workspace,
+        id,
+        TASK_LIST_TITLE,
+        KIND_TASK_LIST,
+        None,
+        content,
+    ) {
+        Err(error) if error.code == koru_store_core::errors::Code::DocumentExists => Ok(id),
+        other => other,
+    }
+}
+
 /// Give a freshly created tasks document the shape every Koru document has: a
 /// `Kind::Document` root whose text is the title, and one empty paragraph.
 ///
 /// The same seed `Workspace::seed_new_document` writes, and for the same
 /// reason — a tasks document is an ordinary document that can be opened as a
-/// tab, and one without a root has no title row and nothing to show.
-fn seed_task_list(doc: &mut WorkspaceDoc) -> Result<(), koru_store_core::errors::Error> {
+/// tab, and one without a root has no title row and nothing to show. One that
+/// has its root is left alone.
+pub fn seed_task_list(doc: &mut WorkspaceDoc) -> Result<(), koru_store_core::errors::Error> {
     if document_root(doc).is_some() {
         return Ok(());
     }
@@ -777,6 +817,21 @@ pub fn plant_native_task_ranked(
     priority: Option<Priority>,
     rank: Option<i64>,
 ) -> Result<(NodeId, TaskOutcome, Option<TaskOutcome>), koru_store_core::errors::Error> {
+    plant_native_task_with_id(doc, NodeId::new(), title, due, list, priority, rank)
+}
+
+/// [`plant_native_task_ranked`] under an id the caller chose. One that writes
+/// its intent down first finds out after a crash whether the task is there, by
+/// asking for that id.
+pub fn plant_native_task_with_id(
+    doc: &mut WorkspaceDoc,
+    id: NodeId,
+    title: &str,
+    due: Option<Temporal>,
+    list: Option<ListId>,
+    priority: Option<Priority>,
+    rank: Option<i64>,
+) -> Result<(NodeId, TaskOutcome, Option<TaskOutcome>), koru_store_core::errors::Error> {
     let root = document_root(doc).ok_or_else(|| {
         koru_store_core::errors::Error::new(
             koru_store_core::errors::Code::InvalidRequest,
@@ -786,7 +841,10 @@ pub fn plant_native_task_ranked(
     let mut planted = false;
     let out = tasks::compose(doc, |doc| {
         let node = doc
-            .insert(Parent::Node(root), Node::paragraph(title).map_err(shape)?)
+            .insert(
+                Parent::Node(root),
+                Node::paragraph(title).map_err(shape)?.with_id(id),
+            )
             .map_err(internal)?;
         planted = true;
         let created = tasks::ensure_task(doc, node, TaskReason::TasksView).map_err(internal)?;

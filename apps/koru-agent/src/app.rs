@@ -948,6 +948,7 @@ fn voice_enable_patch(
 
 impl Agent {
     pub fn new(paths: Paths, device_id: String, instance_id: String) -> Self {
+        let launching = launcher::Launching::new(&paths);
         // In-memory Agent fixtures must not probe the production reopen file.
         let reopen_pending = !cfg!(test) && crate::update::Reopen::has_record(&paths);
         let routing_log = if cfg!(test) {
@@ -1049,7 +1050,7 @@ impl Agent {
             overlay: None,
             search_geometry,
             deferred_open: None,
-            launching: launcher::Launching::default(),
+            launching,
             pending_workspace_session: None,
             pending_workspace_chat: None,
             agents_catalog: crate::agents_menu::AgentsCatalog::default(),
@@ -2007,6 +2008,9 @@ impl Agent {
         self.settings
             .on_update(move || settings_waker.wake(AgentEvent::SettingsChanged));
         self.apply_appearance();
+        if !cfg!(test) {
+            self.start_captures(waker.clone());
+        }
         if !cfg!(test) && self.machine_input_enabled && self.global_dictation.is_none() {
             self.global_dictation = Some(Box::new(crate::dictation_coordinator::Handle::spawn(
                 self.paths.clone(),
@@ -3760,6 +3764,7 @@ impl Agent {
         self.peer_pids.remove(&id);
         self.reopen_claims.remove(&id);
         let removed = self.registry.gone(id);
+        self.launching.prompts.window_gone(id);
         for pending in &mut self.reminder_snoozes {
             if pending.assigned == Some(id) {
                 pending.assigned = None;
@@ -4301,11 +4306,19 @@ impl Agent {
                 // `crate::agents_menu` names. Coalesced; nearly free.
                 self.kick_agents_menu();
             }
-            Request::AckLauncherIntent { state, .. } => {
+            Request::AckLauncherIntent { id: intent, state } => {
                 self.routing_log.event(format_args!(
                     "launcher intent answered connection={} state={state:?}",
                     connection.0
                 ));
+                match state {
+                    koru_agent_wire::AckState::Received => {
+                        self.launching.prompts.received(&intent, connection);
+                    }
+                    koru_agent_wire::AckState::Done => {
+                        self.launching.prompts.done(&intent);
+                    }
+                }
                 self.reply(connection, id, Response::Ok);
             }
             Request::DictationState { route, state } => {
@@ -8116,6 +8129,7 @@ impl WindowApp for Agent {
                 }
                 false
             }
+            AgentEvent::Capture(event) => self.capture_said(event),
             AgentEvent::LauncherFacts { facts } => self.launcher_facts_read(*facts),
             AgentEvent::ChatLink { chat, block } => {
                 self.show_workspace_chat(chat, block, None);
@@ -8424,6 +8438,7 @@ impl WindowApp for Agent {
                 ))
             .then(Instant::now),
             self.router.next_deadline(),
+            self.launching.prompts.next_deadline(),
             self.deferred_open.as_ref().map(|open| open.deadline),
             // A window that never answers must not leave the install
             // half-begun forever. Only the waiting state has a deadline, so
@@ -8534,6 +8549,7 @@ impl WindowApp for Agent {
                 }
             }
         }
+        self.launching.prompts.maintain(now);
         let expired = self.router.expire(now);
         for intent in &expired.intents {
             self.routing_log.event(format_args!(
