@@ -1026,7 +1026,7 @@ are on.
   pages, canvases, task lists, tasks, chats, Bots, settings pages and terminals.
   Going back to a tab that is already open does not count, and neither does Koru
   reopening your tabs when it starts;
-- your recent searches, whichever workspace they were made in.
+- your recent searches in this workspace.
 
 **Clear** beside *Recent* empties it for the whole profile, in every workspace
 and every window, together with *Recent* in the sidebar's Home and in the
@@ -1047,8 +1047,19 @@ themselves can become something:
 - **Ask** opens a chat and sends the question. If the chat cannot start, the
   words stay in its message box.
 
+`Alt+T`, `Alt+D` and `Alt+C` do the same from the keyboard.
+
 Words used that way are not kept as a search. `Ctrl+K` otherwise brings back the
 last search, selected, so typing replaces it.
+
+**Paste a picture, files or a long text** and it stands in the search box as one
+object, with what you can make from it below: a chat about it, a document or a
+task with it, or, for pictures and files, files in your workspace. What you type
+beside it is a note: the title of the document or task, or the question in the
+chat. A chat without a note waits for your words. A text is long from three
+lines on, or above 280 characters; a shorter one is typed into the box. `Esc` or
+the × takes it out again. Nothing is saved until you choose, and if saving fails
+it is still there.
 
 `Enter` opens in this window, `Shift+Enter` in a split beside the page, and
 `Ctrl+Enter` in a window of its own. `Esc` clears the words first and then closes
@@ -1088,7 +1099,8 @@ window as a tab. Your other tabs stay as they were. A chat brings along what you
 typed and did not send, and Koru asks first if the main window has other unsent
 text in the same chat. A shell keeps running; what it has already printed and a
 command you have not run yet do not come along. The button is there while the
-window holds one tab. It is missing when the main window has been closed.
+window holds one tab. If you closed the main window, it opens again with the tabs
+it had.
 
 A task's window shows its title and checkbox, its list, date and priority, which
 you change by clicking them, and its notes.
