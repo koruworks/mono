@@ -38,6 +38,7 @@ mod chat_diagrams;
 pub(crate) mod code;
 mod console;
 mod diff;
+mod dock_button;
 mod feedback;
 mod format;
 mod input_engine;
@@ -62,6 +63,7 @@ mod session_tab;
 mod settings_view;
 mod socials_view;
 mod support;
+mod task_pane;
 mod taskbar;
 mod tasks;
 mod tasks_view;
@@ -692,6 +694,12 @@ impl Host for Manager {
             ws,
             doc,
             PopoutClose::default(),
+        ))))
+    }
+
+    fn open_task(&mut self, ws: &WorkspaceDoc, node: NodeId) -> Option<ManagerView> {
+        Some(ManagerView::Task(Box::new(task_pane::TaskPane::open(
+            ws, node,
         ))))
     }
 

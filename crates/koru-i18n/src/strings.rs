@@ -6332,13 +6332,26 @@ pub enum Key {
     LchSavedTo,
     LchSavedHere,
     LchTaskNotRemoved,
+    // ------------------------------------------------- windows of their own
+    DockInKoru,
+    DockInKoruHint,
+    DockDraftTitle,
+    DockDraftBody,
+    TaskWindowNotes,
+    TaskWindowSavedTo,
+    TaskWindowDone,
+    // ------------------------------------------------- UI Lab: windows of their own
+    UiLabTaskWindowName,
+    UiLabTaskWindowPurpose,
+    UiLabDockButtonName,
+    UiLabDockButtonPurpose,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4669] = [
+    pub const ALL: [Key; 4680] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11008,6 +11021,17 @@ impl Key {
         Key::LchSavedTo,
         Key::LchSavedHere,
         Key::LchTaskNotRemoved,
+        Key::DockInKoru,
+        Key::DockInKoruHint,
+        Key::DockDraftTitle,
+        Key::DockDraftBody,
+        Key::TaskWindowNotes,
+        Key::TaskWindowSavedTo,
+        Key::TaskWindowDone,
+        Key::UiLabTaskWindowName,
+        Key::UiLabTaskWindowPurpose,
+        Key::UiLabDockButtonName,
+        Key::UiLabDockButtonPurpose,
     ];
 }
 
@@ -28203,4 +28227,15 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchSavedTo, en: "Saved to {}", es: "Guardada en {}", pt_br: "Salva em {}", de: "In {} gespeichert", fr: "Enregistrée dans {}", ar: "حُفظت في {}", zh_hans: "已保存到 {}", ja: "{} に保存しました" },
     Row { key: Key::LchSavedHere, en: "Saved on this computer. It will appear in Tasks when Koru is ready.", es: "Guardada en este ordenador. Aparecerá en Tareas cuando Koru esté listo.", pt_br: "Salva neste computador. Aparecerá em Tarefas quando o Koru estiver pronto.", de: "Auf diesem Computer gespeichert. Erscheint in Aufgaben, sobald Koru bereit ist.", fr: "Enregistrée sur cet ordinateur. Elle apparaîtra dans Tâches quand Koru sera prêt.", ar: "حُفظت على هذا الجهاز. ستظهر في المهام عندما يصبح Koru جاهزًا.", zh_hans: "已保存在这台电脑上。Koru 就绪后会显示在任务中。", ja: "このコンピューターに保存しました。Koru の準備ができるとタスクに表示されます。" },
     Row { key: Key::LchTaskNotRemoved, en: "Koru could not remove the task.", es: "Koru no ha podido eliminar la tarea.", pt_br: "O Koru não conseguiu remover a tarefa.", de: "Koru konnte die Aufgabe nicht entfernen.", fr: "Koru n'a pas pu supprimer la tâche.", ar: "تعذّر على Koru إزالة المهمة.", zh_hans: "Koru 无法移除该任务。", ja: "Koru はタスクを削除できませんでした。" },
+    Row { key: Key::DockInKoru, en: "Dock in Koru", es: "Acoplar en Koru", pt_br: "Encaixar no Koru", de: "In Koru andocken", fr: "Ancrer dans Koru", ar: "إرساء في Koru", zh_hans: "停靠到 Koru", ja: "Koru にドッキング" },
+    Row { key: Key::DockInKoruHint, en: "Opens this in the main Koru window and closes this one", es: "Abre esto en la ventana principal de Koru y cierra esta", pt_br: "Abre isto na janela principal do Koru e fecha esta", de: "Öffnet dies im Hauptfenster von Koru und schließt dieses Fenster", fr: "Ouvre ceci dans la fenêtre principale de Koru et ferme celle-ci", ar: "يفتح هذا في نافذة Koru الرئيسية ويغلق هذه النافذة", zh_hans: "在 Koru 主窗口中打开，并关闭此窗口", ja: "Koru のメインウィンドウで開き、このウィンドウを閉じます" },
+    Row { key: Key::DockDraftTitle, en: "Replace the unsent message?", es: "¿Reemplazar el mensaje sin enviar?", pt_br: "Substituir a mensagem não enviada?", de: "Nicht gesendete Nachricht ersetzen?", fr: "Remplacer le message non envoyé ?", ar: "هل تريد استبدال الرسالة غير المرسلة؟", zh_hans: "替换未发送的消息？", ja: "未送信のメッセージを置き換えますか？" },
+    Row { key: Key::DockDraftBody, en: "The main Koru window has different unsent text for this chat. Docking replaces it with the text from this window.", es: "La ventana principal de Koru tiene otro texto sin enviar para este chat. Al acoplar, se reemplaza por el texto de esta ventana.", pt_br: "A janela principal do Koru tem outro texto não enviado para este chat. Ao encaixar, ele é substituído pelo texto desta janela.", de: "Im Hauptfenster von Koru steht für diesen Chat ein anderer, nicht gesendeter Text. Beim Andocken wird er durch den Text aus diesem Fenster ersetzt.", fr: "La fenêtre principale de Koru contient un autre texte non envoyé pour cette discussion. L'ancrage le remplace par le texte de cette fenêtre.", ar: "تحتوي نافذة Koru الرئيسية على نص آخر غير مرسل لهذه المحادثة. يستبدله الإرساء بالنص الموجود في هذه النافذة.", zh_hans: "Koru 主窗口中此聊天有不同的未发送文本。停靠后，将替换为此窗口中的文本。", ja: "Koru のメインウィンドウには、このチャットの別の未送信テキストがあります。ドッキングすると、このウィンドウのテキストに置き換わります。" },
+    Row { key: Key::TaskWindowNotes, en: "Add details…", es: "Añade detalles…", pt_br: "Adicione detalhes…", de: "Details hinzufügen…", fr: "Ajoutez des détails…", ar: "أضف تفاصيل…", zh_hans: "添加详细信息…", ja: "詳細を追加…" },
+    Row { key: Key::TaskWindowSavedTo, en: "Saved to {} · {}", es: "Guardado en {} · {}", pt_br: "Salvo em {} · {}", de: "Gespeichert in {} · {}", fr: "Enregistré dans {} · {}", ar: "محفوظ في {} · {}", zh_hans: "已保存到 {} · {}", ja: "{} · {} に保存済み" },
+    Row { key: Key::TaskWindowDone, en: "Done", es: "Hecha", pt_br: "Concluída", de: "Erledigt", fr: "Terminée", ar: "مكتملة", zh_hans: "已完成", ja: "完了" },
+    Row { key: Key::UiLabTaskWindowName, en: "Task window", es: "Ventana de tarea", pt_br: "Janela de tarefa", de: "Aufgabenfenster", fr: "Fenêtre de tâche", ar: "نافذة المهمة", zh_hans: "任务窗口", ja: "タスクウィンドウ" },
+    Row { key: Key::UiLabTaskWindowPurpose, en: "One task in a small window of its own: its checkbox, title, list, due date, priority and notes, and where it is saved.", es: "Una tarea en su propia ventana pequeña: casilla, título, lista, fecha límite, prioridad y notas, y dónde está guardada.", pt_br: "Uma tarefa na sua própria janela pequena: caixa de seleção, título, lista, prazo, prioridade e notas, e onde está salva.", de: "Eine Aufgabe in einem eigenen kleinen Fenster: Kontrollkästchen, Titel, Liste, Fälligkeit, Priorität und Notizen sowie der Speicherort.", fr: "Une tâche dans sa propre petite fenêtre : case à cocher, titre, liste, échéance, priorité et notes, et où elle est enregistrée.", ar: "مهمة واحدة في نافذة صغيرة خاصة بها: خانة الاختيار والعنوان والقائمة وتاريخ الاستحقاق والأولوية والملاحظات ومكان الحفظ.", zh_hans: "一个任务的独立小窗口：复选框、标题、列表、截止日期、优先级和备注，以及保存位置。", ja: "1 件のタスクを表示する小さな専用ウィンドウです。チェックボックス、タイトル、リスト、期限、優先度、メモ、保存先を表示します。" },
+    Row { key: Key::UiLabDockButtonName, en: "Dock in Koru", es: "Acoplar en Koru", pt_br: "Encaixar no Koru", de: "In Koru andocken", fr: "Ancrer dans Koru", ar: "إرساء في Koru", zh_hans: "停靠到 Koru", ja: "Koru にドッキング" },
+    Row { key: Key::UiLabDockButtonPurpose, en: "The button in the title bar of a document, task, chat or shell window that moves it into the main window as a tab.", es: "El botón en la barra de título de una ventana de documento, tarea, chat o consola que la lleva a la ventana principal como pestaña.", pt_br: "O botão na barra de título de uma janela de documento, tarefa, chat ou shell que a leva para a janela principal como aba.", de: "Die Schaltfläche in der Titelleiste eines Dokument-, Aufgaben-, Chat- oder Shell-Fensters, die es als Tab in das Hauptfenster holt.", fr: "Le bouton de la barre de titre d’une fenêtre de document, de tâche, de discussion ou de terminal qui la ramène dans la fenêtre principale sous forme d’onglet.", ar: "الزر في شريط عنوان نافذة مستند أو مهمة أو دردشة أو سطر أوامر، وينقلها إلى النافذة الرئيسية كعلامة تبويب.", zh_hans: "文档、任务、聊天或命令行窗口标题栏中的按钮，可将其作为标签页移入主窗口。", ja: "ドキュメント、タスク、チャット、シェルのウィンドウのタイトルバーにあり、メインウィンドウのタブへ移すボタンです。" },
 ];

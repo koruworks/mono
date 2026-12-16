@@ -419,3 +419,29 @@ fn manager_view_stays_small_on_the_stack() {
          detaching a window cannot overflow the Windows 1 MB main-thread stack"
     );
 }
+
+/// A document in a window of its own offers to go back, beside the window's
+/// buttons, and is handed over by its root.
+#[test]
+fn a_document_window_docks_its_page() {
+    let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+    let root = ws
+        .insert(Parent::Root, Node::document("spec.md").unwrap())
+        .unwrap();
+    let mut pane = DocumentPane::open(&ws, root, PopoutClose::Close);
+    View::set_viewport(&mut pane, VIEWPORT.0, VIEWPORT.1);
+    assert!(pane.dock_rect().is_none());
+    assert!(View::set_dockable(&mut pane, true));
+    let at = pane.dock_rect().expect("offered");
+    assert!(at.y >= 0.0 && at.y + at.h <= koru_draw::theme::CAPTION_H);
+    assert!(at.x + at.w <= pane.doc().caption_right().unwrap());
+
+    let (x, y) = at.centre();
+    assert!(View::mouse_down(&mut pane, &mut ws, x, y, false));
+    assert!(View::take_wants_dock(&mut pane));
+    assert!(!View::take_wants_dock(&mut pane));
+    assert!(matches!(
+        View::take_docked(&mut pane),
+        Some(koru_workspace_host::Docked::Page(page)) if page == root
+    ));
+}

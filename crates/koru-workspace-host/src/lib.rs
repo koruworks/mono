@@ -405,6 +405,22 @@ pub enum TabPresence {
     Absent,
 }
 
+/// What a window of its own hands to the main one ([`View::take_docked`]).
+pub enum Docked {
+    /// A page, by its node in the window's document.
+    Page(NodeId),
+    /// One task.
+    Task {
+        document: koru_core::DocumentId,
+        node: NodeId,
+    },
+    /// A running session: the main window attaches to it again.
+    Session(koru_session_protocol::SessionId),
+    /// A tab that is moved as it stands, in the host's own terms: a chat with
+    /// what is typed into it.
+    Tab(Box<dyn std::any::Any>),
+}
+
 /// What a window shows.
 ///
 /// The mouse and key methods return whether anything changed, so the loop only
@@ -993,6 +1009,36 @@ pub trait View {
     /// session tabs ever returns one; this crate never dials the session host.
     fn take_wants_session_popout(&mut self) -> Option<koru_session_protocol::SessionId> {
         None
+    }
+
+    /// Whether there is a main window this one could be docked into, told on
+    /// every pass. Answers whether what it draws changed.
+    fn set_dockable(&mut self, _dockable: bool) -> bool {
+        false
+    }
+
+    /// *Dock in Koru* was pressed. Cleared by the asking.
+    fn take_wants_dock(&mut self) -> bool {
+        false
+    }
+
+    /// What docking this window hands over. The window is closed next, unless
+    /// [`keep_docked`](Self::keep_docked) gives it back.
+    fn take_docked(&mut self) -> Option<Docked> {
+        None
+    }
+
+    /// Docking was called off: take back what
+    /// [`take_docked`](Self::take_docked) handed over.
+    fn keep_docked(&mut self, _item: Docked) {}
+
+    /// Open what another window held, as the main window. `ws` is the document
+    /// that window was on.
+    ///
+    /// Gives the item back instead when this window holds unsent text it would
+    /// take the place of, unless `replace`.
+    fn dock(&mut self, _ws: &WorkspaceDoc, item: Docked, _replace: bool) -> Option<Docked> {
+        Some(item)
     }
 
     /// Another window, when the view asked for one: what it is to open on, in
@@ -4220,6 +4266,11 @@ pub trait Host {
         _ws: &WorkspaceDoc,
         _opens_on: Box<dyn std::any::Any>,
     ) -> Option<Self::V> {
+        None
+    }
+
+    /// One task in a window of its own. `None` if this host has no such window.
+    fn open_task(&mut self, _ws: &WorkspaceDoc, _node: NodeId) -> Option<Self::V> {
         None
     }
 

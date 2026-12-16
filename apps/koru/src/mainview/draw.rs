@@ -1329,6 +1329,9 @@ impl MainView {
             );
         }
         self.draw_offline_chip(scene, root);
+        if let Some(at) = self.dock_rect() {
+            self.dock.draw(scene, root, &mut self.engine, at);
+        }
 
         if WINDOW_BUTTONS {
             self.draw_window_buttons(scene, root, cap);

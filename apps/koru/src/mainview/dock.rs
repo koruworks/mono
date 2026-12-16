@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Both halves of *Dock in Koru* in a window with tabs: the window of its own
+//! that hands over its one tab, and the main window that takes it.
+
+use accesskit::{Action, Role};
+use koru_session_protocol::SessionId;
+use koru_workspace_host::Docked;
+use koru_workspace_host::accessibility::{ControlPart, Occurrence, SemanticNode};
+
+use super::accessibility::{Shell, surface_of};
+use super::*;
+
+const DOCK: &str = "dock";
+
+/// What the one tab of a window of its own is, for docking it.
+enum Holds {
+    Page(NodeId),
+    Chat,
+    Session(SessionId),
+}
+
+impl MainView {
+    /// What *Dock in Koru* would move. `None` when this window has nothing to
+    /// move that way: with a second tab it is a window in its own right, and a
+    /// tab that is not a thing of its own (Settings, New Tab) opens as easily
+    /// in the other one.
+    fn holds(&self) -> Option<Holds> {
+        let mut tabs = self
+            .panes
+            .iter_groups()
+            .flat_map(|(_, group)| group.tabs().iter());
+        let tab = tabs.next()?;
+        if tabs.next().is_some() {
+            return None;
+        }
+        match &tab.view {
+            TabView::AiChat(_) => Some(Holds::Chat),
+            // Still starting: there is no session to attach to yet.
+            TabView::Session(view) => view.session.map(Holds::Session),
+            TabView::Leaf(_) | TabView::Canvas(_) if tab.document.is_some() => {
+                tab.view.root().map(Holds::Page)
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the button stands: right of the tabs, left of the Offline chip
+    /// when there is one.
+    pub(super) fn dock_rect(&self) -> Option<Rect> {
+        if !self.dock.offered() || self.holds().is_none() {
+            return None;
+        }
+        let cap = self.regions.caption;
+        let strip = koru_shell_chrome::caption::tab_strip_with_leading(
+            cap,
+            WINDOW_BUTTONS,
+            CONTEXT_TOGGLE,
+            reminder_bell(),
+            self.leading(),
+        );
+        let right =
+            self.offline_chip().map_or(strip.x + strip.w, |chip| chip.x) - crate::dock_button::GAP;
+        self.dock
+            .rect(Rect::new(strip.x, cap.y, strip.w, cap.h), right)
+    }
+
+    pub(super) fn dock_tooltip(&self) -> Option<TooltipContent> {
+        const DOCK_TIP: u64 = 0x444f_434b;
+        Some(TooltipContent::new(
+            DOCK_TIP,
+            self.dock_rect()?,
+            koru_i18n::t(crate::format::lang(), koru_i18n::Key::DockInKoruHint),
+        ))
+    }
+
+    pub(crate) fn docked(&mut self) -> Option<Docked> {
+        Some(match self.holds()? {
+            Holds::Page(root) => Docked::Page(root),
+            Holds::Chat => Docked::Tab(Box::new(std::mem::replace(
+                self.tabs_mut().active_mut(),
+                Tab::welcome(),
+            ))),
+            Holds::Session(session) => {
+                // Closing the tab lets go of the session, which goes on
+                // running; the main window attaches to it by its id.
+                let active = self.tabs().active();
+                self.close(active);
+                Docked::Session(session)
+            }
+        })
+    }
+
+    pub(crate) fn keep_docked(&mut self, item: Docked) {
+        if let Docked::Tab(tab) = item
+            && let Ok(tab) = tab.downcast::<Tab>()
+        {
+            *self.tabs_mut().active_mut() = *tab;
+            self.mark_tab_widths_stale();
+        }
+    }
+
+    pub(crate) fn dock_item(
+        &mut self,
+        ws: &WorkspaceDoc,
+        item: Docked,
+        replace: bool,
+    ) -> Option<Docked> {
+        match item {
+            Docked::Page(root) => View::restore_tab(self, ws, root),
+            Docked::Task { document, node } => {
+                let target = koru_workspace_host::TasksTarget::Task { document, node };
+                if !View::open_tasks_target(self, target, None)
+                    && let Some(root) = koru_workspace::document_root(ws)
+                {
+                    View::restore_tab(self, ws, root);
+                }
+            }
+            Docked::Session(session) => {
+                View::open_session_tab(self, session);
+            }
+            Docked::Tab(tab) => match tab.downcast::<Tab>() {
+                Ok(tab) => {
+                    return self
+                        .dock_chat(*tab, replace)
+                        .map(|tab| Docked::Tab(Box::new(tab)));
+                }
+                Err(other) => return Some(Docked::Tab(other)),
+            },
+        }
+        None
+    }
+
+    /// Take a chat tab as it stands: its messages, where it is scrolled to and
+    /// what is typed into it. Where the chat is open here already there is one
+    /// view of it in the end, and the typed text decides which: the one with
+    /// text in it. With different text in both, the tab is given back unless
+    /// `replace`.
+    fn dock_chat(&mut self, mut tab: Tab, replace: bool) -> Option<Tab> {
+        let chat = tab.view.chat_id();
+        let here = chat.and_then(|chat| self.chat_tab_showing(chat));
+        self.record_jump();
+        let Some((path, index)) = here else {
+            self.tabs_mut().push(tab);
+            self.mark_tab_widths_stale();
+            self.size_visible_groups();
+            return None;
+        };
+        let theirs = unsent(&mut tab);
+        let mine = self
+            .panes
+            .group_mut(&path)
+            .and_then(|group| group.tabs_mut().get_mut(index))
+            .and_then(unsent);
+        if theirs.is_some() && mine.is_some() && theirs != mine && !replace {
+            return Some(tab);
+        }
+        self.panes.set_focus(path);
+        let _ = self.select(index);
+        if theirs.is_some()
+            && let Some(view) = self.tabs_mut().get_mut(index)
+        {
+            view.view = tab.view;
+            self.mark_tab_widths_stale();
+            self.size_visible_groups();
+        }
+        None
+    }
+
+    pub(super) fn dock_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
+        let at = self.dock_rect()?;
+        Some(
+            SemanticNode::new(cx.surface(DOCK, ControlPart::ROOT), Role::Button)
+                .with_label(koru_i18n::t(cx.lang, koru_i18n::Key::DockInKoru))
+                .with_description(koru_i18n::t(cx.lang, koru_i18n::Key::DockInKoruHint))
+                .with_bounds(at)
+                .with_action(Action::Click),
+        )
+    }
+
+    pub(super) fn dock_action(&mut self, target: Occurrence, action: Action) -> bool {
+        if surface_of(target) != Some(DOCK) || action != Action::Click || self.dock_rect().is_none()
+        {
+            return false;
+        }
+        self.dock.press();
+        true
+    }
+}
+
+/// What is typed into a chat tab and not sent. Attachments without words are
+/// something too, and have no text to compare.
+fn unsent(tab: &mut Tab) -> Option<String> {
+    tab.view.chat_view_mut()?.unsent()
+}
+
+#[cfg(test)]
+mod tests;

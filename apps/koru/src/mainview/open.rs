@@ -838,7 +838,7 @@ impl MainView {
 
     /// The pane and index of a tab already showing `chat`, anywhere in the
     /// window.
-    fn chat_tab_showing(
+    pub(super) fn chat_tab_showing(
         &self,
         chat: koru_ai_ui::ChatId,
     ) -> Option<(super::panes::PanePath, usize)> {

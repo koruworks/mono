@@ -66,6 +66,7 @@ use koru_workspace_host::accessibility::{
 use koru_workspace_host::routing::Blockers;
 
 use super::MainView;
+pub(crate) use super::new_bot::element_node;
 use super::tab::TabView;
 use crate::panes::explore::accessibility::Context as ExploreContext;
 
@@ -302,6 +303,7 @@ impl MainView {
         // it exposes is drawn there, and somebody walking the chrome on their
         // way into the document passes "is my work saved" before they arrive
         // rather than after they have left. See `persistence.rs`.
+        out.extend(self.dock_semantics(cx));
         out.extend(self.persistence_semantics(cx));
         // **Beside the save status, and for its reason.** *Is my work saved*
         // and *when will Koru remind me about this* are the two questions a
@@ -665,6 +667,7 @@ impl MainView {
         // What the Store has confirmed about the document in front of the
         // person, and whether anything about saving has become news.
         self.persistence_revision(rev);
+        rev.bool(self.dock_rect().is_some());
         // …and what it has confirmed about that item's reminders.
         self.reminder_revision(rev);
         commands::revise(self, rev);
@@ -739,6 +742,9 @@ impl MainView {
             return true;
         }
         if self.launcher_action(target, action) {
+            return true;
+        }
+        if self.dock_action(target, action) {
             return true;
         }
         if persistence::action(self, target, action) {

@@ -89,6 +89,7 @@ mod code;
 pub(crate) mod context_menu;
 pub(crate) mod delegate;
 pub(crate) mod dictation;
+mod dock;
 mod document_appearance;
 mod document_previews;
 pub(crate) mod draw;
@@ -1211,6 +1212,8 @@ pub struct MainView {
     /// alarm, and this is a state a store restart puts a window in for a second
     /// at a time.
     offline_open: bool,
+    /// *Dock in Koru*, in the caption of a window of its own.
+    dock: crate::dock_button::DockButton,
     /// **What the Store has confirmed, per document, and what has already been
     /// said about it.** Pushed by the shell — and only while a screen reader is
     /// attached, so an ordinary session never fills it in. The subsystem is
@@ -2284,6 +2287,7 @@ impl MainView {
             trashed_documents: None,
             trash_empties: false,
             offline_open: false,
+            dock: crate::dock_button::DockButton::default(),
             save_status: accessibility::persistence::Persistence::default(),
             reminder_news: accessibility::reminders::ReminderNews::default(),
             active_document: None,
@@ -11925,6 +11929,11 @@ impl MainView {
                 return true;
             }
         }
+        // In the caption band like the chip, and ahead of it for the same reason.
+        if self.error.is_none() && self.dock_rect().is_some_and(|at| at.contains(x, y)) {
+            self.dock.press();
+            return true;
+        }
         if self.error.is_some() {
             return self.error_mouse_down(x, y);
         }
@@ -14746,6 +14755,7 @@ impl View for MainView {
         // to re-measure them, or the chip keeps the size of a face nobody is
         // drawing in any more.
         self.remeasure_dictation();
+        self.dock.remeasure();
         // **Every pane group, not only the focused one.** A document split
         // beside the Settings page is in a group of its own; walking only the
         // focused group left it shaped in the old face, so a font preview or
@@ -16967,6 +16977,31 @@ impl View for MainView {
     /// Drained by the shell, which duplicates a container and seats it there.
     fn take_wants_session_popout(&mut self) -> Option<koru_session_protocol::SessionId> {
         self.wants_session_popout.take()
+    }
+
+    fn set_dockable(&mut self, dockable: bool) -> bool {
+        self.dock.offer(dockable, &mut self.engine)
+    }
+
+    fn take_wants_dock(&mut self) -> bool {
+        self.dock.take_pressed()
+    }
+
+    fn take_docked(&mut self) -> Option<koru_workspace_host::Docked> {
+        self.docked()
+    }
+
+    fn keep_docked(&mut self, item: koru_workspace_host::Docked) {
+        MainView::keep_docked(self, item);
+    }
+
+    fn dock(
+        &mut self,
+        ws: &WorkspaceDoc,
+        item: koru_workspace_host::Docked,
+        replace: bool,
+    ) -> Option<koru_workspace_host::Docked> {
+        self.dock_item(ws, item, replace)
     }
 
     /// Another window, and what it opens on.
@@ -21915,6 +21950,11 @@ impl MainView {
         // paint change even when `Hit` stays Tab/TabScroll.
         let thumb_tone = self.tab_scrollbar_active_at(self.pointer.0, self.pointer.1)
             != self.tab_scrollbar_active_at(x, y);
+        let left_dock = self.dock.hovered && !self.dock_rect().is_some_and(|at| at.contains(x, y));
+        if left_dock {
+            self.dock.hovered = false;
+        }
+        let thumb_tone = thumb_tone || left_dock;
         self.pointer = (x, y);
         // **Nothing is explained while something is carried** (the user's
         // screenshot, 2026-11-03: *Chats* hanging over the rail while a
@@ -22124,6 +22164,15 @@ impl MainView {
             self.pointer_in_content = false;
             self.tooltip.clear();
             return true;
+        }
+        if self.dock_rect().is_some_and(|at| at.contains(x, y)) {
+            self.active_view().clear_hover();
+            self.pointer_in_content = false;
+            let changed = !self.dock.hovered || self.hover.is_some();
+            self.dock.hovered = true;
+            self.hover = None;
+            let tooltip = self.dock_tooltip();
+            return self.tooltip.set_hover(tooltip, Instant::now()) || changed;
         }
         let bell = self.reminder_bell_rect();
         let reminder_moved = self.reminder_shell.pointer_move(self.viewport, bell, x, y);

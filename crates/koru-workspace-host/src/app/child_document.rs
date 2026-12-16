@@ -66,7 +66,7 @@ impl<H: Host> App<H> {
         self.collect_task_commands();
         if self.service_task_commands() {
             self.runtime.workspace.touched();
-            if !self.in_tray {
+            if !self.nothing_shown() {
                 self.adopt_everywhere();
             }
         }
@@ -84,7 +84,7 @@ impl<H: Host> App<H> {
         });
         // Native focus loss follows hide asynchronously. Speculative children
         // cannot use that stale focus bit to land while every window is hidden.
-        if self.in_tray {
+        if self.nothing_shown() {
             return;
         }
         let pending: Vec<_> = self.child_loads.keys().copied().collect();

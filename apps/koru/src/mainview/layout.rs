@@ -202,8 +202,8 @@ impl MainView {
             super::reminder_bell(),
             self.leading(),
         );
-        let taken = self.offline_chip().map(|chip| chip.x);
-        match taken {
+        let taken = self.dock_rect().or_else(|| self.offline_chip());
+        match taken.map(|at| at.x) {
             Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
             None => full,
         }
@@ -1480,8 +1480,8 @@ impl MainView {
             super::reminder_bell(),
             self.leading(),
         );
-        let taken = self.offline_chip().map(|chip| chip.x);
-        match taken {
+        let taken = self.dock_rect().or_else(|| self.offline_chip());
+        match taken.map(|at| at.x) {
             Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
             None => full,
         }

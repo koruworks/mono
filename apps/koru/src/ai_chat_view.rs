@@ -489,6 +489,14 @@ impl AiChatView {
         self.surface.send_to_bot(text)
     }
 
+    /// What is typed or attached here and has not been sent: the text, which
+    /// is empty when there are only attachments. `None` when nothing is.
+    pub fn unsent(&mut self) -> Option<String> {
+        self.surface
+            .has_unsent_draft()
+            .then(|| self.surface.dictation_composer().text())
+    }
+
     /// The message in the composer, chips in their `[[koru://doc/…]]`
     /// spelling.
     #[cfg(test)]

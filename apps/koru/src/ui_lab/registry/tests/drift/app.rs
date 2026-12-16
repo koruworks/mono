@@ -86,6 +86,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/diff/mod.rs"),
     ),
     (
+        "apps/koru/src/dock_button.rs",
+        include_str!("../../../../../../../apps/koru/src/dock_button.rs"),
+    ),
+    (
         "apps/koru/src/feedback.rs",
         include_str!("../../../../../../../apps/koru/src/feedback.rs"),
     ),
@@ -322,6 +326,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/dictation/chat.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/dictation/chat.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/dock.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/dock.rs"),
     ),
     (
         "apps/koru/src/mainview/document_appearance.rs",
@@ -958,6 +966,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/support/view.rs",
         include_str!("../../../../../../../apps/koru/src/support/view.rs"),
+    ),
+    (
+        "apps/koru/src/task_pane.rs",
+        include_str!("../../../../../../../apps/koru/src/task_pane.rs"),
     ),
     (
         "apps/koru/src/taskbar.rs",
@@ -1802,6 +1814,7 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("support: attaches a console on Windows; a no-op elsewhere"),
             ),
             ("diff", Module::Records(&["C-VERSION-COMPARE"])),
+            ("dock_button", Module::Records(&["C-DOCK-BUTTON"])),
             ("feedback", Module::Records(&["C-FEEDBACK-PAGE"])),
             (
                 "format",
@@ -1859,6 +1872,7 @@ pub(super) const ROOTS: &[Root] = &[
                 "support",
                 Module::Records(&["C-SUPPORT-VIEW", "C-SUPPORT-FAB"]),
             ),
+            ("task_pane", Module::Records(&["C-TASK-WINDOW"])),
             ("taskbar", Module::Records(&["C-JUMP-LIST"])),
             (
                 "tasks",
@@ -2290,6 +2304,7 @@ pub(super) const ROOTS: &[Root] = &[
             ("context_menu", Module::Records(&["C-APP-MENUS"])),
             ("delegate", Module::Records(&["C-DELEGATE-FORM"])),
             ("dictation", Module::Records(&["C-DICTATION-STRIP"])),
+            ("dock", Module::Records(&["C-DOCK-BUTTON"])),
             (
                 "document_appearance",
                 Module::Excluded(
