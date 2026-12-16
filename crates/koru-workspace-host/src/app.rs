@@ -17583,20 +17583,40 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.show_own_window(event_loop, view, &title);
     }
 
-    /// Tell every window whether there is a main one it could be docked into.
-    /// There is none once the person has closed it.
+    /// Tell every window whether it could be docked: into the main window, or
+    /// into the one that opens for it once the person has closed that.
     fn sync_dockable(&mut self) {
-        let main = self
-            .primary
-            .filter(|id| self.panes.get(id).is_some_and(|p| p.view.is_container()));
+        let main = self.primary;
+        let takes = main
+            .and_then(|id| self.panes.get(&id))
+            .is_none_or(|main| main.view.is_container());
         for (&id, pane) in self.panes.iter_mut() {
-            let dockable = main.is_some_and(|main| main != id)
+            let dockable = takes
+                && main != Some(id)
                 && !pane.view.is_auxiliary()
                 && !pane.view.is_global_search();
             if pane.view.set_dockable(dockable) {
                 pane.window.request_redraw();
             }
         }
+    }
+
+    /// The main window again, after the person closed it: with the tabs it had,
+    /// as at the next start.
+    fn open_main_window(&mut self, event_loop: &ActiveEventLoop) -> WindowId {
+        reopen_remembered_documents(&mut self.runtime.workspace, &self.runtime.settings);
+        let mut view = self.host.duplicate(&self.runtime.workspace.ws);
+        view.restore(&self.runtime.workspace, &self.runtime.settings);
+        let title = self.app_window_title();
+        let id = self.open_pane(event_loop, view, &title);
+        self.primary = Some(id);
+        if let Some(pane) = self.panes.get(&id) {
+            pane.maximize_on_reveal.set(self.runtime.settings.maximized);
+        }
+        self.sync_pane_context();
+        self.sync_dockable();
+        self.reveal_pane(id);
+        id
     }
 
     /// Dock the windows that asked to be.
@@ -17618,8 +17638,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// The main window takes it **before** anything is shown or closed, so a
     /// refusal leaves everything where it was.
     fn dock(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        let Some(main) = self.primary.filter(|main| *main != id) else {
-            return;
+        let main = match self.primary {
+            Some(main) if main == id => return,
+            Some(main) => main,
+            None => self.open_main_window(event_loop),
         };
         // What is docked is a place in this window's document, and the main
         // window opens it out of the active one.
