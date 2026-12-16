@@ -179,6 +179,7 @@ impl Host for Manager {
     }
 
     fn exiting(&mut self) {
+        self.agent.last_words();
         if let Some(session) = &self.support {
             session.borrow_mut().end();
         }
@@ -344,6 +345,7 @@ impl Host for Manager {
     /// ships a few builds a day the offer simply never came back for that one.
     /// A person keeping unsaved work has said nothing about the build.
     fn update_close_refused(&self) {
+        self.agent.leaving(false);
         let accepted = self
             .agent
             .update_feed()
@@ -446,6 +448,7 @@ impl Host for Manager {
                     Some(koru_workspace_host::AgentAsk::AgentDisconnected)
                 }
                 agent::FromTheAgent::CloseForUpdate => {
+                    self.agent.leaving(true);
                     Some(koru_workspace_host::AgentAsk::CloseForUpdate)
                 }
                 agent::FromTheAgent::ShowWhatsNew { version } => {
@@ -469,6 +472,14 @@ impl Host for Manager {
                             block: block.map(|block| block.to_string()),
                         },
                     )))
+                }
+                agent::FromTheAgent::Launch { id, intent } => {
+                    let arrival = self.agent.arrival(id);
+                    mainview::launcher::arrived::ask(intent, arrival)
+                }
+                agent::FromTheAgent::RecentsCleared { profile, at } => {
+                    mainview::opened::recents_cleared_elsewhere(profile, at);
+                    None
                 }
                 agent::FromTheAgent::ShowSupport => {
                     Some(koru_workspace_host::AgentAsk::ShowSupport)

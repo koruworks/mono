@@ -83,3 +83,30 @@ fn a_chat_that_never_starts_does_not_send_much_later() {
     assert!(surface.asked.is_none());
     assert_eq!(surface.composer.text(), "hello");
 }
+
+/// What the host wants kept is kept while the words are only here, and let go
+/// when the service has them — or when the chat is closed with them unsent.
+#[test]
+fn the_keeper_is_let_go_when_the_words_are_safe_or_the_chat_is_closed() {
+    use std::rc::Rc;
+    let accepted = || koru_ai_wire::SendTurnAccepted {
+        replayed: false,
+        user_message_id: koru_ai_core::MessageId::new(),
+        assistant_message_id: koru_ai_core::MessageId::new(),
+        attempt_id: koru_ai_core::InferenceAttemptId::new(),
+    };
+    for send in [false, true] {
+        let mut surface = ChatSurface::new();
+        let keeper = Rc::new(());
+        surface.hand_words("hello", send);
+        surface.keep_until_sent(Box::new(Rc::clone(&keeper)));
+        surface.maintain_asked(Instant::now());
+        assert_eq!(Rc::strong_count(&keeper), 2, "nobody has taken it");
+        if send {
+            surface.apply_update(Update::Accepted(accepted()));
+        } else {
+            drop(surface);
+        }
+        assert_eq!(Rc::strong_count(&keeper), 1);
+    }
+}

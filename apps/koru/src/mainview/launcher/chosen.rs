@@ -47,10 +47,7 @@ impl MainView {
             // for. A routed result closes it when it lands.
             self.put_search_away();
         }
-        let seat = Seat {
-            choice,
-            beside: false,
-        };
+        let seat = Seat::on(choice);
         let done = match disposition {
             Disposition::NewWindow
                 if !routed && !self.search_only && seat.choice.has_a_window() =>
@@ -148,7 +145,32 @@ impl MainView {
         }
     }
 
-    fn perform(&mut self, Seat { choice, beside }: Seat) -> bool {
+    fn perform(&mut self, seat: Seat) -> bool {
+        let Seat {
+            choice,
+            beside,
+            arrival,
+            ..
+        } = seat;
+        let in_a_chat = matches!(
+            choice,
+            Choice::New {
+                item: NewItem::Chat,
+                ..
+            } | Choice::Create(Create::Ask { .. })
+        );
+        let done = self.carry_out(choice, beside);
+        // Going to what is already in front changes nothing and is done all
+        // the same. Only a chat that did not open leaves words behind.
+        if (done || !in_a_chat)
+            && let Some(arrival) = arrival
+        {
+            self.landed(arrival, in_a_chat);
+        }
+        done
+    }
+
+    fn carry_out(&mut self, choice: Choice, beside: bool) -> bool {
         match choice {
             Choice::Ask(PaneRequest::Navigate {
                 target,
@@ -197,16 +219,12 @@ impl MainView {
             && self.current_workspace() != Some(workspace)
             && let Some(profile) = self.launcher_profile()
         {
-            self.launched.waiting = Some(Waiting {
-                seat: Seat {
-                    choice: Choice::Bot {
-                        bot,
-                        workspace: Some(workspace),
-                    },
-                    beside: false,
-                },
+            self.take_seat(Seat {
                 workspace: Some(workspace),
-                until: Instant::now() + ARRIVE_WITHIN,
+                ..Seat::on(Choice::Bot {
+                    bot,
+                    workspace: Some(workspace),
+                })
             });
             return self.ask_pane(PaneRequest::SwitchToWorkspaceIn(profile, workspace));
         }
@@ -371,49 +389,46 @@ impl MainView {
         }
     }
 
-    /// Act on a choice that waited for its workspace.
+    /// Act on a choice that waited for its workspace. One a turn, in the order
+    /// they came, so that each finds the tab the last one left in front.
     pub(in crate::mainview) fn finish_waiting(&mut self, now: Instant) -> bool {
-        let Some(waiting) = &self.launched.waiting else {
+        self.launched.waiting.retain(|waiting| now < waiting.until);
+        let Some(next) = self
+            .launched
+            .waiting
+            .iter()
+            .position(|waiting| self.can_seat(&waiting.seat))
+        else {
             return false;
         };
-        if now >= waiting.until {
-            self.launched.waiting = None;
-            return false;
-        }
+        let Waiting { seat, .. } = self.launched.waiting.remove(next);
+        // A window opened for a task shows it, rather than only saving it.
+        let beside = matches!(seat.choice, Choice::Create(_));
+        self.open_here(Seat { beside, ..seat })
+    }
+
+    fn can_seat(&self, seat: &Seat) -> bool {
         let Some(here) = self.current_workspace() else {
             return false;
         };
-        if waiting.workspace.is_some_and(|wanted| wanted != here) {
+        if seat.workspace.is_some_and(|wanted| wanted != here) {
             return false;
         }
         // A workspace's Bots arrive a moment after it does.
-        if let Choice::Bot { bot, .. } = &waiting.seat.choice
-            && self
+        match &seat.choice {
+            Choice::Bot { bot, .. } => self
                 .explore
                 .bots()
                 .menu_row(koru_ai_core::bots::BotId::from_uuid(*bot))
-                .is_none()
-        {
-            return false;
+                .is_some(),
+            _ => true,
         }
-        let Some(waiting) = self.launched.waiting.take() else {
-            return false;
-        };
-        // A window opened for a task shows it, rather than only saving it.
-        let seat = Seat {
-            beside: matches!(waiting.seat.choice, Choice::Create(_)),
-            ..waiting.seat
-        };
-        self.open_here(seat)
     }
 
     /// While a choice waits, the window looks again for what it waits for.
     pub(in crate::mainview) fn launcher_deadline(&self) -> Option<Instant> {
         const AGAIN: Duration = Duration::from_millis(50);
-        self.launched
-            .waiting
-            .is_some()
-            .then(|| Instant::now() + AGAIN)
+        (!self.launched.waiting.is_empty()).then(|| Instant::now() + AGAIN)
     }
 
     /// The document is open here already, so going to it opens no tab: it is

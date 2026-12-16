@@ -1002,6 +1002,12 @@ pub trait View {
         None
     }
 
+    /// Open what was chosen elsewhere, in the host's own terms
+    /// ([`Host::duplicate_new_tab`]), in this window.
+    fn open_on(&mut self, _opens_on: Box<dyn std::any::Any>) -> bool {
+        false
+    }
+
     /// Seat an existing `session` as a tab in this container — the receiving
     /// end of another window's *Move to new window*, and of the notification
     /// area's Agents rows. Default no-op: only a container that owns session
@@ -3671,6 +3677,15 @@ pub enum AgentAsk {
     /// ([`View::open_new_session_chooser`]): which agent to start is the
     /// person's choice, and the notification area has nowhere to ask it.
     NewAgentSession,
+    /// **Something started in the Launcher outside this window**, in the
+    /// host's own terms. With `own_window` it gets one, as from
+    /// [`View::take_wants_new_window`], and a main window that is not on
+    /// screen stays off it. Otherwise the main window comes forward and opens
+    /// it ([`View::open_on`]).
+    Launch {
+        opens_on: Box<dyn std::any::Any>,
+        own_window: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

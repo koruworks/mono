@@ -30,6 +30,7 @@ use super::{Landing, MainView};
 use crate::panes::explore::rail::RailTarget;
 use crate::search::{Choice, Feed};
 
+pub(crate) mod arrived;
 mod chosen;
 pub(crate) mod host;
 #[cfg(test)]
@@ -43,8 +44,8 @@ const ARRIVE_WITHIN: Duration = Duration::from_secs(30);
 pub(super) struct Launched {
     /// Asks for another window, each with what it opens on.
     windows: Vec<Option<Seat>>,
-    /// A choice this window cannot act on yet.
-    waiting: Option<Waiting>,
+    /// Choices this window cannot act on yet, in the order they came.
+    waiting: Vec<Waiting>,
     /// The agent a terminal was last started with here.
     pub(super) last_agent: Option<String>,
 }
@@ -53,12 +54,25 @@ pub(super) struct Launched {
 pub(crate) struct Seat {
     choice: Choice,
     beside: bool,
+    /// The workspace it belongs to; `None` is whichever the window opens on.
+    workspace: Option<WorkspaceId>,
+    /// What it is answered by, when it was started outside Koru.
+    arrival: Option<crate::agent::Arrival>,
+}
+
+impl Seat {
+    fn on(choice: Choice) -> Self {
+        Self {
+            choice,
+            beside: false,
+            workspace: None,
+            arrival: None,
+        }
+    }
 }
 
 struct Waiting {
     seat: Seat,
-    /// The workspace it belongs to; `None` is whichever the window opens on.
-    workspace: Option<WorkspaceId>,
     until: Instant,
 }
 
@@ -112,11 +126,9 @@ impl MainView {
         self.mark_tab_widths_stale();
         self.size_visible_groups();
         self.freshen_launchers();
-        self.launched.waiting = seat.map(|seat| Waiting {
-            seat,
-            workspace: None,
-            until: Instant::now() + ARRIVE_WITHIN,
-        });
+        if let Some(seat) = seat {
+            self.take_seat(seat);
+        }
     }
 
     /// The Welcome page a window is built on, when another tab has joined it.

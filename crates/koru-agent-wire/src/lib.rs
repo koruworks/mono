@@ -63,6 +63,8 @@ pub use cloud_inventory::{
     CloudInventoryFailure, CloudInventoryPayload, MAX_CLOUD_INVENTORY_BYTES,
 };
 pub use cloud_plan::{CloudPlanPayload, MAX_CLOUD_PLAN_BYTES};
+mod launcher;
+pub use launcher::{AckState, LauncherIntent, Place, SessionKind};
 
 use serde::{Deserialize, Serialize};
 
@@ -255,7 +257,11 @@ use serde::{Deserialize, Serialize};
 /// Q-G: a Profile created from Manage never renames the account) and adds
 /// browser email sign-in, Cloud access / checkout handoff, and subscription
 /// kind labels. A 50 agent cannot read those commands; the handshake refuses it.
-pub const PROTOCOL_VERSION: u32 = 52;
+/// 53 adds what the Launcher outside Koru starts: [`Push::LauncherIntent`],
+/// answered in two steps by [`Request::AckLauncherIntent`], and
+/// [`Push::ClearRecents`]. A 52 window could not read the push, and would never
+/// answer it, so what somebody typed would go nowhere; the handshake refuses it.
+pub const PROTOCOL_VERSION: u32 = 53;
 
 /// The frame version the agent's stream stamps, handed to `koru_ipc::frame`.
 ///
@@ -476,6 +482,13 @@ pub enum Request {
     DictationState {
         route: u64,
         state: DictationState,
+    },
+    /// How far a [`Push::LauncherIntent`] got. Said again after a reconnect for
+    /// every intent this window still holds, because an Agent that restarted
+    /// knows only what is on its disk.
+    AckLauncherIntent {
+        id: String,
+        state: AckState,
     },
     /// Open the global search overlay, as though the hotkey had been pressed.
     ShowOverlay,
@@ -1126,6 +1139,18 @@ pub enum Push {
     /// notification area has nowhere to ask it.
     ShowSession {
         session: Option<String>,
+    },
+    /// **Something started in the Launcher outside Koru.** `id` is the Agent's;
+    /// the same one may arrive again, and opens nothing twice.
+    LauncherIntent {
+        id: String,
+        intent: LauncherIntent,
+    },
+    /// *Recent* was cleared for one Profile. Every window on it clears its own
+    /// list and remembers `cleared_at_ms`.
+    ClearRecents {
+        profile_id: String,
+        cleared_at_ms: i64,
     },
     /// Everything the agent knows about updating this installation, whole, on
     /// every change. See [`UpdateReport`].

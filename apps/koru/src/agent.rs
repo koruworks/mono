@@ -88,6 +88,9 @@ const BROWSER_PENDING_CAPACITY: usize = 2;
 type ScopedAccountResult = (u64, u64, koru_agent_wire::AccountOperationResult);
 
 mod account_admission;
+mod launch;
+
+pub use launch::Arrival;
 
 pub type LocalProfileRemovalResult = (
     String,
@@ -179,6 +182,17 @@ pub enum FromTheAgent {
     OpenChat {
         chat: uuid::Uuid,
         block: Option<uuid::Uuid>,
+    },
+    /// Something started in the Launcher outside Koru, seen here for the first
+    /// time. `id` is what it is answered by; see [`AgentLink::arrival`].
+    Launch {
+        id: String,
+        intent: koru_agent_wire::LauncherIntent,
+    },
+    /// *Recent* was cleared for this profile; `at` is that clear's token.
+    RecentsCleared {
+        profile: ProfileId,
+        at: i64,
     },
 }
 
@@ -482,6 +496,8 @@ pub struct AgentLink {
     /// socket has already lost the only agent-owned recovery path.
     live: Arc<AtomicBool>,
     inbox: Arc<Mutex<Vec<FromTheAgent>>>,
+    /// What the Launcher outside Koru started here. See [`launch`].
+    intents: Arc<launch::Intents>,
     /// Correlation ids. Every request carries one and every response echoes it,
     /// because a stream that also carries unsolicited pushes cannot match
     /// replies by arrival order.
@@ -619,6 +635,7 @@ impl AgentLink {
             identity_reset: Arc::new(Mutex::new(IdentityReset::Idle)),
             live: Arc::new(AtomicBool::new(false)),
             inbox: Arc::new(Mutex::new(Vec::new())),
+            intents: Arc::default(),
             next_id: Arc::new(AtomicU64::new(1)),
             notification_controls: Arc::new(Mutex::new(VecDeque::new())),
             pending_notification_controls: Arc::new(Mutex::new(HashSet::new())),
@@ -1744,6 +1761,7 @@ impl AgentLink {
         let peer_pid = koru_ipc::peer_pid(&stream);
         let (read, mut write) = koru_ipc::split(stream);
         let (tx, rx) = std::sync::mpsc::channel::<FromShell>();
+        let unwritten = self.unwritten_answers();
 
         // **The writer owns the write half and nothing else touches it.** The
         // loop enqueues; if the agent stops reading, this thread blocks and the
@@ -1758,6 +1776,7 @@ impl AgentLink {
                     if write.flush().is_err() {
                         break;
                     }
+                    AgentLink::count_written(&unwritten, &message);
                 }
             })
             .is_err()
@@ -2240,6 +2259,19 @@ impl AgentLink {
                             reminder_diagnostics_dirty.store(true, Ordering::Release);
                             let _ = wake_the_loop(&wake);
                         }
+                        FromAgent::Push {
+                            body: Push::LauncherIntent { id, intent },
+                        } => {
+                            // The kind, never what it carries.
+                            let kind = intent.as_str();
+                            let arrived = reconnect_link.intent_arrived(id, intent);
+                            let first = arrived.is_some();
+                            if let Some(item) = arrived {
+                                inbox.lock().unwrap_or_else(|e| e.into_inner()).push(item);
+                                let _ = wake_the_loop(&wake);
+                            }
+                            koru_ipc::ipc_debug!("agent: launcher intent {kind}, first={first}");
+                        }
                         FromAgent::Push { body } => {
                             if let Some(item) = translate(body) {
                                 let label = match &item {
@@ -2261,6 +2293,12 @@ impl AgentLink {
                                     }
                                     FromTheAgent::CloseForUpdate => "close for update".to_owned(),
                                     FromTheAgent::ShowFeedback => "show feedback".to_owned(),
+                                    FromTheAgent::Launch { intent, .. } => {
+                                        format!("launch {}", intent.as_str())
+                                    }
+                                    FromTheAgent::RecentsCleared { .. } => {
+                                        "recents cleared".to_owned()
+                                    }
                                     FromTheAgent::ShowSupport => "show support".to_owned(),
                                     FromTheAgent::ShowWhatsNew { version } => {
                                         format!("what's new version={version}")
@@ -2363,6 +2401,9 @@ impl AgentLink {
         // Zero-Profile onboarding never sends workspace Hello. It still needs
         // the account scope before admitting sign-in, including after reconnect.
         self.account(koru_agent_wire::AccountCommand::Status);
+        // Before this window says where it is: that is what makes the Agent
+        // look for words nobody has answered for.
+        self.replay_intents();
         self.replay_presence();
     }
 
@@ -3072,6 +3113,15 @@ fn translate(push: Push) -> Option<FromTheAgent> {
         // `Push::Update` does not.
         Push::Updated { version } => Some(FromTheAgent::ShowWhatsNew { version }),
         Push::ShowFeedback => Some(FromTheAgent::ShowFeedback),
+        // Matched out by the reader, which knows what has arrived before.
+        Push::LauncherIntent { .. } => None,
+        Push::ClearRecents {
+            profile_id,
+            cleared_at_ms,
+        } => ProfileId::parse(&profile_id).map(|profile| FromTheAgent::RecentsCleared {
+            profile,
+            at: cleared_at_ms,
+        }),
         Push::ShowSupport => Some(FromTheAgent::ShowSupport),
         Push::Pairing { .. } => None,
         // Stored by the reader (like `Pairing`), not queued — the chord is

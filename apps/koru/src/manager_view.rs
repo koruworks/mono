@@ -2073,6 +2073,16 @@ impl View for ManagerView {
         }
     }
 
+    fn open_on(&mut self, opens_on: Box<dyn std::any::Any>) -> bool {
+        match (self, opens_on.downcast()) {
+            (Self::Container(v), Ok(seat)) => {
+                let seat: Option<crate::mainview::launcher::Seat> = *seat;
+                seat.map(|seat| v.take_seat(seat)).is_some()
+            }
+            _ => false,
+        }
+    }
+
     fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
         match self {
             Self::Container(v) => v.take_wants_new_window(),

@@ -10,6 +10,8 @@ use koru_workspace::Workspace;
 use koru_workspace_host::{NavigationTarget, Settings};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+use koru_agent_wire::{AckState, LauncherIntent};
+
 use super::*;
 use crate::mainview::ToastPayload;
 use crate::mainview::harness::*;
@@ -279,14 +281,152 @@ fn another_window_is_asked_for_and_this_one_is_left_alone() {
 fn a_choice_that_waits_too_long_is_dropped() {
     let (mut v, _w) = container();
     v.pane_context = None;
-    v.seat(Some(Seat {
-        choice: Choice::Command(Command::Welcome),
-        beside: false,
-    }));
+    v.seat(Some(Seat::on(Choice::Command(Command::Welcome))));
     assert!(v.launcher_deadline().is_some());
     assert!(!v.finish_waiting(Instant::now() + ARRIVE_WITHIN));
     assert!(v.launcher_deadline().is_none());
     assert_eq!(new_tabs(&v), 1, "the window stays on its New Tab");
+}
+
+// ------------------------------------------------- started outside Koru
+
+/// A window on a workspace, with an Agent listening to what it answers.
+fn answering() -> (
+    MainView,
+    std::sync::mpsc::Receiver<koru_agent_wire::FromShell>,
+    koru_agent_wire::Place,
+) {
+    let (mut v, _w) = placed();
+    let (link, heard) = crate::agent::AgentLink::for_test();
+    v.agent = link;
+    let place = koru_agent_wire::Place {
+        profile: v.launcher_profile().unwrap().to_storage(),
+        workspace: v.current_workspace().unwrap().to_storage(),
+    };
+    (v, heard, place)
+}
+
+/// What this process does with `intent`: whether it asked for a window of its
+/// own, and the seat in it.
+fn arrives(v: &MainView, intent: koru_agent_wire::LauncherIntent) -> (bool, Seat) {
+    let Some(crate::agent::FromTheAgent::Launch { id, intent }) =
+        v.agent.intent_arrived("1".into(), intent)
+    else {
+        panic!("the first one opens");
+    };
+    let asked = arrived::ask(intent, v.agent.arrival(id));
+    let Some(koru_workspace_host::AgentAsk::Launch {
+        opens_on,
+        own_window,
+    }) = asked
+    else {
+        panic!("it is something a window opens on");
+    };
+    let seat: Box<Option<Seat>> = opens_on.downcast().unwrap();
+    (own_window, seat.unwrap())
+}
+
+fn answers(heard: &std::sync::mpsc::Receiver<koru_agent_wire::FromShell>) -> Vec<AckState> {
+    heard
+        .try_iter()
+        .filter_map(|message| match message {
+            koru_agent_wire::FromShell::Request {
+                body: koru_agent_wire::Request::AckLauncherIntent { state, .. },
+                ..
+            } => Some(state),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A question brought from outside is *received* once it is in a message box
+/// on screen, and *done* only when its chat is closed (or, in the chat's own
+/// tests, when the service takes it).
+#[test]
+fn a_chat_from_outside_answers_when_it_shows_the_words_and_when_it_closes() {
+    for auto_send in [false, true] {
+        let (mut v, heard, place) = answering();
+        let (own_window, seat) = arrives(
+            &v,
+            LauncherIntent::NewChat {
+                place,
+                prompt: Some("what did the vet say?".into()),
+                auto_send,
+            },
+        );
+        assert!(own_window);
+        v.take_seat(seat);
+        assert!(answers(&heard).is_empty(), "nothing shows it yet");
+        assert!(v.finish_waiting(Instant::now()));
+        assert_eq!(answers(&heard), [AckState::Received]);
+        let chat = v.tabs_mut().active_mut().view.chat_view_mut().unwrap();
+        assert_eq!(chat.composer_text(), "what did the vet say?");
+        v.maintain_opened(Instant::now());
+        assert!(answers(&heard).is_empty(), "it is not sent");
+        let at = v.tabs().active();
+        v.tabs_mut().close(at);
+        assert_eq!(answers(&heard), [AckState::Done]);
+    }
+}
+
+/// What carries no words is done as soon as it is open, and what belongs to
+/// another workspace waits for it rather than opening in this one.
+#[test]
+fn what_is_started_outside_opens_in_its_own_workspace() {
+    let (mut v, heard, place) = answering();
+    let welcome = |place| LauncherIntent::OpenWelcome { place };
+    let elsewhere = koru_agent_wire::Place {
+        workspace: WorkspaceId::new().to_storage(),
+        ..place.clone()
+    };
+    let (own_window, seat) = arrives(&v, welcome(elsewhere));
+    assert!(!own_window, "Welcome is the main window's");
+    let now = Instant::now();
+    v.take_seat(seat);
+    assert!(!v.finish_waiting(now));
+    let Some(koru_workspace_host::AgentAsk::Launch { opens_on, .. }) =
+        arrived::ask(welcome(place), v.agent.arrival("2".into()))
+    else {
+        panic!("it opens in this window");
+    };
+    let seat: Box<Option<Seat>> = opens_on.downcast().unwrap();
+    v.take_seat(seat.unwrap());
+    v.finish_waiting(now); // and the first does not hold it up
+    assert!(matches!(v.tabs().active_tab().view, TabView::Welcome(_)));
+    assert_eq!(answers(&heard), [AckState::Received, AckState::Done]);
+    assert!(!v.finish_waiting(now + ARRIVE_WITHIN * 2));
+    assert!(v.launcher_deadline().is_none());
+    assert!(
+        answers(&heard).is_empty(),
+        "one that never opened says nothing"
+    );
+}
+
+/// What is stored already is the shell's to show, in a window of its own; an
+/// id that does not read opens nothing.
+#[test]
+fn a_stored_thing_from_outside_is_shown_by_the_shell() {
+    let (v, heard, place) = answering();
+    let document = |document: String| LauncherIntent::OpenDocument {
+        place: place.clone(),
+        document,
+    };
+    let id = DocumentId::new();
+    let asked = arrived::ask(document(id.to_storage()), v.agent.arrival("1".into()));
+    let Some(koru_workspace_host::AgentAsk::Open(request)) = asked else {
+        panic!("the shell opens it");
+    };
+    assert!(matches!(
+        *request,
+        PaneRequest::Navigate {
+            target: NavigationTarget::Document { document, node: None },
+            disposition: SearchTargetDisposition::NewWindow,
+            ..
+        } if document == id
+    ));
+    assert_eq!(answers(&heard), [AckState::Done]);
+    assert!(arrived::ask(document("no".into()), v.agent.arrival("2".into())).is_none());
+    assert!(answers(&heard).is_empty());
 }
 
 // --------------------------------------------------------------- the words
@@ -656,6 +796,21 @@ fn a_clear_empties_every_window_of_its_profile_once() {
     here.recents = vec![DocumentId::new()];
     here.maintain_opened(Instant::now());
     assert_eq!(here.recents.len(), 1);
+}
+
+/// The Launcher outside Koru clears one profile's Recent, and the windows on
+/// it are told by the Agent.
+#[test]
+fn a_clear_from_outside_empties_its_profile_and_no_other() {
+    let (profile, other) = (ProfileId::new(), ProfileId::new());
+    crate::mainview::opened::recents_cleared_elsewhere(profile, 43);
+    for (on, left) in [(profile, 0), (other, 1)] {
+        let (mut v, w) = container();
+        stand_on(&mut v, &w, on);
+        v.recents = vec![DocumentId::new()];
+        v.maintain_opened(Instant::now());
+        assert_eq!(v.recents.len(), left);
+    }
 }
 
 /// A window that starts after a clear it has not heard of catches up, whether

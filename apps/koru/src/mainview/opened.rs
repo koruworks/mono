@@ -42,6 +42,14 @@ const HELD: usize = 32;
 /// The last clear each profile had in this process, for its other windows.
 static CLEARED: Mutex<Vec<(ProfileId, i64)>> = Mutex::new(Vec::new());
 
+/// Recent was cleared for `profile` from outside this process. Its windows
+/// hear of it on their next turn.
+pub(crate) fn recents_cleared_elsewhere(profile: ProfileId, at: i64) {
+    let mut cleared = CLEARED.lock().unwrap_or_else(|held| held.into_inner());
+    cleared.retain(|(whose, _)| *whose != profile);
+    cleared.push((profile, at));
+}
+
 /// What a tab shows, as far as Recent is concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
@@ -435,11 +443,7 @@ impl MainView {
     /// is that clear's token: compared, never ordered.
     pub(super) fn recents_were_cleared(&mut self, profile: ProfileId, at: i64) -> bool {
         self.opened.heard.push(at);
-        {
-            let mut cleared = CLEARED.lock().unwrap_or_else(|held| held.into_inner());
-            cleared.retain(|(whose, _)| *whose != profile);
-            cleared.push((profile, at));
-        }
+        recents_cleared_elsewhere(profile, at);
         if at == self.opened.cleared_at {
             return false;
         }

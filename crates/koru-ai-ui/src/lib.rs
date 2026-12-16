@@ -115,6 +115,7 @@ pub mod agent_catalog;
 mod agents;
 mod approval_modes;
 mod asked;
+pub use asked::WordsKeeper;
 mod attachments;
 mod bot_presentation;
 mod bot_work;
@@ -819,6 +820,7 @@ pub struct ChatSurface {
     fresh_chat_wanted: bool,
     /// Words handed over to be sent as soon as the chat can ([`asked`]).
     asked: Option<asked::Asked>,
+    words_keeper: Option<WordsKeeper>,
     /// **A new chat not made yet**: the id of the transcript on screen when
     /// it is a stand-in this surface built ([`ChatSurface::begin_unmade_chat`])
     /// rather than one the service holds. Its model, folder, privacy and
@@ -1499,6 +1501,7 @@ impl ChatSurface {
             workspace_search,
             fresh_chat_wanted: false,
             asked: None,
+            words_keeper: None,
             unmade_chat: None,
             paste_after_create: None,
             openai_key,
@@ -5438,6 +5441,7 @@ impl ChatSurface {
                 self.accept_mini_app_attempt(&accepted, host)
             }
             Update::Accepted(accepted) => {
+                self.words_keeper = None;
                 self.bot_progress =
                     Some((accepted.attempt_id, bot_presentation::Progress::Waiting));
                 self.observed_attempt = None;

@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// Whatever the host wants kept for as long as handed words could be lost.
+///
+/// The chat only holds it: it is dropped when the service accepts a message
+/// here, and with the chat when that is closed without sending.
+pub type WordsKeeper = Box<dyn std::any::Any>;
+
 /// How long a chat that is still starting keeps the promise to send. After
 /// that the words stay in the box: a message that leaves by itself minutes
 /// later is not what the person asked for.
@@ -27,6 +33,11 @@ impl ChatSurface {
             text: text.trim().to_owned(),
             since: Instant::now(),
         });
+    }
+
+    /// Keep `keeper` until the words are somewhere safe. See [`WordsKeeper`].
+    pub fn keep_until_sent(&mut self, keeper: WordsKeeper) {
+        self.words_keeper = Some(keeper);
     }
 
     /// Send what was handed over, once there is something to send it to.

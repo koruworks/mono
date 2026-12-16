@@ -669,8 +669,8 @@ fn the_two_version_numbers_are_not_the_same_declaration() {
     // and then caught root-catalog Plan 2.2 taking the protocol to 46 for
     // `Push::RootSync` while the frame stayed at 1, and welcome taking it to
     // 51 for optional `owner_display_name` on `CreateProfile`, browser email
-    // sign-in and desktop checkout handoff.
-    assert_eq!(PROTOCOL_VERSION, 52);
+    // sign-in and desktop checkout handoff, and the Launcher taking it to 53.
+    assert_eq!(PROTOCOL_VERSION, 53);
     assert_eq!(FRAME_VERSION, 1);
 }
 
@@ -1323,4 +1323,93 @@ fn the_agent_cli_conversation_has_stable_spellings_and_round_trips() {
         json(&AgentCliReport::default()),
         r#"{"checked":false,"clis":[]}"#
     );
+}
+
+fn every_launcher_intent() -> Vec<LauncherIntent> {
+    let place = || Place {
+        profile: "p".into(),
+        workspace: "w".into(),
+    };
+    vec![
+        LauncherIntent::OpenDocument {
+            place: place(),
+            document: "d".into(),
+        },
+        LauncherIntent::NewBlankDocument { place: place() },
+        LauncherIntent::OpenStandaloneTask {
+            place: place(),
+            document: "d".into(),
+            node: "n".into(),
+        },
+        LauncherIntent::NewChat {
+            place: place(),
+            prompt: Some("a private question".into()),
+            auto_send: true,
+        },
+        LauncherIntent::NewCanvas { place: place() },
+        LauncherIntent::NewBot { place: place() },
+        LauncherIntent::OpenBot {
+            place: place(),
+            bot: "b".into(),
+            new_window: true,
+        },
+        LauncherIntent::OpenSession {
+            place: place(),
+            session: SessionKind::Shell,
+            profile_key: Some("bash".into()),
+            working_dir: Some("/home/somebody".into()),
+        },
+        LauncherIntent::OpenSettings {
+            place: place(),
+            page: "editor".into(),
+        },
+        LauncherIntent::OpenSocials { place: place() },
+        LauncherIntent::OpenImport { place: place() },
+        LauncherIntent::OpenWelcome { place: place() },
+    ]
+}
+
+#[test]
+fn what_the_launcher_starts_crosses_whole_and_names_its_place() {
+    for intent in every_launcher_intent() {
+        assert_eq!(intent.place().workspace, "w");
+        let push = FromAgent::Push {
+            body: Push::LauncherIntent {
+                id: "1".into(),
+                intent,
+            },
+        };
+        let text = json(&push);
+        assert_eq!(serde_json::from_str::<FromAgent>(&text).unwrap(), push);
+    }
+    for state in [AckState::Received, AckState::Done] {
+        let ack = Request::AckLauncherIntent {
+            id: "1".into(),
+            state,
+        };
+        assert_eq!(serde_json::from_str::<Request>(&json(&ack)).unwrap(), ack);
+    }
+    let clear = Push::ClearRecents {
+        profile_id: "p".into(),
+        cleared_at_ms: 41,
+    };
+    assert_eq!(serde_json::from_str::<Push>(&json(&clear)).unwrap(), clear);
+}
+
+/// What somebody typed, and the folder they work in, never reach a log by way
+/// of `{:?}`.
+#[test]
+fn a_launcher_intent_prints_its_kind_and_nothing_else() {
+    for intent in every_launcher_intent() {
+        let kind = intent.as_str();
+        let printed = format!(
+            "{:?}",
+            Push::LauncherIntent {
+                id: "1".into(),
+                intent
+            }
+        );
+        assert!(printed.contains(kind), "{printed}");
+        assert!(!printed.contains("private") && !printed.contains("somebody"));
+    }
 }

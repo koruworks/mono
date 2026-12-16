@@ -4295,6 +4295,13 @@ impl Agent {
                 // `crate::agents_menu` names. Coalesced; nearly free.
                 self.kick_agents_menu();
             }
+            Request::AckLauncherIntent { state, .. } => {
+                self.routing_log.event(format_args!(
+                    "launcher intent answered connection={} state={state:?}",
+                    connection.0
+                ));
+                self.reply(connection, id, Response::Ok);
+            }
             Request::DictationState { route, state } => {
                 if !workspace_state_authenticated(
                     &self.registry,
@@ -4922,6 +4929,9 @@ impl Agent {
                     .join(",")
             ),
             Push::ShowFeedback => "show-feedback".to_string(),
+            // The kind: an intent can carry what somebody wrote.
+            Push::LauncherIntent { intent, .. } => format!("launcher-intent {}", intent.as_str()),
+            Push::ClearRecents { .. } => "clear-recents".to_string(),
             Push::ShowSupport => "show-support".to_string(),
             Push::Pairing { view } => format!("pairing state={:?}", view.state),
             Push::Shortcut { shortcut } => {

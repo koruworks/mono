@@ -22129,6 +22129,24 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     }
                     activate_app();
                 }
+                crate::AgentAsk::Launch {
+                    opens_on,
+                    own_window: true,
+                } => {
+                    self.open_new_tab_window(event_loop, opens_on);
+                    activate_app();
+                }
+                crate::AgentAsk::Launch { opens_on, .. } => {
+                    self.show_from_tray();
+                    if let Some(id) = self.container_pane()
+                        && let Some(pane) = self.panes.get_mut(&id)
+                        && pane.view.open_on(opens_on)
+                    {
+                        pane.window.focus_window();
+                        pane.window.request_redraw();
+                    }
+                    activate_app();
+                }
                 crate::AgentAsk::ShowSupport => {
                     self.restore_from_tray();
                     self.open_support(event_loop);

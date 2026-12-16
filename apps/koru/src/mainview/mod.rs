@@ -117,7 +117,7 @@ mod new_bot;
 mod new_document;
 mod new_list;
 mod open;
-mod opened;
+pub(crate) mod opened;
 pub mod panes;
 mod place_chooser;
 mod profile_probe;
