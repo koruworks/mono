@@ -18,7 +18,7 @@ use vello::kurbo::Affine;
 use super::*;
 use crate::tests::{Names, a_node_id, a_recent, hit, in_app, set_query, with_catalog};
 use crate::view::Press;
-use crate::{LauncherFrame, LauncherSurface, NewDefaults, RecentKind, Stop};
+use crate::{LauncherFrame, LauncherSurface, NewDefaults, Pasted, RecentKind, Stop};
 
 fn a_surface() -> LauncherSurface {
     let mut surface = LauncherSurface::new();
@@ -59,6 +59,25 @@ fn compact_home() -> LauncherSurface {
 
 fn new_tab() -> LauncherSurface {
     home(LauncherFrame::NewTab)
+}
+
+fn pasted_picture() -> LauncherSurface {
+    let mut surface = over_the_screen();
+    surface.attach(crate::tests::pasted::a_picture());
+    surface
+}
+
+fn pasted_file() -> LauncherSurface {
+    let mut surface = over_the_screen();
+    surface.attach(crate::tests::pasted::files(&["contract.pdf"]));
+    surface
+}
+
+fn pasted_text() -> LauncherSurface {
+    let mut surface = home(LauncherFrame::NewTab);
+    surface.attach(Pasted::Text(crate::tests::pasted::LONG.into()));
+    set_query(&mut surface, "send this round friday");
+    surface
 }
 
 /// Nothing opened yet, no agent set up, and a list with a long name.
@@ -223,7 +242,10 @@ fn saved() -> LauncherSurface {
 }
 
 type State = (&'static str, fn() -> LauncherSurface);
-const STATES: [State; 20] = [
+const STATES: [State; 23] = [
+    ("pasted picture", pasted_picture),
+    ("pasted file", pasted_file),
+    ("pasted text with a note", pasted_text),
     ("empty", a_surface),
     ("landing", landing),
     ("results", results),

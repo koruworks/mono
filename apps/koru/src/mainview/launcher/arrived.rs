@@ -31,6 +31,16 @@ pub(crate) fn ask(intent: LauncherIntent, arrival: Arrival) -> Option<AgentAsk> 
         }
         LauncherIntent::NewBlankDocument { .. } => new(NewItem::Document, None),
         LauncherIntent::NewChat {
+            prompt,
+            auto_send,
+            attached,
+            ..
+        } if !attached.is_empty() => Choice::ChatWith {
+            words: prompt,
+            send: auto_send,
+            attached,
+        },
+        LauncherIntent::NewChat {
             prompt: Some(text),
             auto_send: true,
             ..

@@ -7344,7 +7344,7 @@ impl WindowApp for Agent {
             self.ignore_blur_until = None;
             return false;
         }
-        if self.voice_window.visible() || self.waits_for_a_document() {
+        if self.voice_window.visible() || self.waits_for_a_save() {
             return false;
         }
         if self
@@ -7523,7 +7523,7 @@ impl WindowApp for Agent {
                 // the overlay already up did nothing visible, which reads as
                 // the shortcut having stopped working — and it was the second
                 // half of the overlay never closing at all.
-                if self.waits_for_a_document() {
+                if self.waits_for_a_save() {
                     // It closes by itself, or at `Esc`.
                 } else if self.overlay.is_some() {
                     self.close_overlay();
@@ -8171,7 +8171,7 @@ impl WindowApp for Agent {
                 false
             }
             AgentEvent::Capture(event) => self.capture_said(event),
-            AgentEvent::DocumentSaved { document, stored } => self.document_saved(document, stored),
+            AgentEvent::LauncherSaved { id, ended } => self.launcher_saved(id, &ended),
             AgentEvent::LauncherFacts { facts } => self.launcher_facts_read(*facts),
             AgentEvent::ChatLink { chat, block } => {
                 self.show_workspace_chat(chat, block, None);

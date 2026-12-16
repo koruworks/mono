@@ -287,6 +287,7 @@ fn started(id: &str, profile: ProfileId, workspace: WorkspaceId) -> Intent {
                 place,
                 prompt: Some("a private question".into()),
                 auto_send: true,
+                attached: Default::default(),
             }
         } else {
             LauncherIntent::OpenSession {

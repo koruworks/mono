@@ -112,6 +112,10 @@ impl LauncherSurface {
     /// *store* also reads; the filter chooser then asks about a caret the tag
     /// completion has already declined.
     pub(crate) fn refresh_completions(&mut self) {
+        // A note is words, not a filter.
+        if self.pasted.is_some() {
+            return;
+        }
         self.refresh_tag_completion();
         if self.menu == SearchMenu::Tags {
             self.close_filter_completion();

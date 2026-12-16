@@ -15,6 +15,8 @@ fn words(prompt: &str) -> Record {
             prompt: prompt.into(),
             auto_send: true,
             agent_key: None,
+            picture: false,
+            files: Vec::new(),
             state: PromptState::WaitingInLauncher,
         }),
     )

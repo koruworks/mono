@@ -151,6 +151,15 @@ pub enum LauncherAction {
         create: Create,
         disposition: Disposition,
     },
+    /// Something pasted, and what it is to become. It stays held until
+    /// [`clear_words`](crate::LauncherSurface::clear_words) says that it did.
+    Pasted {
+        pasted: std::sync::Arc<Pasted>,
+        into: PastedUse,
+        /// What was written about it; may be empty.
+        note: String,
+        disposition: Disposition,
+    },
     Command {
         command: Command,
         disposition: Disposition,

@@ -67,12 +67,15 @@ pub(crate) const RESET_KEY: Key = Key::surface(SURFACE, "reset");
 pub(crate) const WIDEN_KEY: Key = Key::surface(SURFACE, "widen");
 pub(crate) const PROGRESS_KEY: Key = Key::surface(SURFACE, "progress");
 pub(crate) const STOP_KEY: Key = Key::surface(SURFACE, "stop");
+pub(crate) const CHIP_KEY: Key = Key::surface(SURFACE, "pasted-chip");
+pub(crate) const REMOVE_KEY: Key = Key::surface(SURFACE, "pasted-remove");
 
 /// The developer names the surface reads its geometry back by, and the
 /// inspector prints.
 pub(crate) const LAUNCHER: &str = "Launcher";
 pub(crate) const SEARCH_BAR: &str = "Search bar";
 pub(crate) const QUERY_FIELD: &str = "Query field";
+pub(crate) const CHIP: &str = "Pasted chip";
 pub(crate) const BODY: &str = "Launcher body";
 pub(crate) const LIST: &str = "Launcher list";
 pub(crate) const HEADING: &str = "Section heading";
@@ -294,6 +297,14 @@ pub(crate) struct Destination {
     pub open: bool,
 }
 
+/// Something pasted, before the words about it.
+pub(crate) struct Chip {
+    pub glyph: char,
+    pub name: String,
+    /// The name, cut to its room.
+    pub shown: String,
+}
+
 /// How the parts stand in a tab: a column this wide, this far down the page.
 #[derive(Clone, Copy)]
 pub(crate) struct Page {
@@ -305,6 +316,7 @@ pub(crate) struct Page {
 pub(crate) struct Spec {
     /// `None` in the floating panel, whose parts reach its edges.
     pub page: Option<Page>,
+    pub chip: Option<Chip>,
     /// Something is typed, so the glass is lit.
     pub typed: bool,
     pub sort_glyph: char,
@@ -403,6 +415,7 @@ fn search_bar(spec: &Spec) -> El {
                 })
                 .named("Search icon"),
         )
+        .children(spec.chip.as_ref().map(pasted_chip))
         .child(
             // The field itself is the surface's `TextInput`, drawn here by the
             // surface: it owns the caret, the selection and the drag.
@@ -416,30 +429,82 @@ fn search_bar(spec: &Spec) -> El {
                 .semantics(Role::TextInput)
                 .name(Word::LchSearchBox),
         )
+        .children(spec.chip.is_none().then(|| sort_button(spec)))
+}
+
+fn sort_button(spec: &Spec) -> El {
+    row("Sort button")
+        .w(CONTROL_SIZE)
+        .h(CONTROL_SIZE)
+        .pad_x(Space::S2)
+        .radius(Radius::M)
+        .items_center()
+        .states(&CONTROL_STATES)
+        .id(SORT_KEY)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name_text(spec.sort_name.clone())
+        .selected(spec.sort_chosen)
         .child(
-            row("Sort button")
-                .w(CONTROL_SIZE)
-                .h(CONTROL_SIZE)
-                .pad_x(Space::S2)
-                .radius(Radius::M)
-                .items_center()
-                .states(&CONTROL_STATES)
-                .id(SORT_KEY)
-                .hit()
-                .action(Action::Click)
-                .semantics(Role::Button)
-                .name_text(spec.sort_name.clone())
-                .selected(spec.sort_chosen)
-                .child(
-                    icon(spec.sort_glyph, IconSize::S)
-                        .decorative()
-                        .ink(if spec.sort_chosen {
-                            Ink::Primary
-                        } else {
-                            Ink::Secondary
-                        }),
-                ),
+            icon(spec.sort_glyph, IconSize::S)
+                .decorative()
+                .ink(if spec.sort_chosen {
+                    Ink::Primary
+                } else {
+                    Ink::Secondary
+                }),
         )
+}
+
+/// What was pasted, and the way to take it out.
+fn pasted_chip(spec: &Chip) -> El {
+    let lang = koru_i18n::current();
+    row("Pasted").pad_start(Space::S2).items_center().child(
+        row(CHIP)
+            .h(PIN_HEIGHT)
+            .pad_start(Space::S2)
+            .pad_end(Space::S0_5)
+            .gap(Space::S1_5)
+            .radius(Radius::Full)
+            .bg(Surface::Chip)
+            .items_center()
+            .id(CHIP_KEY)
+            .semantics(Role::Group)
+            .name_text(spec.name.clone())
+            .child(
+                icon(spec.glyph, IconSize::S)
+                    .decorative()
+                    .ink(Ink::Secondary)
+                    .named("Pasted icon"),
+            )
+            .child(
+                text(spec.shown.clone())
+                    .named("Pasted name")
+                    .role(roles::META)
+                    .ink(Ink::Primary),
+            )
+            .child(
+                row("Remove button")
+                    .pad(Space::S1)
+                    .radius(Radius::Full)
+                    .items_center()
+                    .states(&CONTROL_STATES)
+                    .id(REMOVE_KEY)
+                    .hit()
+                    .action(Action::Click)
+                    .semantics(Role::Button)
+                    .name_text(koru_i18n::fill(
+                        koru_i18n::t(lang, Word::LchRemovePasted),
+                        &[&spec.name],
+                    ))
+                    .child(
+                        icon(icons::WINDOW_CLOSE, IconSize::XS)
+                            .decorative()
+                            .ink(Ink::Secondary),
+                    ),
+            ),
+    )
 }
 
 fn section_of(section: Section, first: bool, row_height: f32) -> Vec<El> {

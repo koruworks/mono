@@ -115,7 +115,7 @@ pub mod agent_catalog;
 mod agents;
 mod approval_modes;
 mod asked;
-pub use asked::WordsKeeper;
+pub use asked::{Brought, WordsKeeper};
 mod attachments;
 mod bot_presentation;
 mod bot_work;
@@ -821,6 +821,8 @@ pub struct ChatSurface {
     /// Words handed over to be sent as soon as the chat can ([`asked`]).
     asked: Option<asked::Asked>,
     words_keeper: Option<WordsKeeper>,
+    /// What came with them and is not attached yet.
+    brought: Option<Brought>,
     /// **A new chat not made yet**: the id of the transcript on screen when
     /// it is a stand-in this surface built ([`ChatSurface::begin_unmade_chat`])
     /// rather than one the service holds. Its model, folder, privacy and
@@ -1502,6 +1504,7 @@ impl ChatSurface {
             fresh_chat_wanted: false,
             asked: None,
             words_keeper: None,
+            brought: None,
             unmade_chat: None,
             paste_after_create: None,
             openai_key,
@@ -2296,6 +2299,7 @@ impl ChatSurface {
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
         changed |= self.drain_updates();
+        changed |= self.maintain_brought();
         changed |= self.maintain_asked(_now);
         self.maintain_managed(_now);
         changed |= self.maintain_stream_pacing(_now);
@@ -5028,7 +5032,8 @@ impl ChatSurface {
                 if self.shown_chat_id() == Some(chat) {
                     self.unmade_chat = Some(chat);
                 }
-                if self.paste_after_create == Some(chat) {
+                // What was brought here stays for the chat the next send makes.
+                if self.paste_after_create == Some(chat) && self.brought.is_none() {
                     self.paste_after_create = None;
                 }
                 self.waiting = false;
@@ -15620,6 +15625,27 @@ pub(crate) mod tests {
             Command::Create(request) if request.chat_id == chat
         ));
         assert_eq!(surface.paste_after_create, Some(chat));
+    }
+
+    /// What the Launcher brings to a new chat makes it too, once, and is
+    /// attached when the service has the chat.
+    #[test]
+    fn what_is_brought_to_a_chat_not_made_yet_makes_it_first() {
+        let (mut surface, commands, _updates) = unmade_claude_chat();
+        while commands.try_recv().is_ok() {}
+        surface.bring(Brought::Files(vec!["plan.pdf".into()]));
+        assert!(surface.maintain_brought());
+        assert!(!surface.maintain_brought(), "asked for once");
+        let made = surface.transcript.clone().unwrap();
+        let creates = commands
+            .try_iter()
+            .filter(|command| matches!(command, Command::Create(_)))
+            .count();
+        assert_eq!(creates, 1);
+        assert!(surface.strip().is_empty());
+        surface.apply_update(Update::Created(made));
+        assert_eq!(surface.strip().len(), 1);
+        assert!(surface.brought.is_none());
     }
 
     /// **A chat chosen before opens as it did, without being made**: the

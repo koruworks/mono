@@ -3301,24 +3301,6 @@ pub fn seed_document(doc: &mut WorkspaceDoc, title: &str, kind: &str) -> Option<
     Some(root)
 }
 
-/// Create the document `id` in the Store **with its title row already in it**,
-/// for a writer that holds no open [`Workspace`]. Asking again for one that was
-/// created answers the same id.
-pub fn create_document_with_id(
-    client: &koru_api_client::Client,
-    workspace: koru_store_core::ids::WorkspaceId,
-    id: koru_store_core::ids::DocumentId,
-    title: &str,
-) -> Result<koru_store_core::ids::DocumentId, koru_store_core::errors::Error> {
-    create_seeded(
-        client,
-        workspace,
-        id,
-        title,
-        koru_core::explore::KIND_DOCUMENT,
-    )
-}
-
 /// The Store keeps the content before it lists the document, so nothing ever
 /// opens one that has no row to write under.
 fn create_seeded(

@@ -43,7 +43,7 @@ pub enum ViewMode {
     InlineChat,
     /// Writing a task in place.
     InlineTask,
-    /// A pasted picture or file, and what to do with it.
+    /// A pasted picture, file or long text, and what to do with it.
     PastedAttachment,
 }
 
@@ -80,6 +80,8 @@ impl LauncherSurface {
     pub fn view_mode(&self) -> ViewMode {
         if self.progress.is_some() {
             ViewMode::Progress
+        } else if self.pasted.is_some() {
+            ViewMode::PastedAttachment
         } else if self.query.is_empty() {
             ViewMode::Home
         } else {
@@ -115,7 +117,9 @@ impl LauncherSurface {
     /// The words the person typed this time, for what is made from them.
     pub(crate) fn typed_words(&self) -> Option<String> {
         let words = self.query.raw_text().trim();
-        (self.field_state() == SearchFieldState::Typed && !words.is_empty())
-            .then(|| words.to_owned())
+        (self.field_state() == SearchFieldState::Typed
+            && self.pasted.is_none()
+            && !words.is_empty())
+        .then(|| words.to_owned())
     }
 }

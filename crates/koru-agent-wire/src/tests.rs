@@ -1345,6 +1345,10 @@ fn every_launcher_intent() -> Vec<LauncherIntent> {
             place: place(),
             prompt: Some("a private question".into()),
             auto_send: true,
+            attached: Attached {
+                picture: Some("/private/picture.png".into()),
+                files: vec!["/private/plan.pdf".into()],
+            },
         },
         LauncherIntent::NewTask { place: place() },
         LauncherIntent::NewCanvas { place: place() },

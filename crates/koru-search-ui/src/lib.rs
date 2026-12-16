@@ -42,6 +42,7 @@ mod metrics;
 mod modal;
 mod mode;
 mod offer;
+mod pasted;
 mod pending;
 mod reader;
 mod results;
@@ -59,6 +60,7 @@ use catalog::Catalog;
 pub use entity_search::{EntityDocument, EntitySearch, EntitySearchUpdate, EntityWorkspace};
 use host::place_spans;
 pub use host::{Create, Disposition, LauncherAction, LauncherHost, NewDefaults, Place, Target};
+pub use koru_clipboard::PngBitmap;
 use menus::{PROFILE_PICKER, sort_glyph, sort_name};
 pub use metrics::SURFACE_RADIUS;
 use metrics::*;
@@ -69,6 +71,8 @@ pub use mode::{LauncherFrame, PopoverMode, SearchFieldState, ViewMode};
 /// progress, with the sentences and answers the line in search uses (OCR Plan
 /// 3.3). Pure wording over the Store's `ReaderState`; nothing here dials.
 pub use offer::{LineAction, LineView, import_summary, install_line};
+pub use pasted::{Pasted, PastedUse};
+use pasted::{PastedRow, Reading};
 pub use pending::{NotSent, Progress};
 #[cfg(test)]
 use reader::SearchReadResponse;
@@ -272,6 +276,10 @@ pub struct LauncherSurface {
     clock: fn() -> chrono::NaiveDateTime,
     /// What the person asked for that is no result, until the host takes it.
     action: Option<LauncherAction>,
+    /// What was pasted and is no word to search for.
+    pasted: Option<std::sync::Arc<Pasted>>,
+    reading_clipboard: Option<Reading>,
+    paste_failed: bool,
     /// The host's words in the empty box, over the surface's own.
     placeholder: Option<String>,
     tooltip: Tooltip,

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **Words brought to a chat from outside it** — typed in the Launcher — put
-//! in its message box, and sent at once when that was what was asked for.
+//! **What is brought to a chat from outside it** — typed or pasted in the
+//! Launcher — put in its message box, and sent at once when that was what was
+//! asked for.
+
+use std::path::PathBuf;
 
 use super::*;
 
@@ -21,7 +24,45 @@ pub(crate) struct Asked {
     since: Instant,
 }
 
+/// What goes with the words.
+pub enum Brought {
+    Picture(koru_clipboard::PngBitmap),
+    /// A picture from the clipboard that somebody wrote to a file. It has no
+    /// name of its own.
+    PictureFile(PathBuf),
+    Files(Vec<PathBuf>),
+}
+
 impl ChatSurface {
+    /// Attach `brought` as soon as there is a chat to attach it to, just as if
+    /// it was pasted there.
+    pub fn bring(&mut self, brought: Brought) {
+        self.brought = Some(brought);
+    }
+
+    /// Whether something was brought that is not attached yet.
+    pub fn waits_for_brought(&self) -> bool {
+        self.brought.is_some()
+    }
+
+    /// Attach what was brought, once there is a chat. One that is not made yet
+    /// is made for it, and takes it when the service has it.
+    pub(crate) fn maintain_brought(&mut self) -> bool {
+        if self.brought.is_none() || self.transcript.is_none() || self.paste_after_create.is_some()
+        {
+            return false;
+        }
+        self.begin_attachment_paste()
+    }
+
+    /// Nobody here can look at it, which the chat says: the words wait for the
+    /// person to decide.
+    pub(crate) fn refuse_brought(&mut self) {
+        if self.brought.take().is_some() {
+            self.asked = None;
+        }
+    }
+
     /// Put `text` in the message box, with the caret after it. With `send` it
     /// goes as soon as the chat can send — and when it cannot, the words are
     /// where they were put and the chat says what is missing, as it does for
@@ -40,6 +81,13 @@ impl ChatSurface {
         self.words_keeper = Some(keeper);
     }
 
+    /// Still waiting: give the sending up once it has been too long.
+    fn asked_too_long_ago(&mut self, now: Instant) -> bool {
+        self.asked
+            .take_if(|asked| now.saturating_duration_since(asked.since) >= SEND_WITHIN);
+        false
+    }
+
     /// Send what was handed over, once there is something to send it to.
     pub(crate) fn maintain_asked(&mut self, now: Instant) -> bool {
         let Some(asked) = &self.asked else {
@@ -52,10 +100,12 @@ impl ChatSurface {
         }
         // The service has not said yet who answers here.
         if self.settings.is_none() && self.transcript.is_none() {
-            if now.saturating_duration_since(asked.since) >= SEND_WITHIN {
-                self.asked = None;
-            }
-            return false;
+            return self.asked_too_long_ago(now);
+        }
+        if let Some(chat) = self.shown_chat_id()
+            && (self.brought.is_some() || self.strips.storing(chat) > 0)
+        {
+            return self.asked_too_long_ago(now);
         }
         self.asked = None;
         self.send_composer()

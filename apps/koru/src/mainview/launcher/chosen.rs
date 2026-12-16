@@ -2,6 +2,9 @@
 
 //! What each choice in the Launcher opens, starts or makes.
 
+use koru_ai_ui::Brought;
+use koru_search_ui::{Pasted, PastedUse};
+
 use super::*;
 
 impl MainView {
@@ -38,6 +41,22 @@ impl MainView {
 
     /// Open, start or make what was chosen, where it was asked for.
     pub(in crate::mainview) fn choose(&mut self, choice: Choice, disposition: Disposition) -> bool {
+        // The Launcher stays, and waits for the Store.
+        let chatted = match choice {
+            Choice::Pasted {
+                ref pasted,
+                into: PastedUse::Chat,
+                ..
+            } => Some(pasted.clone()),
+            Choice::Pasted { pasted, into, note } => {
+                return self.keep_pasted(pasted, into, note, disposition);
+            }
+            Choice::StopSaving => {
+                self.stop_keeping();
+                return true;
+            }
+            _ => None,
+        };
         // A result opens in the window that has it, and the shell opens the
         // other windows: both are the shell's to route.
         let routed = matches!(&choice, Choice::Ask(PaneRequest::Navigate { .. }));
@@ -66,11 +85,14 @@ impl MainView {
         if !done && panel && self.search.is_none() {
             self.search = self.retained_search.take();
         }
+        if done && let Some(pasted) = chatted {
+            self.release_pasted(&pasted);
+        }
         done
     }
 
     /// Keep the panel for next time, closed.
-    fn put_search_away(&mut self) {
+    pub(super) fn put_search_away(&mut self) {
         if !self.search_only
             && let Some(search) = self.search.take()
         {
@@ -158,6 +180,8 @@ impl MainView {
                 item: NewItem::Chat,
                 ..
             } | Choice::Create(Create::Ask { .. })
+                | Choice::Pasted { .. }
+                | Choice::ChatWith { .. }
         );
         let done = self.carry_out(choice, beside);
         // Going to what is already in front changes nothing and is done all
@@ -209,6 +233,22 @@ impl MainView {
             Choice::Terminal { key, folder } => self.reopen_terminal(&key, folder),
             Choice::New { item, words } => self.start_new(item, words),
             Choice::Create(create) => self.create_from_words(create, beside),
+            Choice::Pasted { pasted, note, .. } => self.open_chat_about(&pasted, &note),
+            Choice::ChatWith {
+                words,
+                send,
+                attached,
+            } => {
+                self.dismiss_bots_empty();
+                let brought = match attached.picture {
+                    Some(picture) => Some(Brought::PictureFile(picture)),
+                    None if attached.files.is_empty() => None,
+                    None => Some(Brought::Files(attached.files)),
+                };
+                self.open_chat_with(words.as_deref(), send, brought)
+            }
+            // Done before anything is opened: see `choose`.
+            Choice::StopSaving => false,
             Choice::Command(command) => self.run_command(command),
             Choice::OpenTabs => self.cycle_tab(1),
         }
@@ -293,7 +333,7 @@ impl MainView {
         }
         match item {
             NewItem::Document => self.new_tab(),
-            NewItem::Chat => self.open_chat_with(words.as_deref(), false),
+            NewItem::Chat => self.open_chat_with(words.as_deref(), false, None),
             NewItem::Task => {
                 let page = self.task_page(self.default_list(), None);
                 self.new_task_in(page)
@@ -315,16 +355,39 @@ impl MainView {
         }
     }
 
+    /// A chat that has what was pasted. A note asks about it at once; without
+    /// one the chat waits for the words.
+    fn open_chat_about(&mut self, pasted: &Pasted, note: &str) -> bool {
+        self.dismiss_bots_empty();
+        let words = pasted.message(note);
+        let brought = match pasted {
+            Pasted::Picture(picture) => Some(Brought::Picture(picture.clone())),
+            Pasted::Files(files) => Some(Brought::Files(files.clone())),
+            Pasted::Text(_) => None,
+        };
+        let words = (!words.is_empty()).then_some(words);
+        self.open_chat_with(words.as_deref(), !note.is_empty(), brought)
+    }
+
     /// A new chat, with `words` in its message box — and on their way, when
-    /// that is what was asked for.
-    fn open_chat_with(&mut self, words: Option<&str>, send: bool) -> bool {
+    /// that is what was asked for — and `brought` beside them.
+    fn open_chat_with(
+        &mut self,
+        words: Option<&str>,
+        send: bool,
+        brought: Option<Brought>,
+    ) -> bool {
         if !self.open_ai_chat_tab() {
             return false;
         }
-        if let Some(words) = words
-            && let Some(chat) = self.tabs_mut().active_mut().view.chat_view_mut()
-        {
-            chat.dictation_surface_mut().hand_words(words, send);
+        if let Some(chat) = self.tabs_mut().active_mut().view.chat_view_mut() {
+            let chat = chat.dictation_surface_mut();
+            if let Some(words) = words {
+                chat.hand_words(words, send);
+            }
+            if let Some(brought) = brought {
+                chat.bring(brought);
+            }
         }
         true
     }
@@ -371,7 +434,7 @@ impl MainView {
             }
             Create::Ask { text } => {
                 self.dismiss_bots_empty();
-                self.open_chat_with(Some(&text), true)
+                self.open_chat_with(Some(&text), true, None)
             }
         }
     }
@@ -389,9 +452,10 @@ impl MainView {
         }
     }
 
-    /// Act on a choice that waited for its workspace. One a turn, in the order
+    /// Show what was saved, and act on a choice that waited for its workspace. One a turn, in the order
     /// they came, so that each finds the tab the last one left in front.
     pub(in crate::mainview) fn finish_waiting(&mut self, now: Instant) -> bool {
+        let kept = self.finish_keeping();
         self.launched.waiting.retain(|waiting| now < waiting.until);
         let Some(next) = self
             .launched
@@ -399,7 +463,7 @@ impl MainView {
             .iter()
             .position(|waiting| self.can_seat(&waiting.seat))
         else {
-            return false;
+            return kept;
         };
         let Waiting { seat, .. } = self.launched.waiting.remove(next);
         // A window opened for a task shows it, rather than only saving it.
@@ -425,10 +489,12 @@ impl MainView {
         }
     }
 
-    /// While a choice waits, the window looks again for what it waits for.
+    /// While a choice or a save waits, the window looks again for what it
+    /// waits for.
     pub(in crate::mainview) fn launcher_deadline(&self) -> Option<Instant> {
         const AGAIN: Duration = Duration::from_millis(50);
-        (!self.launched.waiting.is_empty()).then(|| Instant::now() + AGAIN)
+        let owed = !self.launched.waiting.is_empty() || !self.launched.keeping.is_empty();
+        owed.then(|| Instant::now() + AGAIN)
     }
 
     /// The document is open here already, so going to it opens no tab: it is

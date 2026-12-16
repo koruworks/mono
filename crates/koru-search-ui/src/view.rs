@@ -15,9 +15,9 @@ use koru_ui::el_leaves::KeyChipLeaf;
 use koru_ui::highlighted_text::valid_spans;
 
 use crate::elements::{
-    self, BODY_KEY, Band, Destination, Excerpt, Footer, Heading, HeadingAction, Lead, Link, Mark,
-    NotSentRow, OfferButton, OfferSpec, Page, Pin, Row, RowContent, Section, Spec, StartLine, Tile,
-    Words,
+    self, BODY_KEY, Band, Chip, Destination, Excerpt, Footer, Heading, HeadingAction, Lead, Link,
+    Mark, NotSentRow, OfferButton, OfferSpec, Page, Pin, Row, RowContent, Section, Spec, StartLine,
+    Tile, Words,
 };
 use crate::home::{ShownRecent, pin_parts};
 use crate::offer::band::offer_style;
@@ -41,6 +41,8 @@ pub(crate) enum Press {
     OpenTabs,
     /// Delete words no chat took.
     ThrowAway(usize),
+    /// Take out what was pasted.
+    RemovePasted,
     StopSaving,
 }
 
@@ -415,6 +417,9 @@ impl LauncherSurface {
     }
 
     fn placeholder_words(&self) -> String {
+        if self.pasted.is_some() {
+            return t(koru_i18n::current(), Word::LchAddNote).to_owned();
+        }
         self.placeholder
             .clone()
             .unwrap_or_else(|| t(koru_i18n::current(), Word::LchPlaceholder).to_owned())
@@ -453,19 +458,23 @@ impl LauncherSurface {
                     glyph: Some(icons::SPARKLE),
                 }]),
             ]
+        } else if self.pasted.is_some() {
+            self.pasted_sections(&mut build)
         } else if self.query.is_empty() {
             self.home_sections(&mut build)
         } else {
             self.answer_sections(&mut build)
         };
-        let offer = match self.progress {
-            Some(_) => None,
-            None => self.offer_spec(&mut build),
+        let offer = match self.view_mode() {
+            ViewMode::Progress | ViewMode::PastedAttachment => None,
+            _ => self.offer_spec(&mut build),
         };
         // A tab's start page ends with its own line, and looks nowhere yet.
         let footer = (self.progress.is_none()
             && !self.needs_profile()
-            && (self.frame == LauncherFrame::Compact || !self.query.is_empty()))
+            && (self.frame == LauncherFrame::Compact
+                || !self.query.is_empty()
+                || self.pasted.is_some()))
         .then(|| self.footer_spec());
         if footer.as_ref().is_some_and(|footer| footer.widen) {
             build.press(
@@ -481,7 +490,8 @@ impl LauncherSurface {
         }
         let spec = Spec {
             page: self.page_frame(),
-            typed: !self.query.is_empty(),
+            chip: self.pasted_chip(&mut build),
+            typed: !self.query.is_empty() || self.pasted.is_some(),
             sort_glyph: sort_glyph(self.sort),
             sort_name: fill(t(lang, Word::LchSort), &[sort_name(self.sort)]),
             sort_chosen: self.sort != DEFAULT_SORT,
@@ -1121,6 +1131,105 @@ impl LauncherSurface {
         }
     }
 
+    /// What stands before the words while something pasted is held.
+    fn pasted_chip(&mut self, build: &mut Builder) -> Option<Chip> {
+        const NAME_MAX: f32 = 200.0;
+        let pasted = self.pasted.clone()?;
+        let name = pasted.name();
+        build.press(elements::REMOVE_KEY, Press::RemovePasted);
+        Some(Chip {
+            glyph: pasted.glyph(),
+            shown: self
+                .engine
+                .elided(&name, theme::role::meta(), NAME_MAX)
+                .to_string(),
+            name,
+        })
+    }
+
+    /// What a pasted thing can become.
+    fn pasted_sections(&mut self, build: &mut Builder) -> Vec<Section> {
+        let Some(pasted) = self.pasted.clone() else {
+            return Vec::new();
+        };
+        let mut sections = vec![heading("pasted", pasted.heading())];
+        let rows = self.pasted_rows();
+        sections.push(Section::Rows(
+            rows.into_iter()
+                .map(|row| self.pasted_row(build, &pasted, row))
+                .collect(),
+        ));
+        if matches!(*pasted, Pasted::Files(_)) {
+            sections.push(Section::Note(
+                t(koru_i18n::current(), Word::LchStoredFilesNote).to_owned(),
+            ));
+        }
+        sections
+    }
+
+    fn pasted_row(&mut self, build: &mut Builder, pasted: &Pasted, row: PastedRow) -> Row {
+        let lang = koru_i18n::current();
+        let stop = Stop::Pasted(row);
+        let key = build.press(
+            ElKey::surface(elements::SURFACE, row.part()),
+            Press::Stop(stop),
+        );
+        // What it will be called, where that says more than the chip does.
+        let named = !self.note().is_empty() || matches!(pasted, Pasted::Text(_));
+        let (called, due) = match self.pasted_use(row) {
+            PastedUse::Document { title } if named => (title, None),
+            PastedUse::Task { title, due } if named => (title, due),
+            _ => (String::new(), None),
+        };
+        let due = due.map(|due| start::due_words(due, (self.clock)()));
+        let place = match row {
+            PastedRow::Task => self.tile_default(NewItem::Task),
+            PastedRow::Files => match self.home_name() {
+                Some(name) => fill(t(lang, Word::LchFilesOf), &[&name]),
+                None => String::new(),
+            },
+            PastedRow::Chat | PastedRow::Document => String::new(),
+        };
+        let title = t(lang, pasted.words(row));
+        let spoken = [title, &called, due.as_deref().unwrap_or_default(), &place]
+            .into_iter()
+            .filter(|words| !words.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let chord = row.item().and_then(|item| self.tile_chord(item));
+        let chord = self.chord_chip(chord);
+        let called = (!called.is_empty()).then(|| Excerpt {
+            lead: Lead::None,
+            words: Words::plain(called),
+        });
+        let content = self.row_content(
+            Mark::Glyph(row.glyph()),
+            Words::plain(title),
+            called,
+            due,
+            Words::plain(place),
+            chord,
+        );
+        Row {
+            key,
+            spoken,
+            selected: build.current == Some(stop),
+            waiting: false,
+            content: Some(content),
+        }
+    }
+
+    /// The workspace new things go to, by name.
+    fn home_name(&self) -> Option<String> {
+        match &self.scope {
+            SearchScope::Workspace { name, .. } => Some(name.clone()),
+            SearchScope::Global => {
+                let (_, workspace) = self.destination()?;
+                self.workspace_name(workspace)
+            }
+        }
+    }
+
     fn pins(&mut self, build: &mut Builder) -> Vec<Pin> {
         const TITLE_MAX: f32 = 140.0;
         let pins = self.pinned.clone();
@@ -1270,6 +1379,12 @@ impl LauncherSurface {
     /// What the keys do to the row they are on, while they are on one. The
     /// last search offered again says first how it is replaced.
     fn key_hint(&self) -> Option<String> {
+        if self.pasted.is_some() {
+            return Some(fill(
+                t(koru_i18n::current(), Word::LchPastedHint),
+                &[&tooltip_chord("↵")?, &tooltip_chord("Esc")?],
+            ));
+        }
         if self.query.is_empty() && !self.not_sent.is_empty() {
             return Some(fill(
                 t(koru_i18n::current(), Word::LchEscKeepsNotSent),

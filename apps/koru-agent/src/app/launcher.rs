@@ -10,10 +10,11 @@
 
 use std::time::Instant;
 
-use koru_agent_wire::{LauncherIntent, Push, SessionKind};
+use koru_agent_wire::{Attached, LauncherIntent, Push, SessionKind};
 use koru_api_client::{RecentItem, RecentKind};
 use koru_search_ui::{
-    Command, Create, Disposition, LauncherAction, LauncherHost, NewDefaults, NewItem, Target,
+    Command, Create, Disposition, LauncherAction, LauncherHost, NewDefaults, NewItem, Pasted,
+    PastedUse, Target,
 };
 use koru_session_protocol::ProfileKind;
 use koru_store_core::ids::{DocumentId, ProfileId, WorkspaceId};
@@ -219,6 +220,18 @@ fn defaults(
     }
 }
 
+/// What a chat that was not sent is listed as: its words, or else what goes
+/// with it.
+fn words_of(prompt: &ChatPrompt) -> String {
+    if !prompt.prompt.is_empty() {
+        prompt.prompt.clone()
+    } else if prompt.picture {
+        koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchPastedImage).to_owned()
+    } else {
+        Pasted::Files(prompt.files.clone()).name()
+    }
+}
+
 /// What an action of the overlay asks for. `home` is where new things go;
 /// `window` is the workspace of the profile's window, for what opens in one.
 /// `None` is something only a window offers, or an id nobody can read.
@@ -240,6 +253,7 @@ fn chosen(action: LauncherAction, home: Option<Home>, window: Option<Home>) -> O
             place,
             prompt: prompt.clone(),
             auto_send,
+            attached: Attached::default(),
         })
     };
     let new_bot = || start(home, &|place| LauncherIntent::NewBot { place });
@@ -257,7 +271,7 @@ fn chosen(action: LauncherAction, home: Option<Home>, window: Option<Home>) -> O
             ..
         } => chat(Some(text), true),
         // Made here, with no window: see `captured`.
-        LauncherAction::Create { .. } => None,
+        LauncherAction::Create { .. } | LauncherAction::Pasted { .. } => None,
         LauncherAction::Command { command, .. } => match command {
             Command::NewShell => terminal(SessionKind::Shell, None, None),
             Command::NewAgentTerminal => terminal(SessionKind::Agent, None, None),
@@ -401,7 +415,7 @@ impl Agent {
             .filter_map(|record| match &record.what {
                 Captured::ChatPrompt(prompt) => Some(koru_search_ui::NotSent {
                     id: record.id.to_string(),
-                    words: prompt.prompt.clone(),
+                    words: words_of(prompt),
                     workspace: record.workspace_id,
                 }),
                 Captured::Task(_) => None,
@@ -510,6 +524,21 @@ impl Agent {
                 self.make(home?, create, disposition);
                 None
             }
+            LauncherAction::Pasted {
+                pasted,
+                into: PastedUse::Chat,
+                note,
+                ..
+            } => self.ask_about(home?, &pasted, &note),
+            LauncherAction::Pasted {
+                pasted,
+                into,
+                note,
+                disposition,
+            } => {
+                self.save_pasted(home?, &pasted, into, note, disposition);
+                None
+            }
             LauncherAction::StopSaving => {
                 self.stop_saving();
                 None
@@ -532,19 +561,63 @@ impl Agent {
     fn send_again(&mut self, id: &str) -> Option<Chosen> {
         let record = self.launching.prompts.get(Uuid::parse_str(id).ok()?)?;
         let record = record.clone();
+        self.ask(record)
+    }
+
+    /// A chat that has what was pasted. With a note it is asked at once;
+    /// without one it waits for the words.
+    fn ask_about(
+        &mut self,
+        (profile, workspace): Home,
+        pasted: &Pasted,
+        note: &str,
+    ) -> Option<Chosen> {
+        let mut prompt = ChatPrompt {
+            prompt: pasted.message(note),
+            auto_send: !note.is_empty(),
+            agent_key: None,
+            picture: false,
+            files: Vec::new(),
+            state: PromptState::PendingDelivery,
+        };
+        let mut picture = None;
+        match pasted {
+            Pasted::Picture(shown) => {
+                prompt.picture = true;
+                picture = Some(&shown.bytes);
+            }
+            Pasted::Files(files) => prompt.files.clone_from(files),
+            Pasted::Text(_) => {}
+        }
+        let record = Record::new(profile, workspace, Captured::ChatPrompt(prompt));
+        if let Some(png) = picture
+            && let Err(error) = self.launching.spool.write_picture(record.id, png)
+        {
+            self.not_kept(&error);
+            return None;
+        }
+        self.ask(record)
+    }
+
+    /// The chat `record` is for, once the disk has it.
+    fn ask(&mut self, record: Record) -> Option<Chosen> {
         let Captured::ChatPrompt(prompt) = &record.what else {
             return None;
         };
         let home = (record.profile_id, record.workspace_id);
-        let chosen = Chosen::Start(
-            home,
-            record.id,
-            LauncherIntent::NewChat {
-                place: place(home),
-                prompt: Some(prompt.prompt.clone()),
-                auto_send: prompt.auto_send,
+        let picture = prompt
+            .picture
+            .then(|| self.launching.spool.picture(record.id));
+        let intent = LauncherIntent::NewChat {
+            place: place(home),
+            prompt: (!prompt.prompt.is_empty()).then(|| prompt.prompt.clone()),
+            auto_send: prompt.auto_send,
+            attached: Attached {
+                picture,
+                files: prompt.files.clone(),
             },
-        );
+        };
+        let chosen = Chosen::Start(home, record.id, intent);
         self.keep(record).then_some(chosen)
     }
 
@@ -569,6 +642,8 @@ impl Agent {
                 prompt: prompt.clone(),
                 auto_send: *auto_send,
                 agent_key: None,
+                picture: false,
+                files: Vec::new(),
                 state: PromptState::PendingDelivery,
             }),
         );
@@ -582,6 +657,11 @@ impl Agent {
         let Err(error) = self.launching.prompts.send(record, Instant::now()) else {
             return true;
         };
+        self.not_kept(&error);
+        false
+    }
+
+    fn not_kept(&mut self, error: &std::io::Error) {
         tracing::warn!(error = %error.kind(), "a chat's words could not be kept");
         if let Some(surface) = self.overlay.as_mut() {
             let lang = koru_i18n::current();
@@ -589,7 +669,6 @@ impl Agent {
                 koru_i18n::t(lang, koru_i18n::Key::LchNotKept).to_owned(),
             ));
         }
-        false
     }
 
     /// Where the profile's window is, which is where its settings and other

@@ -7,6 +7,7 @@ pub(crate) mod everywhere;
 mod home;
 mod host_rows;
 mod input;
+pub(crate) mod pasted;
 pub(crate) mod pending;
 mod reads;
 mod results;

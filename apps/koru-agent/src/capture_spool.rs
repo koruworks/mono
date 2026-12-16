@@ -101,6 +101,12 @@ pub struct ChatPrompt {
     /// The agent it is for. Absent for the one new chats start with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_key: Option<String>,
+    /// A pasted picture goes with it: the file beside this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picture: bool,
+    /// Copied files that go with it, where they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<PathBuf>,
     pub state: PromptState,
 }
 
@@ -162,6 +168,17 @@ impl Spool {
         self.folder.join(format!("{id}.json"))
     }
 
+    /// Where the picture that goes with `id` is.
+    pub fn picture(&self, id: Uuid) -> PathBuf {
+        self.folder.join(format!("{id}.png"))
+    }
+
+    /// Put the picture for `id` on the disk, before its record: one without a
+    /// record is swept away when the Agent starts.
+    pub fn write_picture(&self, id: Uuid, png: &[u8]) -> io::Result<()> {
+        self.put(id, &self.picture(id), png)
+    }
+
     /// Put `record` on the disk, whole or not at all. An error means nothing
     /// was kept, and whoever asked must keep what was typed.
     pub fn write(&self, record: &Record) -> io::Result<()> {
@@ -172,14 +189,18 @@ impl Spool {
                 "longer than one capture may be",
             ));
         }
+        self.put(record.id, &self.path(record.id), &bytes)
+    }
+
+    fn put(&self, id: Uuid, path: &Path, bytes: &[u8]) -> io::Result<()> {
         create_private(&self.folder)?;
-        let partial = self.folder.join(format!("{}.tmp", record.id));
+        let partial = self.folder.join(format!("{id}.tmp"));
         let written = (|| {
             let mut file = std::fs::File::create(&partial)?;
-            file.write_all(&bytes)?;
+            file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
-            std::fs::rename(&partial, self.path(record.id))
+            std::fs::rename(&partial, path)
         })();
         if written.is_err() {
             let _ = std::fs::remove_file(&partial);
@@ -189,7 +210,7 @@ impl Spool {
 
     /// What `id` held is where it belongs, or nobody wants it.
     pub fn remove(&self, id: Uuid) {
-        let _ = std::fs::remove_file(self.folder.join(format!("{id}.png")));
+        let _ = std::fs::remove_file(self.picture(id));
         if let Err(error) = std::fs::remove_file(self.path(id))
             && error.kind() != io::ErrorKind::NotFound
         {

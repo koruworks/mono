@@ -7382,6 +7382,7 @@ dependencies = [
  "koru-ai-core",
  "koru-api-client",
  "koru-channel",
+ "koru-clipboard",
  "koru-draw",
  "koru-env",
  "koru-features",

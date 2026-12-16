@@ -1363,3 +1363,62 @@ fn the_composers_pictures_step_in_the_viewer() {
         vec![Some(first), Some(second)]
     );
 }
+
+/// **A question from the Launcher waits for its picture**: both go together,
+/// once the picture is stored.
+#[test]
+fn a_question_is_sent_with_the_picture_that_was_brought() {
+    for brought in [
+        Brought::Picture(png(8, 4)),
+        Brought::PictureFile("0b1c.png".into()),
+    ] {
+        let (mut surface, chat, commands) = surface_with_agent_chat();
+        surface.hand_words("what is this?", true);
+        surface.bring(brought);
+        assert!(surface.maintain_brought());
+        let now = Instant::now();
+        surface.maintain_asked(now);
+        assert!(
+            !commands
+                .try_iter()
+                .any(|one| matches!(one, Command::Send(_)))
+        );
+
+        let [draft] = surface.strip() else {
+            panic!("one picture is attached");
+        };
+        let draft = draft.clone();
+        assert!(draft.file_name.starts_with("screenshot-"), "never its id");
+        surface.attachment_work.inject(stored(chat, &draft));
+        surface.maintain_attachments();
+        assert!(surface.maintain_asked(now));
+        let sent = commands.iter().find_map(|command| match command {
+            Command::Send(request) => Some(request),
+            _ => None,
+        });
+        let sent = sent.expect("both go");
+        assert_eq!(sent.markdown, "what is this?");
+        assert_eq!(sent.attachment_ids, [draft.id]);
+    }
+}
+
+/// The chat cannot look at it: nothing is sent without it, and the words are
+/// still there.
+#[test]
+fn a_chat_that_takes_no_files_keeps_the_question() {
+    let mut surface = ChatSurface::new();
+    let (reader, commands, _updates) = Reader::test_pair();
+    surface.reader = Some(reader);
+    surface.transcript = Some(agent_transcript(AiProviderId::OPENAI));
+    surface.hand_words("what is this?", true);
+    surface.bring(Brought::Files(vec![path("plan.pdf")]));
+    surface.maintain_brought();
+    surface.maintain_asked(Instant::now());
+    assert!(
+        !commands
+            .try_iter()
+            .any(|one| matches!(one, Command::Send(_)))
+    );
+    assert_eq!(surface.composer.text(), "what is this?");
+    assert!(surface.status.is_some());
+}

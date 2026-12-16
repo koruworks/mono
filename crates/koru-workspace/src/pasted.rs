@@ -9,8 +9,8 @@
 //! task.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use koru_core::attributes::Priority;
@@ -37,8 +37,8 @@ const RETRY_MOST: Duration = Duration::from_secs(2);
 /// How often a written task looks for the Store's answer.
 const POLL: Duration = Duration::from_millis(15);
 
-/// What was on the clipboard.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What was on the clipboard. An empty text is a page with its title alone.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     /// A picture, as PNG, and the name it gets when it becomes a file.
     Picture {
@@ -52,7 +52,7 @@ pub enum Content {
 }
 
 /// What it becomes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Into {
     /// Files of the workspace. Text has no use for this.
     Files {
@@ -74,7 +74,7 @@ pub enum Into {
     },
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Saved {
     /// The new document, or the tasks document the task is in.
     pub document: Option<DocumentId>,
@@ -89,13 +89,30 @@ pub struct Saved {
     pub refused: Vec<ImportWarning>,
 }
 
-#[derive(Debug)]
+/// Names are what somebody wrote, and `{:?}` is how they would reach a log.
+impl std::fmt::Debug for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (files, refused) = (self.files.len(), self.refused.len());
+        write!(f, "Saved({files} files, {refused} refused)")
+    }
+}
+
 pub enum Failure {
     /// Asked to. Something may have been stored all the same.
     Stopped,
     /// None of it can be stored, and why. Nothing was written.
     Refused(Vec<ImportWarning>),
     Failed(Error),
+}
+
+impl std::fmt::Debug for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => f.write_str("Stopped"),
+            Self::Refused(all) => write!(f, "Refused({})", all.len()),
+            Self::Failed(error) => write!(f, "Failed({:?})", error.code),
+        }
+    }
 }
 
 impl From<Error> for Failure {
@@ -155,6 +172,47 @@ pub fn save(
         }
         std::thread::sleep(pause);
         pause = (pause * 2).min(RETRY_MOST);
+    }
+}
+
+/// A [`save`] on a thread of its own. Dropping it changes nothing: it goes on
+/// to its end.
+pub struct Saving {
+    stop: Arc<AtomicBool>,
+}
+
+impl Saving {
+    /// `done` hears once how it ended, unless it was [stopped](Self::stop).
+    pub fn start(
+        connect: ClientFactory,
+        workspace: WorkspaceId,
+        content: Content,
+        into: Into,
+        done: impl FnOnce(Result<Saved, Failure>) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::Builder::new()
+            .name("koru-launcher-save".into())
+            .spawn(move || {
+                match save(&connect, workspace, &content, &into, &stopped) {
+                    Err(Failure::Stopped) => {}
+                    ended => {
+                        // The code alone: the rest may name what was pasted.
+                        if let Err(Failure::Failed(error)) = &ended {
+                            tracing::warn!(code = ?error.code, "the Launcher could not save");
+                        }
+                        done(ended);
+                    }
+                }
+            })?;
+        Ok(Self { stop })
+    }
+
+    /// Send nothing that was not sent yet. A request may be on its way, so
+    /// what it carries may be stored all the same.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -323,7 +381,7 @@ impl Work<'_> {
             .insert(Parent::Root, Node::document(title).map_err(shape)?)
             .map_err(tasks::internal)?;
         write_body(&mut doc, root, title, body)?;
-        if !matches!(body, Body::Text(_)) {
+        if !matches!(body, Body::Text(text) if !text.is_empty()) {
             // A row to go on writing in.
             doc.insert(Parent::Node(root), Node::paragraph("").map_err(shape)?)
                 .map_err(tasks::internal)?;
@@ -473,6 +531,7 @@ fn write_body(
                     .map_err(tasks::internal)?;
             }
         }
+        Body::Text("") => {}
         Body::Text(text) => {
             koru_import_markdown::insert_pasted(doc, parent, without_title(text, title))
                 .map_err(|error| Error::new(Code::InvalidRequest, error.to_string()))?;

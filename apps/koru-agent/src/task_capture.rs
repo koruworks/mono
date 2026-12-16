@@ -57,6 +57,22 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    /// For a task that was saved with something pasted under it.
+    pub fn of(
+        id: Uuid,
+        (profile, workspace): (ProfileId, WorkspaceId),
+        saved: &koru_workspace::pasted::Saved,
+    ) -> Option<Self> {
+        Some(Self {
+            id,
+            profile,
+            workspace,
+            document: saved.document?,
+            list: saved.list.clone(),
+            planted: (**saved.task.as_ref()?).clone(),
+        })
+    }
+
     pub fn node(&self) -> NodeId {
         self.planted.node()
     }
@@ -275,7 +291,7 @@ impl Worker {
         match self.save(&mut record) {
             Ok(receipt) => {
                 self.spool.remove(id);
-                self.remember(&receipt);
+                remember(&self.connect, &receipt);
                 (self.report)(CaptureEvent::Saved(Box::new(receipt)));
                 None
             }
@@ -445,19 +461,19 @@ impl Worker {
         session.leave();
         Ok(removed)
     }
+}
 
-    /// It is the newest thing in Recent. Only a list on this computer: not
-    /// being able to write it changes nothing about the task.
-    fn remember(&self, receipt: &Receipt) {
-        let Ok(client) = (self.connect)() else { return };
-        let _ = client.record_recent(&koru_api_client::RecordRecent {
-            kind: koru_api_client::RecentKind::Task,
-            profile_id: receipt.profile,
-            workspace_id: Some(receipt.workspace),
-            target_id: receipt.document.to_storage(),
-            sub_id: Some(receipt.node().to_storage()),
-        });
-    }
+/// It is the newest thing in Recent. Only a list on this computer: not
+/// being able to write it changes nothing about the task.
+pub(crate) fn remember(connect: &ClientFactory, receipt: &Receipt) {
+    let Ok(client) = connect() else { return };
+    let _ = client.record_recent(&koru_api_client::RecordRecent {
+        kind: koru_api_client::RecentKind::Task,
+        profile_id: receipt.profile,
+        workspace_id: Some(receipt.workspace),
+        target_id: receipt.document.to_storage(),
+        sub_id: Some(receipt.node().to_storage()),
+    });
 }
 
 fn plant(

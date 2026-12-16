@@ -101,6 +101,10 @@ impl LauncherSurface {
         self.host_warning
             .as_deref()
             .or_else(|| self.unavailable.as_deref())
+            .or_else(|| {
+                self.paste_failed
+                    .then(|| koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchPasteFailed))
+            })
     }
 
     /// A surface that queries the store at `root`, which is what a host launched
@@ -229,6 +233,9 @@ impl LauncherSurface {
             settled_query: String::new(),
             clock: || chrono::Local::now().naive_local(),
             action: None,
+            pasted: None,
+            reading_clipboard: None,
+            paste_failed: false,
             placeholder: None,
             tooltip: Tooltip::default(),
             exiting: ExitList::new(),
@@ -349,7 +356,9 @@ impl LauncherSurface {
 
     /// What was typed has been made into something here: the box is empty
     /// again, and the words are not offered as the last search.
+    /// Nothing pasted is held any more either.
     pub fn clear_words(&mut self) {
+        self.pasted = None;
         self.forget_captured();
         self.set_query_text("");
         self.refresh();
@@ -398,7 +407,8 @@ impl LauncherSurface {
 
     pub fn maintenance_deadline(&self) -> Option<Instant> {
         let now = Instant::now();
-        let read = (self.pending_read.is_some() || self.pending_catalog).then(|| now + READ_POLL);
+        let read = (self.pending_read.is_some() || self.pending_catalog || self.reads_clipboard())
+            .then(|| now + READ_POLL);
         // **The slide needs a wake as well as an `animating`.** One host reads
         // `animating`, the other only asks for a deadline — so a step that
         // announced itself in one place and not the other would slide in
@@ -437,7 +447,8 @@ impl LauncherSurface {
                 self.offer.asked();
             }
         }
-        let mut changed = self.apply_ready_reads() || self.tooltip.maintain(now) || sliding;
+        let mut changed = self.poll_clipboard();
+        changed |= self.apply_ready_reads() || self.tooltip.maintain(now) || sliding;
         let searching = self.searching_for_long();
         changed |= searching != self.said_searching;
         self.said_searching = searching;

@@ -1338,7 +1338,15 @@ impl MainView {
                     if open {
                         self.view_added_task(landed.document, node, target);
                     } else {
-                        self.say_task_saved(&title, &place, landed, node, target);
+                        let said =
+                            koru_i18n::t(crate::format::lang(), koru_i18n::Key::LchTaskSaved);
+                        self.offer_saved_task(
+                            koru_i18n::fill(said, &[&title, &place]),
+                            landed.document,
+                            node,
+                            target,
+                            landed.planted.clone(),
+                        );
                     }
                     changed = true;
                 }
@@ -1353,35 +1361,30 @@ impl MainView {
         changed
     }
 
-    /// *Task “Buy milk” saved to Inbox — Open · Undo*.
-    fn say_task_saved(
+    /// `said` is *Task “Buy milk” saved to Inbox*: with *Open*, and *Undo*
+    /// while there is something to take back.
+    pub(super) fn offer_saved_task(
         &mut self,
-        title: &str,
-        place: &str,
-        landed: &koru_workspace_host::tasks::Landed,
+        said: String,
+        document: koru_core::DocumentId,
         node: NodeId,
         target: RailTarget,
+        planted: Option<Box<koru_workspace::tasks::PlantedTask>>,
     ) {
         use koru_i18n::{Key, t};
         let lang = crate::format::lang();
-        let message = koru_i18n::fill(t(lang, Key::LchTaskSaved), &[title, place]);
-        let mut toast = koru_ui::Toast::new(
-            message,
-            Some(t(lang, Key::ReminderNotificationOpen)),
-            std::time::Instant::now(),
-        );
-        if landed.planted.is_some() {
+        let open = Some(t(lang, Key::ReminderNotificationOpen));
+        let mut toast = koru_ui::Toast::new(said, open, std::time::Instant::now());
+        if planted.is_some() {
             toast = toast.with_secondary(t(lang, Key::TrashUndo));
         }
-        self.toast = Some((
-            toast,
-            super::ToastPayload::TaskSaved {
-                document: landed.document,
-                node,
-                target,
-                planted: landed.planted.clone(),
-            },
-        ));
+        let payload = super::ToastPayload::TaskSaved {
+            document,
+            node,
+            target,
+            planted,
+        };
+        self.toast = Some((toast, payload));
     }
 
     /// Whether *Undo* took the task back, or found it changed and kept it.

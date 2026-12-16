@@ -25,6 +25,7 @@ impl LauncherSurface {
         self.query.key(&mut self.engine, key, text, mods);
         // Whatever the key did, the words are the person's own now.
         self.remembered = false;
+        self.paste_failed = false;
         let changed = self.query.raw_text() != before;
         if debug_input {
             koru_ui::keys::debug::write(format_args!(
@@ -50,6 +51,10 @@ impl LauncherSurface {
     /// key, paste, completion, or a final dictation transcript.
     pub(crate) fn query_changed(&mut self, before: &str) {
         self.remembered = false;
+        // The words are a note about something pasted, and no search.
+        if self.pasted.is_some() {
+            return;
+        }
         self.note_query(before);
         self.match_offers();
         self.reset_selection();
@@ -121,6 +126,8 @@ impl LauncherSurface {
                 self.close_filter_completion();
             } else if self.menu != SearchMenu::None {
                 self.menu = SearchMenu::None;
+            } else if self.pasted.is_some() {
+                self.detach();
             } else if !self.query.is_empty() {
                 self.settle_query();
                 self.set_query_text("");
@@ -158,7 +165,26 @@ impl LauncherSurface {
         }
         if let Some(item) = self.chord_item(key, text, mods) {
             self.menu = SearchMenu::None;
-            self.start(item, Disposition::CurrentWindow);
+            if self.pasted.is_some() {
+                self.pasted_chord(item, Disposition::CurrentWindow);
+            } else {
+                self.start(item, Disposition::CurrentWindow);
+            }
+            return true;
+        }
+        if koru_keys::registry::get(koru_keys::ShortcutId::Paste)
+            .chord
+            .matches(key, text, mods)
+            && self.paste()
+        {
+            return true;
+        }
+        if matches!(key, Key::Named(NamedKey::Backspace))
+            && self.pasted.is_some()
+            && self.query.caret() == 0
+            && !self.query.has_selection()
+        {
+            self.detach();
             return true;
         }
         if (mods.control_key() || mods.super_key())
@@ -416,6 +442,7 @@ impl LauncherSurface {
             }
             Press::Destination => self.open_menu(SearchMenu::Destinations),
             Press::ThrowAway(at) => self.act_on_not_sent(at, false),
+            Press::RemovePasted => self.detach(),
             Press::StopSaving => self.action = Some(LauncherAction::StopSaving),
             Press::SetUp => self.action = Some(LauncherAction::SetUp),
             Press::Reset => self.reset_filters(),

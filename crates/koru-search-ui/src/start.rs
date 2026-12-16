@@ -359,7 +359,7 @@ impl LauncherSurface {
 }
 
 /// `words` as a task: its title, and the date at its end.
-fn task_of(words: &str, now: chrono::NaiveDateTime) -> Create {
+pub(crate) fn task_of(words: &str, now: chrono::NaiveDateTime) -> Create {
     use koru_ui::dates::{phrase_language, typed_date_order};
     static ORDER: OnceLock<koru_when::DateOrder> = OnceLock::new();
     let order = *ORDER.get_or_init(|| {
@@ -388,7 +388,7 @@ fn task_of(words: &str, now: chrono::NaiveDateTime) -> Create {
 
 /// A due date on a chip: today and tomorrow by name, another day as a date,
 /// and the time when there is one.
-fn due_words(due: koru_when::When, now: chrono::NaiveDateTime) -> String {
+pub(crate) fn due_words(due: koru_when::When, now: chrono::NaiveDateTime) -> String {
     use chrono::{Datelike, Timelike};
     let lang = koru_i18n::current();
     let (day, time) = match due {

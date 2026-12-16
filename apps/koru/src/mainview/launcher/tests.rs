@@ -16,11 +16,11 @@ use super::*;
 use crate::mainview::ToastPayload;
 use crate::mainview::harness::*;
 
-const NONE: ModifiersState = ModifiersState::empty();
+pub(super) const NONE: ModifiersState = ModifiersState::empty();
 
 /// A window on a workspace that has a name, as one that has finished opening
 /// is: a container with none shows no tiles.
-fn placed() -> (MainView, Workspace) {
+pub(super) fn placed() -> (MainView, Workspace) {
     let (mut v, w) = container();
     stand_on(&mut v, &w, ProfileId::new());
     (v, w)
@@ -40,7 +40,7 @@ fn primary() -> ModifiersState {
     }
 }
 
-fn press(v: &mut MainView, w: &mut Workspace, key: &Key, mods: ModifiersState) -> bool {
+pub(super) fn press(v: &mut MainView, w: &mut Workspace, key: &Key, mods: ModifiersState) -> bool {
     let text = match key {
         Key::Character(text) => Some(text.to_string()),
         _ => None,
@@ -55,7 +55,7 @@ fn write(v: &mut MainView, w: &mut Workspace, words: &str) {
 }
 
 /// The Launcher the keyboard is on.
-fn surface(v: &mut MainView) -> &mut crate::search::SearchSurface {
+pub(super) fn surface(v: &mut MainView) -> &mut crate::search::SearchSurface {
     if v.search.is_some() {
         return v.search.as_mut().expect("just checked");
     }
@@ -352,6 +352,7 @@ fn a_chat_from_outside_answers_when_it_shows_the_words_and_when_it_closes() {
                 place,
                 prompt: Some("what did the vet say?".into()),
                 auto_send,
+                attached: Default::default(),
             },
         );
         assert!(own_window);

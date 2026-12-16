@@ -133,6 +133,10 @@ impl LauncherSurface {
     }
 
     pub(crate) fn refresh(&mut self) {
+        // The words are a note about something pasted: nothing is looked for.
+        if self.pasted.is_some() {
+            return;
+        }
         self.request_seq = self.request_seq.wrapping_add(1);
         // Empty workspace scope means *every partition the index knows*. Do
         // not issue that query before the catalog can name archived and softly

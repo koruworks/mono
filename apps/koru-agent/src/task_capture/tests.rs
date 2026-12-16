@@ -543,32 +543,30 @@ fn a_named_document_waits_for_the_store_and_is_made_once() {
     let desk = Desk::new();
     desk.wire.cut.store(true, Ordering::Relaxed);
     let (told, heard) = std::sync::mpsc::channel();
-    let save = crate::document_save::DocumentSave::start(
+    let document = DocumentId::new();
+    let _save = koru_workspace::pasted::Saving::start(
         desk.connect.clone(),
         desk.workspace,
-        "Plans".into(),
-        move |document, stored| told.send((document, stored)).unwrap(),
+        koru_workspace::pasted::Content::Text(String::new()),
+        koru_workspace::pasted::Into::Document {
+            id: document,
+            title: "Plans".into(),
+        },
+        move |ended| told.send(ended.is_ok()).unwrap(),
     )
     .unwrap();
     assert!(heard.recv_timeout(Duration::from_millis(300)).is_err());
     desk.wire.cut.store(false, Ordering::Relaxed);
-    let answer = heard.recv_timeout(Duration::from_secs(20)).unwrap();
-    assert_eq!(answer, (save.document, true));
+    assert!(heard.recv_timeout(Duration::from_secs(20)).unwrap());
 
     let client = (desk.direct)().unwrap();
-    // Asked again, as after an answer that was lost.
-    koru_workspace::create_document_with_id(&client, desk.workspace, save.document, "Plans")
-        .unwrap();
     let listed = client.store().documents(desk.workspace).unwrap();
     let plans: Vec<_> = listed
         .iter()
         .filter(|entry| entry.title == "Plans")
         .collect();
-    assert!(matches!(&plans[..], [entry] if entry.id == save.document));
-    let snapshot = client
-        .store()
-        .snapshot(desk.workspace, save.document)
-        .unwrap();
+    assert!(matches!(&plans[..], [entry] if entry.id == document));
+    let snapshot = client.store().snapshot(desk.workspace, document).unwrap();
     let doc = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
     let roots = doc.children(Parent::Root).unwrap();
     assert_eq!(roots.len(), 1);
@@ -581,11 +579,16 @@ fn a_named_document_that_was_stopped_is_not_made() {
     let desk = Desk::new();
     desk.wire.cut.store(true, Ordering::Relaxed);
     let (told, heard) = std::sync::mpsc::channel();
-    let save = crate::document_save::DocumentSave::start(
+    let document = DocumentId::new();
+    let save = koru_workspace::pasted::Saving::start(
         desk.connect.clone(),
         desk.workspace,
-        "Plans".into(),
-        move |document, stored| told.send((document, stored)).unwrap(),
+        koru_workspace::pasted::Content::Text(String::new()),
+        koru_workspace::pasted::Into::Document {
+            id: document,
+            title: "Plans".into(),
+        },
+        move |ended| told.send(ended.is_ok()).unwrap(),
     )
     .unwrap();
     save.stop();

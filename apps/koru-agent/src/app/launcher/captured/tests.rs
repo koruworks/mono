@@ -230,76 +230,169 @@ fn elsewhere_a_task_that_takes_long_is_said_for_longer() {
     assert!(desk.agent.overlay.is_none());
 }
 
-/// A save that is started and never answered.
-fn a_save() -> DocumentSave {
-    let refused = || {
-        Err(koru_store_core::errors::Error::new(
-            koru_store_core::errors::Code::StoreUnreachable,
-            "not started",
-        ))
-    };
-    DocumentSave::start(
-        std::sync::Arc::new(refused),
-        WorkspaceId::new(),
-        "Plans".into(),
-        |_, _| {},
-    )
-    .unwrap()
+fn a_document() -> Into {
+    Into::Document {
+        id: DocumentId::new(),
+        title: "Plans".into(),
+    }
+}
+
+fn some_files() -> Into {
+    Into::Files { note: None }
+}
+
+fn too_large(name: &str) -> ImportWarning {
+    ImportWarning {
+        source: name.into(),
+        subject: None,
+        code: Some(ImportWarningCode::FileExceedsSizeLimit),
+        arguments: vec![name.into()],
+        message: String::new(),
+    }
+}
+
+impl Desk {
+    /// The overlay waits for a save that nobody has answered yet.
+    fn waiting_for(&mut self, into: Into, pasted: bool) -> Uuid {
+        let id = Uuid::new_v4();
+        if pasted {
+            let surface = self.agent.overlay.as_mut().unwrap();
+            surface.attach(Pasted::Files(vec!["plan.pdf".into()]));
+        }
+        self.agent.store_running = Some(true);
+        self.agent.wait_for(Awaited {
+            id,
+            home: self.home,
+            into,
+            name: "Plans".into(),
+            pasted,
+            open: false,
+            display: None,
+            save: None,
+        });
+        id
+    }
+
+    fn warning(&self) -> Option<&str> {
+        self.agent.overlay.as_ref()?.host_warning()
+    }
+
+    /// What was pasted is still in the overlay.
+    fn holds_it(&self) -> bool {
+        let overlay = self.agent.overlay.as_ref();
+        overlay.is_some_and(|surface| !surface.is_saving() && surface.attached().is_some())
+    }
 }
 
 /// The words are in the Launcher until the Store has them: clicking elsewhere
 /// and pressing its shortcut leave it open.
 #[test]
-fn the_launcher_stays_while_a_document_is_saved_and_then_opens_it() {
-    let mut desk = Desk::new(true);
-    let save = a_save();
-    let document = save.document;
-    desk.agent.store_running = Some(true);
-    desk.agent.wait_for_document(desk.home, "Plans", save);
-    assert!(desk.said().is_some_and(|said| said.contains("“Plans”")));
-    desk.agent.ignore_blur_until = None;
-    desk.agent.focus_changed(false);
-    desk.agent
-        .wake(AgentEvent::Hotkey(crate::event::HotkeyPress::Search {
-            trigger: winit::keyboard::KeyCode::KeyK,
-        }));
-    assert!(desk.agent.overlay.is_some());
-    assert!(!desk.agent.document_saved(DocumentId::new(), true));
-    assert!(desk.agent.document_saved(document, true));
-    assert!(desk.agent.overlay.is_none());
-    assert!(matches!(
-        desk.opening(),
-        Some(LauncherIntent::OpenDocument { document: id, .. }) if *id == document.to_storage()
-    ));
+fn the_launcher_stays_while_something_is_saved_and_then_opens_it() {
+    for pasted in [false, true] {
+        let mut desk = Desk::new(true);
+        let into = a_document();
+        let id = desk.waiting_for(into.clone(), pasted);
+        assert!(desk.said().is_some_and(|said| said.contains("“Plans”")));
+        desk.agent.ignore_blur_until = None;
+        desk.agent.focus_changed(false);
+        desk.agent
+            .wake(AgentEvent::Hotkey(crate::event::HotkeyPress::Search {
+                trigger: winit::keyboard::KeyCode::KeyK,
+            }));
+        assert!(desk.agent.overlay.is_some());
+        let saved = Ok(Saved::default());
+        assert!(!desk.agent.launcher_saved(Uuid::new_v4(), &saved));
+        assert!(desk.agent.launcher_saved(id, &saved));
+        assert!(desk.agent.overlay.is_none());
+        let Into::Document { id: document, .. } = into else {
+            unreachable!()
+        };
+        assert!(matches!(
+            desk.opening(),
+            Some(LauncherIntent::OpenDocument { document: id, .. }) if *id == document.to_storage()
+        ));
+    }
 }
 
 /// Stopping says honestly what it could not undo, and nothing opens later.
 #[test]
 fn stopping_a_save_leaves_the_launcher_with_the_words() {
-    let mut desk = Desk::new(true);
-    let save = a_save();
-    let document = save.document;
-    desk.agent.wait_for_document(desk.home, "Plans", save);
-    desk.agent.stop_saving();
-    let surface = desk.agent.overlay.as_ref().unwrap();
-    assert!(!surface.is_saving());
-    assert_eq!(surface.host_warning(), Some(word(Word::LchSavingStopped)));
-    assert!(!desk.agent.document_saved(document, true));
-    assert!(desk.agent.overlay.is_some() && desk.opening().is_none());
+    for (pasted, words) in [
+        (false, Word::LchSavingStopped),
+        (true, Word::LchPastedSavingStopped),
+    ] {
+        let mut desk = Desk::new(true);
+        let id = desk.waiting_for(a_document(), pasted);
+        desk.agent.stop_saving();
+        assert_eq!(desk.warning(), Some(word(words)));
+        assert_eq!(desk.holds_it(), pasted);
+        assert!(!desk.agent.launcher_saved(id, &Ok(Saved::default())));
+        assert!(desk.agent.overlay.is_some() && desk.opening().is_none());
+    }
 }
 
 #[test]
-fn a_document_the_store_refuses_is_said_not_to_be_saved() {
+fn what_the_store_refuses_is_said_not_to_be_saved() {
+    for (pasted, words) in [
+        (false, Word::LchDocumentNotSaved),
+        (true, Word::LchPastedNotSaved),
+    ] {
+        let mut desk = Desk::new(true);
+        let id = desk.waiting_for(a_document(), pasted);
+        let error = koru_store_core::errors::Error::new(
+            koru_store_core::errors::Code::WorkspaceNotFound,
+            "gone",
+        );
+        let refused = Err(Failure::Failed(error));
+        assert!(desk.agent.launcher_saved(id, &refused));
+        assert_eq!(desk.warning(), Some(word(words)));
+        assert_eq!(desk.holds_it(), pasted);
+    }
+}
+
+/// None of the files can be stored: they are named, and nothing is closed.
+#[test]
+fn files_that_cannot_be_stored_are_named() {
     let mut desk = Desk::new(true);
-    let save = a_save();
-    let document = save.document;
-    desk.agent.wait_for_document(desk.home, "Plans", save);
-    assert!(desk.agent.document_saved(document, false));
-    let surface = desk.agent.overlay.as_ref().unwrap();
-    assert_eq!(
-        surface.host_warning(),
-        Some(word(Word::LchDocumentNotSaved))
+    let id = desk.waiting_for(some_files(), true);
+    let refused = Err(Failure::Refused(vec![too_large("movie.mkv")]));
+    desk.agent.launcher_saved(id, &refused);
+    assert!(
+        desk.warning()
+            .is_some_and(|said| said.contains("movie.mkv"))
     );
+    assert!(desk.holds_it());
+}
+
+/// The Launcher closes, so the one left out is named in what it says last.
+#[test]
+fn files_are_said_to_be_saved_with_the_one_that_was_not() {
+    let named = |name: &str| (koru_core::DocumentId::new(), name.to_owned());
+    for (files, refused, says) in [
+        (vec![named("plan.pdf")], vec![], "“plan.pdf” is in Files"),
+        (
+            vec![named("plan.pdf"), named("list.txt")],
+            vec![too_large("movie.mkv")],
+            "2 files are in Files",
+        ),
+    ] {
+        for toasts in [true, false] {
+            let mut desk = Desk::new(toasts);
+            let id = desk.waiting_for(some_files(), true);
+            let partly = !refused.is_empty();
+            let saved = Ok(Saved {
+                files: files.clone(),
+                refused: refused.clone(),
+                ..Saved::default()
+            });
+            desk.agent.launcher_saved(id, &saved);
+            assert_eq!(desk.agent.overlay.is_none(), toasts);
+            let said = if toasts { desk.toast() } else { desk.said() };
+            let said = said.expect("it is said");
+            assert!(said.starts_with(says), "{said}");
+            assert_eq!(said.contains("movie.mkv"), partly);
+        }
+    }
 }
 
 #[test]

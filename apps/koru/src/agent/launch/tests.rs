@@ -14,6 +14,7 @@ fn chat() -> LauncherIntent {
         },
         prompt: Some("what did the vet say?".into()),
         auto_send: false,
+        attached: Default::default(),
     }
 }
 

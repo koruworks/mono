@@ -64,7 +64,7 @@ pub use cloud_inventory::{
 };
 pub use cloud_plan::{CloudPlanPayload, MAX_CLOUD_PLAN_BYTES};
 mod launcher;
-pub use launcher::{AckState, LauncherIntent, Place, SessionKind};
+pub use launcher::{AckState, Attached, LauncherIntent, Place, SessionKind};
 
 use serde::{Deserialize, Serialize};
 

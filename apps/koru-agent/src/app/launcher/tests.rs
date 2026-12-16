@@ -357,6 +357,7 @@ fn a_question() -> LauncherIntent {
         },
         prompt: Some("what is due".into()),
         auto_send: true,
+        attached: Attached::default(),
     }
 }
 
@@ -487,4 +488,82 @@ fn words_that_were_not_sent_are_sent_again_or_thrown_away() {
     assert_eq!(press(&mut agent, NamedKey::Delete), None);
     assert_eq!(on_the_disk(&agent), 0);
     assert_eq!(press(&mut agent, NamedKey::Enter), None, "the row is gone");
+}
+
+/// **A pasted picture is on the disk with the question about it**, goes to the
+/// window as a file, and is gone when the chat is done with it.
+#[test]
+fn a_picture_waits_on_the_disk_with_its_question() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = agent_at(root.path());
+    agent.open_overlay();
+    let picture = Pasted::Picture(koru_search_ui::PngBitmap {
+        width: 4,
+        height: 3,
+        bytes: b"a picture".to_vec(),
+    });
+    for (note, prompt) in [("what is this?", Some("what is this?")), ("", None)] {
+        let chosen = agent.ask_about(home(), &picture, note);
+        let Some(Chosen::Start(_, id, intent)) = &chosen else {
+            panic!("a chat is started");
+        };
+        let LauncherIntent::NewChat {
+            prompt: words,
+            auto_send,
+            attached,
+            ..
+        } = intent
+        else {
+            panic!("a chat is started");
+        };
+        assert_eq!(words.as_deref(), prompt);
+        assert_eq!(
+            *auto_send,
+            prompt.is_some(),
+            "nothing is asked without words"
+        );
+        let file = attached.picture.clone().expect("it goes along");
+        assert_eq!(std::fs::read(&file).unwrap(), b"a picture");
+
+        // No window ever comes: it is offered again, whole.
+        let id = id.to_string();
+        agent.launching.prompts.undelivered(&id);
+        let again = agent.send_again(&id);
+        assert_eq!(again, chosen);
+        agent.launching.prompts.undelivered(&id);
+        agent.feed_overlay();
+        agent.launching.prompts.done(&id);
+        assert!(!file.exists());
+    }
+    assert_eq!(on_the_disk(&agent), 0);
+}
+
+#[test]
+fn a_chat_without_words_is_listed_as_what_goes_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = agent_at(root.path());
+    agent.open_overlay();
+    let files = Pasted::Files(vec!["plan.pdf".into()]);
+    let mut seen = Vec::new();
+    for (pasted, note, words) in [
+        (&files, "", "plan.pdf"),
+        (&files, "sign this?", "sign this?"),
+        (
+            &Pasted::Text("a\nb\nc".into()),
+            "short?",
+            "short?\n\na\nb\nc",
+        ),
+    ] {
+        agent.ask_about(home(), pasted, note).expect("it is kept");
+        let record = Spool::beside(&agent.paths.store_dir())
+            .open()
+            .into_iter()
+            .find(|record| !seen.contains(&record.id))
+            .expect("it is kept");
+        let Captured::ChatPrompt(prompt) = &record.what else {
+            panic!("a chat's words");
+        };
+        assert_eq!(words_of(prompt), words);
+        seen.push(record.id);
+    }
 }

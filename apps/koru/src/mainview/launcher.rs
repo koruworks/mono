@@ -33,6 +33,7 @@ use crate::search::{Choice, Feed};
 pub(crate) mod arrived;
 mod chosen;
 pub(crate) mod host;
+mod pasted;
 #[cfg(test)]
 mod tests;
 
@@ -46,6 +47,8 @@ pub(super) struct Launched {
     windows: Vec<Option<Seat>>,
     /// Choices this window cannot act on yet, in the order they came.
     waiting: Vec<Waiting>,
+    /// What was pasted and is on its way to the Store.
+    keeping: Vec<pasted::Keeping>,
     /// The agent a terminal was last started with here.
     pub(super) last_agent: Option<String>,
 }

@@ -101,6 +101,10 @@ impl LauncherSurface {
     /// Put the last search back in the field, selected: typing replaces it and
     /// moving the caret goes on with it. A new tab starts empty.
     pub(crate) fn offer_last_query(&mut self) {
+        // What is in the field is a note about something pasted.
+        if self.pasted.is_some() {
+            return;
+        }
         if let Some(query) = session_query() {
             self.last_query = query;
         }

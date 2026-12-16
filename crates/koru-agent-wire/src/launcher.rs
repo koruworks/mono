@@ -11,6 +11,8 @@
 //! it crosses this channel and never a command line, and why [`Debug`] is
 //! written by hand below.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 /// How far an intent got. Two signals, because *it is on screen* and *it is
@@ -42,6 +44,34 @@ pub enum SessionKind {
     Agent,
 }
 
+/// What was pasted for a chat, as files on this computer. The Agent keeps the
+/// picture until the chat is [`AckState::Done`] with it.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attached {
+    /// A picture that was on the clipboard, as a PNG file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PathBuf>,
+    /// Files that were copied, where they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<PathBuf>,
+}
+
+/// How many, and never which: a path names its owner.
+impl std::fmt::Debug for Attached {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Attached")
+            .field("picture", &self.picture.is_some())
+            .field("files", &self.files.len())
+            .finish()
+    }
+}
+
+impl Attached {
+    pub fn is_empty(&self) -> bool {
+        self.picture.is_none() && self.files.is_empty()
+    }
+}
+
 /// One thing started in the Launcher.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -67,6 +97,9 @@ pub enum LauncherIntent {
         place: Place,
         prompt: Option<String>,
         auto_send: bool,
+        /// What goes with it.
+        #[serde(default, skip_serializing_if = "Attached::is_empty")]
+        attached: Attached,
     },
     /// The Tasks page, with the caret in its *Add a task* row.
     NewTask {

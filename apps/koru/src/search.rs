@@ -27,6 +27,8 @@
 //! location and reads current Trash state there. A workspace-level result keeps
 //! its profile/workspace because that workspace itself is the destination.
 
+use std::sync::Arc;
+
 use koru_core::{NodeId, ProfileId, WorkspaceId};
 use koru_window::WindowRequest;
 use koru_workspace_host::{PaneRequest, SearchTargetDisposition, View};
@@ -78,6 +80,20 @@ pub(crate) enum Choice {
         words: Option<String>,
     },
     Create(koru_search_ui::Create),
+    /// Something pasted, and what it becomes.
+    Pasted {
+        pasted: Arc<koru_search_ui::Pasted>,
+        into: koru_search_ui::PastedUse,
+        note: String,
+    },
+    /// A chat that was started outside Koru, with files.
+    ChatWith {
+        words: Option<String>,
+        send: bool,
+        attached: koru_agent_wire::Attached,
+    },
+    /// Do not go on saving what was pasted.
+    StopSaving,
     Command(koru_search_ui::Command),
     /// The list of open tabs.
     OpenTabs,
@@ -221,6 +237,16 @@ impl SearchSurface {
                     create,
                     disposition,
                 } => Some((Choice::Create(create), disposition)),
+                LauncherAction::Pasted {
+                    pasted,
+                    into,
+                    note,
+                    disposition,
+                } => Some((Choice::Pasted { pasted, into, note }, disposition)),
+                LauncherAction::StopSaving => Some((
+                    Choice::StopSaving,
+                    koru_search_ui::Disposition::CurrentWindow,
+                )),
                 LauncherAction::Command {
                     command,
                     disposition,
@@ -233,8 +259,7 @@ impl SearchSurface {
                 LauncherAction::Destination { .. }
                 | LauncherAction::SetUp
                 | LauncherAction::SendAgain { .. }
-                | LauncherAction::ThrowAway { .. }
-                | LauncherAction::StopSaving => None,
+                | LauncherAction::ThrowAway { .. } => None,
                 LauncherAction::OpenTabs => {
                     Some((Choice::OpenTabs, koru_search_ui::Disposition::CurrentWindow))
                 }
@@ -277,6 +302,40 @@ impl SearchSurface {
     /// What was typed has been made into something: an empty box again.
     pub(crate) fn clear_words(&mut self) {
         self.surface.clear_words();
+    }
+
+    /// Whether `pasted` is what stands beside the words here.
+    pub(crate) fn holds(&self, pasted: &Arc<koru_search_ui::Pasted>) -> bool {
+        self.surface.holds(pasted)
+    }
+
+    /// Hold it, as after a paste.
+    #[cfg(test)]
+    pub(crate) fn attach(&mut self, pasted: koru_search_ui::Pasted) {
+        self.surface.attach(pasted);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pasted(&self) -> Option<Arc<koru_search_ui::Pasted>> {
+        self.surface.attached().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn warning(&self) -> Option<&str> {
+        self.surface.host_warning()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_saving(&self) -> bool {
+        self.surface.is_saving()
+    }
+
+    pub(crate) fn set_progress(&mut self, progress: Option<koru_search_ui::Progress>) {
+        self.surface.set_progress(progress);
+    }
+
+    pub(crate) fn set_warning(&mut self, warning: Option<String>) {
+        self.surface.set_host_warning(warning);
     }
 
     /// When Recent was last cleared, and whose.
@@ -653,7 +712,9 @@ fn disposition_of(target: &koru_search_ui::Target) -> koru_search_ui::Dispositio
     }
 }
 
-fn host_disposition(disposition: koru_search_ui::Disposition) -> SearchTargetDisposition {
+pub(crate) fn host_disposition(
+    disposition: koru_search_ui::Disposition,
+) -> SearchTargetDisposition {
     match disposition {
         // Only a surface hosted in the app asks for a split, and the window
         // answers that one itself.

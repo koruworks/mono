@@ -25,6 +25,8 @@ pub(crate) enum Stop {
     Trailing(usize),
     /// Something the typed words can become.
     Create(usize),
+    /// Something a pasted thing can become.
+    Pasted(PastedRow),
     /// A search made before.
     RecentQuery(usize),
 }
@@ -35,6 +37,10 @@ impl LauncherSurface {
         let each = |count: usize, stop: fn(usize) -> Stop| (0..count).map(move |at| vec![stop(at)]);
         if self.needs_profile() || self.progress.is_some() {
             return Vec::new();
+        }
+        if self.pasted.is_some() {
+            let rows = self.pasted_rows().into_iter();
+            return rows.map(|row| vec![Stop::Pasted(row)]).collect();
         }
         if !self.query.is_empty() {
             return each(self.leading.len(), Stop::Leading)
