@@ -6589,8 +6589,7 @@ impl ExploreView {
     }
 
     /// A right-click on the apps rail: workspace tiles open their workspace
-    /// menu and the profile tile opens the current profile's menu. Works with
-    /// the sidebar pane expanded or collapsed.
+    /// menu and the profile tile opens the current profile's menu.
     pub fn apps_rail_context_menu(&mut self, rail: Rect, x: f32, y: f32) -> Outcome {
         match self.rail_hit(rail, x, y) {
             Some(apps_rail::Hit::Workspace(workspace)) => Outcome::WorkspaceMenu {

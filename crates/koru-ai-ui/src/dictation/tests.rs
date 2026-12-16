@@ -15,9 +15,54 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::*;
 
+fn transcript() -> koru_ai_wire::ChatTranscript {
+    let now = koru_ai_core::Timestamp::from_millis(1);
+    let chat_id = koru_ai_core::ChatId::new();
+    koru_ai_wire::ChatTranscript {
+        active_attempt: None,
+        sources: Vec::new(),
+        chat: koru_ai_core::Chat {
+            id: chat_id,
+            title: "Test chat".into(),
+            private: false,
+            current_model: koru_ai_core::ModelSelection {
+                provider: koru_ai_core::AiProviderId::parse(koru_ai_core::AiProviderId::OPENAI)
+                    .unwrap(),
+                requested_model: "gpt-test".into(),
+                default_reasoning: koru_ai_core::ReasoningChoice::Default,
+            },
+            branched_from: None,
+            agent_working_folder: None,
+            agent_mode: None,
+            agent_fast: None,
+            pinned_at: None,
+            profile_id: None,
+            bot: None,
+            created_at: now,
+            updated_at: now,
+        },
+        tool_policy: koru_ai_core::ChatToolPolicy {
+            chat_id,
+            mode: koru_ai_core::ToolMode::Manual,
+            workspace_ids: Vec::new(),
+        },
+        tool_activities: Vec::new(),
+        notices: Vec::new(),
+        messages: Vec::new(),
+        blocks: Vec::new(),
+        pinned_documents: Vec::new(),
+        feedback: Vec::new(),
+        usage: Vec::new(),
+        reasoning_control: None,
+        agent_commands: None,
+        attachments: Vec::new(),
+    }
+}
+
 fn surface() -> ChatSurface {
     let mut surface = ChatSurface::new();
     surface.validated_ready = true;
+    surface.transcript = Some(transcript());
     surface.offer_dictation(true);
     surface.composer_rect();
     surface
@@ -349,6 +394,10 @@ fn stop_and_send_are_disabled_while_finishing() {
         assert!(composer.begin_composition(()));
         composer.update_composition((), "Some spoken words");
     }
+    assert!(
+        surface.dictation_send_enabled(),
+        "send enabled once words stream in"
+    );
     surface.show_dictation(
         Some(DictationShown {
             finishing: true,

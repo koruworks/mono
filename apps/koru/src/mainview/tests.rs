@@ -6935,6 +6935,7 @@ fn the_three_zoom_actions_each_ask_the_shell_for_their_own_move() {
 
 #[test]
 fn window_theme_segments_change_the_shared_preference_without_closing() {
+    let _theme = crate::tests::lock_theme();
     crate::tests::with_menu(true, || {
         let original = theme::theme_preference();
         let (mut v, mut workspace) = container();
@@ -7060,6 +7061,7 @@ fn a_readout_or_a_dimmed_zoom_control_does_nothing_and_keeps_the_menu() {
 /// minus sign, and teaching the wrong key would be worse than teaching none.
 #[test]
 fn hovering_a_zoom_control_teaches_what_it_does_and_its_chord() {
+    let _theme = crate::tests::lock_theme();
     crate::tests::with_menu(true, || {
         use koru_keys::ShortcutId;
         let before = theme::zoom();
@@ -7637,10 +7639,10 @@ fn a_right_click_on_the_floor_chip_opens_the_open_workspaces_menu() {
 }
 
 /// **A right-click on the rail's profile tile opens the profile menu** —
-/// whether the sidebar pane is open or collapsed — offering Rename,
-/// Change Icon & Color, and Settings. Settings opens the Profile settings page,
-/// Change Icon & Color opens the profile icon/color panel, and Rename opens
-/// the Profile settings page with the name input focused and selected.
+/// offering Rename, Change Icon & Color, and Settings. Settings opens the
+/// Profile settings page, Change Icon & Color opens the profile icon/color
+/// panel, and Rename opens the Profile settings page with the name input
+/// focused and selected. Collapsing the sidebar hides the rail with it.
 #[test]
 fn a_right_click_on_the_profile_tile_opens_the_profile_menu() {
     use crate::mainview::context_menu::{MenuAction, MenuSubject};
@@ -7662,18 +7664,14 @@ fn a_right_click_on_the_profile_tile_opens_the_profile_menu() {
         "the profiles popover did not open"
     );
 
-    // Sidebar collapsed: right-clicking the rail's profile tile still works.
+    // Sidebar collapsed: the rail hides with it, so right-clicking the old
+    // tile position does not open a profile menu.
     v.menu = None;
     v.toggle_sidebar();
     assert!(!v.sidebar.is_open());
-    let (px, py) = v.explore.apps_rail_rects(v.rail_area()).profile.centre();
-    assert!(v.context_menu(&mut w.ws, px, py));
-    let menu = v
-        .menu
-        .as_ref()
-        .expect("profile menu with sidebar collapsed");
-    assert_eq!(menu.subject, MenuSubject::Profile(id));
-    assert_eq!(menu.items(), context_menu::profile_items().as_slice());
+    assert_eq!(v.rail_area().w, 0.0, "rail hides with the collapsed pane");
+    assert!(!v.context_menu(&mut w.ws, px, py));
+    assert!(v.menu.is_none());
 
     // Settings opens the Profile settings page.
     v.menu = None;

@@ -659,12 +659,21 @@ fn ctrl_shift_a_assigns_document_paragraph_title_and_selected_task() {
                 Node::paragraph("Draft the rollout plan").unwrap(),
             )
             .unwrap();
-        if let super::super::TabView::Leaf(leaf) = view.active_view() {
+        let para_row = if let super::super::TabView::Leaf(leaf) = view.active_view() {
             leaf.set_viewport(900., 640.);
             View::adopt(leaf, &workspace.ws);
             leaf.view_mut().active = true;
-            leaf.place_caret_at(1, 5);
-        }
+            let row = leaf
+                .body()
+                .rows
+                .iter()
+                .position(|r| r.id == para)
+                .expect("inserted paragraph row");
+            leaf.place_caret_at(row, 5);
+            row
+        } else {
+            panic!("expected document leaf");
+        };
 
         // Caret in paragraph -> paragraph assignment anchored near caret, not stale pointer.
         assert!(view.key(
@@ -707,8 +716,8 @@ fn ctrl_shift_a_assigns_document_paragraph_title_and_selected_task() {
 
         // Open right-click context menu is dismissed and replaced by the picker.
         if let super::super::TabView::Leaf(leaf) = view.active_view() {
-            leaf.place_caret_at(1, 0);
-            let y = leaf.body().rows[1].y + 2.0;
+            leaf.place_caret_at(para_row, 0);
+            let y = leaf.body().rows[para_row].y + 2.0;
             assert!(View::context_menu(leaf, &mut workspace.ws, 200.0, y));
             assert!(leaf.menu_open());
         }

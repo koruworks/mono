@@ -13752,9 +13752,8 @@ impl View for MainView {
                 true
             }
             // A library row's menu — the same one its `…` opens, anchored at
-            // the cursor rather than under a button. Check the rail directly so
-            // right-clicking workspace and profile tiles still works when the
-            // sidebar pane is collapsed.
+            // the cursor rather than under a button. Route rail hits directly
+            // to the apps rail, matching `mouse_down` and `mouse_move`.
             Hit::Sidebar => {
                 self.refresh_explore(ws, true);
                 if self.rail_area().contains(x, y) {
