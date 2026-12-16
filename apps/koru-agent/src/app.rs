@@ -5821,10 +5821,28 @@ impl Agent {
                     // A stable code and developer text, never something to show
                     // a person -- the rule the store's own API follows, and the
                     // one `koru_voice::ErrorCode` follows on the other side.
-                    Err(error) => Response::Failed {
-                        code: error.code().to_string(),
-                        message: error.to_string(),
-                    },
+                    // Log the stable code here too: the shell's ensure ask is
+                    // fire-and-forget, so without this a missing or broken
+                    // sibling binary leaves zero trace in koru-agent.log.
+                    Err(error) => {
+                        if matches!(error, service::VoiceServiceError::Disabled(..)) {
+                            tracing::debug!(
+                                target: "koru::voice",
+                                code = error.code(),
+                                "voice worker is disabled"
+                            );
+                        } else {
+                            tracing::warn!(
+                                target: "koru::voice",
+                                code = error.code(),
+                                "agent could not ensure the voice worker"
+                            );
+                        }
+                        Response::Failed {
+                            code: error.code().to_string(),
+                            message: error.to_string(),
+                        }
+                    }
                 };
                 if let Some((sender, id)) = reply {
                     let _ = sender.send(FromAgent::Response { id, body });

@@ -80,7 +80,20 @@ fn the_container_chords_resolve() {
     );
     assert_eq!(resolve(&ch("t"), Some("t"), PRIMARY), Some(Chord::NewTab));
     assert_eq!(resolve(&ch("n"), Some("n"), PRIMARY), Some(Chord::New));
-    assert_eq!(resolve(&ch("a"), Some("a"), PRIMARY_SHIFT), None);
+    assert_eq!(
+        resolve(&ch("a"), Some("a"), PRIMARY_SHIFT),
+        Some(Chord::AssignToBot)
+    );
+    assert_eq!(
+        resolve(&ch("a"), Some("a"), PRIMARY),
+        None,
+        "plain Ctrl+A belongs to the editor's Select all and must fall through"
+    );
+    assert_eq!(
+        resolve(&ch("\u{01}"), Some("\u{01}"), PRIMARY_SHIFT),
+        Some(Chord::AssignToBot),
+        "Windows control-code form of Ctrl+Shift+A"
+    );
     assert_eq!(resolve(&ch("w"), Some("w"), PRIMARY), Some(Chord::CloseTab));
     assert_eq!(resolve(&ch("k"), Some("k"), PRIMARY), Some(Chord::Search));
     assert_eq!(
@@ -471,6 +484,11 @@ fn hidden_surfaces_chords_fall_through() {
             "reminders"
         );
         assert_eq!(
+            resolve(&ch("a"), Some("a"), PRIMARY_SHIFT),
+            None,
+            "assign to bot"
+        );
+        assert_eq!(
             resolve(&ch("k"), Some("k"), PRIMARY_ALT),
             None,
             "Cloud details"
@@ -491,6 +509,19 @@ fn hidden_surfaces_chords_fall_through() {
             assert_eq!(
                 resolve(&ch("j"), Some("j"), PRIMARY_SHIFT),
                 Some(Chord::ToggleAi)
+            );
+            assert_eq!(resolve(&ch("a"), Some("a"), PRIMARY_SHIFT), None);
+        },
+    );
+    koru_features::testing::with(
+        koru_features::Features {
+            agents: true,
+            ..koru_features::Features::ALL_OFF
+        },
+        || {
+            assert_eq!(
+                resolve(&ch("a"), Some("a"), PRIMARY_SHIFT),
+                Some(Chord::AssignToBot)
             );
         },
     );

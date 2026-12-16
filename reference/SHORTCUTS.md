@@ -73,6 +73,7 @@ Chords are shown as this platform writes them.
 | `F6` | Focus window controls |
 | `Shift+F6` | Focus window controls, backwards |
 | `Ctrl+Shift+R` | Reminders |
+| `Ctrl+Shift+A` | Assign to Bot |
 | `Ctrl+S` | Save or rename a snapshot |
 | `Ctrl+M` | Move to… |
 | `Ctrl+Enter` | Delegate the work |

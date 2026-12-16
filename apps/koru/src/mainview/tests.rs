@@ -1890,8 +1890,8 @@ fn ctrl_t_opens_the_new_menu_and_ctrl_w_closes_a_tab() {
     assert_eq!(v.tabs().len(), before - 1);
 }
 
-/// **Ctrl+N opens the New… launcher**; Ctrl+Shift+A,
-/// the old Add… chord, opens nothing.
+/// **Ctrl+N opens the New… launcher**; Ctrl+Shift+A is Assign to Bot,
+/// so on the Welcome tab it opens neither the launcher nor a menu.
 #[test]
 fn ctrl_n_opens_the_launcher() {
     let (mut v, mut workspace) = container();
@@ -7629,6 +7629,144 @@ fn a_right_click_on_the_floor_chip_opens_the_open_workspaces_menu() {
         context_menu::workspace_items(false, false, false).as_slice()
     );
     assert!(!v.explore.popover_open(), "the chip's page was not opened");
+}
+
+/// **A right-click on the rail's profile tile opens the profile menu** —
+/// whether the sidebar pane is open or collapsed — offering Rename,
+/// Change Icon & Color, and Settings. Settings opens the Profile settings page,
+/// Change Icon & Color opens the profile icon/color panel, and Rename opens
+/// the Profile settings page with the name input focused and selected.
+#[test]
+fn a_right_click_on_the_profile_tile_opens_the_profile_menu() {
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    use crate::manage::Page;
+    let (mut v, mut w, profiles) = with_summary_open();
+    let id = profiles[0].id;
+    v.explore.close_popover();
+    v.explore
+        .advance_popover(std::time::Instant::now() + std::time::Duration::from_secs(1));
+
+    // Sidebar open: right-clicking the profile tile opens the profile menu.
+    let (px, py) = v.explore.apps_rail_rects(v.rail_area()).profile.centre();
+    assert!(v.context_menu(&mut w.ws, px, py));
+    let menu = v.menu.as_ref().expect("the profile menu opened");
+    assert_eq!(menu.subject, MenuSubject::Profile(id));
+    assert_eq!(menu.items(), context_menu::profile_items().as_slice());
+    assert!(
+        !v.explore.popover_open(),
+        "the profiles popover did not open"
+    );
+
+    // Sidebar collapsed: right-clicking the rail's profile tile still works.
+    v.menu = None;
+    v.toggle_sidebar();
+    assert!(!v.sidebar.is_open());
+    let (px, py) = v.explore.apps_rail_rects(v.rail_area()).profile.centre();
+    assert!(v.context_menu(&mut w.ws, px, py));
+    let menu = v
+        .menu
+        .as_ref()
+        .expect("profile menu with sidebar collapsed");
+    assert_eq!(menu.subject, MenuSubject::Profile(id));
+    assert_eq!(menu.items(), context_menu::profile_items().as_slice());
+
+    // Settings opens the Profile settings page.
+    v.menu = None;
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(id), MenuAction::ProfileSettings));
+    assert_eq!(
+        v.manage_view().expect("manage tab opened").page(),
+        Some(Page::Profile(id))
+    );
+
+    // Change Icon & Color opens the profile icon/color modal.
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(id), MenuAction::ChangeIconAndColor));
+    assert!(v.workspace_icon.is_some(), "profile icon/color modal");
+    v.workspace_icon = None;
+
+    // Rename from outside Settings opens the Profile settings page with the
+    // name input anchored, focused, and all-selected so typing replaces it.
+    assert!(v.open_welcome_tab());
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(id), MenuAction::Rename));
+    assert_eq!(
+        v.manage_view().expect("manage tab opened").page(),
+        Some(Page::Profile(id))
+    );
+    assert!(matches!(
+        v.workspace_rename.as_ref().map(|r| r.target),
+        Some(RenameTarget::Profile(target)) if target == id
+    ));
+    assert!(
+        v.workspace_rename_row().is_some(),
+        "rename input anchored over the profile settings header"
+    );
+    while v.take_pane_request().is_some() {}
+    for letter in ["W", "o", "r", "k"] {
+        assert!(v.key(&mut w.ws, &ch(letter), Some(letter), NONE));
+    }
+    assert!(v.key(
+        &mut w.ws,
+        &Key::Named(winit::keyboard::NamedKey::Enter),
+        None,
+        NONE
+    ));
+    assert!(v.workspace_rename.is_none());
+    assert_eq!(
+        v.take_pane_request(),
+        Some(PaneRequest::RenameProfile(id, "Work".into()))
+    );
+}
+
+/// **A right-click on a Profile row in the Profiles popover opens its menu**
+/// over the page, highlighting that row. Rename keeps the popover open with
+/// the inline field over that row; Settings closes the popover and opens that
+/// profile's settings page.
+#[test]
+fn a_right_click_on_a_profile_row_in_the_popover_opens_its_menu() {
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    use crate::manage::Page;
+    use crate::panes::explore::{PopoverKind, PopoverRow};
+    let (mut v, mut w, profiles) = with_summary_open();
+    let theirs = profiles[1].id;
+    v.explore.open_popover(PopoverKind::Profiles);
+    let area = v.explore_popover_area();
+    let vp = v.viewport;
+    let (_, r) = v
+        .explore
+        .popover_rects(area, vp)
+        .into_iter()
+        .find(|(row, _)| *row == PopoverRow::Profile(1))
+        .expect("the second profile row");
+    let (x, y) = (r.x + r.w * 0.4, r.centre().1);
+    assert!(v.context_menu(&mut w.ws, x, y));
+    let menu = v.menu.as_ref().expect("the profile menu opened");
+    assert_eq!(menu.subject, MenuSubject::Profile(theirs));
+    assert_eq!(menu.items(), context_menu::profile_items().as_slice());
+    assert!(v.explore.popover_open(), "the page stays under the menu");
+    let row_index = v
+        .explore
+        .popover_rects(area, vp)
+        .iter()
+        .position(|(row, _)| *row == PopoverRow::Profile(1));
+    assert_eq!(v.explore.popover_hover(), row_index, "the row is lit");
+
+    // Rename keeps the popover open and anchors over that Profile row.
+    v.menu = None;
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(theirs), MenuAction::Rename));
+    assert!(v.explore.popover_open(), "popover stays for inline rename");
+    assert!(matches!(
+        v.workspace_rename.as_ref().map(|r| r.target),
+        Some(RenameTarget::Profile(target)) if target == theirs
+    ));
+    assert!(v.workspace_rename_row().is_some());
+    v.workspace_rename = None;
+
+    // Settings closes the popover and opens that profile's settings page.
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(theirs), MenuAction::ProfileSettings));
+    assert!(!v.explore.popover_open(), "Settings closes the popover");
+    assert_eq!(
+        v.manage_view().expect("manage tab opened").page(),
+        Some(Page::Profile(theirs))
+    );
 }
 
 /// **The floor's `…` opens the workspace's menu** (the review's artboard, E60):

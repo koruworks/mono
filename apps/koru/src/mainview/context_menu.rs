@@ -76,6 +76,10 @@ pub enum MenuSubject {
     Help,
     Tab(usize),
     Workspace(WorkspaceId),
+    /// A right-click on the rail's profile tile or a Profile row in the
+    /// switcher popover. Identified by id for [`Workspace`](Self::Workspace)'s
+    /// reason.
+    Profile(koru_core::ProfileId),
     /// A right-click in the Agents navigator: a project row's menu, or —
     /// `project: None` — empty tree space and the Unassigned bucket, which
     /// offer only *New session*. The id, never a row index: the tree is a
@@ -509,6 +513,8 @@ pub enum MenuAction {
     OpenDocumentInNewWindow,
     Rename,
     ChangeIconAndColor,
+    /// Open the Profile settings page for the right-clicked Profile.
+    ProfileSettings,
     Pin,
     Unpin,
     Export,
@@ -1719,6 +1725,9 @@ impl MenuAction {
                 ));
             }
             MenuAction::ChangeIconAndColor => "Change Icon & Color",
+            MenuAction::ProfileSettings => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SettingsTab)
+            }
             MenuAction::Pin => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1920,7 +1929,9 @@ impl MenuAction {
             MenuAction::ViewOpenTabs => Some("Ctrl+Tab".to_string()),
             MenuAction::WindowSnapLeft => cfg!(windows).then(|| "Win+Left".to_string()),
             MenuAction::WindowSnapRight => cfg!(windows).then(|| "Win+Right".to_string()),
-            _ => self.shortcut_id().map(koru_keys::label_of),
+            _ => self
+                .shortcut_id()
+                .and_then(|id| koru_keys::show_hint(id, koru_keys::Section::Menu)),
         }
     }
 
@@ -1946,6 +1957,7 @@ impl MenuAction {
             MenuAction::Rename | MenuAction::ScheduleRename => ShortcutId::RenameDocument,
             MenuAction::RevealInExplore => ShortcutId::ToggleExplore,
             MenuAction::MoveTo | MenuAction::MoveNodesTo(_) => ShortcutId::MoveDocument,
+            MenuAction::AssignTask => ShortcutId::AssignToBot,
             MenuAction::WindowAlwaysOnTop | MenuAction::WindowUnpinTop => ShortcutId::PinWindow,
             MenuAction::HeaderSettings => ShortcutId::Settings,
             // The stepper's three. They are never rows, so nothing draws these
@@ -3232,6 +3244,17 @@ pub fn workspace_items(pinned: bool, archived: bool, deleted: bool) -> Vec<MenuA
         items.push(MenuAction::Delete);
     }
     items
+}
+
+/// The profile menu, opened by right-clicking the rail's profile tile or a
+/// Profile row in the switcher popover.
+pub fn profile_items() -> Vec<MenuAction> {
+    vec![
+        MenuAction::Rename,
+        MenuAction::ChangeIconAndColor,
+        MenuAction::Divider,
+        MenuAction::ProfileSettings,
+    ]
 }
 
 /// The caption overflow menu: window state first, application destinations

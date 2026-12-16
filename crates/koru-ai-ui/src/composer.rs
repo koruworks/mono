@@ -499,6 +499,27 @@ impl ChatComposer {
         self.editor.body.composition().is_some()
     }
 
+    /// Whether the active dictation composition already carries non-blank
+    /// provisional words (distinct from an open, empty composition waiting for
+    /// speech).
+    pub(crate) fn has_composition_text(&self) -> bool {
+        self.editor
+            .body
+            .composition()
+            .is_some_and(|c| !c.text().trim().is_empty())
+    }
+
+    /// The padded text box inside [`Self::text`] where placeholders and inline
+    /// status rows align with the editor's first line.
+    pub(crate) fn inner_rect(&self) -> Rect {
+        Rect::new(
+            self.text.x + PAD_X,
+            self.text.y + PAD_TOP,
+            (self.text.w - 2.0 * PAD_X).max(1.0),
+            (self.text.h - PAD_TOP - PAD_BOTTOM).max(1.0),
+        )
+    }
+
     /// Start again with an empty message — after a send. A fresh private
     /// document, so undo does not reach back into a message already sent.
     pub(crate) fn clear(&mut self) {

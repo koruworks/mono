@@ -851,6 +851,22 @@ fn only_delete_is_destructive() {
     assert_eq!(destructive, vec![MenuAction::Delete]);
 }
 
+#[test]
+fn profile_menu_offers_rename_appearance_and_settings() {
+    let items = profile_items();
+    assert_eq!(
+        items,
+        vec![
+            MenuAction::Rename,
+            MenuAction::ChangeIconAndColor,
+            MenuAction::Divider,
+            MenuAction::ProfileSettings,
+        ]
+    );
+    assert!(items.iter().all(|a| !a.destructive()));
+    assert_eq!(MenuAction::ProfileSettings.label(), "Settings");
+}
+
 /// A tall menu near the floor of a short window still fits — the workspace menu
 /// is twice the height of the tab one, so this clamp does real work now.
 #[test]
@@ -1670,10 +1686,20 @@ fn the_row_chord_and_the_control_chip_name_the_same_registry_entry() {
         MenuAction::WindowAlwaysOnTop,
         MenuAction::Close,
         MenuAction::Rename,
+        MenuAction::AssignTask,
     ] {
         let id = action.shortcut_id().expect("a registry chord");
         assert_eq!(action.shortcut(), Some(koru_keys::label_of(id)));
     }
+    // Whole-document assignment in the title's `…` menu carries no chord hint
+    // because Ctrl+Shift+A acts on the caret's paragraph/selection when inside
+    // the body rather than always assigning the whole page.
+    assert_eq!(MenuAction::AssignDocument.shortcut_id(), None);
+    assert_eq!(MenuAction::AssignDocument.shortcut(), None);
+    // A feature-gated row hides its shortcut hint when its surface is off.
+    koru_features::testing::with(koru_features::Features::ALL_OFF, || {
+        assert_eq!(MenuAction::AssignTask.shortcut(), None);
+    });
     // A modified click and a shell chord are not registry entries, and must not
     // pretend to be ids.
     assert_eq!(MenuAction::OpenInNewWindow.shortcut_id(), None);

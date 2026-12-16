@@ -334,6 +334,14 @@ impl ManageView {
         ))
     }
 
+    /// Scroll the Profile page back to the top when `profile`'s page is
+    /// showing so an inline rename field over its header is visible.
+    pub fn reveal_profile_header(&mut self, profile: ProfileId) {
+        if self.page == Some(Page::Profile(profile)) {
+            self.page_scroll = 0.0;
+        }
+    }
+
     pub fn set_client(&mut self, client: Option<koru_api_client::Client>) {
         self.c.set_client(client);
     }

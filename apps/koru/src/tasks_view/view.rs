@@ -1426,6 +1426,29 @@ impl TasksView {
         self.artifact_open.take()
     }
 
+    /// The single selected task row when the task list holds keyboard focus
+    /// (not inside capture, rename, a picker/overflow menu, or the page note),
+    /// paired with a Tasks-view anchor point for the Bot picker.
+    pub(crate) fn assignment_target(&self) -> Option<(&TaskEntry, (f32, f32))> {
+        if self.heading_rename.is_some()
+            || self.rename.is_some()
+            || self.capture.is_some()
+            || self.picker.is_some()
+            || self.overflow.is_some()
+            || self.body.as_ref().is_some_and(|b| b.focused)
+        {
+            return None;
+        }
+        if self.selection().len() != 1 {
+            return None;
+        }
+        let i = self.selected_row()?;
+        let row = self.rows.get(i)?;
+        let line = self.lines.iter().position(|l| l == &Line::Task(i))?;
+        let r = self.table().row_rect(&self.bands(), line);
+        Some((row, (r.x + 24.0, r.y + r.h)))
+    }
+
     /// The child editor is inset within its band. Its own hit tests take
     /// editor-local coordinates, the host menu takes Tasks coordinates.
     pub(crate) fn assignment_note(&self) -> Option<(&Leaf, Rect, (f32, f32), bool)> {

@@ -500,24 +500,38 @@ impl MainView {
                 if field == FieldId::Search {
                     return self.search.as_mut().is_some_and(|s| s.dictate(action));
                 }
-                let Some(mut compose) = self.compose_into(field) else {
-                    return false;
+                let handled = {
+                    let Some(mut compose) = self.compose_into(field) else {
+                        return false;
+                    };
+                    match action {
+                        DictationAction::Begin { .. } => compose.begin(),
+                        DictationAction::Update { text, .. } => {
+                            compose.update(text.as_str());
+                            true
+                        }
+                        DictationAction::Commit { text, .. } => {
+                            compose.commit(text.as_str());
+                            true
+                        }
+                        DictationAction::Cancel { .. } => {
+                            compose.cancel();
+                            true
+                        }
+                    }
                 };
-                match action {
-                    DictationAction::Begin { .. } => compose.begin(),
-                    DictationAction::Update { text, .. } => {
-                        compose.update(text.as_str());
-                        true
-                    }
-                    DictationAction::Commit { text, .. } => {
-                        compose.commit(text.as_str());
-                        true
-                    }
-                    DictationAction::Cancel { .. } => {
-                        compose.cancel();
-                        true
+                if field == FieldId::Ai {
+                    match action {
+                        DictationAction::Commit { .. } => {
+                            self.ai_chat.finish_armed_dictation_send();
+                        }
+                        DictationAction::Cancel { .. } => {
+                            self.ai_chat.clear_dictation_send();
+                        }
+                        _ => {}
                     }
                 }
+                handled
             }
         }
     }

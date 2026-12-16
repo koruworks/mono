@@ -1386,7 +1386,7 @@ wrong.
 
 **Workspace tabs** (Settings → Appearance → Interface, under *Pinned tabs*) decides what happens to your tabs when you switch workspace. **Shared**, the default, keeps every open tab as you switch. **Per workspace** gives each workspace its own tabs: the ones you had open are put aside when you leave a workspace and come back when you return, and a workspace you have not opened this way starts on its own document. Pinned tabs stay in every workspace either way. With a split view, it is the column you are working in that changes; the other columns stay.
 
-**`+` and `Ctrl+Shift+A` open Add…**. Documents offers **New** (`Ctrl+T`) and
+**`+` and `Ctrl+T` open the New menu.** Documents offers **New** and
 your ten most recent pages. Agents and Shell each offer **Active** when a
 session of that kind is running — pick one to switch to it — then the same
 new-profile rows as before. Chats offers **New** and your
@@ -6308,7 +6308,9 @@ workspace's Manage control and again to its pin control; `←` moves back.
 as *Manage workspace* and names the pin action or its refusal reason.
 
 In a workspace window, click the **Profile tile** at the bottom of the rail,
-or press **`Ctrl+Alt+P`**, to open the Profile menu. The shortcut works with
+or press **`Ctrl+Alt+P`**, to open the Profile menu. Right-click the Profile
+tile (or any profile row in the Profile menu) for **Rename**, **Change Icon &
+Color**, and **Settings**. The shortcut works with
 the pane open or folded and leaves it as you set it. The rail shows a circular
 profile avatar without a status badge. Its background matches the profile's
 chosen color, or the default background shown in Settings. Each menu row shows its name, email
@@ -7005,7 +7007,7 @@ restart.
 | | |
 | --- | --- |
 | `Ctrl+T` | new tab (a blank page) |
-| `Ctrl+Shift+A` | open **Add…** — create a document or import content |
+| `Ctrl+Shift+A` | **Assign to Bot** — open the Bot assignment picker for the current paragraph, selection, document title, or selected task |
 | `F2` | rename the row you are pointing at, or the document showing |
 | `Ctrl+click` a sidebar row | toggle one document in the selection |
 | `Shift+click` a sidebar row | select the full range, including child rows |
@@ -7032,10 +7034,11 @@ restart.
 ## Bot conversations
 
 To create a Bot, press **+** in the Bots heading, choose **New bot** from the
-tab's **+** menu, or choose **Bot** in the creation picker. Enter a name, choose an avatar,
+tab's **+** menu, choose **Bot** in the creation picker, or choose **New bot**
+in the **Assign to Bot** picker. Enter a name, choose an avatar,
 and pick its agent/runtime from the pills below **This device**. The selected
 runtime's readiness appears beneath the choices. **Manage agent providers**
-opens agent configuration and keeps your draft in a New bot tab so you can
+opens agent configuration and keeps your draft so you can
 return to it. **More** contains working-folder options. The runtime choice is
 fixed after creation.
 
@@ -7162,8 +7165,9 @@ Trash. In Trash, you can restore it or delete it permanently.
 On Windows, open the **…** menu beside the document title and choose
 **Assign to @** to hand over the whole page. For a smaller request,
 right-click a paragraph or selection and point to **Assign to @** to
-see the Bots beside the menu. On a task, choose **Assign to @** to
-open the same list.
+see the Bots beside the menu, or press **`Ctrl+Shift+A`** (`⌘⇧A` on macOS)
+from a paragraph, selection, document title, or selected task. On a task,
+choose **Assign to @** to open the same list.
 Pick a Bot or choose **New bot** to create one. You can also type
 `@` in a paragraph and choose a Bot. Review the quoted
 text and add instructions if you want to. Work starts when you

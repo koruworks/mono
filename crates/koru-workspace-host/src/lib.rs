@@ -2563,21 +2563,45 @@ pub trait View {
         false
     }
 
-    /// **Whether this press landed on the listening surface's Cancel** — the
-    /// ✕ of a chat composer's recording row (koru-ai D103). It throws the
-    /// dictation away and is spent there, reaching no view. In window
-    /// coordinates, like [`dictation_hit`](Self::dictation_hit).
+    /// **Whether this press landed on the listening surface's Cancel** — if a
+    /// surface exposes one. Throws the dictation away and is spent there,
+    /// reaching no view. In window coordinates, like [`dictation_hit`](Self::dictation_hit).
     fn dictation_cancel_hit(&self, _x: f32, _y: f32) -> bool {
         false
     }
 
+    /// **Whether this press landed on an enabled Send (`↑`) while a chat
+    /// composer is recording.** The host arms send-on-commit via
+    /// [`arm_dictation_send`](Self::arm_dictation_send), stops the recording so
+    /// its final words commit, and sends once the transcript lands.
+    fn dictation_send_hit(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// **Arm sending the active chat composer's message** as soon as the
+    /// stopping dictation commits its final text.
+    fn arm_dictation_send(&mut self) {}
+
+    /// **Whether this press landed on the Compact composer's *Switch to High
+    /// accuracy* link.** The host interrupts the Compact capture, switches to
+    /// High accuracy (downloading the model first if absent), and starts
+    /// realtime dictation when already installed.
+    fn dictation_switch_high_accuracy_hit(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// **Route the next voice model download's progress inline into the active
+    /// chat composer** rather than the global progress toast.
+    fn arm_chat_voice_download(&mut self) {}
+
     /// **Whether the live dictation is a recording that stops rather than
-    /// discards** — a chat composer's (koru-ai D103), which shows its own
-    /// Stop and Cancel. Then Escape and every other key stop it and keep its
-    /// words, the key spent on the stop in the window that records, and a
-    /// press anywhere but the surface stops it too and still lands: only
-    /// Cancel throws the words away. A document's dictation answers `false`
-    /// and keeps the rule that an ordinary local event discards.
+    /// discards** — a chat composer's (koru-ai D103), which shows its inline
+    /// recording pill (`■ 0:07 ·▂█▅·`). Escape cancels and discards the
+    /// recording (spent in the window that records); any other non-modifier key
+    /// stops it and keeps its words (spent in the window that records); and a
+    /// press outside the composer stops it too and still lands. A document's
+    /// dictation answers `false` and keeps the rule that an ordinary local
+    /// event discards.
     fn dictation_records(&self) -> bool {
         false
     }

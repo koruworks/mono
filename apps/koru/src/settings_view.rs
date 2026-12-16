@@ -100,6 +100,8 @@ pub struct SettingsView {
     dictionary_version: u64,
     /// `spelling::overlay_version` when the dictionary count was last read.
     overlay_version: u64,
+    /// `spelling::prefs_version` when the spelling switch/language was last read.
+    spelling_prefs_version: u64,
     app_menu_read: Option<std::sync::mpsc::Receiver<crate::app_menu::Outcome>>,
     /// *Text in pictures and PDFs* (OCR Plan 2.5): the thread that asks the
     /// Store, the state it last answered, and when it was last asked — a
@@ -185,6 +187,7 @@ impl SettingsView {
             wants_voice_devices: false,
             dictionary_version: 0,
             overlay_version: 0,
+            spelling_prefs_version: 0,
             app_menu_read: koru_autostart::app_menu::SUPPORTED.then(crate::app_menu::read),
             reader: None,
             reader_state: None,
@@ -520,6 +523,7 @@ impl SettingsView {
             .set_personal_dictionary_words(spelling::personal_word_count());
         self.dictionary_version = spelling::download::version();
         self.overlay_version = spelling::overlay_version();
+        self.spelling_prefs_version = spelling::prefs_version();
     }
 
     /// The host performed one of the voice writes; the surface's mirror follows
@@ -897,11 +901,12 @@ impl View for SettingsView {
         self.sync_navigation();
         // A dictionary download moved (progress, finished, failed): re-read
         // the spelling row. An atomic compare when nothing moved.
-        // …or the personal dictionary changed (a word taught, or cleared), so
-        // its count does.
+        // …or the personal dictionary or spell-check preference changed (e.g.
+        // a word taught, cleared, or *Disable spell check* from a document menu).
         let downloaded = koru_workspace_host::spelling::download::version()
             != self.dictionary_version
-            || koru_workspace_host::spelling::overlay_version() != self.overlay_version;
+            || koru_workspace_host::spelling::overlay_version() != self.overlay_version
+            || koru_workspace_host::spelling::prefs_version() != self.spelling_prefs_version;
         if downloaded {
             self.push_spelling_preferences();
         }
