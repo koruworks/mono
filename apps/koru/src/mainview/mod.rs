@@ -2918,6 +2918,9 @@ impl MainView {
                         .find(|entry| entry.id == workspace)
                         .map(|entry| (*profile, workspace, entry.name.clone()))
                 });
+        let home = workspace_scope
+            .as_ref()
+            .map(|(profile, workspace, _)| (*profile, *workspace));
         let mut search = match (self.retained_search.take(), workspace_scope) {
             (Some(mut search), Some((profile, workspace, name))) => {
                 search.resume_in_workspace(profile, workspace, name);
@@ -2934,8 +2937,7 @@ impl MainView {
         };
         let bounds = self.search_bounds();
         View::set_viewport(&mut search, bounds.w, bounds.h);
-        search.configure_modal(Self::command_bar_chips());
-        if let Some(workspace) = self.current_workspace() {
+        if let Some((profile, workspace)) = home {
             let bots = crate::bots::shown()
                 .then(|| {
                     self.explore
@@ -2946,7 +2948,7 @@ impl MainView {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            search.offer_places(workspace, koru_features::tasks(), bots);
+            search.offer_places(profile, workspace, koru_features::tasks(), bots);
         }
         self.search = Some(search);
         // The observation, not the work: one channel send, a no-op under
@@ -2955,35 +2957,6 @@ impl MainView {
             koru_workspace_host::events_host::SearchSurface::InApp,
         );
         true
-    }
-
-    /// The footer's chips: ↑↓ move · ↵ open · Ctrl+↵ open in window. The `/`
-    /// and `@` chips of the canvas wait for the keys they name (rung 7).
-    fn command_bar_chips() -> Vec<koru_search_ui::FooterChip> {
-        use koru_i18n::{Key, t};
-        let lang = crate::format::lang();
-        let chord = |id| koru_keys::show_hint(id, koru_keys::Section::Tooltip).unwrap_or_default();
-        vec![
-            koru_search_ui::FooterChip {
-                key: "\u{2191}\u{2193}".to_owned(),
-                label: t(lang, Key::ChipMove).to_owned(),
-            },
-            koru_search_ui::FooterChip {
-                key: "\u{21b5}".to_owned(),
-                label: t(lang, Key::ChipOpen).to_owned(),
-            },
-            koru_search_ui::FooterChip {
-                key: {
-                    let open = chord(koru_keys::ShortcutId::NewTab);
-                    // The registry prints the platform's primary modifier
-                    // for any container chord; the window's enter is that
-                    // modifier with ↵.
-                    let primary = open.split('+').next().unwrap_or("Ctrl").to_owned();
-                    format!("{primary}+\u{21b5}")
-                },
-                label: t(lang, Key::ChipOpenInWindow).to_owned(),
-            },
-        ]
     }
 
     fn service_search_outputs(&mut self) {

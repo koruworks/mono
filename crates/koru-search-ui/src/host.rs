@@ -66,9 +66,14 @@ pub enum Target {
         profile: Option<ProfileId>,
         disposition: Disposition,
     },
+    /// One of the host's own places, by the id the host gave it.
+    Place {
+        id: String,
+        disposition: Disposition,
+    },
 }
 
-/// Where a chosen result should open.
+/// Where what was chosen should open.
 ///
 /// Carried on the target rather than inferred by the host from keyboard state:
 /// the mouse and the keyboard entry points produce the same object, and a host
@@ -76,40 +81,104 @@ pub enum Target {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Disposition {
     CurrentWindow,
+    /// Beside what is open. Only from a surface inside the app's window
+    /// ([`host_in_app`](crate::LauncherSurface::host_in_app)).
+    Split,
     NewWindow,
 }
 
-/// **A row the host offers after the results: what the typed text could
-/// become.** The surface knows no document and no task; the host names the
-/// thing (*New task*, *New document*), where it would land (the subtitle)
-/// and the glyph, and the surface draws them as the group Create while there
-/// is a query. A host that supplies none sees no group — the
-/// Agent's overlay is that host.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreateRow {
-    pub icon: char,
-    pub title: String,
-    pub subtitle: String,
-}
-
-/// **A place the host can open that is in no index**: a built-in page with a
-/// name, such as one of a task app's standing queues. The host names them;
-/// the surface lists the ones whose name the query spells, first, as it
-/// lists a task list, and hands the host back the `id` it was given
-/// ([`Target::List`]'s `list`). The surface knows nothing of what they are.
+/// **A place the host can open that is in no index**: a running shell, a Bot,
+/// one of a task app's standing queues, a settings page. The host names it and
+/// the surface hands back the `id` it was given ([`Target::Place`]), knowing
+/// nothing of what it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     /// The host's own name for it, returned untouched when it is chosen.
     pub id: String,
     /// The workspace it belongs to: offered while that workspace is searched.
-    pub workspace: WorkspaceId,
+    /// `None` is offered everywhere.
+    pub workspace: Option<WorkspaceId>,
     pub name: String,
-    /// Drawn where a list draws its color square.
+    /// What it is, at the end of its row: *Running*, *Settings*. Empty for a
+    /// place whose name says it.
+    pub detail: String,
     pub glyph: char,
     /// **A face instead of the glyph** (`koru_draw::face`): a Bot is a place
     /// a person looks for by name, and its face is how they know it
     /// (2026-11-23). Drawn with the place's name as its initial.
     pub face: Option<u8>,
+}
+
+/// **What only a host can answer**: the crates that know settings pages and
+/// terminal profiles are ones this surface does not link.
+///
+/// Both are asked while typing, so an answer reads what is in memory.
+pub trait LauncherHost: Send {
+    /// The settings pages `query` is about, by their names or by the settings
+    /// on them.
+    fn settings(&self, query: &str) -> Vec<Place>;
+
+    /// The name of something opened before whose title the gateway does not
+    /// know: a settings page, a terminal profile. `None` leaves it out of
+    /// Recent, as something that no longer exists.
+    fn recent_name(&self, item: &RecentItem) -> Option<String>;
+}
+
+/// What the New tiles start when nobody chooses otherwise, in words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewDefaults {
+    /// The list a new task goes to.
+    pub task_list: String,
+    pub shell: String,
+    /// `None` while no agent's command is set up on this computer.
+    pub agent_terminal: Option<String>,
+}
+
+/// Something the person asked the host to start or to open that is not a
+/// search result. Taken once with
+/// [`take_action`](crate::LauncherSurface::take_action).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LauncherAction {
+    /// A New tile, or its chord. `words` is what was typed, for a chat's
+    /// message box: never sent by itself.
+    New {
+        item: NewItem,
+        words: Option<String>,
+        disposition: Disposition,
+    },
+    /// Something made from the typed words.
+    Create {
+        create: Create,
+        disposition: Disposition,
+    },
+    Command {
+        command: Command,
+        disposition: Disposition,
+    },
+    /// Something opened before, opened again.
+    Recent {
+        item: RecentItem,
+        disposition: Disposition,
+    },
+    /// The list of open tabs.
+    OpenTabs,
+}
+
+/// What the typed words become.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Create {
+    Task {
+        title: String,
+        /// The date at the end of the words, read in the app's language.
+        due: Option<koru_when::When>,
+    },
+    Document {
+        title: String,
+    },
+    /// A chat that is sent the words at once.
+    Ask {
+        text: String,
+    },
 }
 
 /// Where `query` spells `name`: every word typed begins a word of the name,
@@ -150,22 +219,4 @@ pub(crate) fn place_spans(
         });
     }
     (!spans.is_empty()).then_some(spans)
-}
-
-/// One chip of a host's footer line — a key and what it does. When a host
-/// supplies any, they stand **in place of** the surface's own hint line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FooterChip {
-    pub key: String,
-    pub label: String,
-}
-
-/// What `↵` on a CREATE row asks for: which row, the typed text it is made
-/// from, and where it opens. `Ctrl+↵` keeps meaning *in a window* here as
-/// it does for a result.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Create {
-    pub row: usize,
-    pub query: String,
-    pub disposition: Disposition,
 }

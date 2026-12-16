@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Workspace and profile scope transitions for [`super::SearchSurface`].
+//! Workspace and profile scope transitions for [`super::LauncherSurface`].
 
 use koru_store_core::ids::{ProfileId, WorkspaceId};
 
-use super::{SearchSurface, remember_session_profile};
+use super::{LauncherSurface, remember_session_profile};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SearchScope {
@@ -16,7 +16,7 @@ pub(super) enum SearchScope {
     },
 }
 
-impl SearchSurface {
+impl LauncherSurface {
     pub fn resume_in_workspace(
         &mut self,
         profile: ProfileId,

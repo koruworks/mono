@@ -64,7 +64,7 @@ pub(crate) const FILTER_ROWS: usize = 8;
 /// word; nothing draws or answers for it while it is false.
 pub(crate) const PROFILE_PICKER: bool = false;
 
-impl SearchSurface {
+impl LauncherSurface {
     pub(crate) fn popover(&self) -> Option<PopoverShell> {
         let viewport = Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1 - FOOTER_H);
         // **The calendar's shell is the calendar's size, and the step does not

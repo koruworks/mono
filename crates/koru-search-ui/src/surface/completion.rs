@@ -4,7 +4,7 @@
 
 use crate::*;
 
-impl SearchSurface {
+impl LauncherSurface {
     /// Recompute the `#tag` completion from the query box, and open or close
     /// the popover to match. Called after anything that can move the caret or
     /// change the text.

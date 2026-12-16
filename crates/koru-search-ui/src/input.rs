@@ -8,7 +8,7 @@ use crate::*;
 /// What one notch of a wheel scrolls.
 const WHEEL_NOTCH: f32 = 49.0;
 
-impl SearchSurface {
+impl LauncherSurface {
     pub(crate) fn edit_query(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) {
         let before = self.query.raw_text().to_owned();
         let debug_input = koru_ui::keys::debug::enabled();
@@ -23,6 +23,8 @@ impl SearchSurface {
             ));
         }
         self.query.key(&mut self.engine, key, text, mods);
+        // Whatever the key did, the words are the person's own now.
+        self.remembered = false;
         let changed = self.query.raw_text() != before;
         if debug_input {
             koru_ui::keys::debug::write(format_args!(
@@ -34,7 +36,7 @@ impl SearchSurface {
             ));
         }
         if changed {
-            self.query_changed();
+            self.query_changed(&before);
         }
         // **After the close above, not before it.** A keystroke closes any
         // open menu; the completion then decides for itself whether the caret
@@ -46,8 +48,10 @@ impl SearchSurface {
 
     /// Everything an authored query edit invalidates, whether it came from a
     /// key, paste, completion, or a final dictation transcript.
-    pub(crate) fn query_changed(&mut self) {
-        remember_session_query(self.query.raw_text());
+    pub(crate) fn query_changed(&mut self, before: &str) {
+        self.remembered = false;
+        self.note_query(before);
+        self.match_offers();
         self.reset_selection();
         self.clear_selection_memory();
         self.menu = SearchMenu::None;
@@ -55,10 +59,13 @@ impl SearchSurface {
     }
 
     pub(crate) fn set_query_text(&mut self, text: &str) {
+        let before = self.query.raw_text().to_owned();
         self.query.set_text(&mut self.engine, text);
+        self.remembered = false;
         self.reset_selection();
         self.clear_selection_memory();
-        remember_session_query(self.query.raw_text());
+        self.note_query(&before);
+        self.match_offers();
     }
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
@@ -112,9 +119,10 @@ impl SearchSurface {
             } else if self.menu != SearchMenu::None {
                 self.menu = SearchMenu::None;
             } else if !self.query.is_empty() {
+                self.settle_query();
                 self.set_query_text("");
                 self.refresh();
-            } else {
+            } else if self.frame == LauncherFrame::Compact {
                 self.window_request = Some(WindowRequest::Close);
             }
             return true;
@@ -143,6 +151,11 @@ impl SearchSurface {
                     self.edit_query(key, text, mods);
                 }
             }
+            return true;
+        }
+        if let Some(item) = self.chord_item(key, text, mods) {
+            self.menu = SearchMenu::None;
+            self.start(item, Disposition::CurrentWindow);
             return true;
         }
         if (mods.control_key() || mods.super_key())
@@ -275,6 +288,8 @@ impl SearchSurface {
             Key::Named(NamedKey::Enter) => {
                 let disposition = if mods.control_key() || mods.super_key() {
                     Disposition::NewWindow
+                } else if mods.shift_key() && self.in_app {
+                    Disposition::Split
                 } else {
                     Disposition::CurrentWindow
                 };
@@ -344,6 +359,7 @@ impl SearchSurface {
         };
         if key == elements::QUERY_KEY {
             let field = self.query_rect();
+            self.remembered = false;
             return self.query.click(&mut self.engine, field, x, y);
         }
         let Some(press) = self.press_of(key) else {
@@ -369,9 +385,17 @@ impl SearchSurface {
                 self.offer.focus = None;
                 return self.press_offer(action);
             }
+            Press::ClearRecent => self.clear_recent(),
+            Press::Command(command) => {
+                self.action = Some(LauncherAction::Command {
+                    command,
+                    disposition: Disposition::CurrentWindow,
+                });
+            }
+            Press::OpenTabs => self.action = Some(LauncherAction::OpenTabs),
             Press::Stop(stop) => {
                 // An older answer's row: see `open_selected`.
-                if self.replacing_results() {
+                if matches!(stop, Stop::Hit(_)) && self.replacing_results() {
                     return true;
                 }
                 self.select(stop);

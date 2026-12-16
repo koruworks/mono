@@ -3,9 +3,9 @@
 mod chrome;
 mod completion;
 mod due;
+mod home;
 mod host_rows;
 mod input;
-mod landing;
 mod reads;
 mod results;
 mod scope;
@@ -14,7 +14,7 @@ use super::*;
 
 use koru_api_client::SearchResponse;
 
-pub(crate) fn set_query(surface: &mut SearchSurface, text: &str) {
+pub(crate) fn set_query(surface: &mut LauncherSurface, text: &str) {
     surface.query.set_text(&mut surface.engine, text);
     // Tests that install their own page are modelling a completed read,
     // not the asynchronous landing-page request started by `new`.
@@ -29,7 +29,7 @@ pub(crate) fn set_query(surface: &mut SearchSurface, text: &str) {
 /// navigation when nothing answers, which is the correct behaviour and
 /// exactly what an empty test catalog would produce.
 pub(crate) fn with_catalog(
-    surface: &mut SearchSurface,
+    surface: &mut LauncherSurface,
     profile: ProfileId,
     workspace: WorkspaceId,
 ) {
@@ -83,8 +83,8 @@ pub(crate) fn hit(_profile: ProfileId, workspace: WorkspaceId, node: &str) -> Se
 }
 
 /// A surface with a tag table, and nothing else set up.
-fn surface_with_tags() -> SearchSurface {
-    let mut surface = SearchSurface::new();
+fn surface_with_tags() -> LauncherSurface {
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
     surface.tags = ["fun", "fun/home", "fun/outside", "later"]
         .iter()
@@ -142,8 +142,8 @@ fn a_scope_of_definitions() -> Vec<koru_store_wire::attributes::AttributeDefinit
 }
 
 /// A surface whose scope tables have arrived, and nothing else set up.
-fn surface_with_filters() -> SearchSurface {
-    let mut surface = SearchSurface::new();
+fn surface_with_filters() -> LauncherSurface {
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
     surface.definitions = filters::digest(&a_scope_of_definitions());
     surface.scope_tables_requested = true;
@@ -151,7 +151,7 @@ fn surface_with_filters() -> SearchSurface {
 }
 
 /// Which rows the chooser is offering, as text.
-fn offered(surface: &SearchSurface) -> Vec<String> {
+fn offered(surface: &LauncherSurface) -> Vec<String> {
     match &surface.filter_context {
         Some(filters::Context::Key { .. }) => surface
             .filter_hits
@@ -170,7 +170,7 @@ fn offered(surface: &SearchSurface) -> Vec<String> {
     }
 }
 
-fn type_str(surface: &mut SearchSurface, text: &str) {
+fn type_str(surface: &mut LauncherSurface, text: &str) {
     for ch in text.chars() {
         let s = ch.to_string();
         surface.edit_query(
@@ -200,7 +200,7 @@ fn local_midnight_ms(day: chrono::NaiveDate) -> i64 {
 
 /// Put the open picker on a known day, so nothing here depends on when it
 /// is run.
-fn aim_at(surface: &mut SearchSurface, day: chrono::NaiveDate) {
+fn aim_at(surface: &mut LauncherSurface, day: chrono::NaiveDate) {
     surface
         .temporal
         .as_mut()
@@ -209,30 +209,87 @@ fn aim_at(surface: &mut SearchSurface, day: chrono::NaiveDate) {
         .selected = day;
 }
 
-fn press(surface: &mut SearchSurface, key: NamedKey) -> bool {
+fn press(surface: &mut LauncherSurface, key: NamedKey) -> bool {
     surface.key(&Key::Named(key), None, ModifiersState::empty())
 }
 
-fn command_bar() -> SearchSurface {
-    let mut surface = SearchSurface::new();
-    surface.set_viewport(640.0, 400.0);
-    surface.set_create_rows(vec![
-        CreateRow {
-            icon: 'a',
-            title: "New task".into(),
-            subtitle: "Tasks · Later".into(),
-        },
-        CreateRow {
-            icon: 'b',
-            title: "New document".into(),
-            subtitle: "Documents".into(),
-        },
-    ]);
+/// A surface inside the app's window, with everything on offer.
+pub(crate) fn in_app(frame: LauncherFrame) -> LauncherSurface {
+    let mut surface = LauncherSurface::new();
+    surface.host_in_app(frame);
+    surface.set_new_defaults(Some(NewDefaults {
+        task_list: "Inbox".into(),
+        shell: "PowerShell".into(),
+        agent_terminal: Some("Claude".into()),
+    }));
+    match frame {
+        LauncherFrame::NewTab => surface.set_viewport(1280.0, 800.0),
+        LauncherFrame::Compact => surface.set_viewport(680.0, 500.0),
+    }
+    surface.clock = || {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 16)
+            .unwrap()
+            .and_hms_opt(9, 0, 0)
+            .unwrap()
+    };
     surface
 }
 
+fn command_bar() -> LauncherSurface {
+    in_app(LauncherFrame::Compact)
+}
+
+/// Something opened a while ago.
+pub(crate) fn a_recent(
+    kind: RecentKind,
+    workspace: Option<WorkspaceId>,
+    title: &str,
+) -> RecentItem {
+    RecentItem {
+        kind,
+        profile_id: ProfileId::new(),
+        workspace_id: workspace,
+        target_id: DocumentId::new().to_storage(),
+        sub_id: None,
+        opened_at_ms: 1,
+        title: Some(title.into()),
+    }
+}
+
+/// A host that knows one settings page.
+pub(crate) struct Names;
+
+impl LauncherHost for Names {
+    fn settings(&self, query: &str) -> Vec<Place> {
+        if !"appearance dark theme".contains(query) {
+            return Vec::new();
+        }
+        vec![Place {
+            id: "settings:appearance".into(),
+            workspace: None,
+            name: "Settings \u{b7} Appearance".into(),
+            detail: "Settings".into(),
+            glyph: icons::GEAR,
+            face: None,
+        }]
+    }
+
+    fn recent_name(&self, item: &RecentItem) -> Option<String> {
+        (item.target_id == "appearance").then(|| "Appearance".into())
+    }
+}
+
+/// `letter` with the keys the Launcher's chords hold.
+fn chord(surface: &mut LauncherSurface, letter: &str) -> bool {
+    surface.key(
+        &Key::Character(letter.into()),
+        Some(letter),
+        koru_keys::VIEW,
+    )
+}
+
 /// The middle of what does `press`, as the surface is drawn now.
-fn middle_of(surface: &mut SearchSurface, press: view::Press) -> (f32, f32) {
+fn middle_of(surface: &mut LauncherSurface, press: view::Press) -> (f32, f32) {
     surface.lay_out();
     let key = surface
         .key_of(press)
@@ -242,7 +299,7 @@ fn middle_of(surface: &mut SearchSurface, press: view::Press) -> (f32, f32) {
 }
 
 /// Whether anything on the surface does `press`.
-fn is_drawn(surface: &mut SearchSurface, press: view::Press) -> bool {
+fn is_drawn(surface: &mut LauncherSurface, press: view::Press) -> bool {
     surface.lay_out();
     surface.key_of(press).is_some()
 }

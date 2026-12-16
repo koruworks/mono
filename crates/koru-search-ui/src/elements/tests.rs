@@ -16,18 +16,95 @@ use vello::Scene;
 use vello::kurbo::Affine;
 
 use super::*;
-use crate::tests::{a_node_id, hit, set_query, with_catalog};
+use crate::tests::{Names, a_node_id, a_recent, hit, in_app, set_query, with_catalog};
 use crate::view::Press;
-use crate::{CreateRow, SearchSurface, Stop};
+use crate::{LauncherFrame, LauncherSurface, NewDefaults, RecentKind, Stop};
 
-fn a_surface() -> SearchSurface {
-    let mut surface = SearchSurface::new();
+fn a_surface() -> LauncherSurface {
+    let mut surface = LauncherSurface::new();
     with_catalog(&mut surface, ProfileId::new(), WorkspaceId::new());
     surface.set_viewport(680.0, 500.0);
     surface
 }
 
-fn results() -> SearchSurface {
+/// The page in the app: pins, tiles, what was opened and searched.
+fn home(frame: LauncherFrame) -> LauncherSurface {
+    let mut surface = in_app(frame);
+    let workspace = WorkspaceId::new();
+    with_catalog(&mut surface, ProfileId::new(), workspace);
+    surface.set_host(Box::new(Names));
+    surface.set_pinned(&[("🐛 Bugs".into(), DocumentId::new(), workspace, true)]);
+    let mut shell = a_recent(RecentKind::Shell, Some(workspace), "PowerShell");
+    shell.sub_id = Some("D:\\build\\a\\rather\\long\\folder\\name".into());
+    surface.recents = Some(vec![
+        a_recent(RecentKind::Document, Some(workspace), "Scout State"),
+        a_recent(RecentKind::Bot, None, "Weekly branch cleanup"),
+        shell,
+        a_recent(
+            RecentKind::TaskList,
+            Some(workspace),
+            &"Launch plan ".repeat(20),
+        ),
+    ]);
+    surface.recent_queries = vec![koru_api_client::RecentQuery {
+        text: "roof".into(),
+        used_at_ms: 1,
+    }];
+    surface
+}
+
+fn compact_home() -> LauncherSurface {
+    home(LauncherFrame::Compact)
+}
+
+fn new_tab() -> LauncherSurface {
+    home(LauncherFrame::NewTab)
+}
+
+/// Nothing opened yet, no agent set up, and a list with a long name.
+fn fresh() -> LauncherSurface {
+    let mut surface = in_app(LauncherFrame::Compact);
+    surface.recents = Some(Vec::new());
+    surface.set_new_defaults(Some(NewDefaults {
+        task_list: "Everything that is left to do".into(),
+        shell: "PowerShell".into(),
+        agent_terminal: None,
+    }));
+    surface
+}
+
+/// Typed in the app: a hit, a command, a settings page, and a task with a
+/// date.
+fn typed(frame: LauncherFrame, words: &str) -> LauncherSurface {
+    let mut surface = home(frame);
+    set_query(&mut surface, words);
+    surface.match_offers();
+    surface
+}
+
+fn new_tab_results() -> LauncherSurface {
+    let mut surface = typed(LauncherFrame::NewTab, "new");
+    surface.page.hits = vec![hit(ProfileId::new(), WorkspaceId::new(), &a_node_id())];
+    surface
+}
+
+fn a_task_with_a_date() -> LauncherSurface {
+    typed(LauncherFrame::Compact, "call the bank friday 15:30")
+}
+
+fn a_setting() -> LauncherSurface {
+    typed(LauncherFrame::Compact, "dark")
+}
+
+fn offered_again() -> LauncherSurface {
+    let mut surface = home(LauncherFrame::Compact);
+    surface.last_query = "quarterly".into();
+    surface.offer_last_query();
+    surface.page.hits = vec![hit(ProfileId::new(), WorkspaceId::new(), &a_node_id())];
+    surface
+}
+
+fn results() -> LauncherSurface {
     let mut surface = a_surface();
     set_query(&mut surface, "roof");
     let a_hit = || hit(ProfileId::new(), WorkspaceId::new(), &a_node_id());
@@ -56,15 +133,15 @@ fn results() -> SearchSurface {
     surface.page.hits = vec![inside, read, picture, long, list];
     // The same result twice still has a key each.
     surface.page.hits.push(surface.page.hits[0].clone());
-    surface.set_create_rows(vec![CreateRow {
-        icon: 'a',
-        title: "New task".into(),
-        subtitle: "Inbox".into(),
-    }]);
+    surface.set_new_defaults(Some(NewDefaults {
+        task_list: "Inbox".into(),
+        shell: "PowerShell".into(),
+        agent_terminal: None,
+    }));
     surface
 }
 
-fn landing() -> SearchSurface {
+fn landing() -> LauncherSurface {
     let mut surface = a_surface();
     let workspace = WorkspaceId::new();
     surface.page.hits = vec![hit(ProfileId::new(), workspace, &a_node_id())];
@@ -79,32 +156,39 @@ fn landing() -> SearchSurface {
     surface
 }
 
-fn nothing_found() -> SearchSurface {
+fn nothing_found() -> LauncherSurface {
     let mut surface = results();
     surface.page.hits.clear();
     surface
 }
 
-fn indexing() -> SearchSurface {
+fn indexing() -> LauncherSurface {
     let mut surface = nothing_found();
     surface.page.updating_workspaces = vec![WorkspaceId::new().to_storage()];
     surface
 }
 
-fn unavailable() -> SearchSurface {
+fn unavailable() -> LauncherSurface {
     let mut surface = nothing_found();
     surface.set_availability_warning(Some("Koru's storage is not answering.".into()));
     surface
 }
 
-type State = (&'static str, fn() -> SearchSurface);
-const STATES: [State; 6] = [
+type State = (&'static str, fn() -> LauncherSurface);
+const STATES: [State; 13] = [
     ("empty", a_surface),
     ("landing", landing),
     ("results", results),
     ("nothing found", nothing_found),
     ("indexing", indexing),
     ("unavailable", unavailable),
+    ("home", compact_home),
+    ("new tab", new_tab),
+    ("fresh", fresh),
+    ("new tab results", new_tab_results),
+    ("task with a date", a_task_with_a_date),
+    ("a setting", a_setting),
+    ("offered again", offered_again),
 ];
 
 /// **No element is asked for something its frame cannot give**, whatever the
@@ -190,7 +274,7 @@ fn flat(nodes: Vec<SemNode>) -> Vec<SemNode> {
         .collect()
 }
 
-fn spoken(surface: &mut SearchSurface, role: Role) -> Vec<String> {
+fn spoken(surface: &mut LauncherSurface, role: Role) -> Vec<String> {
     surface.lay_out();
     flat(surface.semantics())
         .into_iter()
@@ -241,7 +325,7 @@ fn rows_out_of_sight_keep_their_names_and_are_not_set_in_type() {
     let one = surface.page.hits[0].clone();
     surface.page.hits = vec![one; 200];
     surface.lay_out();
-    assert_eq!(spoken(&mut surface, Role::ListItem).len(), 201);
+    assert_eq!(spoken(&mut surface, Role::ListItem).len(), 203);
     let set = surface.lay_out().frame.named("Row title").count();
     assert!((10..40).contains(&set), "{set} rows set in type");
 
@@ -282,7 +366,7 @@ fn rows_waiting_for_a_newer_answer_are_disabled() {
 #[test]
 fn the_surface_can_be_held_by_a_host_with_threads() {
     fn sendable<T: Send>() {}
-    sendable::<SearchSurface>();
+    sendable::<LauncherSurface>();
 }
 
 /// Every state as a picture, for a person to look at: raw RGBA files in
@@ -296,6 +380,7 @@ fn preview() {
     let mut gpu = vello::util::RenderContext::new();
     for (state, make) in STATES {
         let mut surface = make();
+        surface.lay_out();
         let mut scene = Scene::new();
         let (w, h) = surface.viewport;
         surface.draw(&mut scene, Affine::scale(2.0), true, (0.0, 0.0));

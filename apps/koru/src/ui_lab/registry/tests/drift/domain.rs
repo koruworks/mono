@@ -481,16 +481,16 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/filters.rs"),
     ),
     (
+        "crates/koru-search-ui/src/home.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/home.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/host.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/host.rs"),
     ),
     (
         "crates/koru-search-ui/src/input.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/input.rs"),
-    ),
-    (
-        "crates/koru-search-ui/src/landing.rs",
-        include_str!("../../../../../../../crates/koru-search-ui/src/landing.rs"),
     ),
     (
         "crates/koru-search-ui/src/lib.rs",
@@ -507,6 +507,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-search-ui/src/modal.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/modal.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/mode.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/mode.rs"),
     ),
     (
         "crates/koru-search-ui/src/offer.rs",
@@ -535,6 +539,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-search-ui/src/session.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/session.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/start.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/start.rs"),
     ),
     (
         "crates/koru-search-ui/src/state.rs",
@@ -1968,9 +1976,9 @@ pub(super) const CRATES: &[Crate] = &[
                     "private helper: the /key attribute-filter grammar the query box parses and splits into wire filters; every item is pub(crate), no painter",
                 ),
             ),
+            ("home", Module::Records(&["C-SEARCH-SURFACE"])),
             ("host", Module::Records(&["C-SEARCH-SURFACE"])),
             ("input", Module::Records(&["C-SEARCH-SURFACE"])),
-            ("landing", Module::Records(&["C-SEARCH-SURFACE"])),
             ("menus", Module::Records(&["C-SEARCH-SURFACE"])),
             (
                 "metrics",
@@ -1979,6 +1987,7 @@ pub(super) const CRATES: &[Crate] = &[
                 ),
             ),
             ("modal", Module::Records(&["C-SEARCH-MODAL"])),
+            ("mode", Module::Records(&["C-SEARCH-SURFACE"])),
             ("offer", Module::Records(&["C-SEARCH-SURFACE"])),
             (
                 "reader",
@@ -2000,6 +2009,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "data: what a search remembers until Koru is closed; every item is pub(crate)",
                 ),
             ),
+            ("start", Module::Records(&["C-SEARCH-SURFACE"])),
             (
                 "state",
                 Module::Excluded(
@@ -2044,6 +2054,12 @@ pub(super) const CRATES: &[Crate] = &[
             (
                 "dependency",
                 Module::Excluded("test-only: the dependency fence, compiled only under cfg(test)"),
+            ),
+            (
+                "find",
+                Module::Excluded(
+                    "no painter: which settings pages a search is about, for the Launcher",
+                ),
             ),
             ("host_pages", Module::Records(&["C-SETTINGS-SURFACE"])),
             ("shortcuts", Module::Records(&["C-SETTINGS-SURFACE"])),

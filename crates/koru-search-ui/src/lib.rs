@@ -33,18 +33,20 @@ mod due_picker;
 mod elements;
 mod entity_search;
 mod filters;
+mod home;
 mod host;
 mod input;
-mod landing;
 mod menus;
 mod metrics;
 mod modal;
+mod mode;
 mod offer;
 mod reader;
 mod results;
 mod row_text;
 mod scope;
 mod session;
+mod start;
 mod state;
 mod stops;
 mod store;
@@ -54,11 +56,12 @@ mod view;
 use catalog::Catalog;
 pub use entity_search::{EntityDocument, EntitySearch, EntitySearchUpdate, EntityWorkspace};
 use host::place_spans;
-pub use host::{Create, CreateRow, Disposition, FooterChip, Place, Target};
+pub use host::{Create, Disposition, LauncherAction, LauncherHost, NewDefaults, Place, Target};
 use menus::{PROFILE_PICKER, sort_glyph, sort_name};
 pub use metrics::SURFACE_RADIUS;
 use metrics::*;
 pub use modal::SearchModal;
+pub use mode::{LauncherFrame, PopoverMode, SearchFieldState, ViewMode};
 /// **The line about pictures and scans, for a host that shows it elsewhere**:
 /// an import's summary words its line, and a download started there its
 /// progress, with the sentences and answers the line in search uses (OCR Plan
@@ -70,6 +73,8 @@ use reader::{SearchReadKind, SearchReadResult, SearchReader};
 use results::{ai_display_hit, relative_age};
 use scope::SearchScope;
 use session::*;
+use start::Offered;
+pub use start::{Command, NewItem};
 pub use state::persist_choices_in;
 use state::{
     DEFAULT_SORT, FilterState, SearchMenu, drop_hidden_kinds, hit_key, keep_top_hit_per_target,
@@ -84,7 +89,7 @@ use koru_store_core::ids::{DocumentId, ProfileId, WorkspaceId};
 // **The store's vocabulary, not the app's.** These used to come from
 // the app's own search crate, since deleted: an index it owned became an
 // index the Koru Store owns, and these are what crosses the wire from it.
-use koru_api_client::{RecentQuery, SearchHit, SearchPage, SearchQuery};
+use koru_api_client::{RecentItem, RecentKind, RecentQuery, SearchHit, SearchPage, SearchQuery};
 use koru_store_wire::search::{
     Lifecycle, LifecycleFilter, SearchFacet, SearchFacets, SearchSort, field,
 };
@@ -133,13 +138,13 @@ pub(crate) struct TagCompletion {
     pub(crate) folded: Vec<String>,
 }
 
-pub struct SearchSurface {
+pub struct LauncherSurface {
     query: TextInput,
     page: SearchPage,
     next_cursor: Option<String>,
     include_ai: bool,
     ai_targets: HashMap<String, (ChatId, MessageId, MessageBlockId, Option<ProfileId>)>,
-    /// Where the keyboard was put; [`SearchSurface::current_stop`] says where
+    /// Where the keyboard was put; [`LauncherSurface::current_stop`] says where
     /// it is.
     selected: Option<Stop>,
     /// The place in a line of several that the up and down arrows come back to.
@@ -230,14 +235,33 @@ pub struct SearchSurface {
     /// the results list so an open profile picker cannot move the result that
     /// Enter would otherwise open.
     menu_selected: Option<usize>,
-    /// The host's CREATE rows, drawn after the results while there is a query.
-    create_rows: Vec<CreateRow>,
-    /// The host's footer chips, drawn instead of the hint line when any.
-    footer_chips: Vec<FooterChip>,
+    /// Which shape the surface has, and whether it is inside the app's window.
+    frame: LauncherFrame,
+    in_app: bool,
+    /// What the New tiles start by default; `None` while the host offers none.
+    new_defaults: Option<NewDefaults>,
+    host: Option<Box<dyn LauncherHost>>,
     /// The host's places ([`Place`]).
     places: Vec<Place>,
-    /// What `↵` on a CREATE row asked for, until the host takes it.
-    create: Option<Create>,
+    /// The places, commands and settings the typed words name, before and
+    /// after what the Store found.
+    leading: Vec<Offered>,
+    trailing: Vec<Offered>,
+    /// What this device opened lately; `None` until the first answer.
+    recents: Option<Vec<RecentItem>>,
+    /// The gateway's mark for when Recent was last cleared, and for whom.
+    recents_cleared: Option<(ProfileId, i64)>,
+    /// The words in the field are the last search offered again, and nobody
+    /// has touched them.
+    remembered: bool,
+    /// The last thing searched for, and the one before this text was typed:
+    /// what is made from the text is not a search.
+    last_query: String,
+    settled_query: String,
+    /// The wall clock due dates are read against.
+    clock: fn() -> chrono::NaiveDateTime,
+    /// What the person asked for that is no result, until the host takes it.
+    action: Option<LauncherAction>,
     /// The host's words in the empty box, over the surface's own.
     placeholder: Option<String>,
     tooltip: Tooltip,
@@ -264,7 +288,7 @@ pub struct SearchSurface {
     window_request: Option<WindowRequest>,
 }
 
-impl Default for SearchSurface {
+impl Default for LauncherSurface {
     fn default() -> Self {
         Self::new()
     }

@@ -7,7 +7,7 @@ use crate::view::Press;
 
 #[test]
 fn escape_closes_a_menu_before_clearing_the_query() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "launch");
     surface.menu = SearchMenu::Sort;
     assert!(surface.key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty(),));
@@ -20,7 +20,7 @@ fn one_click_requests_the_selected_result() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let node = a_node_id();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     let mut result = hit(profile, workspace, &node);
@@ -51,7 +51,7 @@ fn control_click_requests_a_new_window() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let node = a_node_id();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &node)];
@@ -72,7 +72,7 @@ fn enter_preserves_the_query_and_requests_the_current_window() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let node = a_node_id();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &node)];
@@ -93,7 +93,7 @@ fn control_enter_preserves_the_query_and_requests_a_new_window() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let node = a_node_id();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &node)];
@@ -116,7 +116,7 @@ fn shift_enter_opens_in_the_current_window() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let node = a_node_id();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &node)];
@@ -133,7 +133,7 @@ fn shift_enter_opens_in_the_current_window() {
 
 #[test]
 fn tab_no_longer_opens_a_preview_panel_or_edits_the_query() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "launch");
 
     assert!(surface.key(&Key::Named(NamedKey::Tab), None, ModifiersState::empty(),));
@@ -143,7 +143,7 @@ fn tab_no_longer_opens_a_preview_panel_or_edits_the_query() {
 
 #[test]
 fn shift_left_and_backspace_replace_the_selected_query_text() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "launch");
 
     surface.key(
@@ -161,7 +161,7 @@ fn shift_left_and_backspace_replace_the_selected_query_text() {
 
 #[test]
 fn control_backspace_deletes_a_word_from_the_search_input() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "hello someone");
 
     surface.key(
@@ -176,7 +176,7 @@ fn control_backspace_deletes_a_word_from_the_search_input() {
 #[test]
 fn control_character_backspace_is_recovered_by_the_search_surface() {
     for raw in ["\u{8}", "\u{7f}"] {
-        let mut surface = SearchSurface::new();
+        let mut surface = LauncherSurface::new();
         set_query(&mut surface, "hello someone");
 
         surface.key(
@@ -191,7 +191,7 @@ fn control_character_backspace_is_recovered_by_the_search_surface() {
 
 #[test]
 fn shell_normalized_backspace_does_not_decode_its_retained_text_as_ctrl_h() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "hello world");
 
     // This is the exact Windows shape observed with KORU_INPUT_DEBUG: the
@@ -208,7 +208,7 @@ fn shell_normalized_backspace_does_not_decode_its_retained_text_as_ctrl_h() {
 
 #[test]
 fn removed_overflow_shortcuts_leave_search_and_filters_in_place() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "hello");
     for (key, mods) in [
         (",", ModifiersState::CONTROL),
@@ -227,7 +227,7 @@ fn a_dictated_query_stays_provisional_then_refreshes_on_commit() {
     let (reader, _responses, requests) = SearchReader::test_pair();
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.reader = Some(reader);
     surface.pending_read = None;
     surface.pending_replace = None;

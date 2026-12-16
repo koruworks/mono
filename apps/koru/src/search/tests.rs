@@ -223,16 +223,19 @@ fn a_bots_place_names_the_bot_and_is_no_list() {
     assert_eq!(bot_of(&bot.to_string()), None, "a list id is not a Bot");
     assert!(queue_of(&id).is_none());
     assert!(
-        pane_request(Target::List {
-            profile: store::ProfileId::new(),
-            workspace: store::WorkspaceId::new(),
-            list: id,
+        pane_request(Target::Place {
+            id,
             disposition: Disposition::CurrentWindow,
         })
         .is_none(),
         "the window opens a Bot; no pane request names one"
     );
     let mut surface = SearchSurface::new();
-    surface.offer_places(WorkspaceId::new(), false, [(bot, "WebDev".to_owned(), 30)]);
+    surface.offer_places(
+        ProfileId::new(),
+        WorkspaceId::new(),
+        false,
+        [(bot, "WebDev".to_owned(), 30)],
+    );
     assert_eq!(surface.take_chosen_bot(), None, "nothing chosen yet");
 }

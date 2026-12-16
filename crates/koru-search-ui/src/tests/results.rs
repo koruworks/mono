@@ -15,14 +15,14 @@ fn only_workspace_and_document_titles_use_the_compact_result() {
     // **Tokens, not English labels.** The store ranks and stores these, and
     // a surface resolves whatever words it wants to show.
     result.field = field::TITLE.into();
-    assert!(SearchSurface::is_title_match(&result));
+    assert!(LauncherSurface::is_title_match(&result));
     result.field = field::WORKSPACE.into();
-    assert!(SearchSurface::is_title_match(&result));
+    assert!(LauncherSurface::is_title_match(&result));
 
     result.field = field::heading(1);
-    assert!(!SearchSurface::is_title_match(&result));
+    assert!(!LauncherSurface::is_title_match(&result));
     result.field = field::BODY.into();
-    assert!(!SearchSurface::is_title_match(&result));
+    assert!(!LauncherSurface::is_title_match(&result));
 }
 
 #[test]
@@ -68,10 +68,10 @@ fn wheel_scrolls_only_the_results_between_fixed_header_and_footer() {
     assert_eq!(surface.rect_of(BODY_KEY), body);
 }
 
-fn ten_results() -> SearchSurface {
+fn ten_results() -> LauncherSurface {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &a_node_id()); 10];

@@ -330,7 +330,7 @@ fn leaving_the_filter_closes_the_chooser() {
 fn the_tables_are_asked_for_once_and_narrowing_is_local() {
     let (reader, _responses, _requests, background) =
         reader::SearchReader::test_pair_with_background();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
     surface.reader = Some(reader);
     surface.definitions = filters::digest(&a_scope_of_definitions());

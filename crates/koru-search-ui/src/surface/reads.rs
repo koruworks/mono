@@ -4,7 +4,7 @@
 
 use crate::*;
 
-impl SearchSurface {
+impl LauncherSurface {
     /// What to send the store.
     ///
     /// **Scope is a set of workspace ids, not a profile and a workspace.** That
@@ -179,6 +179,7 @@ impl SearchSurface {
             include_ai: self.include_ai,
             cursor: None,
             profile: self.selected_profile,
+            recents: self.wants_recents(),
         });
     }
 
@@ -239,6 +240,21 @@ impl SearchSurface {
                     changed = true;
                     self.refresh();
                 }
+                continue;
+            }
+            if let SearchReadResult::RecentsCleared { profile, result } = response.result {
+                match result {
+                    Ok(cleared_at_ms) => self.recents_cleared = Some((profile, cleared_at_ms)),
+                    // Nothing was forgotten, so what was there is shown again.
+                    Err(error) => {
+                        crate::search_debug!(
+                            "[Koru][search-recent][pid={}] not cleared: {error}",
+                            std::process::id(),
+                        );
+                        self.refresh();
+                    }
+                }
+                changed = true;
                 continue;
             }
             if let SearchReadResult::Reader(result) = response.result {
@@ -307,9 +323,6 @@ impl SearchSurface {
                     }
                     keep_top_hit_per_target(&mut self.page.hits);
                     drop_hidden_kinds(&mut self.page.hits);
-                    if !append {
-                        self.lead_with_places();
-                    }
                     if self.selection_restore.is_some() {
                         continue_selection_restore = self.apply_selection_restore();
                     } else {
@@ -372,6 +385,16 @@ impl SearchSurface {
                     if let Some(recent_queries) = answer.recent_queries {
                         self.recent_queries = recent_queries;
                     }
+                    if let Some(recents) = answer.recents {
+                        self.recents = Some(recents);
+                        // No mark at all says nothing was ever cleared, which
+                        // is nothing to act on.
+                        if let (Some(profile), Some(at)) =
+                            (self.selected_profile, answer.recents_cleared_at_ms)
+                        {
+                            self.recents_cleared = Some((profile, at));
+                        }
+                    }
                     if append {
                         self.page.hits.append(&mut converted);
                         self.ai_targets.extend(targets);
@@ -390,9 +413,6 @@ impl SearchSurface {
                     self.page.request_seq = response.seq;
                     keep_top_hit_per_target(&mut self.page.hits);
                     drop_hidden_kinds(&mut self.page.hits);
-                    if !append {
-                        self.lead_with_places();
-                    }
                     if self.selection_restore.is_some() {
                         continue_selection_restore = self.apply_selection_restore();
                     } else {
@@ -435,6 +455,7 @@ impl SearchSurface {
                 SearchReadResult::ScopeTables { .. } => {}
                 // Handled above, before the `seq` match: it answers no query.
                 SearchReadResult::Reader(_) => {}
+                SearchReadResult::RecentsCleared { .. } => {}
             }
         }
         if continue_selection_restore && self.pending_read.is_none() {
@@ -454,6 +475,7 @@ impl SearchSurface {
     /// result page is rebuilt from the latest committed index generation.
     pub fn resume(&mut self) {
         self.prepare_selection_restore();
+        self.offer_last_query();
         if let Some(reader) = &self.reader {
             reader.request_catalog();
             self.pending_catalog = true;
@@ -502,6 +524,7 @@ impl SearchSurface {
             include_ai: self.include_ai,
             cursor: Some(cursor),
             profile: self.selected_profile,
+            recents: false,
         });
     }
 
@@ -531,6 +554,7 @@ impl SearchSurface {
             include_ai: self.include_ai,
             cursor: None,
             profile: self.selected_profile,
+            recents: self.wants_recents(),
         });
     }
 

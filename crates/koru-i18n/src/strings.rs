@@ -3960,10 +3960,6 @@ pub enum Key {
     /// The lane's New square, per app (workspace foundation, rung 3).
     NewDocument,
     NewTask,
-    /// The command bar's footer chips (workspace foundation, rung 4).
-    ChipMove,
-    ChipOpen,
-    ChipOpenInWindow,
     /// Home and its Today page (workspace foundation, rung 5).
     HomeTitle,
     HomeGreeting,
@@ -6304,13 +6300,21 @@ pub enum Key {
     LchNewTab,
     LchNewWindow,
     LchMoveToSplit,
+    // ------------------------------------------------- the Launcher, its settings rows
+    LchTomorrow,
+    LchCloudWords,
+    LchCloud,
+    LchDevices,
+    LchDevicesWords,
+    LchProfilesWords,
+    LchWorkspacesWords,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4645] = [
+    pub const ALL: [Key; 4649] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -9086,9 +9090,6 @@ impl Key {
         Key::AddAccount,
         Key::NewDocument,
         Key::NewTask,
-        Key::ChipMove,
-        Key::ChipOpen,
-        Key::ChipOpenInWindow,
         Key::HomeTitle,
         Key::HomeGreeting,
         Key::HomeGreetingPlain,
@@ -10956,6 +10957,13 @@ impl Key {
         Key::LchNewTab,
         Key::LchNewWindow,
         Key::LchMoveToSplit,
+        Key::LchTomorrow,
+        Key::LchCloudWords,
+        Key::LchCloud,
+        Key::LchDevices,
+        Key::LchDevicesWords,
+        Key::LchProfilesWords,
+        Key::LchWorkspacesWords,
     ];
 }
 
@@ -25858,9 +25866,6 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::AddAccount, en: "Add account", es: "Añadir cuenta", pt_br: "Adicionar conta", de: "Konto hinzufügen", fr: "Ajouter un compte", ar: "إضافة حساب", zh_hans: "添加账户", ja: "アカウントを追加" },
     Row { key: Key::NewDocument, en: "New document", es: "Nuevo documento", pt_br: "Novo documento", de: "Neues Dokument", fr: "Nouveau document", ar: "مستند جديد", zh_hans: "新建文档", ja: "新規ドキュメント" },
     Row { key: Key::NewTask, en: "New task", es: "Nueva tarea", pt_br: "Nova tarefa", de: "Neue Aufgabe", fr: "Nouvelle tâche", ar: "مهمة جديدة", zh_hans: "新建任务", ja: "新規タスク" },
-    Row { key: Key::ChipMove, en: "move", es: "mover", pt_br: "mover", de: "bewegen", fr: "déplacer", ar: "تنقل", zh_hans: "移动", ja: "移動" },
-    Row { key: Key::ChipOpen, en: "open", es: "abrir", pt_br: "abrir", de: "öffnen", fr: "ouvrir", ar: "فتح", zh_hans: "打开", ja: "開く" },
-    Row { key: Key::ChipOpenInWindow, en: "open in window", es: "abrir en ventana", pt_br: "abrir em janela", de: "im Fenster öffnen", fr: "ouvrir dans une fenêtre", ar: "فتح في نافذة", zh_hans: "在窗口中打开", ja: "ウィンドウで開く" },
     Row { key: Key::HomeTitle, en: "Home", es: "Inicio", pt_br: "Início", de: "Start", fr: "Accueil", ar: "الرئيسية", zh_hans: "主页", ja: "ホーム" },
     Row { key: Key::HomeGreeting, en: "Hello, {}", es: "Hola, {}", pt_br: "Olá, {}", de: "Hallo, {}", fr: "Bonjour, {}", ar: "مرحبًا، {}", zh_hans: "你好，{}", ja: "こんにちは、{}" },
     Row { key: Key::HomeGreetingPlain, en: "Hello", es: "Hola", pt_br: "Olá", de: "Hallo", fr: "Bonjour", ar: "مرحبًا", zh_hans: "你好", ja: "こんにちは" },
@@ -28127,4 +28132,11 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchNewTab, en: "New tab", es: "Nueva pestaña", pt_br: "Nova aba", de: "Neuer Tab", fr: "Nouvel onglet", ar: "علامة تبويب جديدة", zh_hans: "新标签页", ja: "新しいタブ" },
     Row { key: Key::LchNewWindow, en: "New window", es: "Nueva ventana", pt_br: "Nova janela", de: "Neues Fenster", fr: "Nouvelle fenêtre", ar: "نافذة جديدة", zh_hans: "新窗口", ja: "新しいウィンドウ" },
     Row { key: Key::LchMoveToSplit, en: "Move to split", es: "Mover a una división", pt_br: "Mover para uma divisão", de: "In geteilte Ansicht verschieben", fr: "Déplacer vers une vue scindée", ar: "نقل إلى تقسيم", zh_hans: "移到拆分窗格", ja: "分割に移動" },
+    Row { key: Key::LchTomorrow, en: "Tomorrow", es: "Mañana", pt_br: "Amanhã", de: "Morgen", fr: "Demain", ar: "غدًا", zh_hans: "明天", ja: "明日" },
+    Row { key: Key::LchCloudWords, en: "cloud account sync subscription backup sign in", es: "nube cuenta sincronización suscripción copia iniciar sesión", pt_br: "nuvem conta sincronização assinatura backup entrar", de: "cloud konto synchronisierung abo sicherung anmelden", fr: "cloud nuage compte synchronisation abonnement sauvegarde connexion", ar: "سحابة حساب مزامنة اشتراك نسخ احتياطي تسجيل الدخول", zh_hans: "云 账户 同步 订阅 备份 登录", ja: "クラウド アカウント 同期 サブスクリプション バックアップ サインイン" },
+    Row { key: Key::LchCloud, en: "Cloud", es: "Nube", pt_br: "Nuvem", de: "Cloud", fr: "Cloud", ar: "السحابة", zh_hans: "云端", ja: "クラウド" },
+    Row { key: Key::LchDevices, en: "Devices", es: "Dispositivos", pt_br: "Dispositivos", de: "Geräte", fr: "Appareils", ar: "الأجهزة", zh_hans: "设备", ja: "デバイス" },
+    Row { key: Key::LchDevicesWords, en: "device computer phone tablet link pair sync", es: "dispositivo ordenador teléfono tableta vincular emparejar sincronizar", pt_br: "dispositivo computador telefone tablet vincular parear sincronizar", de: "gerät computer telefon tablet verknüpfen koppeln synchronisieren", fr: "appareil ordinateur téléphone tablette associer jumeler synchroniser", ar: "جهاز حاسوب هاتف لوحي ربط إقران مزامنة", zh_hans: "设备 电脑 手机 平板 关联 配对 同步", ja: "デバイス パソコン 電話 タブレット 連携 ペアリング 同期" },
+    Row { key: Key::LchProfilesWords, en: "profile person people identity name picture member share", es: "perfil persona personas identidad nombre foto miembro compartir", pt_br: "perfil pessoa pessoas identidade nome foto membro compartilhar", de: "profil person personen identität name bild mitglied teilen", fr: "profil personne personnes identité nom photo membre partager", ar: "ملف تعريف شخص أشخاص هوية اسم صورة عضو مشاركة", zh_hans: "配置文件 个人 人员 身份 姓名 头像 成员 共享", ja: "プロファイル 人 本人 名前 写真 メンバー 共有" },
+    Row { key: Key::LchWorkspacesWords, en: "workspace archive rename color icon delete restore", es: "espacio de trabajo archivar renombrar color icono eliminar restaurar", pt_br: "espaço de trabalho arquivar renomear cor ícone excluir restaurar", de: "arbeitsbereich archivieren umbenennen farbe symbol löschen wiederherstellen", fr: "espace de travail archiver renommer couleur icône supprimer restaurer", ar: "مساحة عمل أرشفة إعادة تسمية لون أيقونة حذف استعادة", zh_hans: "工作区 归档 重命名 颜色 图标 删除 恢复", ja: "ワークスペース アーカイブ 名前変更 色 アイコン 削除 復元" },
 ];

@@ -17,6 +17,10 @@
 //!   row  Launcher footer         where the search is looking · what keys do
 //! ```
 //!
+//! In a new tab the same parts stand in a column in the middle of the page,
+//! the search bar has an edge of its own, and the footer is there only while
+//! something is searched for.
+//!
 //! A [`Spec`] is everything the surface shows, already in words. Nothing here
 //! reads the surface, so a state can be built and checked by itself.
 //!
@@ -28,21 +32,28 @@ pub(crate) mod leaves;
 mod tokens;
 
 use koru_draw::el::{
-    Action, El, Key, Look, Role, StateRecipe, boxed, col, divider, icon, leaf, row, scroll_y, text,
+    Action, El, Key, Length, Look, Ring, Role, StateRecipe, boxed, col, divider, icon, leaf, row,
+    scroll_y, text,
 };
 use koru_draw::icons;
-use koru_draw::theme::{IconSize, Ink, Line, Radius, Space, Surface, roles};
+use koru_draw::theme::{Accent, IconSize, Ink, Line, Radius, Space, Surface, roles};
 use koru_i18n::Key as Word;
+use koru_ui::el_leaves::KeyChipLeaf;
 
 use leaves::{ButtonLeaf, ExcerptLeaf, LineLeaf, MarkLeaf, OfferWords, WarningLeaf};
 pub(crate) use leaves::{Excerpt, Lead, Mark, Words};
-use tokens::{CONTROL_SIZE, FOOTER_CONTROL, LINK_HEIGHT, PIN_HEIGHT};
+use tokens::{
+    BOX_HEIGHT, CONTROL_SIZE, DUE_HEIGHT, FOOTER_CONTROL, LINK_HEIGHT, PIN_HEIGHT, START_HEIGHT,
+    TALL_TILE_HEIGHT, TILE_HEIGHT,
+};
 pub(crate) use tokens::{FOOTER_HEIGHT, HEADER_HEIGHT, OFFER_HEIGHT, WARNING_HEIGHT};
 
 /// The surface, as its keys name it.
 pub(crate) const SURFACE: &str = "launcher";
 pub(crate) const ROOT_KEY: Key = Key::surface(SURFACE, "root");
 pub(crate) const QUERY_KEY: Key = Key::surface(SURFACE, "query");
+/// The search box of a tab: what the accent edge is drawn round.
+pub(crate) const BOX_KEY: Key = Key::surface(SURFACE, "box");
 pub(crate) const SORT_KEY: Key = Key::surface(SURFACE, "sort");
 pub(crate) const WARNING_KEY: Key = Key::surface(SURFACE, "warning");
 pub(crate) const BODY_KEY: Key = Key::surface(SURFACE, "body");
@@ -50,6 +61,7 @@ pub(crate) const MESSAGE_KEY: Key = Key::surface(SURFACE, "message");
 pub(crate) const OFFER_KEY: Key = Key::surface(SURFACE, "offer");
 pub(crate) const SCOPE_KEY: Key = Key::surface(SURFACE, "scope");
 pub(crate) const RESET_KEY: Key = Key::surface(SURFACE, "reset");
+pub(crate) const WIDEN_KEY: Key = Key::surface(SURFACE, "widen");
 
 /// The developer names the surface reads its geometry back by, and the
 /// inspector prints.
@@ -62,6 +74,7 @@ pub(crate) const HEADING: &str = "Section heading";
 pub(crate) const ROW: &str = "Launcher row";
 pub(crate) const PINS: &str = "Pinned strip";
 pub(crate) const PIN: &str = "Pinned chip";
+pub(crate) const TILE: &str = "New tile";
 pub(crate) const LINK: &str = "Launcher link";
 pub(crate) const OFFER: &str = "Reading offer";
 pub(crate) const FOOTER: &str = "Launcher footer";
@@ -102,6 +115,11 @@ static CONTROL_STATES: StateRecipe = recipe(
     Look::bg(Surface::Chip),
     Look::bg(Surface::Hover),
 );
+/// The search box of a tab, ringed in the accent while it has the keyboard.
+static BOX_STATES: StateRecipe = StateRecipe {
+    focus: Some(Ring::Accent(Accent::Base)),
+    ..recipe("launcher box", Look::NONE, Look::NONE, Look::NONE)
+};
 /// A pinned chip.
 static PIN_STATES: StateRecipe = recipe(
     "launcher pin",
@@ -114,6 +132,28 @@ static PIN_STATES: StateRecipe = recipe(
 pub(crate) struct Heading {
     pub part: &'static str,
     pub words: Word,
+    /// The quiet button at its end, and how a screen reader names it.
+    pub action: Option<HeadingAction>,
+}
+
+pub(crate) struct HeadingAction {
+    pub key: Key,
+    pub words: Word,
+    pub spoken: Word,
+}
+
+/// Something that can be started.
+pub(crate) struct Tile {
+    pub key: Key,
+    pub glyph: char,
+    pub title: Word,
+    /// The line under it, where there is room for one.
+    pub detail: Option<Word>,
+    /// What it starts when nobody chooses otherwise.
+    pub default: String,
+    pub chord: Option<KeyChipLeaf>,
+    pub spoken: String,
+    pub selected: bool,
 }
 
 /// One row of the list.
@@ -134,6 +174,8 @@ pub(crate) struct RowContent {
     pub title: Words,
     pub title_w: f32,
     pub excerpt: Option<Excerpt>,
+    /// A date read from the words, on its own chip.
+    pub due: Option<String>,
     pub place: Words,
     pub place_w: f32,
 }
@@ -150,6 +192,14 @@ pub(crate) struct Pin {
 pub(crate) struct Link {
     pub key: Key,
     pub words: Word,
+    pub glyph: Option<char>,
+}
+
+/// The line under a tab's start page.
+pub(crate) struct StartLine {
+    pub links: Vec<Link>,
+    pub tabs: Key,
+    pub tabs_chord: Option<KeyChipLeaf>,
 }
 
 /// One part of the list, from the top.
@@ -163,8 +213,10 @@ pub(crate) enum Section {
     /// A quiet line, under a heading with nothing in it.
     Note(String),
     Pins(Vec<Pin>),
+    Tiles(Vec<Tile>),
     Rows(Vec<Row>),
     Links(Vec<Link>),
+    Start(StartLine),
 }
 
 pub(crate) struct OfferSpec {
@@ -189,12 +241,23 @@ pub(crate) struct Footer {
     pub narrowed: bool,
     pub open: bool,
     pub reset: bool,
+    /// The way to look in every workspace, spelled out.
+    pub widen: bool,
     /// What the keys do to the row they are on.
     pub hint: Option<String>,
 }
 
+/// How the parts stand in a tab: a column this wide, this far down the page.
+#[derive(Clone, Copy)]
+pub(crate) struct Page {
+    pub column: f32,
+    pub air: f32,
+}
+
 /// Everything the surface shows.
 pub(crate) struct Spec {
+    /// `None` in the floating panel, whose parts reach its edges.
+    pub page: Option<Page>,
     /// Something is typed, so the glass is lit.
     pub typed: bool,
     pub sort_glyph: char,
@@ -205,16 +268,31 @@ pub(crate) struct Spec {
     pub scroll: f32,
     pub row_height: f32,
     pub offer: Option<OfferSpec>,
-    pub footer: Footer,
+    /// `None` on a tab's start page.
+    pub footer: Option<Footer>,
+}
+
+/// `child` in the middle of the page, as wide as its column.
+fn centred(name: &'static str, child: El, page: Page) -> El {
+    row(name)
+        .child(boxed("Margin").fill())
+        .child(child.w(Length::Runtime(page.column, "LAUNCHER_COLUMN")))
+        .child(boxed("Margin").fill())
 }
 
 pub(crate) fn tree(spec: Spec) -> El {
+    let page = spec.page;
     let mut root = col(LAUNCHER)
         .id(ROOT_KEY)
         .semantics(Role::Group)
-        .name(Word::LchName)
-        .child(search_bar(&spec))
-        .child(divider(Line::Divider));
+        .name(Word::LchName);
+    root = match page {
+        Some(page) => root
+            .child(boxed("Air").h(Length::Runtime(page.air, "LAUNCHER_AIR")))
+            .child(centred("Search line", search_bar(&spec), page))
+            .child(boxed("Air").h(Space::S2)),
+        None => root.child(search_bar(&spec)).child(divider(Line::Divider)),
+    };
     if let Some(message) = spec.warning {
         root = root.child(
             leaf("Warning", WarningLeaf(message.clone()))
@@ -225,10 +303,14 @@ pub(crate) fn tree(spec: Spec) -> El {
                 .name_text(message),
         );
     }
-    let mut list = col(LIST).pad(Space::S2_5).gap(Space::S0_5);
+    let mut list = col(LIST).pad_y(Space::S2_5).gap(Space::S0_5);
     for (at, section) in spec.sections.into_iter().enumerate() {
         list = list.children(section_of(section, at == 0, spec.row_height));
     }
+    let list = match page {
+        Some(page) => centred("Page", list, page),
+        None => list.pad_x(Space::S2_5),
+    };
     root = root.child(
         scroll_y(BODY)
             .fill()
@@ -242,14 +324,26 @@ pub(crate) fn tree(spec: Spec) -> El {
     if let Some(offer) = spec.offer {
         root = root.child(divider(Line::Divider)).child(offer_band(offer));
     }
-    root.child(divider(Line::Divider))
-        .child(footer(spec.footer))
+    if let Some(spec) = spec.footer {
+        root = root.child(divider(Line::Divider)).child(footer(spec));
+    }
+    root
 }
 
 fn search_bar(spec: &Spec) -> El {
-    row(SEARCH_BAR)
-        .h(HEADER_HEIGHT)
-        .pad_start(Space::S4)
+    let bar = match spec.page {
+        Some(_) => row(SEARCH_BAR)
+            .h(BOX_HEIGHT)
+            .radius(Radius::L)
+            .states(&BOX_STATES)
+            .id(BOX_KEY),
+        None => row(SEARCH_BAR).h(HEADER_HEIGHT),
+    };
+    let height: Length = match spec.page {
+        Some(_) => BOX_HEIGHT.into(),
+        None => HEADER_HEIGHT.into(),
+    };
+    bar.pad_start(Space::S4)
         .pad_end(Space::S2_5)
         .items_center()
         .child(
@@ -267,7 +361,7 @@ fn search_bar(spec: &Spec) -> El {
             // surface: it owns the caret, the selection and the drag.
             boxed(QUERY_FIELD)
                 .fill()
-                .h(HEADER_HEIGHT)
+                .h(height)
                 .id(QUERY_KEY)
                 .hit()
                 .focusable()
@@ -303,18 +397,7 @@ fn search_bar(spec: &Spec) -> El {
 
 fn section_of(section: Section, first: bool, row_height: f32) -> Vec<El> {
     match section {
-        Section::Heading(heading) => vec![
-            text(koru_i18n::t(koru_i18n::current(), heading.words))
-                .named(HEADING)
-                .role(roles::HINT)
-                .ink(Ink::Hint)
-                .pad_x(Space::S2)
-                .pad_top(if first { Space::S1 } else { Space::S2_5 })
-                .pad_bottom(Space::S1)
-                .id(Key::surface(SURFACE, heading.part))
-                .semantics(Role::Heading)
-                .name(heading.words),
-        ],
+        Section::Heading(heading) => vec![heading_line(heading, first)],
         Section::Message { title, detail } => {
             let spoken = match &detail {
                 Some(detail) => format!("{title}. {detail}"),
@@ -364,9 +447,168 @@ fn section_of(section: Section, first: bool, row_height: f32) -> Vec<El> {
                 .items_center()
                 .children(pins.into_iter().map(pin)),
         ],
+        Section::Tiles(tiles) => tile_lines(tiles),
+        Section::Start(start) => vec![
+            boxed("Air").h(Space::S4),
+            divider(Line::Divider),
+            start_line(start),
+        ],
         Section::Rows(rows) => rows.into_iter().map(|r| list_row(r, row_height)).collect(),
-        Section::Links(links) => links.into_iter().map(link).collect(),
+        Section::Links(links) => links
+            .into_iter()
+            .map(|spec| link(spec, Ink::Accent))
+            .collect(),
     }
+}
+
+fn heading_line(spec: Heading, first: bool) -> El {
+    let words = text(koru_i18n::t(koru_i18n::current(), spec.words))
+        .named(HEADING)
+        .role(roles::HINT)
+        .ink(Ink::Hint)
+        .pad_x(Space::S2)
+        .pad_top(if first { Space::S1 } else { Space::S2_5 })
+        .pad_bottom(Space::S1)
+        .id(Key::surface(SURFACE, spec.part))
+        .semantics(Role::Heading)
+        .name(spec.words);
+    let Some(action) = spec.action else {
+        return words;
+    };
+    row("Heading line")
+        .items_end()
+        .child(words)
+        .child(koru_draw::el::spacer())
+        .child(
+            row("Heading action")
+                .pad_x(Space::S2)
+                .pad_y(Space::S1)
+                .radius(Radius::M)
+                .items_center()
+                .states(&CONTROL_STATES)
+                .id(action.key)
+                .hit()
+                .action(Action::Click)
+                .semantics(Role::Button)
+                .name(action.spoken)
+                .child(
+                    text(koru_i18n::t(koru_i18n::current(), action.words))
+                        .named("Heading action words")
+                        .role(roles::HINT)
+                        .ink(Ink::Secondary),
+                ),
+        )
+}
+
+/// The New tiles, two to a line. A build without one of them leaves no hole
+/// but the last.
+fn tile_lines(tiles: Vec<Tile>) -> Vec<El> {
+    let mut lines = Vec::new();
+    let mut tiles = tiles.into_iter();
+    while let Some(first) = tiles.next() {
+        let second = tiles
+            .next()
+            .map_or_else(|| boxed("No tile").fill(), |spec| tile(spec).fill());
+        lines.push(
+            row("New line")
+                .gap(Space::S2)
+                .child(tile(first).fill())
+                .child(second),
+        );
+    }
+    lines
+}
+
+fn tile(spec: Tile) -> El {
+    let lit = |ink| if spec.selected { Ink::Accent } else { ink };
+    let lang = koru_i18n::current();
+    let title = text(koru_i18n::t(lang, spec.title))
+        .named("Tile title")
+        .role(roles::ROW)
+        .ink(lit(Ink::Primary))
+        .truncate();
+    let (height, words) = match spec.detail {
+        Some(detail) => (
+            TALL_TILE_HEIGHT,
+            col("Tile words").fill().child(title).child(
+                text(koru_i18n::t(lang, detail))
+                    .named("Tile detail")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .truncate(),
+            ),
+        ),
+        None => (TILE_HEIGHT, title.fill()),
+    };
+    let mut el = row(TILE)
+        .h(height)
+        .pad_x(Space::S2_5)
+        .gap(Space::S2_5)
+        .radius(Radius::M)
+        .items_center()
+        .states(&ROW_STATES)
+        .id(spec.key)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name_text(spec.spoken)
+        .selected(spec.selected)
+        .child(
+            icon(spec.glyph, IconSize::M)
+                .decorative()
+                .ink(lit(Ink::Secondary))
+                .named("Tile icon"),
+        )
+        .child(words);
+    if !spec.default.is_empty() {
+        el = el.child(
+            text(spec.default)
+                .named("Tile default")
+                .role(roles::META)
+                .ink(Ink::Secondary),
+        );
+    }
+    if let Some(chord) = spec.chord {
+        el = el.child(leaf("Tile chord", chord).decorative());
+    }
+    el
+}
+
+/// What else a new tab leads to: bringing things in, the guide, the open tabs.
+fn start_line(spec: StartLine) -> El {
+    let mut line = row("Start line")
+        .h(START_HEIGHT)
+        .gap(Space::S2)
+        .items_center()
+        .children(
+            spec.links
+                .into_iter()
+                .map(|spec| link(spec, Ink::Secondary)),
+        )
+        .child(koru_draw::el::spacer());
+    let mut tabs = row("Open tabs")
+        .h(LINK_HEIGHT)
+        .pad_x(Space::S1_5)
+        .gap(Space::S2)
+        .radius(Radius::M)
+        .items_center()
+        .states(&CONTROL_STATES)
+        .id(spec.tabs)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name(Word::LchViewOpenTabs)
+        .child(
+            text(koru_i18n::t(koru_i18n::current(), Word::LchViewOpenTabs))
+                .named("Open tabs words")
+                .role(roles::META)
+                .ink(Ink::Secondary),
+        );
+    if let Some(chord) = spec.tabs_chord {
+        tabs = tabs.child(leaf("Open tabs chord", chord).decorative());
+    }
+    line = line.child(tabs);
+    line
 }
 
 fn list_row(spec: Row, height: f32) -> El {
@@ -406,6 +648,29 @@ fn list_row(spec: Row, height: f32) -> El {
         ),
         None => el.child(koru_draw::el::spacer()),
     };
+    if let Some(due) = content.due {
+        el = el.child(
+            row("Due chip")
+                .h(DUE_HEIGHT)
+                .pad_x(Space::S2)
+                .gap(Space::S1)
+                .radius(Radius::Full)
+                .bg(Surface::Chip)
+                .items_center()
+                .child(
+                    icon(icons::DATE, IconSize::S)
+                        .decorative()
+                        .ink(Ink::Secondary)
+                        .named("Due icon"),
+                )
+                .child(
+                    text(due)
+                        .named("Due words")
+                        .role(roles::META)
+                        .ink(Ink::Primary),
+                ),
+        );
+    }
     if content.place_w > 0.0 {
         el = el.child(line("Row place", content.place, content.place_w, false));
     }
@@ -457,10 +722,11 @@ fn pin(spec: Pin) -> El {
     el
 }
 
-fn link(spec: Link) -> El {
-    row(LINK)
+fn link(spec: Link, ink: Ink) -> El {
+    let mut el = row(LINK)
         .h(LINK_HEIGHT)
         .pad_x(Space::S2_5)
+        .gap(Space::S1_5)
         .radius(Radius::M)
         .items_center()
         .states(&CONTROL_STATES)
@@ -468,13 +734,25 @@ fn link(spec: Link) -> El {
         .hit()
         .action(Action::Click)
         .semantics(Role::Button)
-        .name(spec.words)
-        .child(
-            text(koru_i18n::t(koru_i18n::current(), spec.words))
-                .named("Link words")
-                .role(roles::ROW)
-                .ink(Ink::Accent),
-        )
+        .name(spec.words);
+    if let Some(glyph) = spec.glyph {
+        el = el.child(
+            icon(glyph, IconSize::S)
+                .decorative()
+                .ink(ink)
+                .named("Link icon"),
+        );
+    }
+    el.child(
+        text(koru_i18n::t(koru_i18n::current(), spec.words))
+            .named("Link words")
+            .role(if spec.glyph.is_some() {
+                roles::META
+            } else {
+                roles::ROW
+            })
+            .ink(ink),
+    )
 }
 
 /// **The one line about pictures and scans**: its sentence, and its answers
@@ -552,24 +830,7 @@ fn footer(spec: Footer) -> El {
                 ),
         );
     if spec.reset {
-        foot = foot.child(
-            row("Reset filters")
-                .h(FOOTER_CONTROL)
-                .pad_x(Space::S1_5)
-                .radius(Radius::M)
-                .items_center()
-                .states(&CONTROL_STATES)
-                .id(RESET_KEY)
-                .hit()
-                .action(Action::Click)
-                .semantics(Role::Button)
-                .name(Word::LchReset)
-                .child(
-                    text(koru_i18n::t(koru_i18n::current(), Word::LchReset))
-                        .role(roles::META)
-                        .ink(Ink::Accent),
-                ),
-        );
+        foot = foot.child(foot_link("Reset filters", RESET_KEY, Word::LchReset));
     }
     foot = foot.child(koru_draw::el::spacer());
     if let Some(hint) = spec.hint {
@@ -581,7 +842,30 @@ fn footer(spec: Footer) -> El {
                 .pad_end(Space::S1_5),
         );
     }
+    if spec.widen {
+        foot = foot.child(foot_link("Widen search", WIDEN_KEY, Word::LchSearchAll));
+    }
     foot
+}
+
+/// A word in the footer that can be pressed.
+fn foot_link(name: &'static str, key: Key, words: Word) -> El {
+    row(name)
+        .h(FOOTER_CONTROL)
+        .pad_x(Space::S1_5)
+        .radius(Radius::M)
+        .items_center()
+        .states(&CONTROL_STATES)
+        .id(key)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name(words)
+        .child(
+            text(koru_i18n::t(koru_i18n::current(), words))
+                .role(roles::META)
+                .ink(Ink::Accent),
+        )
 }
 
 #[cfg(test)]

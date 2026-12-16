@@ -33,15 +33,17 @@ use koru_workspace_host::{PaneRequest, SearchTargetDisposition, View};
 
 /// Host adapter for the shared search surface.
 pub(crate) struct SearchSurface(
-    koru_search_ui::SearchSurface,
+    koru_search_ui::LauncherSurface,
     /// A Bot chosen among the results, for the window to open
     /// ([`Self::take_chosen_bot`]): no pane request names a Bot.
     Option<uuid::Uuid>,
+    /// Whose standing queues were offered, to open one as its page.
+    Option<(ProfileId, WorkspaceId)>,
 );
 
 impl SearchSurface {
     /// The query box and its engine — see
-    /// [`koru_search_ui::SearchSurface::dictation_field`]. Forwarded rather
+    /// [`koru_search_ui::LauncherSurface::dictation_field`]. Forwarded rather
     /// than inherited, because this newtype inherits nothing.
     #[cfg(test)]
     pub(crate) fn dictation_field(
@@ -70,17 +72,22 @@ impl SearchSurface {
     }
 
     pub(crate) fn new() -> Self {
-        Self(koru_search_ui::SearchSurface::new_at(gateway_root()), None)
+        Self(
+            koru_search_ui::LauncherSurface::new_at(gateway_root()),
+            None,
+            None,
+        )
     }
 
     pub(crate) fn for_workspace(profile: ProfileId, workspace: WorkspaceId, name: String) -> Self {
         Self(
-            koru_search_ui::SearchSurface::for_workspace_at(
+            koru_search_ui::LauncherSurface::for_workspace_at(
                 store_profile(profile),
                 store_workspace(workspace),
                 name,
                 gateway_root(),
             ),
+            None,
             None,
         )
     }
@@ -103,17 +110,20 @@ impl SearchSurface {
     /// on; `bots` is each Bot's id, name and face.
     pub(crate) fn offer_places(
         &mut self,
+        profile: ProfileId,
         workspace: WorkspaceId,
         queues: bool,
         bots: impl IntoIterator<Item = (uuid::Uuid, String, u8)>,
     ) {
         use crate::panes::explore::rail;
+        self.2 = Some((profile, workspace));
         let mut places: Vec<koru_search_ui::Place> = if queues {
             QUEUES
                 .into_iter()
                 .map(|(word, bucket, shown)| koru_search_ui::Place {
                     id: format!("{QUEUE_PREFIX}{word}"),
-                    workspace: store_workspace(workspace),
+                    workspace: Some(store_workspace(workspace)),
+                    detail: String::new(),
                     name: rail::bucket_label(shown).to_owned(),
                     glyph: rail::bucket_glyph(bucket),
                     face: None,
@@ -126,7 +136,8 @@ impl SearchSurface {
             bots.into_iter()
                 .map(|(bot, name, face)| koru_search_ui::Place {
                     id: format!("{BOT_PREFIX}{bot}"),
-                    workspace: store_workspace(workspace),
+                    workspace: Some(store_workspace(workspace)),
+                    detail: String::new(),
                     name,
                     glyph: koru_draw::icons::ROBOT,
                     face: Some(face),
@@ -146,11 +157,6 @@ impl SearchSurface {
     #[cfg(test)]
     pub(crate) fn choose_bot_for_test(&mut self, bot: uuid::Uuid) {
         self.1 = Some(bot);
-    }
-
-    /// In-app search offers result navigation, with its keyboard hints below.
-    pub(crate) fn configure_modal(&mut self, chips: Vec<koru_search_ui::FooterChip>) {
-        self.0.set_footer_chips(chips);
     }
 
     pub(crate) fn draw_modal(
@@ -244,7 +250,7 @@ fn bot_of(id: &str) -> Option<uuid::Uuid> {
     uuid::Uuid::parse_str(id.strip_prefix(BOT_PREFIX)?).ok()
 }
 
-/// The queue a place id names. A list's id never begins with the prefix.
+/// The queue a place id names.
 fn queue_of(id: &str) -> Option<koru_core::tasks::Bucket> {
     let word = id.strip_prefix(QUEUE_PREFIX)?;
     QUEUES
@@ -264,6 +270,9 @@ pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest
             match_text,
             disposition,
         } => (profile, workspace, document, node, match_text, disposition),
+        // This app's own places are opened before it comes to this
+        // (`take_pane_request`).
+        koru_search_ui::Target::Place { .. } => return None,
         koru_search_ui::Target::Chat { chat, block, .. } => {
             return Some(PaneRequest::OpenChatLink {
                 chat: chat.to_string(),
@@ -278,19 +287,6 @@ pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest
             list,
             disposition,
         } => {
-            // One of the standing queues, which this app named itself
-            // (`offer_queues`).
-            if let Some(bucket) = queue_of(&list) {
-                return Some(PaneRequest::Navigate {
-                    target: koru_workspace_host::NavigationTarget::TaskQueue {
-                        profile: ProfileId::from_uuid(profile.as_uuid()),
-                        workspace: WorkspaceId::from_uuid(workspace.as_uuid()),
-                        bucket,
-                    },
-                    match_text: None,
-                    disposition: host_disposition(disposition),
-                });
-            }
             let Some(list) = koru_core::ids::ListId::parse(&list) else {
                 koru_workspace_host::search_debug!(
                     "[Koru][search-open][pid={}] target rejected: unparseable list id",
@@ -366,7 +362,11 @@ pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest
 
 fn host_disposition(disposition: koru_search_ui::Disposition) -> SearchTargetDisposition {
     match disposition {
-        koru_search_ui::Disposition::CurrentWindow => SearchTargetDisposition::CurrentWindow,
+        // Only a surface hosted in the app asks for a split, and the window
+        // answers that one itself.
+        koru_search_ui::Disposition::CurrentWindow | koru_search_ui::Disposition::Split => {
+            SearchTargetDisposition::CurrentWindow
+        }
         koru_search_ui::Disposition::NewWindow => SearchTargetDisposition::NewWindow,
     }
 }
@@ -468,14 +468,24 @@ impl View for SearchSurface {
 
     fn take_pane_request(&mut self) -> Option<PaneRequest> {
         let target = self.0.take_target()?;
+        let koru_search_ui::Target::Place { id, disposition } = target else {
+            return pane_request(target);
+        };
         // A Bot is the window's to open, not a pane request's.
-        if let koru_search_ui::Target::List { list, .. } = &target
-            && let Some(bot) = bot_of(list)
-        {
+        if let Some(bot) = bot_of(&id) {
             self.1 = Some(bot);
             return None;
         }
-        pane_request(target)
+        let (bucket, (profile, workspace)) = (queue_of(&id)?, self.2?);
+        Some(PaneRequest::Navigate {
+            target: koru_workspace_host::NavigationTarget::TaskQueue {
+                profile,
+                workspace,
+                bucket,
+            },
+            match_text: None,
+            disposition: host_disposition(disposition),
+        })
     }
 
     fn take_window_request(&mut self) -> Option<WindowRequest> {

@@ -63,6 +63,9 @@ pub enum Layer {
     /// The AI chat's composer (`koru-ai-ui`), asked **after** its editor:
     /// a key the editor declines falls through to the chat.
     Chat = 5,
+    /// The Launcher (`koru-search-ui`), which has the whole keyboard while it
+    /// is up: as a panel over the window, or as the page of a new tab.
+    Launcher = 6,
 }
 
 impl Layer {
@@ -74,6 +77,7 @@ impl Layer {
             Self::View => "Document",
             Self::Editor => "Editing",
             Self::Chat => "AI chat",
+            Self::Launcher => "Launcher",
         }
     }
 }
@@ -420,6 +424,15 @@ pub enum ShortcutId {
     /// **Skip the Routine result the review card shows**, wherever the
     /// keyboard is in the Bot's chat, while the card is open.
     ReviewSkip,
+    // ---------------------------------------------------------- the Launcher
+    /// The New tiles' chords (launcher D11): they work while the search box has
+    /// the caret, so none of them is a bare letter.
+    LaunchDocument,
+    LaunchChat,
+    LaunchTask,
+    LaunchBot,
+    LaunchShell,
+    LaunchAgentTerminal,
 }
 
 /// One row of the table.
@@ -1237,6 +1250,43 @@ pub const REGISTRY: &[Shortcut] = &[
         "Skip to the next result",
         Chord::new(On::Letter('n'), ALT),
     ),
+    // ----------------------------------------------------------- the Launcher
+    s(
+        ShortcutId::LaunchDocument,
+        Layer::Launcher,
+        "New document",
+        Chord::new(On::Letter('d'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchChat,
+        Layer::Launcher,
+        "New chat",
+        Chord::new(On::Letter('c'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchTask,
+        Layer::Launcher,
+        "New task",
+        Chord::new(On::Letter('t'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchBot,
+        Layer::Launcher,
+        "New bot",
+        Chord::new(On::Letter('b'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchShell,
+        Layer::Launcher,
+        "New shell",
+        Chord::new(On::Letter('s'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchAgentTerminal,
+        Layer::Launcher,
+        "New agent terminal",
+        Chord::new(On::Letter('a'), crate::VIEW),
+    ),
 ];
 
 impl ShortcutId {
@@ -1267,6 +1317,10 @@ impl ShortcutId {
             | Self::ReviewSkip => koru_features::ai(),
             Self::CopyCloudDetails => koru_features::cloud_sync(),
             Self::Reminders => koru_features::reminders(),
+            Self::LaunchChat => koru_features::ai(),
+            Self::LaunchTask => koru_features::tasks(),
+            Self::LaunchBot => koru_features::bots(),
+            Self::LaunchAgentTerminal => koru_features::agents(),
             // The rail's slots (`ShowRailView1`…) are never hidden by a
             // switch: a slot's chord is taught by whichever view sits in it,
             // and a slot with no view in it is never asked (`rail_slot`).
@@ -1350,6 +1404,7 @@ pub fn markdown() -> String {
         Layer::View,
         Layer::Editor,
         Layer::Chat,
+        Layer::Launcher,
     ] {
         out.push_str(&format!("\n## {}\n\n| | |\n| --- | --- |\n", layer.name()));
         for entry in of_layer(layer) {

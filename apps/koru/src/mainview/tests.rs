@@ -9172,11 +9172,11 @@ fn home_is_hidden_and_every_way_in_lands_on_documents() {
     );
 }
 
-/// The command bar: 640 wide, 400 tall, 96 px from the top (frame 2).
+/// The Launcher over the window: 680 wide, 500 tall, 96 px from the top (frame 2).
 #[test]
-fn search_modal_is_640_by_400_and_hangs_96_from_the_top() {
+fn search_modal_is_680_by_500_and_hangs_96_from_the_top() {
     let bounds = search_modal_bounds((1200.0, 700.0));
-    assert_eq!(bounds, Rect::new(280.0, 96.0, 640.0, 400.0));
+    assert_eq!(bounds, Rect::new(260.0, 96.0, 680.0, 500.0));
 }
 
 #[test]

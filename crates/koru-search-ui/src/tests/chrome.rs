@@ -8,7 +8,7 @@ use crate::menus::SORTS;
 
 #[test]
 fn the_search_bar_holds_the_glass_the_field_and_the_sort_on_one_line() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
 
     let frame = &surface.lay_out().frame;
@@ -32,7 +32,7 @@ fn the_search_bar_holds_the_glass_the_field_and_the_sort_on_one_line() {
 /// between the query and the results, and the chip is at the bottom left.
 #[test]
 fn the_scope_chip_is_at_the_footers_left_and_takes_no_row_of_its_own() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
 
     let chip = surface.scope_chip_rect();
@@ -54,7 +54,7 @@ fn the_scope_chip_is_at_the_footers_left_and_takes_no_row_of_its_own() {
 
 #[test]
 fn global_profile_control_is_anchored_in_the_footer() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
 
     let profile = surface.profiles_chip_rect();
@@ -66,7 +66,7 @@ fn global_profile_control_is_anchored_in_the_footer() {
 #[ignore = "profile selection is off for now (PROFILE_PICKER)"]
 fn footer_profile_control_opens_the_shared_picker_above_results() {
     let profile = ProfileId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
     surface.catalog = Catalog::for_test(Vec::new(), vec![(profile, "Steven".into())]);
     surface.selected_profile = Some(profile);
@@ -98,7 +98,7 @@ fn footer_profile_control_opens_the_shared_picker_above_results() {
 #[test]
 #[ignore = "profile selection is off for now (PROFILE_PICKER)"]
 fn ctrl_alt_p_opens_the_footer_profile_picker() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     let mods = ModifiersState::CONTROL | ModifiersState::ALT;
 
     assert!(surface.key(&Key::Character("p".into()), Some("p"), mods));
@@ -111,7 +111,7 @@ fn profile_picker_arrows_move_its_rows_instead_of_search_results() {
     let beta = ProfileId::new();
     let gamma = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.catalog = Catalog::for_test(
         vec![(workspace, "Workspace".into(), alpha)],
         vec![
@@ -157,7 +157,7 @@ fn profile_picker_arrows_move_its_rows_instead_of_search_results() {
 
 #[test]
 fn a_long_profile_picker_is_capped_at_300() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 600.0);
     surface.catalog = Catalog::for_test(
         Vec::new(),
@@ -175,7 +175,7 @@ fn a_long_profile_picker_is_capped_at_300() {
 
 #[test]
 fn ctrl_p_is_not_a_profile_picker_alias() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     assert!(surface.key(
         &Key::Character("p".into()),
         Some("p"),
@@ -188,7 +188,7 @@ fn ctrl_p_is_not_a_profile_picker_alias() {
 fn profile_picker_blocks_pointer_state_and_clicks_from_results_beneath_it() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
     set_query(&mut surface, "result");
     with_catalog(&mut surface, profile, workspace);
@@ -221,7 +221,7 @@ fn profile_picker_blocks_pointer_state_and_clicks_from_results_beneath_it() {
 /// not merely the fifty rows already fetched.
 #[test]
 fn a_fresh_surface_sorts_by_last_modified() {
-    let surface = SearchSurface::new();
+    let surface = LauncherSurface::new();
     assert_eq!(surface.sort, SearchSort::ObservedModified);
     assert_eq!(surface.search_query(0).sort, SearchSort::ObservedModified);
 }
@@ -230,7 +230,7 @@ fn a_fresh_surface_sorts_by_last_modified() {
 /// the query field beside it when the ordering changes.
 #[test]
 fn the_sort_chip_names_every_sort_at_one_width() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     let width = surface.sort_rect().w;
     let query_right = surface.query_rect().x + surface.query_rect().w;
     for (sort, _, chip) in SORTS {
@@ -261,7 +261,7 @@ fn every_sort_row_chooses_the_sort_it_shows() {
         assert!(SORTS.iter().any(|(listed, ..)| *listed == sort));
     }
 
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     for (row, (sort, label, _)) in SORTS.into_iter().enumerate() {
         surface.open_menu(SearchMenu::Sort);
         assert_eq!(surface.menu_row_count(), SORTS.len());
@@ -274,7 +274,7 @@ fn every_sort_row_chooses_the_sort_it_shows() {
 /// workspace, and back.
 #[test]
 fn the_scope_chip_and_ctrl_space_toggle_the_scope() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(600.0, 400.0);
     surface.scope = SearchScope::Workspace {
         profile: ProfileId::new(),
@@ -299,7 +299,7 @@ fn the_scope_chip_and_ctrl_space_toggle_the_scope() {
     assert!(matches!(surface.scope, SearchScope::Workspace { .. }));
 
     // Opened wide, there is nowhere to narrow to: the chip is the filter.
-    let mut wide = SearchSurface::new();
+    let mut wide = LauncherSurface::new();
     wide.set_viewport(600.0, 400.0);
     let chip = wide.scope_chip_rect();
     wide.mouse_down(chip.x + 4.0, chip.y + 4.0, false);
@@ -308,7 +308,7 @@ fn the_scope_chip_and_ctrl_space_toggle_the_scope() {
 
 #[test]
 fn an_availability_warning_reserves_a_banner_and_clears_stale_results() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "roadmap");
     surface.page.hits = vec![hit(ProfileId::new(), WorkspaceId::new(), &a_node_id())];
     surface.lay_out();
@@ -328,7 +328,7 @@ fn an_availability_warning_reserves_a_banner_and_clears_stale_results() {
 
 #[test]
 fn store_recovery_does_not_clear_a_hosts_launch_warning() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     assert!(surface.set_host_warning(Some("Koru app was not found".into())));
     assert!(surface.set_availability_warning(Some("Store unavailable".into())));
 

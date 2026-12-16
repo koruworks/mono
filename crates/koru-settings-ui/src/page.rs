@@ -108,6 +108,22 @@ impl PageId {
         }
     }
 
+    /// What the page is filed under when it is remembered as opened.
+    pub(crate) fn token(self) -> &'static str {
+        match self {
+            Self::Host(_) => "",
+            Self::Appearance => "appearance",
+            Self::Editor => "editor",
+            Self::Voice => "voice",
+            Self::Reminders => "reminders",
+            Self::Terminal => "terminal",
+            Self::System => "system",
+            Self::Bots => "bots",
+            Self::Shortcuts => "shortcuts",
+            Self::AgentProviders => "agent_providers",
+        }
+    }
+
     pub(crate) fn description(self, lang: Lang) -> &'static str {
         match self {
             Self::Bots => koru_i18n::t(lang, Key::BotsEngineCapacityDescription),
@@ -245,8 +261,8 @@ impl PageId {
             .join(" ")
     }
 
-    /// Whether a sidebar search for `query` keeps this page.
-    pub(crate) fn matches(self, lang: Lang, query: &str) -> bool {
+    /// Whether a search for `query`, here or in the Launcher, keeps this page.
+    pub fn matches(self, lang: Lang, query: &str) -> bool {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
             return true;

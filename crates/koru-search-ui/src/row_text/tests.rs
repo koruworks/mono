@@ -4,7 +4,7 @@
 //! page, live and in the bin — and what each one draws, says, and opens.
 
 use super::*;
-use crate::{Catalog, Disposition, SearchSurface, Stop, Target};
+use crate::{Catalog, Disposition, LauncherSurface, Stop, Target};
 use koru_draw::inspect;
 use koru_draw::scene;
 use koru_store_core::ids::{DocumentId, ProfileId, WorkspaceId};
@@ -151,7 +151,7 @@ fn a_picture_hit_is_announced_as_a_picture_in_every_language() {
 /// day rows are published (OCR QUESTIONS Q11) a picture is heard as one.
 #[test]
 fn the_surface_names_a_picture_row_as_a_picture() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.page.hits = vec![a_picture_hit(None)];
     let name = koru_i18n::with_current(Lang::De, || surface.result_accessible_name(0)).unwrap();
     assert!(name.contains("aus einem Bild gelesene Wörter"), "{name}");
@@ -362,7 +362,7 @@ fn a_title_match_is_announced_as_title_and_place() {
 /// The surface answers for its own rows, in the process's language.
 #[test]
 fn the_surface_names_each_row_for_a_screen_reader() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.page.hits = vec![a_read_hit(Some(12)), a_read_hit(None)];
     let first = koru_i18n::with_current(Lang::Fr, || surface.result_accessible_name(0)).unwrap();
     assert!(first.contains("page 12"), "{first}");
@@ -374,8 +374,8 @@ fn the_surface_names_each_row_for_a_screen_reader() {
 // ------------------------------------------------------------ drawing
 
 /// A surface showing `hits` for a typed query, as a completed read leaves it.
-fn surface_showing(hits: Vec<SearchHit>) -> SearchSurface {
-    let mut surface = SearchSurface::new();
+fn surface_showing(hits: Vec<SearchHit>) -> LauncherSurface {
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(620.0, 400.0);
     surface
         .query
@@ -553,7 +553,7 @@ fn picking_a_read_hit_opens_the_file_as_picking_its_name_does() {
 }
 
 /// Where the excerpt's own words begin, for one at `x` in `width`.
-fn words_begin(surface: &mut SearchSurface, hit: &SearchHit, x: f32, width: f32) -> f32 {
+fn words_begin(surface: &mut LauncherSurface, hit: &SearchHit, x: f32, width: f32) -> f32 {
     let (_, lead) = crate::view::excerpt_of(hit).lead(&mut surface.engine, width);
     x + lead
 }

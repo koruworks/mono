@@ -9,7 +9,7 @@ use crate::view::{Elsewhere, Press};
 fn workspace_surface_scopes_queries_to_that_one_workspace() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let surface = SearchSurface::for_workspace(profile, workspace, "Roadmap".into());
+    let surface = LauncherSurface::for_workspace(profile, workspace, "Roadmap".into());
 
     // **Scope is a set of workspace ids now**, not a profile and a
     // workspace: that is the shape the store takes, and a profile is
@@ -21,7 +21,7 @@ fn workspace_surface_scopes_queries_to_that_one_workspace() {
 
 #[test]
 fn standalone_surface_without_a_catalog_has_no_profile_scope() {
-    let surface = SearchSurface::new();
+    let surface = LauncherSurface::new();
     let query = surface.search_query(0);
 
     // Production never sends this empty scope: `refresh` waits for the
@@ -38,7 +38,7 @@ fn global_search_excludes_archived_and_softly_deleted_workspaces() {
     let active = WorkspaceId::new();
     let archived = WorkspaceId::new();
     let deleted = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.catalog = Catalog::for_test_with_lifecycle(
         vec![
             (active, "Active".into(), owner, false, false),
@@ -61,7 +61,7 @@ fn workspace_filter_rows_exclude_archived_deleted_and_unknown_facets() {
     let archived = WorkspaceId::new();
     let deleted = WorkspaceId::new();
     let unknown = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.catalog = Catalog::for_test_with_lifecycle(
         vec![
             (active, "Active".into(), owner, false, false),
@@ -115,7 +115,7 @@ fn archived_fallback_searches_only_live_archived_workspaces() {
     let archived = WorkspaceId::new();
     let other_archived = WorkspaceId::new();
     let deleted_archive = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "missing");
     surface.page.hits.clear();
     surface.catalog = Catalog::for_test_with_lifecycle(
@@ -150,7 +150,7 @@ fn archived_fallback_searches_only_live_archived_workspaces() {
 #[test]
 fn a_selected_profile_and_workspace_filter_both_reach_the_query() {
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
 
     // A profile owning one workspace, as the catalog would have it.
     let owned = WorkspaceId::new();
@@ -178,7 +178,7 @@ fn choosing_a_profile_replaces_results_and_queries_only_its_workspaces() {
     let beta = ProfileId::new();
     let alpha_workspace = WorkspaceId::new();
     let beta_workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.catalog = Catalog::for_test(
         vec![
             (alpha_workspace, "Alpha work".into(), alpha),
@@ -202,7 +202,7 @@ fn a_result_outside_the_selected_profile_cannot_be_opened() {
     let selected = ProfileId::new();
     let owner = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "private");
     surface.catalog = Catalog::for_test(
         vec![(workspace, "Private".into(), owner)],
@@ -217,7 +217,7 @@ fn a_result_outside_the_selected_profile_cannot_be_opened() {
 
 #[test]
 fn no_result_action_switches_to_deleted_pages() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "missing");
     surface.page.hits.clear();
     let (x, y) = middle_of(&mut surface, Press::Elsewhere(Elsewhere::Deleted));
@@ -232,7 +232,7 @@ fn workspace_no_result_action_expands_to_its_profile_without_clearing_query() {
     let workspace = WorkspaceId::new();
     let other_profile = ProfileId::new();
     let other_workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::for_workspace(profile, workspace, "Roadmap".into());
+    let mut surface = LauncherSurface::for_workspace(profile, workspace, "Roadmap".into());
     surface.catalog = Catalog::for_test(
         vec![
             (workspace, "Roadmap".into(), profile),
@@ -260,7 +260,7 @@ fn ctrl_space_expands_workspace_search_to_its_profile_without_clearing_query() {
     let sibling = WorkspaceId::new();
     let other_profile = ProfileId::new();
     let other_workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::for_workspace(profile, workspace, "Roadmap".into());
+    let mut surface = LauncherSurface::for_workspace(profile, workspace, "Roadmap".into());
     surface.catalog = Catalog::for_test(
         vec![
             (workspace, "Roadmap".into(), profile),

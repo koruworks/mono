@@ -94,8 +94,10 @@ mod tests;
 pub use action::{FontRole, Request};
 pub use links::SettingsLinks;
 pub use page::{PageGroup, PageId};
+mod find;
 mod host_pages;
 mod shortcuts;
+pub use find::{AccountPage, FoundPage, find_pages};
 pub use host_pages::HostPage;
 pub use reader::{
     READER_ITEMS_SHOWN, ReaderBlocked, ReaderDownloadEnd, ReaderDownloadStage, ReaderItemRow,
@@ -854,6 +856,10 @@ impl SettingsSurface {
                     .iter()
                     .find(|p| p.id == *id)
                     .is_some_and(|p| {
+                        let account = AccountPage::ALL.into_iter().find(|a| a.id() == p.id);
+                        if account.is_some_and(|page| page.matches(self.lang, &query)) {
+                            return true;
+                        }
                         format!("{} {}", p.group, p.label)
                             .to_lowercase()
                             .contains(&query.to_lowercase())

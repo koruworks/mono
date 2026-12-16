@@ -594,7 +594,7 @@ pub struct Agent {
     window_transition: Option<WindowTransition>,
     tray_voice_start: bool,
     voice_shortcut_prepare: Option<(u64, String)>,
-    overlay: Option<koru_search_ui::SearchSurface>,
+    overlay: Option<koru_search_ui::LauncherSurface>,
     search_geometry: SearchGeometry,
     deferred_open: Option<DeferredOpen>,
     /// An Agents-menu ask made while no Workspace window was connected —
@@ -5038,7 +5038,7 @@ impl Agent {
             // `ensure_gateway_off_thread` above has just started. Under `--root`
             // this is what keeps the gate's
             // overlay off the developer's real index.
-            self.overlay = Some(koru_search_ui::SearchSurface::new_at(
+            self.overlay = Some(koru_search_ui::LauncherSurface::new_at(
                 self.paths.explicit_root().map(std::path::Path::to_path_buf),
             ));
             // The observation, on its own thread: a client connect is I/O the
@@ -6204,6 +6204,7 @@ impl Agent {
                 koru_search_ui::Target::List { .. } => "task_list",
                 koru_search_ui::Target::Task { .. } => "task",
                 koru_search_ui::Target::Chat { .. } => "chat",
+                koru_search_ui::Target::Place { .. } => "place",
             }
         ));
         // Drop the always-on-top overlay before handing foreground to Koru.
@@ -6626,6 +6627,7 @@ fn search_target_label(target: &koru_search_ui::Target) -> String {
         koru_search_ui::Target::Chat { chat, block, .. } => {
             format!("chat:{chat}#{block}")
         }
+        koru_search_ui::Target::Place { .. } => "place".to_owned(),
     }
 }
 
@@ -6641,7 +6643,7 @@ struct RoutedParts {
 }
 
 /// `None` for a chat, which opens through its own path rather than the
-/// router.
+/// router, and for a host's own place: the Agent offers none.
 fn routed_parts(target: &koru_search_ui::Target) -> Option<RoutedParts> {
     match target {
         koru_search_ui::Target::Store {
@@ -6683,7 +6685,7 @@ fn routed_parts(target: &koru_search_ui::Target) -> Option<RoutedParts> {
             node_present: true,
             disposition: *disposition,
         }),
-        koru_search_ui::Target::Chat { .. } => None,
+        koru_search_ui::Target::Chat { .. } | koru_search_ui::Target::Place { .. } => None,
     }
 }
 
@@ -6822,7 +6824,9 @@ fn to_wire(target: koru_search_ui::Target) -> koru_agent_wire::Target {
             kind: TargetKind::Task,
             list: None,
         },
-        koru_search_ui::Target::Chat { .. } => unreachable!("chat targets launch directly"),
+        koru_search_ui::Target::Chat { .. } | koru_search_ui::Target::Place { .. } => {
+            unreachable!("only what the router opens is sent to a window")
+        }
     }
 }
 

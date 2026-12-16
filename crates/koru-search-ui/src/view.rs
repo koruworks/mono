@@ -11,13 +11,14 @@ use std::collections::HashSet;
 use koru_draw::el::{El, Frame, FrameCx, HitRegion, Interaction, Key as ElKey, SemNode, TextCache};
 use koru_draw::scrollbar::ScrollbarGeom;
 use koru_i18n::{Key as Word, fill, t};
+use koru_ui::el_leaves::KeyChipLeaf;
 use koru_ui::highlighted_text::valid_spans;
 
 use crate::elements::{
-    self, BODY_KEY, Excerpt, Footer, Heading, Lead, Link, Mark, OfferButton, OfferSpec, Pin, Row,
-    RowContent, Section, Spec, Words,
+    self, BODY_KEY, Excerpt, Footer, Heading, HeadingAction, Lead, Link, Mark, OfferButton,
+    OfferSpec, Page, Pin, Row, RowContent, Section, Spec, StartLine, Tile, Words,
 };
-use crate::landing::pin_parts;
+use crate::home::{ShownRecent, pin_parts};
 use crate::offer::band::offer_style;
 use crate::*;
 
@@ -30,6 +31,9 @@ pub(crate) enum Press {
     Reset,
     Elsewhere(Elsewhere),
     Offer(usize),
+    ClearRecent,
+    Command(Command),
+    OpenTabs,
 }
 
 /// The places left to look when a query finds nothing here.
@@ -138,7 +142,7 @@ impl Builder {
     }
 }
 
-impl SearchSurface {
+impl LauncherSurface {
     /// A row's height at the app's density.
     pub(crate) fn row_height() -> f32 {
         match theme::density() {
@@ -148,7 +152,24 @@ impl SearchSurface {
         }
     }
 
-    /// The height the list has to itself.
+    /// How wide a line of the list is.
+    fn list_width(&self) -> f32 {
+        match self.page_frame() {
+            Some(page) => page.column,
+            None => self.viewport.0 - 20.0,
+        }
+    }
+
+    /// Where a tab's column stands. The air over it gives way first when the
+    /// window is short.
+    fn page_frame(&self) -> Option<Page> {
+        (self.frame == LauncherFrame::NewTab).then(|| Page {
+            column: (self.viewport.0 - 48.0).clamp(1.0, 640.0),
+            air: (self.viewport.1 - 500.0).clamp(12.0, 64.0),
+        })
+    }
+
+    /// The height the list has to itself, or a little more.
     fn body_height(&self) -> f32 {
         let warning = if self.warning_message().is_some() {
             WARNING_H
@@ -184,6 +205,8 @@ impl SearchSurface {
             let found = presses.iter().find(|(_, press)| *press == focused);
             found.map(|(key, _)| *key)
         });
+        // Otherwise the search box has the keyboard, and a tab's says so.
+        let focused = focused.or(Some(elements::BOX_KEY));
         let interaction = Interaction {
             hot: self.hot,
             pressed: self.scroll_drag.map(|_| BODY_KEY),
@@ -369,13 +392,22 @@ impl SearchSurface {
             row_height: Self::row_height(),
         };
         let sections = if self.query.is_empty() {
-            self.landing_sections(&mut build)
+            self.home_sections(&mut build)
         } else {
             self.answer_sections(&mut build)
         };
         let offer = self.offer_spec(&mut build);
-        let footer = self.footer_spec();
+        // A tab's start page ends with its own line, and looks nowhere yet.
+        let footer = (self.frame == LauncherFrame::Compact || !self.query.is_empty())
+            .then(|| self.footer_spec());
+        if footer.as_ref().is_some_and(|footer| footer.widen) {
+            build.press(
+                elements::WIDEN_KEY,
+                Press::Elsewhere(Elsewhere::AllWorkspaces),
+            );
+        }
         let spec = Spec {
+            page: self.page_frame(),
             typed: !self.query.is_empty(),
             sort_glyph: sort_glyph(self.sort),
             sort_name: fill(t(lang, Word::LchSort), &[sort_name(self.sort)]),
@@ -390,11 +422,12 @@ impl SearchSurface {
         (spec, build.presses)
     }
 
-    /// Before anything is typed: the pins, what was opened, what was searched.
-    fn landing_sections(&mut self, build: &mut Builder) -> Vec<Section> {
+    /// Before anything is typed: the pins, what can be started, what was
+    /// opened, what was searched.
+    fn home_sections(&mut self, build: &mut Builder) -> Vec<Section> {
         // The warning says why there is nothing; an empty page under it would
-        // say there is nothing to find.
-        if self.unavailable.is_some() {
+        // say there is nothing to find. What can be started needs no Store.
+        if self.unavailable.is_some() && !self.in_app {
             return Vec::new();
         }
         let mut sections = Vec::new();
@@ -403,21 +436,13 @@ impl SearchSurface {
             sections.push(Section::Pins(self.pins(build)));
             build.y += 56.0;
         }
-        sections.push(heading("recent", Word::HomeRecent));
-        build.y += 28.0;
-        let opened = self.landing_opened_count();
-        if opened == 0 {
-            sections.push(Section::Note(
-                t(koru_i18n::current(), Word::LchNothingYet).to_owned(),
-            ));
-            build.y += 28.0;
-        } else {
-            sections.push(Section::Rows(
-                (0..opened)
-                    .map(|index| self.hit_row(build, index))
-                    .collect(),
-            ));
+        let tiles = self.tile_specs(build);
+        if !tiles.is_empty() {
+            sections.push(heading("new", Word::LauncherTitle));
+            build.y += 28.0 + 56.0 * tiles.len().div_ceil(2) as f32;
+            sections.push(Section::Tiles(tiles));
         }
+        self.recent_sections(build, &mut sections);
         let searches = self.recent_query_count();
         if searches > 0 {
             sections.push(heading("recent-searches", Word::LchRecentSearches));
@@ -428,19 +453,174 @@ impl SearchSurface {
                     .collect(),
             ));
         }
+        if self.frame == LauncherFrame::NewTab {
+            let links = [Command::Import, Command::Welcome].map(|command| Link {
+                key: build.press(
+                    ElKey::surface(elements::SURFACE, command.part()),
+                    Press::Command(command),
+                ),
+                words: command.name(),
+                glyph: Some(command.glyph()),
+            });
+            sections.push(Section::Start(StartLine {
+                links: links.into(),
+                tabs: build.press(
+                    ElKey::surface(elements::SURFACE, "open-tabs"),
+                    Press::OpenTabs,
+                ),
+                tabs_chord: self.chord_chip(koru_keys::show_hint(
+                    koru_keys::ShortcutId::NextTab,
+                    koru_keys::Section::Menu,
+                )),
+            }));
+        }
         sections
+    }
+
+    /// What was opened. In the app that is everything; anywhere else, the
+    /// documents opened lately.
+    fn recent_sections(&mut self, build: &mut Builder, sections: &mut Vec<Section>) {
+        let opened = self.landing_opened_count();
+        let recents = self.shown_recents();
+        build.y += 28.0;
+        if self.in_app && !recents.is_empty() {
+            sections.push(Section::Heading(Heading {
+                part: "recent",
+                words: Word::HomeRecent,
+                action: Some(HeadingAction {
+                    key: build.press(
+                        ElKey::surface(elements::SURFACE, "clear-recent"),
+                        Press::ClearRecent,
+                    ),
+                    words: Word::LchClear,
+                    spoken: Word::LchClearRecent,
+                }),
+            }));
+            sections.push(Section::Rows(
+                recents
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, recent)| self.recent_row(build, index, recent))
+                    .collect(),
+            ));
+        } else if opened > 0 {
+            sections.push(heading("recent", Word::HomeRecent));
+            sections.push(Section::Rows(
+                (0..opened)
+                    .map(|index| self.hit_row(build, index))
+                    .collect(),
+            ));
+        } else if !self.in_app || self.recents.is_some() {
+            // Said only once it is known: before the first answer the page
+            // would tell a person with a full history that they have none.
+            sections.push(heading("recent", Word::HomeRecent));
+            sections.push(Section::Note(
+                t(koru_i18n::current(), Word::LchNothingYet).to_owned(),
+            ));
+            build.y += 28.0;
+            if self.in_app {
+                let key = ElKey::surface(elements::SURFACE, "guide");
+                sections.push(Section::Links(vec![Link {
+                    key: build.press(key, Press::Command(Command::Welcome)),
+                    words: Word::LchOpenGuide,
+                    glyph: Some(icons::SPARKLE),
+                }]));
+                build.y += 30.0;
+            }
+        }
+    }
+
+    fn chord_chip(&mut self, chord: Option<String>) -> Option<KeyChipLeaf> {
+        chord.map(|chord| KeyChipLeaf::new(&mut self.engine, chord))
+    }
+
+    fn tile_specs(&mut self, build: &mut Builder) -> Vec<Tile> {
+        const DEFAULT_MAX: f32 = 96.0;
+        let lang = koru_i18n::current();
+        let tall = self.frame == LauncherFrame::NewTab;
+        self.tiles()
+            .into_iter()
+            .map(|item| {
+                let (title, detail) = item.words();
+                let default = self.tile_default(item);
+                let spoken = [t(lang, title), t(lang, detail), &default]
+                    .into_iter()
+                    .filter(|words| !words.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let chord = self.tile_chord(item);
+                Tile {
+                    key: build.press(
+                        ElKey::surface(elements::SURFACE, item.part()),
+                        Press::Stop(Stop::New(item)),
+                    ),
+                    glyph: item.glyph(),
+                    title,
+                    detail: tall.then_some(detail),
+                    default: self
+                        .engine
+                        .elided(&default, theme::role::meta(), DEFAULT_MAX)
+                        .to_string(),
+                    chord: self.chord_chip(chord),
+                    spoken,
+                    selected: build.current == Some(Stop::New(item)),
+                }
+            })
+            .collect()
+    }
+
+    fn recent_row(&mut self, build: &mut Builder, index: usize, recent: ShownRecent) -> Row {
+        let item = &recent.item;
+        let id = format!(
+            "{}/{}/{}",
+            item.kind.token(),
+            item.target_id,
+            item.sub_id.as_deref().unwrap_or_default()
+        );
+        let key = build.key(&id, "recent");
+        let key = build.press(key, Press::Stop(Stop::Recent(index)));
+        let age = relative_age(item.opened_at_ms);
+        let spoken = format!("{}, {}, {age}", recent.title, recent.place);
+        let content = build.row_in_sight().then(|| {
+            self.row_content(
+                Mark::Glyph(recent.glyph),
+                Words::plain(recent.title),
+                Some(Excerpt {
+                    lead: Lead::None,
+                    words: Words::plain(recent.place),
+                }),
+                None,
+                Words::plain(age),
+            )
+        });
+        Row {
+            key,
+            spoken,
+            selected: build.current == Some(Stop::Recent(index)),
+            waiting: false,
+            content,
+        }
     }
 
     /// Something is typed: what was found, then what can be made from it.
     fn answer_sections(&mut self, build: &mut Builder) -> Vec<Section> {
         let mut sections = Vec::new();
         let hits = self.page.hits.len();
-        if hits > 0 {
+        let found = hits + self.leading.len() + self.trailing.len();
+        if found > 0 {
             sections.push(heading("results", Word::LchResults));
             build.y += 28.0;
-            sections.push(Section::Rows(
-                (0..hits).map(|index| self.hit_row(build, index)).collect(),
-            ));
+            let leading = self.leading.clone();
+            let trailing = self.trailing.clone();
+            let mut rows = Vec::with_capacity(found);
+            for (at, offered) in leading.into_iter().enumerate() {
+                rows.push(self.offered_row(build, offered, Stop::Leading(at)));
+            }
+            rows.extend((0..hits).map(|index| self.hit_row(build, index)));
+            for (at, offered) in trailing.into_iter().enumerate() {
+                rows.push(self.offered_row(build, offered, Stop::Trailing(at)));
+            }
+            sections.push(Section::Rows(rows));
         } else if self.unavailable.is_none() {
             let (message, links) = self.verdict(build);
             sections.push(message);
@@ -450,15 +630,18 @@ impl SearchSurface {
                 sections.push(Section::Links(links));
             }
         }
-        if self.create_shown() {
+        let create = self.create_rows();
+        if !create.is_empty() {
             // Under the verdict's own words the rows need no second heading.
-            if hits > 0 || !self.empty_page_is_verdict() {
+            if found > 0 || !self.empty_page_is_verdict() || self.unavailable.is_some() {
                 sections.push(heading("create", Word::LchCreate));
                 build.y += 34.0;
             }
             sections.push(Section::Rows(
-                (0..self.create_rows.len())
-                    .map(|index| self.create_row(build, index))
+                create
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, row)| self.create_row(build, index, row))
                     .collect(),
             ));
         }
@@ -525,6 +708,7 @@ impl SearchSurface {
             links.push(Link {
                 key: build.press(key, Press::Elsewhere(place)),
                 words,
+                glyph: None,
             });
         };
         if scoped {
@@ -553,10 +737,15 @@ impl SearchSurface {
         mark: Mark,
         title: Words,
         excerpt: Option<Excerpt>,
+        due: Option<String>,
         place: Words,
     ) -> RowContent {
-        // The list's and the row's insets, the mark, and the gap after it.
-        let room = (self.viewport.0 - 40.0 - 26.0).max(1.0);
+        // The date's chip: its icon, its insets and the gaps round them.
+        let due_w = due.as_ref().map_or(0.0, |due| {
+            Words::plain(due.clone()).width(&mut self.engine, theme::roles::META) + 44.0
+        });
+        // The row's insets, the mark, and the gap after it.
+        let room = (self.list_width() - 20.0 - 26.0 - due_w).max(1.0);
         let place_w = if place.text.is_empty() {
             0.0
         } else {
@@ -576,6 +765,7 @@ impl SearchSurface {
             title,
             title_w,
             excerpt,
+            due,
             place,
             place_w,
         }
@@ -627,7 +817,7 @@ impl SearchSurface {
                 text: place,
             };
             let mark = self.hit_mark(&hit);
-            self.row_content(mark, title, excerpt, place)
+            self.row_content(mark, title, excerpt, None, place)
         });
         Row {
             key,
@@ -641,12 +831,6 @@ impl SearchSurface {
     /// What stands before a result: a list's color, a Bot's face, the glyph of
     /// what it is.
     fn hit_mark(&self, hit: &SearchHit) -> Mark {
-        if let Some(place) = self.place_of(hit) {
-            return match place.face {
-                Some(face) => Mark::Face(face, hit.title.clone()),
-                None => Mark::Glyph(place.glyph),
-            };
-        }
         if let Some(list) = &hit.list {
             return Mark::Swatch(
                 list.color
@@ -681,6 +865,7 @@ impl SearchSurface {
                 Mark::Glyph(icons::CLOCK),
                 Words::plain(text.clone()),
                 None,
+                None,
                 Words::default(),
             )
         });
@@ -693,26 +878,83 @@ impl SearchSurface {
         }
     }
 
-    fn create_row(&mut self, build: &mut Builder, index: usize) -> Row {
-        let row = self.create_rows[index].clone();
-        let title = format!(
-            "{} \u{201c}{}\u{201d}",
-            row.title,
-            self.query.raw_text().trim()
+    /// A row of the host's, or a command: its name with the typed words marked,
+    /// and what it is at the end.
+    fn offered_row(&mut self, build: &mut Builder, offered: Offered, stop: Stop) -> Row {
+        let lang = koru_i18n::current();
+        let (id, mark, name, detail) = match offered {
+            Offered::Place(place) => (
+                place.id,
+                match place.face {
+                    Some(face) => Mark::Face(face, place.name.clone()),
+                    None => Mark::Glyph(place.glyph),
+                },
+                place.name,
+                place.detail,
+            ),
+            Offered::Command(command) => (
+                command.part().to_owned(),
+                Mark::Glyph(command.glyph()),
+                t(lang, command.name()).to_owned(),
+                t(lang, Word::LchCommand).to_owned(),
+            ),
+        };
+        let key = build.key(&id, "offered");
+        let key = build.press(key, Press::Stop(stop));
+        let spoken = match detail.as_str() {
+            "" => name.clone(),
+            detail => format!("{name}, {detail}"),
+        };
+        let content = build.row_in_sight().then(|| {
+            let marked = place_spans(&name, self.query.raw_text().trim()).unwrap_or_default();
+            let title = Words {
+                spans: valid_spans(
+                    &name,
+                    marked.into_iter().map(|span| Span {
+                        start: span.start,
+                        end: span.end,
+                    }),
+                ),
+                text: name,
+            };
+            self.row_content(mark, title, None, None, Words::plain(detail))
+        });
+        Row {
+            key,
+            spoken,
+            selected: build.current == Some(stop),
+            waiting: false,
+            content,
+        }
+    }
+
+    fn create_row(&mut self, build: &mut Builder, index: usize, row: start::CreateRow) -> Row {
+        let key = build.press(
+            ElKey::surface(elements::SURFACE, row.part),
+            Press::Stop(Stop::Create(index)),
         );
-        let key = build.key(&row.title, "create");
-        let key = build.press(key, Press::Stop(Stop::Create(index)));
+        let spoken = [
+            Some(row.title.as_str()),
+            row.due.as_deref(),
+            Some(row.place.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|words| !words.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
         let content = build.row_in_sight().then(|| {
             self.row_content(
-                Mark::Glyph(row.icon),
-                Words::plain(title.clone()),
+                Mark::Glyph(row.glyph),
+                Words::plain(row.title),
                 None,
-                Words::plain(row.subtitle.clone()),
+                row.due,
+                Words::plain(row.place),
             )
         });
         Row {
             key,
-            spoken: format!("{title}, {}", row.subtitle),
+            spoken,
             selected: build.current == Some(Stop::Create(index)),
             waiting: false,
             content,
@@ -821,25 +1063,53 @@ impl SearchSurface {
             narrowed: self.filters.active(),
             open: self.menu == SearchMenu::Workspaces,
             reset: self.filters_resettable(),
+            widen: self.offers_wider_search(hint.as_deref()),
             hint,
         }
     }
 
-    /// What the keys do to the row they are on, while they are on one.
+    /// Whether the footer spells out the way to every workspace: in the app,
+    /// beside what the keys do, while both have room.
+    fn offers_wider_search(&mut self, hint: Option<&str>) -> bool {
+        if !self.in_app
+            || self.query.is_empty()
+            || !matches!(self.scope, SearchScope::Workspace { .. })
+            || self.filters_resettable()
+        {
+            return false;
+        }
+        let words = t(koru_i18n::current(), Word::LchSearchAll);
+        let mut width =
+            |words: &str, role| Words::plain(words.to_owned()).width(&mut self.engine, role);
+        let taken = width(words, theme::roles::META)
+            + hint.map_or(0.0, |hint| width(hint, theme::roles::HINT));
+        // The scope at its widest, and the insets round the three.
+        taken + 250.0 <= self.viewport.0
+    }
+
+    /// What the keys do to the row they are on, while they are on one. The
+    /// last search offered again says first how it is replaced.
     fn key_hint(&self) -> Option<String> {
         if self.query.is_empty() || self.current_stop().is_none() {
             return None;
         }
+        let lang = koru_i18n::current();
         let key = |chord| {
             koru_keys::show_hint(
                 koru_keys::Hinted::Literal(chord),
                 koru_keys::Section::Tooltip,
             )
         };
-        Some(fill(
-            t(koru_i18n::current(), Word::LchFooterGlobal),
-            &[&key("↵")?, &key("Ctrl+↵")?],
-        ))
+        if self.remembered {
+            return Some(fill(t(lang, Word::LchReopenHint), &[&key("Esc")?]));
+        }
+        let (open, window) = (key("↵")?, key("Ctrl+↵")?);
+        Some(if self.in_app {
+            let split = key("Shift+↵")?;
+            fill(t(lang, Word::LchFooterApp), &[&open, &split, &window])
+        } else {
+            fill(t(lang, Word::LchFooterGlobal), &[&open, &window])
+        })
     }
 
     pub(crate) fn searching_for_long(&self) -> bool {
@@ -851,7 +1121,11 @@ impl SearchSurface {
 }
 
 fn heading(part: &'static str, words: Word) -> Section {
-    Section::Heading(Heading { part, words })
+    Section::Heading(Heading {
+        part,
+        words,
+        action: None,
+    })
 }
 
 /// A match inside: its words as the Store cut them, and what they were read

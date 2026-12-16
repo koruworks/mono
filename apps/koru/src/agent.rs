@@ -2291,6 +2291,9 @@ impl AgentLink {
                                         koru_search_ui::Target::Chat { chat, block, .. } => {
                                             format!("open chat={chat} block={block}")
                                         }
+                                        koru_search_ui::Target::Place { .. } => {
+                                            "open place".to_owned()
+                                        }
                                         // Which kind, and where; never which
                                         // list or which task.
                                         koru_search_ui::Target::List {

@@ -13,3 +13,4 @@ pub const SURFACE_RADIUS: f32 = 10.0;
 pub(crate) const READ_POLL: Duration = Duration::from_millis(16);
 pub(crate) const LANDING_OPENED_LIMIT: usize = 3;
 pub(crate) const RECENT_QUERY_LIMIT: usize = 5;
+pub(crate) const RECENT_LIMIT: usize = 5;

@@ -54,15 +54,7 @@ pub(crate) fn relative_age(timestamp_ms: i64) -> String {
     koru_i18n::time::relative_narrow(koru_i18n::current(), timestamp_ms, now)
 }
 
-impl SearchSurface {
-    pub(crate) fn visible_hit_count(&self) -> usize {
-        if self.query.is_empty() {
-            self.landing_opened_count()
-        } else {
-            self.page.hits.len()
-        }
-    }
-
+impl LauncherSurface {
     pub(crate) fn is_title_match(hit: &SearchHit) -> bool {
         // Compared against the constants, not literals: a token renamed in the
         // wire crate is then a compile error here rather than a row that
@@ -89,69 +81,6 @@ impl SearchSurface {
             hit,
             Self::is_title_match(hit),
         ))
-    }
-
-    /// Put the places the query names at the head of a fresh page.
-    pub(crate) fn lead_with_places(&mut self) {
-        let query = self.query.raw_text().to_owned();
-        let scoped = match &self.scope {
-            SearchScope::Workspace { workspace, .. } => Some(*workspace),
-            SearchScope::Global => None,
-        };
-        let mut found = Vec::new();
-        for place in &self.places {
-            if scoped.is_some_and(|workspace| workspace != place.workspace) {
-                continue;
-            }
-            let Some(spans) = place_spans(&place.name, &query) else {
-                continue;
-            };
-            found.push(SearchHit {
-                workspace: place.workspace.to_storage(),
-                workspace_name: String::new(),
-                document: None,
-                node: None,
-                document_kind: String::new(),
-                mime: None,
-                kind: field::TASK_LIST.to_owned(),
-                field: field::TASK_LIST.to_owned(),
-                title: place.name.clone(),
-                breadcrumb: String::new(),
-                breadcrumb_spans: Vec::new(),
-                snippet: place.name.clone(),
-                spans,
-                lifecycle: Lifecycle::Live,
-                trashed_at: None,
-                trashed_by: None,
-                score: f64::MAX,
-                observed_modified_at_ms: None,
-                workspace_last_used_at_ms: None,
-                page: None,
-                picture_name: None,
-                list: Some(koru_store_wire::search::ListHit {
-                    id: place.id.clone(),
-                    color: None,
-                    path: Vec::new(),
-                }),
-                task: None,
-            });
-        }
-        if !found.is_empty() {
-            found.append(&mut self.page.hits);
-            self.page.hits = found;
-        }
-    }
-
-    /// The place a hit stands for, if it stands for one.
-    pub(crate) fn place_of(&self, hit: &SearchHit) -> Option<&Place> {
-        let list = hit.list.as_ref()?;
-        self.places.iter().find(|place| place.id == list.id)
-    }
-
-    /// CREATE is drawn while the host gave rows and there is something typed
-    /// to make them from — never over the landing page.
-    pub(crate) fn create_shown(&self) -> bool {
-        !self.create_rows.is_empty() && !self.query.is_empty()
     }
 
     /// **The one empty page that is not an answer.**

@@ -135,6 +135,11 @@ impl Catalog {
     /// The open path needs it: `PaneRequest::Navigate` still carries a
     /// profile, because the shell still opens a workspace *within* one. A hit
     /// no longer says, so the workspace is asked instead.
+    pub(super) fn workspace_name(&self, workspace: WorkspaceId) -> Option<&str> {
+        let entry = self.workspaces.iter().find(|entry| entry.id == workspace)?;
+        Some(&entry.name)
+    }
+
     pub(super) fn owner_of(&self, workspace: WorkspaceId) -> Option<ProfileId> {
         self.workspaces
             .iter()

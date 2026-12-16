@@ -144,3 +144,14 @@ Chords are shown as this platform writes them.
 | `←` | Previous result |
 | `→` | Next result |
 | `Alt+N` | Skip to the next result |
+
+## Launcher
+
+| | |
+| --- | --- |
+| `Alt+D` | New document |
+| `Alt+C` | New chat |
+| `Alt+T` | New task |
+| `Alt+B` | New bot |
+| `Alt+S` | New shell |
+| `Alt+A` | New agent terminal |

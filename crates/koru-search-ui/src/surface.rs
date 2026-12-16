@@ -18,7 +18,7 @@ use crate::*;
 /// adapter its own loop wants: `apps/koru` an `impl View`, the agent a
 /// `WindowApp`. Every method still answers **whether anything changed**, so a
 /// host redraws only when it must.
-impl SearchSurface {
+impl LauncherSurface {
     /// **The query box and the engine that lays it out**, for a host routing a
     /// dictation into it.
     ///
@@ -46,7 +46,7 @@ impl SearchSurface {
         let before = self.query.raw_text().to_owned();
         self.query.commit_composition(&mut self.engine, text);
         if self.query.raw_text() != before {
-            self.query_changed();
+            self.query_changed(&before);
         }
         self.refresh_completions();
     }
@@ -209,10 +209,20 @@ impl SearchSurface {
             menu_scroll: 0.0,
             temporal: None,
             menu_selected: None,
-            create_rows: Vec::new(),
-            footer_chips: Vec::new(),
+            frame: LauncherFrame::default(),
+            in_app: false,
+            new_defaults: None,
+            host: None,
             places: Vec::new(),
-            create: None,
+            leading: Vec::new(),
+            trailing: Vec::new(),
+            recents: None,
+            recents_cleared: None,
+            remembered: false,
+            last_query: session.query.clone(),
+            settled_query: String::new(),
+            clock: || chrono::Local::now().naive_local(),
+            action: None,
             placeholder: None,
             tooltip: Tooltip::default(),
             exiting: ExitList::new(),
@@ -238,6 +248,7 @@ impl SearchSurface {
             .selection_restore
             .take()
             .filter(|selection| selection.context == surface.selection_context());
+        surface.offer_last_query();
         surface.refresh();
         surface.lay_out();
         surface
@@ -266,28 +277,43 @@ impl SearchSurface {
         )
     }
 
-    /// The host's CREATE rows. Replacing them drops the keyboard off whatever
-    /// row it was on; the hits keep their selection.
-    pub fn set_create_rows(&mut self, rows: Vec<CreateRow>) {
-        self.create_rows = rows;
-        if matches!(self.selected, Some(Stop::Create(_))) {
-            self.selected = None;
-        }
+    /// **This surface is inside Koru's window**: as the page of a new tab, or
+    /// as the panel over it. `Shift+↵` opens beside what is open, and Recent
+    /// holds everything the device opened.
+    pub fn host_in_app(&mut self, frame: LauncherFrame) {
+        self.in_app = true;
+        self.frame = frame;
+        self.offer_last_query();
+        self.reset_selection();
+        self.refresh();
+        self.lay_out();
+    }
+
+    /// What the New tiles start by default. Until this is said there are no
+    /// tiles, no commands, and nothing the typed words can become.
+    pub fn set_new_defaults(&mut self, defaults: Option<NewDefaults>) {
+        self.new_defaults = defaults;
+        self.match_offers();
+    }
+
+    /// Who answers for what this surface cannot know ([`LauncherHost`]).
+    pub fn set_host(&mut self, host: Box<dyn LauncherHost>) {
+        self.host = Some(host);
+        self.match_offers();
     }
 
     /// The host's places: listed first among the results while the query
     /// spells their name. See [`Place`].
     pub fn set_places(&mut self, places: Vec<Place>) {
         self.places = places;
+        self.match_offers();
     }
 
-    /// The host's footer chips, drawn in place of the hint line.
-    ///
-    /// **Kept, and not drawn**: the footer shows the search's scope only. A
-    /// host may still hand its chips over; they are where they were if the
-    /// hints come back.
-    pub fn set_footer_chips(&mut self, chips: Vec<FooterChip>) {
-        self.footer_chips = chips;
+    /// When Recent was last cleared, as the gateway marks it, and for which
+    /// profile. **Compare it for difference, never for order.** A host that
+    /// remembers opened things itself forgets them when this changes.
+    pub fn recents_cleared(&self) -> Option<(ProfileId, i64)> {
+        self.recents_cleared
     }
 
     /// The host's words in the empty box (*Search or type a command*), in
@@ -296,10 +322,9 @@ impl SearchSurface {
         self.placeholder = placeholder;
     }
 
-    /// What `↵` on a CREATE row asked for, once. The host answers it the way
-    /// it answers a `Target`: by making the thing and closing the surface.
-    pub fn take_create(&mut self) -> Option<Create> {
-        self.create.take()
+    /// What the person asked for that is no search result, once.
+    pub fn take_action(&mut self) -> Option<LauncherAction> {
+        self.action.take()
     }
 
     pub(crate) fn paint(&mut self, canvas: &mut Scene, root: Affine, caret_on: bool) {

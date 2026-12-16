@@ -11,63 +11,68 @@ use crate::*;
 pub(crate) enum Stop {
     /// A pinned chip.
     Pin(usize),
+    /// Something to start.
+    New(NewItem),
+    /// Something opened before.
+    Recent(usize),
+    /// A place of the host's, before what was found.
+    Leading(usize),
     /// A result, or a document opened lately.
     Hit(usize),
+    /// A command or a settings page, after what was found.
+    Trailing(usize),
     /// Something the typed words can become.
     Create(usize),
     /// A search made before.
     RecentQuery(usize),
 }
 
-impl SearchSurface {
+impl LauncherSurface {
     /// The stops, line by line from the top.
     pub(crate) fn lines(&self) -> Vec<Vec<Stop>> {
         let each = |count: usize, stop: fn(usize) -> Stop| (0..count).map(move |at| vec![stop(at)]);
         if !self.query.is_empty() {
-            let create = if self.create_shown() {
-                self.create_rows.len()
-            } else {
-                0
-            };
-            return each(self.page.hits.len(), Stop::Hit)
-                .chain(each(create, Stop::Create))
+            return each(self.leading.len(), Stop::Leading)
+                .chain(each(self.page.hits.len(), Stop::Hit))
+                .chain(each(self.trailing.len(), Stop::Trailing))
+                .chain(each(self.create_count(), Stop::Create))
                 .collect();
         }
         let mut lines = Vec::new();
         if !self.pinned.is_empty() {
             lines.push((0..self.pinned.len()).map(Stop::Pin).collect());
         }
+        lines.extend(
+            self.tiles()
+                .chunks(2)
+                .map(|line| line.iter().copied().map(Stop::New).collect()),
+        );
+        lines.extend(each(self.shown_recents().len(), Stop::Recent));
         lines.extend(each(self.landing_opened_count(), Stop::Hit));
         lines.extend(each(self.recent_query_count(), Stop::RecentQuery));
         lines
     }
 
     /// Where the keyboard is: where it was put, while that is still there, and
-    /// otherwise on the first result, or on the first thing the words can
-    /// become when nothing was found.
+    /// otherwise on the first thing that is neither a pin nor an old search. A
+    /// place that went away leaves it on the last one of its kind.
     pub(crate) fn current_stop(&self) -> Option<Stop> {
-        let hits = self.visible_hit_count();
-        let first = || {
-            if hits > 0 {
-                Some(Stop::Hit(0))
-            } else {
-                self.create_shown().then_some(Stop::Create(0))
+        let lines = self.lines();
+        let mut stops = lines.iter().flatten().copied();
+        if let Some(chosen) = self.selected {
+            if stops.clone().any(|stop| stop == chosen) {
+                return Some(chosen);
             }
-        };
-        match self.selected {
-            Some(Stop::Hit(_)) if hits == 0 => first(),
-            Some(Stop::Hit(at)) => Some(Stop::Hit(at.min(hits - 1))),
-            Some(Stop::Pin(at)) if self.query.is_empty() && at < self.pinned.len() => {
-                Some(Stop::Pin(at))
+            if let Stop::Hit(_) = chosen
+                && let Some(last) = stops
+                    .clone()
+                    .filter(|stop| matches!(stop, Stop::Hit(_)))
+                    .last()
+            {
+                return Some(last);
             }
-            Some(Stop::Create(at)) if self.create_shown() && at < self.create_rows.len() => {
-                Some(Stop::Create(at))
-            }
-            Some(Stop::RecentQuery(at)) if at < self.recent_query_count() => {
-                Some(Stop::RecentQuery(at))
-            }
-            _ => first(),
         }
+        stops.find(|stop| !matches!(stop, Stop::Pin(_) | Stop::RecentQuery(_)))
     }
 
     /// The result the keyboard is on, if it is on one.
@@ -135,12 +140,18 @@ impl SearchSurface {
         }
         let lines = self.lines();
         let current = self.current_stop();
-        let along = |line: &&Vec<Stop>| matches!(line[0], Stop::Pin(_));
-        let here = lines
+        // The pins are one run; the tiles another, read line after line.
+        let run = |kind: fn(&Stop) -> bool| -> Vec<Stop> {
+            lines.iter().flatten().copied().filter(kind).collect()
+        };
+        let runs = [
+            run(|stop| matches!(stop, Stop::Pin(_))),
+            run(|stop| matches!(stop, Stop::New(_))),
+        ];
+        let here = runs
             .iter()
-            .filter(along)
             .find(|line| current.is_some_and(|stop| line.contains(&stop)));
-        let Some(line) = here.or_else(|| lines.iter().find(along)) else {
+        let Some(line) = here.or_else(|| runs.iter().find(|line| !line.is_empty())) else {
             return false;
         };
         let at = current.and_then(|stop| line.iter().position(|candidate| *candidate == stop));
@@ -150,7 +161,6 @@ impl SearchSurface {
             None => 0,
         };
         self.select(line[next]);
-        self.column = next;
         self.reveal_selected();
         true
     }

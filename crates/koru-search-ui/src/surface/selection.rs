@@ -4,7 +4,7 @@
 
 use crate::*;
 
-impl SearchSurface {
+impl LauncherSurface {
     pub(crate) fn selection_context(&self) -> state::SearchSelectionContext {
         let scope = match &self.scope {
             SearchScope::Global => "global".to_owned(),
@@ -97,20 +97,42 @@ impl SearchSurface {
     /// document at its line** rather than its page in Tasks — the result
     /// menu's *Open in document*. It changes nothing for any other result.
     pub(crate) fn open_selected(&mut self, disposition: Disposition, in_document: bool) {
-        // Rows retained during a replacement read belong to the last complete
-        // query. They remain visible to avoid a blank-frame flicker but cannot
-        // be activated as though they matched the new input.
-        if self.replacing_results() {
-            return;
-        }
         let hit = match self.current_stop() {
-            Some(Stop::Hit(index)) => &self.page.hits[index],
+            Some(Stop::Hit(index)) => {
+                // Rows retained during a replacement read belong to the last
+                // complete query. They remain visible to avoid a blank-frame
+                // flicker but cannot be activated as though they matched the
+                // new input.
+                if self.replacing_results() {
+                    return;
+                }
+                self.settle_query();
+                &self.page.hits[index]
+            }
+            Some(Stop::New(item)) => return self.start(item, disposition),
             Some(Stop::Create(row)) => {
-                self.create = Some(Create {
-                    row,
-                    query: self.query.raw_text().trim().to_owned(),
+                let Some(row) = self.create_rows().into_iter().nth(row) else {
+                    return;
+                };
+                self.forget_captured();
+                self.action = Some(LauncherAction::Create {
+                    create: row.create,
                     disposition,
                 });
+                return;
+            }
+            Some(Stop::Leading(index)) => {
+                return self.open_offered(self.leading.get(index).cloned(), disposition);
+            }
+            Some(Stop::Trailing(index)) => {
+                return self.open_offered(self.trailing.get(index).cloned(), disposition);
+            }
+            Some(Stop::Recent(index)) => {
+                let item = self
+                    .shown_recents()
+                    .get(index)
+                    .map(|shown| shown.item.clone());
+                self.action = item.map(|item| LauncherAction::Recent { item, disposition });
                 return;
             }
             Some(Stop::Pin(index)) => return self.activate_pin(index, disposition),
@@ -248,5 +270,26 @@ impl SearchSurface {
             match_text,
             disposition,
         });
+    }
+
+    fn open_offered(&mut self, offered: Option<Offered>, disposition: Disposition) {
+        let Some(offered) = offered else {
+            return;
+        };
+        self.settle_query();
+        match offered {
+            Offered::Place(place) => {
+                self.target = Some(Target::Place {
+                    id: place.id,
+                    disposition,
+                });
+            }
+            Offered::Command(command) => {
+                self.action = Some(LauncherAction::Command {
+                    command,
+                    disposition,
+                });
+            }
+        }
     }
 }

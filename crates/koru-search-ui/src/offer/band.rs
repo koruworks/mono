@@ -19,7 +19,7 @@ pub(crate) fn offer_style(action: offer::LineAction) -> koru_ui::ActionStyle {
 /// line, and what pressing it asks. What it says is [`offer::view`]'s; it
 /// stands directly above the footer whatever the page holds
 /// ([`elements`]'s tree).
-impl SearchSurface {
+impl LauncherSurface {
     /// The line this page shows, or `None`. Never over the landing page,
     /// a warning, or a page still being replaced; below *No results* only on
     /// the real verdict, not while a workspace is still indexing.

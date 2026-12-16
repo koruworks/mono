@@ -10,7 +10,7 @@ fn reopening_restores_the_same_result_by_stable_identity() {
     let workspace = WorkspaceId::new();
     let first = hit(profile, workspace, &a_node_id());
     let selected = hit(profile, workspace, &a_node_id());
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![selected.clone(), first];
@@ -30,7 +30,7 @@ fn reopening_restores_the_same_result_by_stable_identity() {
 fn reopening_falls_back_to_the_saved_position_if_the_result_disappeared() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = (0..6)
@@ -50,7 +50,7 @@ fn reopening_falls_back_to_the_saved_position_if_the_result_disappeared() {
 fn reopening_loads_later_pages_before_restoring_a_deep_selection() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "shortcuts");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = (0..50)
@@ -75,7 +75,7 @@ fn a_replacement_request_keeps_the_last_complete_page_mounted() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let retained = hit(profile, workspace, &a_node_id());
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.reader = Some(reader);
     surface.pending_read = None;
     surface.pending_replace = None;
@@ -100,7 +100,7 @@ fn global_search_waits_for_lifecycle_catalog_before_querying() {
     let owner = ProfileId::new();
     let archived = WorkspaceId::new();
     let active = WorkspaceId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.reader = Some(reader);
     surface.catalog_ready = false;
     surface.pending_catalog = true;
@@ -140,7 +140,7 @@ fn global_search_waits_for_lifecycle_catalog_before_querying() {
 #[test]
 fn an_old_in_flight_page_cannot_replace_the_newest_query() {
     let (reader, response_tx, _request_rx) = SearchReader::test_pair();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.reader = Some(reader);
     let retained = hit(ProfileId::new(), WorkspaceId::new(), &a_node_id());
     surface.page.hits = vec![retained.clone()];
@@ -181,7 +181,7 @@ fn retained_rows_are_inert_until_the_matching_page_arrives() {
     let workspace = WorkspaceId::new();
     let old_node = a_node_id();
     let new_node = a_node_id();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.reader = Some(reader);
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &old_node)];
@@ -229,7 +229,7 @@ fn retained_rows_are_inert_until_the_matching_page_arrives() {
 /// reads — and reads as final.
 #[test]
 fn an_empty_page_from_a_workspace_still_indexing_does_not_read_as_final() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     set_query(&mut surface, "#newworld");
     assert_eq!(surface.indexing_heading(), None, "nothing is updating");
 
@@ -252,7 +252,7 @@ fn ai_result_keeps_exact_block_identity_and_can_be_excluded_immediately() {
     let chat = ChatId::new();
     let message = MessageId::new();
     let block = MessageBlockId::new();
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.reader = Some(reader);
     with_catalog(&mut surface, ProfileId::new(), WorkspaceId::new());
     surface.query.set_text(&mut surface.engine, "answer");

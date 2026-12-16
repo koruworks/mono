@@ -639,7 +639,7 @@ mod on_the_surface {
     use crate::elements::{BODY_KEY, OFFER_KEY};
     use crate::reader::{BackgroundWork, SearchReader};
     use crate::view::{Elsewhere, Press};
-    use crate::{SearchModal, SearchSurface};
+    use crate::{LauncherSurface, SearchModal};
     use koru_api_client::SearchHit;
     use koru_draw::geometry::Rect;
     use koru_draw::{inspect, scene};
@@ -681,9 +681,9 @@ mod on_the_surface {
 
     /// A surface whose last answer offered the reader, with the reader's
     /// state in hand and a background channel a test can read.
-    fn offering(hits: usize) -> (SearchSurface, Receiver<BackgroundWork>) {
+    fn offering(hits: usize) -> (LauncherSurface, Receiver<BackgroundWork>) {
         let (reader, _responses, _requests, background) = SearchReader::test_pair_with_background();
-        let mut surface = SearchSurface::new();
+        let mut surface = LauncherSurface::new();
         surface.reader = Some(reader);
         surface.set_viewport(720.0, 520.0);
         surface.query.set_text(&mut surface.engine, "pump");
@@ -695,7 +695,7 @@ mod on_the_surface {
         (surface, background)
     }
 
-    fn key(surface: &mut SearchSurface, key: NamedKey) -> bool {
+    fn key(surface: &mut LauncherSurface, key: NamedKey) -> bool {
         surface.key(&WinitKey::Named(key), None, ModifiersState::empty())
     }
 
@@ -959,7 +959,7 @@ mod on_the_surface {
     #[test]
     fn an_answer_that_offers_asks_for_the_state_and_a_download_is_polled() {
         let (reader, _responses, _requests, background) = SearchReader::test_pair_with_background();
-        let mut surface = SearchSurface::new();
+        let mut surface = LauncherSurface::new();
         surface.reader = Some(reader);
         surface.page.reading = Some(counts(3, 3, 3, true));
         surface.ask_reader_state();

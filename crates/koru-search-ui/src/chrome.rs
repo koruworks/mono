@@ -7,7 +7,7 @@ use koru_i18n::{Key as Word, fill, t};
 use crate::*;
 
 /// The chips' places, read from the frame that was drawn.
-impl SearchSurface {
+impl LauncherSurface {
     pub(crate) fn query_rect(&self) -> Rect {
         self.rect_of(elements::QUERY_KEY)
     }
@@ -31,7 +31,7 @@ impl SearchSurface {
     /// The header buttons' chips.
     ///
     /// **`Literal`, and both are this surface's own bindings** — resolved
-    /// by hand in [`SearchSurface::key`] and written out by hand here, which is
+    /// by hand in [`LauncherSurface::key`] and written out by hand here, which is
     /// what the registry exists to stop. They are unregistered because this
     /// surface is a layer the table does not have yet: it is a window (and an
     /// overlay) beside the container rather than under it, and its `Ctrl+F`
@@ -67,10 +67,5 @@ impl SearchSurface {
             );
         }
         None
-    }
-
-    /// Whether the footer is the host's chips rather than the hint line.
-    pub fn footer_shows_chips(&self) -> bool {
-        !self.footer_chips.is_empty() && !self.replacing_results()
     }
 }
