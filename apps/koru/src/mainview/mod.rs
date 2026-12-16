@@ -12548,6 +12548,78 @@ impl MainView {
         handled
     }
 
+    /// The release, to whatever stands over the window, else to the window.
+    fn mouse_up_over(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.file_preview.is_some() {
+            return true;
+        }
+        if self.font_picker.is_some() {
+            self.font_picker_mouse_up();
+            return true;
+        }
+        if let Some(fab) = self.fab.as_mut() {
+            let changed = fab.mouse_up();
+            self.gather_support_intents();
+            return changed;
+        }
+        if let Some(search) = self.search.as_mut() {
+            return View::mouse_up(search, ws);
+        }
+        let handled = MainView::mouse_up(self, ws);
+        let before = ws.version();
+        let acted = self.drain_trash_all(ws);
+        if ws.version() != before {
+            self.adopt_siblings(ws);
+        }
+        if handled || acted {}
+        handled || acted
+    }
+
+    /// **A release ends whatever was carried, whoever took it.** Something can
+    /// open over the window between a press and its release: the second press
+    /// of a double-click on a picture in Files grabs its row, then the viewer
+    /// opens and takes the release. Without this the row followed the pointer
+    /// once the viewer closed.
+    ///
+    /// Nothing is dropped anywhere: what was carried goes back to its place. A
+    /// width keeps where the pointer left it, since that is what is drawn.
+    fn let_go(&mut self) -> bool {
+        let row_drag = self.explore.drag_active();
+        let mut held = self.explore.cancel_pointer();
+        // An armed drag folded and reordered the cached rows.
+        self.explore_stale |= row_drag;
+        held |= self.group_drag_mut().take().is_some();
+        held |= self.pane_drag.take().is_some();
+        if held {
+            self.drop_slot = None;
+            self.split_intent = None;
+        }
+        if self.tab_scroll_drag().is_some() {
+            self.set_tab_scroll_drag(None);
+            held = true;
+        }
+        if self.sidebar_drag.take().is_some() {
+            self.sidebar_drag_from_bots_rail = false;
+            self.commit_sidebar_width();
+            held = true;
+        }
+        if self.ai_drag.take().is_some() {
+            self.commit_ai_width();
+            held = true;
+        }
+        if self.context_drag.take().is_some() {
+            self.commit_context_width();
+            held = true;
+        }
+        if let Some(drag) = self.divider_drag.take() {
+            if drag.moved {
+                self.relayout();
+            }
+            held = true;
+        }
+        held
+    }
+
     fn mouse_up_inner(&mut self, ws: &mut WorkspaceDoc) -> bool {
         let work_owns_release = self.bot_work_owns_input();
         if self
@@ -13300,29 +13372,8 @@ impl View for MainView {
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
-        if self.file_preview.is_some() {
-            return true;
-        }
-        if self.font_picker.is_some() {
-            self.font_picker_mouse_up();
-            return true;
-        }
-        if let Some(fab) = self.fab.as_mut() {
-            let changed = fab.mouse_up();
-            self.gather_support_intents();
-            return changed;
-        }
-        if let Some(search) = self.search.as_mut() {
-            return View::mouse_up(search, ws);
-        }
-        let handled = MainView::mouse_up(self, ws);
-        let before = ws.version();
-        let acted = self.drain_trash_all(ws);
-        if ws.version() != before {
-            self.adopt_siblings(ws);
-        }
-        if handled || acted {}
-        handled || acted
+        let handled = self.mouse_up_over(ws);
+        self.let_go() || handled
     }
 
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
