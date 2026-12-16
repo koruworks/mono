@@ -24,7 +24,11 @@ struct Wire {
     cut: AtomicBool,
     /// What the sync socket answers waits here until this is false again.
     slow: AtomicBool,
+    /// The answer to the next POST with this in it never arrives.
+    lose: Mutex<Option<&'static str>>,
 }
+
+mod pasted;
 
 impl Wire {
     fn to(self: &Arc<Self>, port: u16) -> u16 {
@@ -48,18 +52,29 @@ impl Wire {
 
     fn join(self: Arc<Self>, near: TcpStream, far: TcpStream) {
         let sync = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(AtomicBool::new(false));
         let ways = [
             (near.try_clone().unwrap(), far.try_clone().unwrap(), true),
             (far, near, false),
         ];
         for (mut from, mut to, asking) in ways {
-            let (wire, sync) = (self.clone(), sync.clone());
+            let (wire, sync, lost) = (self.clone(), sync.clone(), lost.clone());
             std::thread::spawn(move || {
                 let mut bytes = vec![0; 64 * 1024];
                 let mut first = true;
                 while let Ok(read @ 1..) = from.read(&mut bytes) {
                     if asking && first && bytes.starts_with(b"GET /v1/sync") {
                         sync.store(true, Ordering::Relaxed);
+                    }
+                    if asking {
+                        let mut lose = wire.lose.lock().unwrap();
+                        let said = String::from_utf8_lossy(&bytes[..read]);
+                        if lose.is_some_and(|what| said.contains("POST ") && said.contains(what)) {
+                            *lose = None;
+                            lost.store(true, Ordering::Relaxed);
+                        }
+                    } else if lost.load(Ordering::Relaxed) {
+                        break;
                     }
                     // The handshake always passes.
                     while !asking

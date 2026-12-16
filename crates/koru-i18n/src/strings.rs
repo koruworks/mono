@@ -6345,13 +6345,17 @@ pub enum Key {
     UiLabTaskWindowPurpose,
     UiLabDockButtonName,
     UiLabDockButtonPurpose,
+    // ------------------------------------------------- Files on their way in
+    ImportWarningFileNotRegular,
+    ImportWarningFileTooLarge,
+    ImportWarningFileUnreadable,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4680] = [
+    pub const ALL: [Key; 4683] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11032,6 +11036,9 @@ impl Key {
         Key::UiLabTaskWindowPurpose,
         Key::UiLabDockButtonName,
         Key::UiLabDockButtonPurpose,
+        Key::ImportWarningFileNotRegular,
+        Key::ImportWarningFileTooLarge,
+        Key::ImportWarningFileUnreadable,
     ];
 }
 
@@ -28238,4 +28245,7 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabTaskWindowPurpose, en: "One task in a small window of its own: its checkbox, title, list, due date, priority and notes, and where it is saved.", es: "Una tarea en su propia ventana pequeña: casilla, título, lista, fecha límite, prioridad y notas, y dónde está guardada.", pt_br: "Uma tarefa na sua própria janela pequena: caixa de seleção, título, lista, prazo, prioridade e notas, e onde está salva.", de: "Eine Aufgabe in einem eigenen kleinen Fenster: Kontrollkästchen, Titel, Liste, Fälligkeit, Priorität und Notizen sowie der Speicherort.", fr: "Une tâche dans sa propre petite fenêtre : case à cocher, titre, liste, échéance, priorité et notes, et où elle est enregistrée.", ar: "مهمة واحدة في نافذة صغيرة خاصة بها: خانة الاختيار والعنوان والقائمة وتاريخ الاستحقاق والأولوية والملاحظات ومكان الحفظ.", zh_hans: "一个任务的独立小窗口：复选框、标题、列表、截止日期、优先级和备注，以及保存位置。", ja: "1 件のタスクを表示する小さな専用ウィンドウです。チェックボックス、タイトル、リスト、期限、優先度、メモ、保存先を表示します。" },
     Row { key: Key::UiLabDockButtonName, en: "Dock in Koru", es: "Acoplar en Koru", pt_br: "Encaixar no Koru", de: "In Koru andocken", fr: "Ancrer dans Koru", ar: "إرساء في Koru", zh_hans: "停靠到 Koru", ja: "Koru にドッキング" },
     Row { key: Key::UiLabDockButtonPurpose, en: "The button in the title bar of a document, task, chat or shell window that moves it into the main window as a tab.", es: "El botón en la barra de título de una ventana de documento, tarea, chat o consola que la lleva a la ventana principal como pestaña.", pt_br: "O botão na barra de título de uma janela de documento, tarefa, chat ou shell que a leva para a janela principal como aba.", de: "Die Schaltfläche in der Titelleiste eines Dokument-, Aufgaben-, Chat- oder Shell-Fensters, die es als Tab in das Hauptfenster holt.", fr: "Le bouton de la barre de titre d’une fenêtre de document, de tâche, de discussion ou de terminal qui la ramène dans la fenêtre principale sous forme d’onglet.", ar: "الزر في شريط عنوان نافذة مستند أو مهمة أو دردشة أو سطر أوامر، وينقلها إلى النافذة الرئيسية كعلامة تبويب.", zh_hans: "文档、任务、聊天或命令行窗口标题栏中的按钮，可将其作为标签页移入主窗口。", ja: "ドキュメント、タスク、チャット、シェルのウィンドウのタイトルバーにあり、メインウィンドウのタブへ移すボタンです。" },
+    Row { key: Key::ImportWarningFileNotRegular, en: "“{}” is not a file, so it was not added.", es: "«{}» no es un archivo, así que no se ha añadido.", pt_br: "“{}” não é um arquivo, por isso não foi adicionado.", de: "„{}“ ist keine Datei und wurde deshalb nicht hinzugefügt.", fr: "« {} » n'est pas un fichier, il n'a donc pas été ajouté.", ar: "«{}» ليس ملفًا، لذلك لم تتم إضافته.", zh_hans: "“{}”不是文件，因此未添加。", ja: "「{}」はファイルではないため、追加されませんでした。" },
+    Row { key: Key::ImportWarningFileTooLarge, en: "“{}” is too large to store in Koru.", es: "«{}» es demasiado grande para guardarlo en Koru.", pt_br: "“{}” é grande demais para ser guardado no Koru.", de: "„{}“ ist zu groß, um in Koru gespeichert zu werden.", fr: "« {} » est trop volumineux pour être stocké dans Koru.", ar: "«{}» أكبر من أن يُحفظ في Koru.", zh_hans: "“{}”太大，无法存储在 Koru 中。", ja: "「{}」は大きすぎるため、Koru に保存できません。" },
+    Row { key: Key::ImportWarningFileUnreadable, en: "“{}” could not be read.", es: "No se ha podido leer «{}».", pt_br: "Não foi possível ler “{}”.", de: "„{}“ konnte nicht gelesen werden.", fr: "« {} » n'a pas pu être lu.", ar: "تعذّرت قراءة «{}».", zh_hans: "无法读取“{}”。", ja: "「{}」を読み取れませんでした。" },
 ];

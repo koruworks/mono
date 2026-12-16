@@ -48,7 +48,7 @@ use koru_dictation::{Dictation, Interruption};
 
 use crate::cli;
 use crate::profile_runtime::{
-    ProfilePersistence, ProfileRuntime, StoreBlobSink, StoreBlobSource, StoreCatalogRefresh,
+    ProfilePersistence, ProfileRuntime, StoreBlobSource, StoreCatalogRefresh,
 };
 use crate::settings::{
     PreIdentityPreferences, PreIdentitySettings, Settings, Written, fit_window_size_to_monitor,
@@ -72,6 +72,10 @@ use koru_window::{
     WindowRequest, desktop_preferences, frame, framestats, hairline, resize, snap, system_theme,
 };
 use koru_workspace::Workspace;
+use koru_workspace::file_import::{
+    KnownFile, StoreBlobSink, known_file_for_import, known_workspace_files, snapshot_file_locator,
+    store_is_busy, store_with_patience,
+};
 use koru_workspace::session;
 #[cfg(test)]
 use modifiers::reconcile_physical_modifiers;
@@ -1575,127 +1579,6 @@ fn content_import_root(
     } else {
         ContentImportRoot::Document(id)
     })
-}
-
-fn snapshot_file_locator(snapshot: &[u8]) -> Option<(String, koru_core::NodeId)> {
-    let doc = koru_core::WorkspaceDoc::from_snapshot(snapshot).ok()?;
-    let hash = doc.blob_hashes().ok()?.into_iter().next()?;
-    let node = doc
-        .children(koru_core::schema::Parent::Root)
-        .ok()?
-        .into_iter()
-        .next()?;
-    Some((hash, node))
-}
-
-#[derive(Clone)]
-struct KnownFile {
-    document: koru_core::DocumentId,
-    node: koru_core::NodeId,
-    title: String,
-}
-
-/// Live file entries already using each content-addressed blob. The blob store
-/// itself deduplicates bytes, but this index prevents a second visible file row
-/// from being created for those same bytes.
-/// How long one document waits for a Store that is busy before it is given
-/// up as failed.
-const STORE_PATIENCE: Duration = Duration::from_secs(300);
-
-/// Whether a Store refusal says "not now" and nothing about the document.
-///
-/// The Store's worker takes a bounded queue of commands and refuses a request
-/// that arrives while it is full (`gateway_saturated`), and a Store that is
-/// restarting or slow does not answer at all. Neither is a verdict on what was
-/// sent, so both are worth sending again.
-fn store_is_busy(error: &koru_store_core::errors::Error) -> bool {
-    use koru_store_core::errors::Code;
-    match error.code() {
-        Code::StoreUnreachable => true,
-        Code::Internal => {
-            let message = error.to_string();
-            message.contains("gateway_saturated") || message.contains("deadline_exceeded")
-        }
-        _ => false,
-    }
-}
-
-/// One import write, sent again while the Store is only busy.
-///
-/// **A busy Store used to cost the document.** A very large import keeps the
-/// Store working for an hour, with the window, the indexer and sync asking it
-/// things at the same time, and every write the Store refused for a full
-/// queue was counted as failed: one customer's 31,000-note import stored a
-/// third of its notes. The write now waits, a little longer each time, for up
-/// to [`STORE_PATIENCE`]; any other error is returned at once.
-///
-/// `write` is told whether this is a retry. `None` means the import was
-/// cancelled while waiting.
-fn store_with_patience<T>(
-    progress: &dyn koru_import::ImportProgress,
-    mut write: impl FnMut(bool) -> Result<T, koru_store_core::errors::Error>,
-) -> Option<Result<T, koru_store_core::errors::Error>> {
-    let started = Instant::now();
-    let mut wait = Duration::from_millis(50);
-    let mut retried = false;
-    loop {
-        match write(retried) {
-            Err(error) if store_is_busy(&error) && started.elapsed() < STORE_PATIENCE => {
-                if progress.cancelled() {
-                    return None;
-                }
-                std::thread::sleep(wait);
-                wait = (wait * 2).min(Duration::from_secs(5));
-                retried = true;
-            }
-            other => return Some(other),
-        }
-    }
-}
-
-fn known_workspace_files(
-    client: &koru_api_client::Client,
-    workspace: koru_store_core::ids::WorkspaceId,
-) -> Result<std::collections::HashMap<String, Vec<KnownFile>>, String> {
-    let mut known: std::collections::HashMap<String, Vec<KnownFile>> =
-        std::collections::HashMap::new();
-    let entries = client.documents(workspace).map_err(|error| {
-        format!("could not check whether selected files are already known: {error}")
-    })?;
-    for entry in entries
-        .into_iter()
-        .filter(|entry| entry.kind == koru_core::explore::KIND_FILE && entry.trashed_at.is_none())
-    {
-        let snapshot = client.snapshot(workspace, entry.id).map_err(|error| {
-            format!(
-                "could not check existing file {:?} for duplicates: {error}",
-                entry.title
-            )
-        })?;
-        let Some((hash, node)) = snapshot_file_locator(&snapshot) else {
-            continue;
-        };
-        known.entry(hash).or_default().push(KnownFile {
-            document: koru_core::DocumentId::from_uuid(entry.id.as_uuid()),
-            node,
-            title: entry.title,
-        });
-    }
-    Ok(known)
-}
-
-fn known_file_for_import<'a>(
-    known: &'a std::collections::HashMap<String, Vec<KnownFile>>,
-    hash: &str,
-    title: &str,
-    exact_name: bool,
-) -> Option<&'a KnownFile> {
-    let files = known.get(hash)?;
-    if exact_name {
-        files.iter().find(|file| file.title == title)
-    } else {
-        files.first()
-    }
 }
 
 /// Redirect attachment attributes when a content import reuses a file already
@@ -24665,49 +24548,6 @@ mod tests {
     /// A failure that is Koru's names the file, says how far the reading
     /// got and that the notes are not at fault, and offers a report that
     /// opens with the title and the technical reason.
-    /// A write the Store refuses for a full queue is sent again and stored;
-    /// a real refusal is returned at once; a lost answer followed by "it
-    /// exists" is the caller's to read as stored.
-    #[test]
-    fn an_import_write_waits_for_a_busy_store() {
-        use koru_store_core::errors::{Code, Error};
-        let busy = || {
-            Error::new(
-                Code::Internal,
-                "gateway_saturated: the Store worker queue is saturated",
-            )
-        };
-        assert!(store_is_busy(&busy()));
-        assert!(store_is_busy(&Error::new(Code::StoreUnreachable, "gone")));
-        assert!(!store_is_busy(&Error::new(Code::Internal, "disk failed")));
-        assert!(!store_is_busy(&Error::new(Code::DocumentExists, "exists")));
-
-        let mut calls = Vec::new();
-        let stored = store_with_patience(&koru_import::NoProgress, |retried| {
-            calls.push(retried);
-            if calls.len() < 3 { Err(busy()) } else { Ok(7) }
-        });
-        assert_eq!(stored.unwrap().unwrap(), 7);
-        assert_eq!(calls, [false, true, true]);
-
-        let mut calls = 0;
-        let refused = store_with_patience(&koru_import::NoProgress, |_| {
-            calls += 1;
-            Err::<(), _>(Error::new(Code::DocumentExists, "exists"))
-        });
-        assert_eq!(refused.unwrap().unwrap_err().code(), Code::DocumentExists);
-        assert_eq!(calls, 1);
-
-        struct Cancelled;
-        impl koru_import::ImportProgress for Cancelled {
-            fn update(&self, _: koru_import::ImportStage, _: usize, _: Option<usize>) {}
-            fn cancelled(&self) -> bool {
-                true
-            }
-        }
-        assert!(store_with_patience(&Cancelled, |_| Err::<(), _>(busy())).is_none());
-    }
-
     #[test]
     fn a_failed_import_that_is_korus_fault_offers_a_report() {
         let error = koru_import::ImportError::new(
@@ -24862,52 +24702,6 @@ mod tests {
             ),
             Some(ContentImportRoot::Notebook(id)) if id == notebook
         ));
-    }
-
-    #[test]
-    fn file_snapshot_exposes_the_content_address_used_for_deduplication() {
-        use koru_core::node::{BlobHash, Node};
-        use koru_core::schema::Parent;
-
-        let workspace = koru_core::WorkspaceId::new();
-        let mut doc = koru_core::WorkspaceDoc::create(workspace, "same.pdf").unwrap();
-        doc.insert(
-            Parent::Root,
-            Node::file("same.pdf", BlobHash("b3:abc".into()), "application/pdf").unwrap(),
-        )
-        .unwrap();
-        let snapshot = doc.export_snapshot().unwrap();
-        assert_eq!(
-            snapshot_file_locator(&snapshot).map(|(hash, _)| hash),
-            Some("b3:abc".into())
-        );
-    }
-
-    #[test]
-    fn composer_file_import_reuses_only_matching_hash_and_name() {
-        let hash = "b3:same".to_owned();
-        let first = KnownFile {
-            document: koru_core::DocumentId::new(),
-            node: koru_core::NodeId::new(),
-            title: "first.pdf".into(),
-        };
-        let second = KnownFile {
-            document: koru_core::DocumentId::new(),
-            node: koru_core::NodeId::new(),
-            title: "second.pdf".into(),
-        };
-        let known = [(hash.clone(), vec![first.clone(), second.clone()])]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            known_file_for_import(&known, &hash, "second.pdf", true).map(|file| file.document),
-            Some(second.document)
-        );
-        assert!(known_file_for_import(&known, &hash, "third.pdf", true).is_none());
-        assert_eq!(
-            known_file_for_import(&known, &hash, "third.pdf", false).map(|file| file.document),
-            Some(first.document)
-        );
     }
 
     #[test]

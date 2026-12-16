@@ -11,9 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use koru_store_core::ids::{DocumentId, WorkspaceId};
+use koru_workspace::pasted::is_final;
 use koru_workspace::store::ClientFactory;
-
-use crate::task_capture::is_final;
 
 const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MOST: Duration = Duration::from_secs(2);

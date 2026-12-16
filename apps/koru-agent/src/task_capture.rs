@@ -26,6 +26,7 @@ use koru_core::{NodeId, WorkspaceDoc};
 use koru_store_core::errors::{Code, Error};
 use koru_store_core::ids::{DocumentId, ProfileId, WorkspaceId};
 use koru_store_core::peer_lease::{self, PeerLease};
+use koru_workspace::pasted::is_final;
 use koru_workspace::store::{ClientFactory, StoreSession};
 use koru_workspace::tasks::{self, PlantedTask};
 use uuid::Uuid;
@@ -186,20 +187,6 @@ impl From<Error> for Trouble {
             Self::Refused(error)
         }
     }
-}
-
-/// Whether asking again would get the same answer.
-pub(crate) fn is_final(code: Code) -> bool {
-    matches!(
-        code,
-        Code::WorkspaceNotFound
-            | Code::InvalidRequest
-            | Code::InvalidId
-            | Code::PayloadTooLarge
-            | Code::SchemaTooNew
-            | Code::CorruptState
-            | Code::CrdtRejected
-    )
 }
 
 struct Worker {
