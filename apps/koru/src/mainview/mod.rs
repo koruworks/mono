@@ -90,6 +90,7 @@ pub(crate) mod context_menu;
 pub(crate) mod delegate;
 pub(crate) mod dictation;
 mod dock;
+pub(crate) use dock::place_in;
 mod document_appearance;
 mod document_previews;
 pub(crate) mod draw;
@@ -11700,8 +11701,15 @@ impl MainView {
         }
     }
 
+    /// Which document `ws` is. `active_document` is what the shell last said,
+    /// and another window can have made its own document the active one since,
+    /// so a tab over the old one would be looked for in the wrong document.
+    fn document_of(&self, ws: &WorkspaceDoc) -> Option<koru_core::DocumentId> {
+        ws.stamped_document_id().or(self.active_document)
+    }
+
     fn refresh_labels(&mut self, ws: &WorkspaceDoc) {
-        let active_document = self.active_document;
+        let active_document = self.document_of(ws);
         let naming = self.naming;
         // Each listed entry's name and whether it is a file, for the lanes.
         let mut titles: std::collections::HashMap<koru_core::DocumentId, (String, bool)> = self
@@ -12891,6 +12899,13 @@ impl View for MainView {
         match &self.tabs().active_tab().view {
             TabView::MiniApp(app) => app.pending.map(|(request, _)| request),
             _ => None,
+        }
+    }
+
+    fn document_is_back(&mut self, document: koru_core::DocumentId) {
+        if self.active_document != Some(document) {
+            self.active_document = Some(document);
+            self.explore_stale = true;
         }
     }
 
@@ -14596,8 +14611,8 @@ impl View for MainView {
         if let TabView::Leaf(l) = self.active_view() {
             l.reflow();
         }
-        let active_document = self.active_document;
-        if self.tabs_mut().retain_live(ws, active_document) {
+        let document = self.document_of(ws);
+        if self.tabs_mut().retain_live(ws, document) {
             // A tab deleted in another window renumbers the strip, so any slide
             // in flight now belongs to the wrong tab.
             self.slides_mut().clear();
@@ -17072,6 +17087,9 @@ impl View for MainView {
     /// as a tab". The same path a document pill takes, so a restored tab lands
     /// exactly where opening it fresh would.
     fn restore_tab(&mut self, ws: &WorkspaceDoc, doc: NodeId) {
+        // The window it comes from made its document the active one, and told
+        // nobody (`open_search_target`).
+        self.active_document = self.document_of(ws);
         self.open_node(ws, doc);
     }
 

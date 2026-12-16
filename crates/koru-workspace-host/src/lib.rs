@@ -405,10 +405,21 @@ pub enum TabPresence {
     Absent,
 }
 
+/// Where somebody is in a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagePlace {
+    /// The row the caret is in, and the caret's byte offset there.
+    pub row: NodeId,
+    pub caret: usize,
+    pub selection: Option<(usize, usize)>,
+    pub scroll: f32,
+}
+
 /// What a window of its own hands to the main one ([`View::take_docked`]).
 pub enum Docked {
-    /// A page, by its node in the window's document.
-    Page(NodeId),
+    /// A page, by its node in the window's document, and where it was read and
+    /// written.
+    Page { page: NodeId, at: Option<PagePlace> },
     /// One task.
     Task {
         document: koru_core::DocumentId,
@@ -523,6 +534,11 @@ pub trait View {
     /// The current modifier keys, pushed whenever they change, so a mouse drag
     /// — which has no modifiers argument — can still tell whether Shift is held.
     fn set_mods(&mut self, _mods: ModifiersState) {}
+    /// The document this window is typed into is the one the next `ws` is.
+    ///
+    /// Told when the window gets the keyboard back: meanwhile another window
+    /// may have had its own document open, and this one been told of that.
+    fn document_is_back(&mut self, _document: koru_core::DocumentId) {}
     /// Event-driven refresh seam; never a polling timer.
     fn set_window_focused(&mut self, _focused: bool) {}
 

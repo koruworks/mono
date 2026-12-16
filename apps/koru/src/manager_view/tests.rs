@@ -447,6 +447,6 @@ fn a_document_window_docks_its_page() {
     assert!(!View::take_wants_dock(&mut pane));
     assert!(matches!(
         View::take_docked(&mut pane),
-        Some(koru_workspace_host::Docked::Page(page)) if page == root
+        Some(koru_workspace_host::Docked::Page { page, .. }) if page == root
     ));
 }

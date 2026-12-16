@@ -6,9 +6,10 @@
 use std::time::{Duration, Instant};
 
 use accesskit::{Action, Role};
+use koru_editor::Editing;
 use koru_session_protocol::SessionId;
-use koru_workspace_host::Docked;
 use koru_workspace_host::accessibility::{ControlPart, Occurrence, SemanticNode};
+use koru_workspace_host::{Docked, PagePlace};
 
 use super::accessibility::{Shell, surface_of};
 use super::*;
@@ -103,7 +104,13 @@ impl MainView {
 
     pub(crate) fn docked(&mut self) -> Option<Docked> {
         Some(match self.holds()? {
-            Holds::Page(root) => Docked::Page(root),
+            Holds::Page(page) => Docked::Page {
+                page,
+                at: match &self.tabs().active_tab().view {
+                    TabView::Leaf(leaf) => place_in(leaf),
+                    _ => None,
+                },
+            },
             Holds::Chat => Docked::Tab(Box::new(std::mem::replace(
                 self.tabs_mut().active_mut(),
                 Tab::welcome(),
@@ -133,9 +140,17 @@ impl MainView {
         item: Docked,
         replace: bool,
     ) -> Option<Docked> {
+        // It is what the person was typing into a moment ago.
+        self.explore.clear_focus();
+        self.ai_focused = false;
         let left = match item {
-            Docked::Page(root) => {
-                View::restore_tab(self, ws, root);
+            Docked::Page { page, at } => {
+                View::restore_tab(self, ws, page);
+                if let Some(at) = at
+                    && self.document_root() == Some(page)
+                {
+                    self.go_to_place(at);
+                }
                 None
             }
             Docked::Task { document, node } => {
@@ -168,6 +183,15 @@ impl MainView {
             self.ensure_tab_visible(self.tabs().active());
         }
         left
+    }
+
+    /// The caret and what is in view, as they were in the other window. That
+    /// one can have another width, so the caret's row is brought into view.
+    fn go_to_place(&mut self, at: PagePlace) {
+        let view = self.tabs_mut().active_view();
+        view.set_scroll(at.scroll);
+        view.reveal(at.row);
+        view.restore_insertion(at.caret, at.selection);
     }
 
     /// Take a chat tab as it stands: its messages, where it is scrolled to and
@@ -265,6 +289,19 @@ impl MainView {
             }
         }
     }
+}
+
+/// Where the person is in `page`, when the caret is in it.
+pub(crate) fn place_in(page: &impl Editing) -> Option<PagePlace> {
+    let body = page.body();
+    let row = body.focused()?;
+    let range = row.range();
+    Some(PagePlace {
+        row: body.focused_id()?,
+        caret: row.caret(),
+        selection: (!range.is_empty()).then_some((range.start, range.end)),
+        scroll: page.view().scroll,
+    })
 }
 
 /// What is typed into a chat tab and not sent. Attachments without words are

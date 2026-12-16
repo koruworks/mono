@@ -462,7 +462,10 @@ impl View for DocumentPane {
     }
 
     fn take_docked(&mut self) -> Option<koru_workspace_host::Docked> {
-        Some(koru_workspace_host::Docked::Page(self.node))
+        Some(koru_workspace_host::Docked::Page {
+            page: self.node,
+            at: crate::mainview::place_in(&self.doc),
+        })
     }
 
     fn draw(
@@ -1022,6 +1025,7 @@ impl View for ManagerView {
     forward_to_the_window! {
         fn begin_file_image_open(&mut self, file: koru_core::DocumentId) -> bool;
         fn show_file_reading(&mut self, file: koru_core::DocumentId, details: Result<koru_workspace_host::reading_details::ReadingDetails, String>) -> bool;
+        fn document_is_back(&mut self, document: koru_core::DocumentId);
         fn show_file_image(&mut self, file: koru_core::DocumentId, name: String, image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>) -> bool;
     }
     fn set_window_focused(&mut self, focused: bool) {

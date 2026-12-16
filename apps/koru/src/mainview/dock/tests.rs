@@ -191,19 +191,121 @@ fn a_page_is_handed_over_by_its_root_and_opened_as_a_tab() {
     let front = v.tabs().active();
     v.tabs_mut().get_mut(front).unwrap().document = Some(DocumentId::from_uuid(notes.as_uuid()));
     keep_only_the_front(&mut v);
-    let Some(Docked::Page(root)) = v.docked() else {
+    let Some(Docked::Page { page, at }) = v.docked() else {
         panic!("a page is handed over as one");
     };
-    assert_eq!(root, notes);
+    assert_eq!(page, notes);
 
     let (mut main, _) = container();
     let before = main.tabs().len();
     assert!(
-        main.dock_item(&w.ws, Docked::Page(root), false).is_none(),
+        main.dock_item(&w.ws, Docked::Page { page, at }, false)
+            .is_none(),
         "a page is saved as it is typed: there is nothing to ask"
     );
     assert!(main.tabs().len() >= before);
     assert_eq!(main.document_root(), Some(notes));
+}
+
+/// One document as the Store has it: in a `ws` of its own that says which.
+fn stored(title: &str) -> (koru_workspace::Workspace, NodeId, DocumentId) {
+    let (_, mut w) = container();
+    let root = a_document(&mut w.ws, title);
+    let id = DocumentId::new();
+    w.ws.stamp_document_id(id).unwrap();
+    (w, root, id)
+}
+
+fn type_on_the_page(v: &mut MainView, ws: &mut WorkspaceDoc, words: &str) {
+    for letter in words.chars().map(String::from) {
+        View::key(v, ws, &ch(&letter), Some(&letter), NONE);
+    }
+}
+
+fn words_of(v: &MainView) -> Vec<String> {
+    let TabView::Leaf(leaf) = &v.tabs().active_tab().view else {
+        panic!("a page in front");
+    };
+    let rows = leaf.body().rows.iter();
+    rows.map(|row| row.text.to_string()).collect()
+}
+
+/// **The window it comes from told nobody which document is the active one**,
+/// so the main window still thinks it is its own. The page is typed into where
+/// it was left, and the tab that was open stays.
+#[test]
+fn a_docked_page_goes_on_being_typed_into() {
+    let (mut main, _) = container();
+    let (first, _, first_id) = stored("First");
+    assert!(View::show_active_document(
+        &mut main,
+        &first.ws,
+        Some(first_id)
+    ));
+
+    let (mut second, root, second_id) = stored("Second");
+    let (mut own, _) = container();
+    assert!(View::show_active_document(
+        &mut own,
+        &second.ws,
+        Some(second_id)
+    ));
+    keep_only_the_front(&mut own);
+    type_on_the_page(&mut own, &mut second.ws, "one");
+    let written = words_of(&own);
+    let item = own.docked().expect("a page");
+    let Docked::Page { page, at } = &item else {
+        panic!("a page is handed over as one");
+    };
+    assert_eq!(*page, root);
+    assert_eq!(at.expect("the caret is in it").caret, 3);
+
+    // Typing there refreshed this window from that document.
+    View::adopt(&mut main, &second.ws);
+    assert!(main.tabs().showing_document(first_id).is_some());
+
+    main.ai_focused = true;
+    assert!(main.dock_item(&second.ws, item, false).is_none());
+    assert_eq!(main.tabs().active_tab().document, Some(second_id));
+    assert!(main.tabs().showing_document(first_id).is_some());
+    assert_eq!(words_of(&main), written);
+
+    type_on_the_page(&mut main, &mut second.ws, " two");
+    let expected: Vec<_> = written
+        .iter()
+        .map(|row| row.replace("one", "one two"))
+        .collect();
+    assert_eq!(words_of(&main), expected);
+}
+
+/// Another window had its document open meanwhile. Back here, the tab over
+/// that document still has to ask for it.
+#[test]
+fn a_window_that_gets_the_keyboard_back_knows_its_document() {
+    let (mut main, _) = container();
+    let (second, _, second_id) = stored("Second");
+    assert!(View::show_active_document(
+        &mut main,
+        &second.ws,
+        Some(second_id)
+    ));
+    let (first, _, first_id) = stored("First");
+    assert!(View::show_active_document(
+        &mut main,
+        &first.ws,
+        Some(first_id)
+    ));
+
+    View::set_entries(&mut main, Vec::new(), Some(second_id));
+    View::document_is_back(&mut main, first_id);
+    let other = main.tabs().showing_document(second_id).unwrap();
+    while View::take_pane_request(&mut main).is_some() {}
+    assert!(main.select(other));
+    assert!(matches!(
+        View::take_pane_request(&mut main),
+        Some(koru_workspace_host::PaneRequest::ActivateDocument { document, .. })
+            if document == second_id
+    ));
 }
 
 /// The shell goes on running: the window lets go of it, and the main window

@@ -58,7 +58,20 @@ pub(super) struct Pending {
 }
 
 impl<H: Host> App<H> {
+    /// Make the document `source` is typed into the active one again, and say
+    /// so to that window only.
     pub(super) fn restore_window_document(&mut self, source: WindowId) {
+        self.open_window_document(source);
+        let active = self.runtime.workspace.active();
+        if let Some(pane) = self.panes.get_mut(&source)
+            && let Some((_, document)) = pane.view.editing_document()
+            && active == Some(document)
+        {
+            pane.view.document_is_back(document);
+        }
+    }
+
+    fn open_window_document(&mut self, source: WindowId) {
         let target = self
             .panes
             .get(&source)
