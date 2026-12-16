@@ -69,6 +69,9 @@ impl LauncherSurface {
     }
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
+        if self.progress_key(key) {
+            return true;
+        }
         let command_modifier = mods.control_key() || mods.super_key() || mods.alt_key();
         // Recover modified editing keys before interpreting Ctrl+letter
         // shortcuts: ASCII Backspace is U+0008 and must remain an editing key.
@@ -286,6 +289,12 @@ impl LauncherSurface {
                 self.move_along_line(1);
                 true
             }
+            Key::Named(NamedKey::Delete) if self.query.is_empty() => {
+                if let Some(Stop::NotSent(at)) = self.current_stop() {
+                    self.act_on_not_sent(at, false);
+                }
+                true
+            }
             Key::Named(NamedKey::PageDown) => self.move_selection(8),
             Key::Named(NamedKey::PageUp) => self.move_selection(-8),
             Key::Named(NamedKey::Enter) => {
@@ -354,6 +363,18 @@ impl LauncherSurface {
             return true;
         }
         self.lay_out();
+        match self.progress {
+            Some(Progress::Said { .. }) => {
+                self.window_request = Some(WindowRequest::Close);
+                return true;
+            }
+            Some(Progress::Saving { .. }) => {
+                let stops = self.target_at(x, y).and_then(|key| self.press_of(key));
+                return stops == Some(Press::StopSaving)
+                    && self.perform(Press::StopSaving, Disposition::CurrentWindow);
+            }
+            None => {}
+        }
         if self.grab_scrollbar(x, y) {
             return true;
         }
@@ -380,6 +401,9 @@ impl LauncherSurface {
 
     /// What pressing a target does, however it was pressed.
     pub(crate) fn perform(&mut self, press: Press, disposition: Disposition) -> bool {
+        if self.progress.is_some() && press != Press::StopSaving {
+            return false;
+        }
         match press {
             Press::Sort => self.open_menu(SearchMenu::Sort),
             // The chip is Ctrl+Space under the pointer: this workspace only, or
@@ -391,6 +415,8 @@ impl LauncherSurface {
                 }
             }
             Press::Destination => self.open_menu(SearchMenu::Destinations),
+            Press::ThrowAway(at) => self.act_on_not_sent(at, false),
+            Press::StopSaving => self.action = Some(LauncherAction::StopSaving),
             Press::SetUp => self.action = Some(LauncherAction::SetUp),
             Press::Reset => self.reset_filters(),
             Press::Elsewhere(Elsewhere::AllWorkspaces) => {
@@ -488,6 +514,9 @@ impl LauncherSurface {
     }
 
     pub fn mouse_double_click(&mut self, x: f32, y: f32) -> bool {
+        if self.progress.is_some() {
+            return true;
+        }
         // **The second press of a double click is not a second answer.** The
         // first one names a day and raises the step *under the pointer*, so
         // replaying it would commit whichever side happened to be drawn there.

@@ -170,6 +170,13 @@ pub enum LauncherAction {
     },
     /// Koru has no profile yet, and the person wants to make one.
     SetUp,
+    /// Open the chat again that these words were for ([`NotSent`]).
+    SendAgain { id: String },
+    /// Delete them. Nothing was started: the Launcher stays open.
+    ThrowAway { id: String },
+    /// Stop what is being saved ([`Progress::Saving`]), as far as it can still
+    /// be stopped.
+    StopSaving,
 }
 
 /// What the typed words become.

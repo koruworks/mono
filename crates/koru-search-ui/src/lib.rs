@@ -42,6 +42,7 @@ mod metrics;
 mod modal;
 mod mode;
 mod offer;
+mod pending;
 mod reader;
 mod results;
 mod row_text;
@@ -68,6 +69,7 @@ pub use mode::{LauncherFrame, PopoverMode, SearchFieldState, ViewMode};
 /// progress, with the sentences and answers the line in search uses (OCR Plan
 /// 3.3). Pure wording over the Store's `ReaderState`; nothing here dials.
 pub use offer::{LineAction, LineView, import_summary, install_line};
+pub use pending::{NotSent, Progress};
 #[cfg(test)]
 use reader::SearchReadResponse;
 use reader::{SearchReadKind, SearchReadResult, SearchReader};
@@ -193,6 +195,10 @@ pub struct LauncherSurface {
     /// such as being unable to launch the Koru window for a selected result.
     /// Store recovery must not clear this independently owned message.
     host_warning: Option<String>,
+    /// Chats whose first words no window took.
+    not_sent: Vec<NotSent>,
+    /// What is being saved or was just said, in the list's place.
+    progress: Option<Progress>,
     recent_queries: Vec<RecentQuery>,
     pinned: Vec<(String, DocumentId, WorkspaceId, bool)>,
     filters: FilterState,

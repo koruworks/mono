@@ -46,7 +46,9 @@ use tokens::{
     BOX_HEIGHT, CONTROL_SIZE, DUE_HEIGHT, FOOTER_CONTROL, LINK_HEIGHT, PIN_HEIGHT, START_HEIGHT,
     TALL_TILE_HEIGHT, TILE_HEIGHT, TILE_SIDE,
 };
-pub(crate) use tokens::{FOOTER_HEIGHT, HEADER_HEIGHT, OFFER_HEIGHT, WARNING_HEIGHT};
+pub(crate) use tokens::{
+    FOOTER_HEIGHT, HEADER_HEIGHT, NOT_SENT_HEIGHT, OFFER_HEIGHT, WARNING_HEIGHT,
+};
 
 /// The surface, as its keys name it.
 pub(crate) const SURFACE: &str = "launcher";
@@ -63,6 +65,8 @@ pub(crate) const SCOPE_KEY: Key = Key::surface(SURFACE, "scope");
 pub(crate) const DESTINATION_KEY: Key = Key::surface(SURFACE, "destination");
 pub(crate) const RESET_KEY: Key = Key::surface(SURFACE, "reset");
 pub(crate) const WIDEN_KEY: Key = Key::surface(SURFACE, "widen");
+pub(crate) const PROGRESS_KEY: Key = Key::surface(SURFACE, "progress");
+pub(crate) const STOP_KEY: Key = Key::surface(SURFACE, "stop");
 
 /// The developer names the surface reads its geometry back by, and the
 /// inspector prints.
@@ -73,6 +77,8 @@ pub(crate) const BODY: &str = "Launcher body";
 pub(crate) const LIST: &str = "Launcher list";
 pub(crate) const HEADING: &str = "Section heading";
 pub(crate) const ROW: &str = "Launcher row";
+pub(crate) const NOT_SENT: &str = "Not sent row";
+pub(crate) const BAND: &str = "Progress band";
 pub(crate) const PINS: &str = "Pinned strip";
 pub(crate) const PIN: &str = "Pinned chip";
 pub(crate) const TILE: &str = "New tile";
@@ -135,6 +141,8 @@ pub(crate) struct Heading {
     pub words: Word,
     /// The quiet button at its end, and how a screen reader names it.
     pub action: Option<HeadingAction>,
+    /// What the keys do to its rows.
+    pub hint: Option<String>,
 }
 
 pub(crate) struct HeadingAction {
@@ -181,6 +189,27 @@ pub(crate) struct RowContent {
     pub place_w: f32,
 }
 
+/// Words no chat took, and the two things to do with them.
+pub(crate) struct NotSentRow {
+    pub key: Key,
+    pub delete: Key,
+    pub title: String,
+    /// Where the chat was to be, and what happened.
+    pub detail: String,
+    /// `↵`, while the keyboard is on it.
+    pub chord: Option<KeyChipLeaf>,
+    pub selected: bool,
+}
+
+/// What is going on, in the list's place.
+pub(crate) struct Band {
+    pub glyph: char,
+    pub title: String,
+    pub detail: Option<String>,
+    /// The way to stop it, with the key that does.
+    pub stop: Option<Option<KeyChipLeaf>>,
+}
+
 pub(crate) struct Pin {
     pub key: Key,
     pub mark: Mark,
@@ -213,6 +242,8 @@ pub(crate) enum Section {
     },
     /// A quiet line, under a heading with nothing in it.
     Note(String),
+    NotSent(Vec<NotSentRow>),
+    Band(Band),
     Pins(Vec<Pin>),
     Tiles(Vec<Tile>),
     Rows(Vec<Row>),
@@ -451,6 +482,8 @@ fn section_of(section: Section, first: bool, row_height: f32) -> Vec<El> {
                 .pad_x(Space::S2_5)
                 .pad_y(Space::S1),
         ],
+        Section::NotSent(rows) => rows.into_iter().map(not_sent_row).collect(),
+        Section::Band(spec) => vec![band(spec)],
         Section::Pins(pins) => vec![
             // Chips that do not fit are reached with the arrows all the same;
             // the strip is one line whatever the window holds.
@@ -486,6 +519,20 @@ fn heading_line(spec: Heading, first: bool) -> El {
         .id(Key::surface(SURFACE, spec.part))
         .semantics(Role::Heading)
         .name(spec.words);
+    if let Some(hint) = spec.hint {
+        return row("Heading line")
+            .items_end()
+            .child(words)
+            .child(koru_draw::el::spacer())
+            .child(
+                text(hint)
+                    .named("Heading hint")
+                    .role(roles::HINT)
+                    .ink(Ink::Hint)
+                    .pad_x(Space::S2)
+                    .pad_bottom(Space::S1),
+            );
+    }
     let Some(action) = spec.action else {
         return words;
     };
@@ -687,6 +734,123 @@ fn list_row(spec: Row, height: f32) -> El {
     }
     if content.place_w > 0.0 {
         el = el.child(line("Row place", content.place, content.place_w, false));
+    }
+    el
+}
+
+/// Two lines of words that share what room there is.
+fn two_lines(title: String, detail: Option<String>, ink: Ink) -> El {
+    let mut words = col("Words").fill().child(
+        text(title)
+            .named("Title")
+            .role(roles::ROW)
+            .ink(ink)
+            .truncate(),
+    );
+    if let Some(detail) = detail {
+        words = words.child(
+            text(detail)
+                .named("Detail")
+                .role(roles::META)
+                .ink(Ink::Secondary)
+                .truncate(),
+        );
+    }
+    words
+}
+
+fn not_sent_row(spec: NotSentRow) -> El {
+    let lit = |ink| if spec.selected { Ink::Accent } else { ink };
+    let mut el = row(NOT_SENT)
+        .h(NOT_SENT_HEIGHT)
+        .pad_x(Space::S2_5)
+        .gap(Space::S2_5)
+        .radius(Radius::M)
+        .items_center()
+        .states(&ROW_STATES)
+        .id(spec.key)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::ListItem)
+        .name_text(format!("{}, {}", spec.title, spec.detail))
+        .selected(spec.selected)
+        .child(
+            icon(icons::WARNING, IconSize::M)
+                .decorative()
+                .ink(lit(Ink::Secondary))
+                .named("Not sent icon"),
+        )
+        .child(two_lines(spec.title, Some(spec.detail), lit(Ink::Primary)));
+    if let Some(chord) = spec.chord {
+        el = el.child(leaf("Not sent chord", chord).decorative());
+    }
+    el.child(
+        row("Delete button")
+            .w(CONTROL_SIZE)
+            .h(CONTROL_SIZE)
+            .pad_x(Space::S2)
+            .radius(Radius::M)
+            .items_center()
+            .states(&CONTROL_STATES)
+            .id(spec.delete)
+            .hit()
+            .action(Action::Click)
+            .semantics(Role::Button)
+            .name(Word::MenuDelete)
+            .child(
+                icon(icons::WINDOW_CLOSE, IconSize::S)
+                    .decorative()
+                    .ink(Ink::Secondary),
+            ),
+    )
+}
+
+/// What is going on. A screen reader hears it as one line.
+fn band(spec: Band) -> El {
+    let spoken = match &spec.detail {
+        Some(detail) => format!("{}. {detail}", spec.title),
+        None => spec.title.clone(),
+    };
+    let mut el = row(BAND)
+        .pad_x(Space::S4)
+        .pad_y(Space::S3)
+        .gap(Space::S3)
+        .radius(Radius::M)
+        .bg(Surface::Chip)
+        .items_center()
+        .id(PROGRESS_KEY)
+        .semantics(Role::ListItem)
+        .name_text(spoken)
+        .child(
+            icon(spec.glyph, IconSize::M)
+                .decorative()
+                .ink(Ink::Accent)
+                .named("Progress icon"),
+        )
+        .child(two_lines(spec.title, spec.detail, Ink::Primary));
+    if let Some(chord) = spec.stop {
+        let mut stop = row("Stop button")
+            .h(CONTROL_SIZE)
+            .pad_x(Space::S2)
+            .gap(Space::S2)
+            .radius(Radius::M)
+            .items_center()
+            .states(&CONTROL_STATES)
+            .id(STOP_KEY)
+            .hit()
+            .action(Action::Click)
+            .semantics(Role::Button)
+            .name(Word::TerminalCancel)
+            .child(
+                text(koru_i18n::t(koru_i18n::current(), Word::TerminalCancel))
+                    .named("Stop words")
+                    .role(roles::META)
+                    .ink(Ink::Secondary),
+            );
+        if let Some(chord) = chord {
+            stop = stop.child(leaf("Stop chord", chord).decorative());
+        }
+        el = el.child(stop);
     }
     el
 }

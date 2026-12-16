@@ -5811,6 +5811,8 @@ pub enum Key {
     UiLabAgentSearchWindowPurpose,
     UiLabAgentVoiceWindowsName,
     UiLabAgentVoiceWindowsPurpose,
+    UiLabAgentToastWindowName,
+    UiLabAgentToastWindowPurpose,
     UiLabAgentTrayName,
     UiLabAgentTrayPurpose,
     UiLabAndroidThemeName,
@@ -6315,13 +6317,28 @@ pub enum Key {
     LchSetUpKoru,
     // ------------------------------------------------- the Launcher, over the whole screen
     LchNotKept,
+    // ------------------------------------------------- the Launcher: what is on its way
+    LchNotSent,
+    LchNotSentNamed,
+    LchNotSentHint,
+    LchChatNotOpened,
+    LchEscKeepsNotSent,
+    LchSavingDocument,
+    LchSavingWhileStarting,
+    LchClosesWhenSaved,
+    LchSavingStopped,
+    LchDocumentNotSaved,
+    LchSaving,
+    LchSavedTo,
+    LchSavedHere,
+    LchTaskNotRemoved,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4653] = [
+    pub const ALL: [Key; 4669] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10530,6 +10547,8 @@ impl Key {
         Key::UiLabAgentSearchWindowPurpose,
         Key::UiLabAgentVoiceWindowsName,
         Key::UiLabAgentVoiceWindowsPurpose,
+        Key::UiLabAgentToastWindowName,
+        Key::UiLabAgentToastWindowPurpose,
         Key::UiLabAgentTrayName,
         Key::UiLabAgentTrayPurpose,
         Key::UiLabAndroidThemeName,
@@ -10975,6 +10994,20 @@ impl Key {
         Key::LchNeedsProfile,
         Key::LchSetUpKoru,
         Key::LchNotKept,
+        Key::LchNotSent,
+        Key::LchNotSentNamed,
+        Key::LchNotSentHint,
+        Key::LchChatNotOpened,
+        Key::LchEscKeepsNotSent,
+        Key::LchSavingDocument,
+        Key::LchSavingWhileStarting,
+        Key::LchClosesWhenSaved,
+        Key::LchSavingStopped,
+        Key::LchDocumentNotSaved,
+        Key::LchSaving,
+        Key::LchSavedTo,
+        Key::LchSavedHere,
+        Key::LchTaskNotRemoved,
     ];
 }
 
@@ -27702,6 +27735,8 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabAgentSearchWindowPurpose, en: "The always-on-top window the global search shortcut opens: a drag rail above the shared search surface.", es: "La ventana siempre visible que abre el atajo global de búsqueda: un riel de arrastre sobre la superficie de búsqueda compartida.", pt_br: "A janela sempre no topo que o atalho global de busca abre: um trilho de arrasto acima da superfície de busca compartilhada.", de: "Das stets obenliegende Fenster, das die globale Suchtastenkombination öffnet: eine Zugleiste über der gemeinsamen Suchoberfläche.", fr: "La fenêtre toujours au premier plan qu’ouvre le raccourci de recherche global : un rail de déplacement au-dessus de la surface de recherche partagée.", ar: "النافذة الدائمة في المقدمة التي يفتحها اختصار البحث العام: شريط سحب فوق سطح البحث المشترك.", zh_hans: "全局搜索快捷键打开的置顶窗口：共享搜索表面上方的拖动条。", ja: "全体の検索ショートカットで開く常に最前面のウィンドウ。共有の検索面の上にドラッグ用のレールがあります。" },
     Row { key: Key::UiLabAgentVoiceWindowsName, en: "Agent voice windows", es: "Ventanas de voz del agente", pt_br: "Janelas de voz do agente", de: "Sprachfenster des Agenten", fr: "Fenêtres vocales de l’agent", ar: "نوافذ الصوت للوكيل", zh_hans: "代理语音窗口", ja: "エージェントの音声ウィンドウ" },
     Row { key: Key::UiLabAgentVoiceWindowsPurpose, en: "The two windows the Agent opens for voice input: the settings surface, and the small passive status widget placed above the taskbar.", es: "Las dos ventanas que abre el agente para la entrada de voz: la superficie de ajustes y el pequeño indicador pasivo situado sobre la barra de tareas.", pt_br: "As duas janelas que o agente abre para a entrada de voz: a superfície de ajustes e o pequeno indicador passivo acima da barra de tarefas.", de: "Die zwei Fenster, die der Agent für die Spracheingabe öffnet: die Einstellungsoberfläche und die kleine passive Statusanzeige über der Taskleiste.", fr: "Les deux fenêtres qu’ouvre l’agent pour la saisie vocale : la surface de réglages et le petit indicateur passif placé au-dessus de la barre des tâches.", ar: "النافذتان اللتان يفتحهما الوكيل للإدخال الصوتي: سطح الإعدادات، وأداة الحالة الصغيرة الخاملة فوق شريط المهام.", zh_hans: "代理为语音输入打开的两个窗口：设置界面，以及放在任务栏上方的小型被动状态指示。", ja: "エージェントが音声入力のために開くふたつのウィンドウ。設定の面と、タスクバーの上に置く小さな受け身の状態表示です。" },
+    Row { key: Key::UiLabAgentToastWindowName, en: "Agent toast", es: "Aviso del agente", pt_br: "Aviso do agente", de: "Hinweis des Agenten", fr: "Message de l’agent", ar: "إشعار الوكيل", zh_hans: "代理提示", ja: "エージェントのトースト" },
+    Row { key: Key::UiLabAgentToastWindowPurpose, en: "The small window that says a task from the Launcher was saved, at the foot of the screen, without taking the keyboard.", es: "La pequeña ventana que dice, al pie de la pantalla y sin quitar el teclado, que se guardó una tarea del lanzador.", pt_br: "A pequena janela que diz, ao pé da tela e sem tomar o teclado, que uma tarefa do lançador foi salva.", de: "Das kleine Fenster, das am unteren Bildschirmrand sagt, dass eine Aufgabe aus dem Launcher gespeichert wurde, ohne die Tastatur zu übernehmen.", fr: "La petite fenêtre qui indique, en bas de l’écran et sans prendre le clavier, qu’une tâche du lanceur a été enregistrée.", ar: "النافذة الصغيرة التي تخبر، أسفل الشاشة ودون أخذ لوحة المفاتيح، بأن مهمة من المشغّل قد حُفظت.", zh_hans: "屏幕底部的小窗口，告知启动器中的任务已保存，且不会夺走键盘焦点。", ja: "ランチャーのタスクが保存されたことを、キーボードを奪わずに画面の下で知らせる小さなウィンドウです。" },
     Row { key: Key::UiLabAgentTrayName, en: "Agent tray menu", es: "Menú de la bandeja del agente", pt_br: "Menu da bandeja do agente", de: "Infobereichsmenü des Agenten", fr: "Menu de la zone de notification de l’agent", ar: "قائمة علبة النظام للوكيل", zh_hans: "代理托盘菜单", ja: "エージェントのトレイメニュー" },
     Row { key: Key::UiLabAgentTrayPurpose, en: "The Agent’s notification-area icon and its system menu: search, voice input, workspaces, store, links, relay, updates and quit.", es: "El icono del área de notificación del agente y su menú del sistema: búsqueda, entrada de voz, espacios de trabajo, almacén, enlaces, relé, actualizaciones y salir.", pt_br: "O ícone da área de notificação do agente e seu menu do sistema: busca, entrada de voz, espaços de trabalho, armazenamento, links, relé, atualizações e sair.", de: "Das Infobereichssymbol des Agenten und sein Systemmenü: Suche, Spracheingabe, Arbeitsbereiche, Speicher, Links, Relais, Updates und Beenden.", fr: "L’icône de la zone de notification de l’agent et son menu système : recherche, saisie vocale, espaces de travail, stockage, liens, relais, mises à jour et quitter.", ar: "أيقونة الوكيل في منطقة الإشعارات وقائمة النظام الخاصة بها: البحث والإدخال الصوتي ومساحات العمل والمخزن والروابط والترحيل والتحديثات والخروج.", zh_hans: "代理在通知区域的图标及其系统菜单：搜索、语音输入、工作区、存储、链接、中继、更新和退出。", ja: "通知領域にあるエージェントのアイコンとシステムメニュー。検索、音声入力、ワークスペース、ストア、リンク、リレー、更新、終了です。" },
     Row { key: Key::UiLabAndroidThemeName, en: "Android theme and tokens", es: "Tema y tokens de Android", pt_br: "Tema e tokens do Android", de: "Android-Design und Tokens", fr: "Thème et jetons Android", ar: "سمة أندرويد ورموزها", zh_hans: "Android 主题与令牌", ja: "Android のテーマとトークン" },
@@ -28154,4 +28189,18 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchNeedsProfile, en: "Koru needs a profile before you can search or start something.", es: "Koru necesita un perfil antes de que puedas buscar o empezar algo.", pt_br: "O Koru precisa de um perfil antes que você possa pesquisar ou começar algo.", de: "Koru braucht ein Profil, bevor du suchen oder etwas starten kannst.", fr: "Koru a besoin d'un profil avant que vous puissiez rechercher ou commencer quelque chose.", ar: "يحتاج Koru إلى ملف تعريف قبل أن تتمكن من البحث أو بدء أي شيء.", zh_hans: "Koru 需要先有一个配置文件，然后你才能搜索或开始内容。", ja: "検索したり何かを始めたりするには、先に Koru のプロファイルが必要です。" },
     Row { key: Key::LchSetUpKoru, en: "Set up Koru", es: "Configurar Koru", pt_br: "Configurar o Koru", de: "Koru einrichten", fr: "Configurer Koru", ar: "إعداد Koru", zh_hans: "设置 Koru", ja: "Koru を設定する" },
     Row { key: Key::LchNotKept, en: "Koru could not save this on your computer, so it stays here. Your disk may be full.", es: "Koru no ha podido guardar esto en tu ordenador, así que se queda aquí. Puede que el disco esté lleno.", pt_br: "O Koru não conseguiu salvar isto no seu computador, por isso continua aqui. O disco pode estar cheio.", de: "Koru konnte das nicht auf deinem Computer speichern, deshalb bleibt es hier. Vielleicht ist die Festplatte voll.", fr: "Koru n'a pas pu enregistrer ceci sur votre ordinateur, le texte reste donc ici. Le disque est peut-être plein.", ar: "تعذّر على Koru حفظ هذا على جهازك، لذلك سيبقى هنا. قد يكون القرص ممتلئًا.", zh_hans: "Koru 无法将其保存到你的电脑上，因此内容会留在这里。磁盘可能已满。", ja: "Koru はこれをコンピューターに保存できなかったため、ここに残しています。ディスクがいっぱいの可能性があります。" },
+    Row { key: Key::LchNotSent, en: "Not sent", es: "Sin enviar", pt_br: "Não enviadas", de: "Nicht gesendet", fr: "Non envoyés", ar: "لم تُرسل", zh_hans: "未发送", ja: "未送信" },
+    Row { key: Key::LchNotSentNamed, en: "Not sent: “{}”", es: "Sin enviar: «{}»", pt_br: "Não enviada: “{}”", de: "Nicht gesendet: „{}“", fr: "Non envoyé : « {} »", ar: "لم تُرسل: «{}»", zh_hans: "未发送：“{}”", ja: "未送信: 「{}」" },
+    Row { key: Key::LchNotSentHint, en: "{} Retry · × Delete", es: "{} Reintentar · × Eliminar", pt_br: "{} Tentar novamente · × Excluir", de: "{} Erneut versuchen · × Löschen", fr: "{} Réessayer · × Supprimer", ar: "{} إعادة المحاولة · × حذف", zh_hans: "{} 重试 · × 删除", ja: "{} 再試行 · × 削除" },
+    Row { key: Key::LchChatNotOpened, en: "Chat did not finish opening", es: "El chat no terminó de abrirse", pt_br: "O chat não terminou de abrir", de: "Der Chat wurde nicht fertig geöffnet", fr: "La discussion ne s'est pas ouverte complètement", ar: "لم يكتمل فتح الدردشة", zh_hans: "聊天未能完全打开", ja: "チャットを最後まで開けませんでした" },
+    Row { key: Key::LchEscKeepsNotSent, en: "{} leaves Not sent alone", es: "{} no toca lo que está sin enviar", pt_br: "{} não mexe nas não enviadas", de: "{} lässt Nicht gesendet unberührt", fr: "{} ne touche pas aux non envoyés", ar: "{} لا يمس ما لم يُرسل", zh_hans: "{} 不会影响未发送内容", ja: "{} で未送信は消えません" },
+    Row { key: Key::LchSavingDocument, en: "Saving “{}” to {}…", es: "Guardando «{}» en {}…", pt_br: "Salvando “{}” em {}…", de: "„{}“ wird in {} gespeichert…", fr: "Enregistrement de « {} » dans {}…", ar: "جارٍ حفظ «{}» في {}…", zh_hans: "正在将“{}”保存到 {}…", ja: "「{}」を {} に保存しています…" },
+    Row { key: Key::LchSavingWhileStarting, en: "Koru is still starting. Saving “{}” to {}…", es: "Koru aún se está iniciando. Guardando «{}» en {}…", pt_br: "O Koru ainda está iniciando. Salvando “{}” em {}…", de: "Koru startet noch. „{}“ wird in {} gespeichert…", fr: "Koru démarre encore. Enregistrement de « {} » dans {}…", ar: "لا يزال Koru قيد البدء. جارٍ حفظ «{}» في {}…", zh_hans: "Koru 仍在启动。正在将“{}”保存到 {}…", ja: "Koru はまだ起動中です。「{}」を {} に保存しています…" },
+    Row { key: Key::LchClosesWhenSaved, en: "This window closes once it is saved.", es: "Esta ventana se cierra en cuanto se guarde.", pt_br: "Esta janela fecha assim que for salvo.", de: "Dieses Fenster schließt sich, sobald gespeichert ist.", fr: "Cette fenêtre se ferme dès que c'est enregistré.", ar: "تُغلق هذه النافذة بمجرد الحفظ.", zh_hans: "保存后此窗口会自动关闭。", ja: "保存が終わるとこのウィンドウは閉じます。" },
+    Row { key: Key::LchSavingStopped, en: "Saving was stopped. The document may still have been created.", es: "Se ha detenido el guardado. Aun así, puede que el documento se haya creado.", pt_br: "O salvamento foi interrompido. Mesmo assim, o documento pode ter sido criado.", de: "Das Speichern wurde angehalten. Das Dokument wurde vielleicht trotzdem erstellt.", fr: "L'enregistrement a été arrêté. Le document a peut-être quand même été créé.", ar: "أُوقف الحفظ. ربما أُنشئ المستند رغم ذلك.", zh_hans: "已停止保存。文档可能仍已创建。", ja: "保存を中止しました。ドキュメントは作成済みの可能性があります。" },
+    Row { key: Key::LchDocumentNotSaved, en: "The document could not be saved. Your words are still here.", es: "No se pudo guardar el documento. Tu texto sigue aquí.", pt_br: "Não foi possível salvar o documento. Seu texto continua aqui.", de: "Das Dokument konnte nicht gespeichert werden. Dein Text ist noch hier.", fr: "Le document n'a pas pu être enregistré. Votre texte est toujours ici.", ar: "تعذّر حفظ المستند. لا يزال نصك هنا.", zh_hans: "无法保存文档。你的文字仍在这里。", ja: "ドキュメントを保存できませんでした。入力した文字はここに残っています。" },
+    Row { key: Key::LchSaving, en: "Saving…", es: "Guardando…", pt_br: "Salvando…", de: "Wird gespeichert…", fr: "Enregistrement…", ar: "جارٍ الحفظ…", zh_hans: "正在保存…", ja: "保存しています…" },
+    Row { key: Key::LchSavedTo, en: "Saved to {}", es: "Guardada en {}", pt_br: "Salva em {}", de: "In {} gespeichert", fr: "Enregistrée dans {}", ar: "حُفظت في {}", zh_hans: "已保存到 {}", ja: "{} に保存しました" },
+    Row { key: Key::LchSavedHere, en: "Saved on this computer. It will appear in Tasks when Koru is ready.", es: "Guardada en este ordenador. Aparecerá en Tareas cuando Koru esté listo.", pt_br: "Salva neste computador. Aparecerá em Tarefas quando o Koru estiver pronto.", de: "Auf diesem Computer gespeichert. Erscheint in Aufgaben, sobald Koru bereit ist.", fr: "Enregistrée sur cet ordinateur. Elle apparaîtra dans Tâches quand Koru sera prêt.", ar: "حُفظت على هذا الجهاز. ستظهر في المهام عندما يصبح Koru جاهزًا.", zh_hans: "已保存在这台电脑上。Koru 就绪后会显示在任务中。", ja: "このコンピューターに保存しました。Koru の準備ができるとタスクに表示されます。" },
+    Row { key: Key::LchTaskNotRemoved, en: "Koru could not remove the task.", es: "Koru no ha podido eliminar la tarea.", pt_br: "O Koru não conseguiu remover a tarefa.", de: "Koru konnte die Aufgabe nicht entfernen.", fr: "Koru n'a pas pu supprimer la tâche.", ar: "تعذّر على Koru إزالة المهمة.", zh_hans: "Koru 无法移除该任务。", ja: "Koru はタスクを削除できませんでした。" },
 ];

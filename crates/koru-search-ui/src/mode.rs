@@ -31,6 +31,8 @@ pub(crate) enum Hosted {
 /// What fills the surface under its search bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMode {
+    /// Waiting for the host to save something, or saying that it did.
+    Progress,
     /// Nothing typed: what can be started, and what was opened lately.
     Home,
     /// Something typed: what was found, and what the words can become.
@@ -76,7 +78,9 @@ pub enum SearchFieldState {
 
 impl LauncherSurface {
     pub fn view_mode(&self) -> ViewMode {
-        if self.query.is_empty() {
+        if self.progress.is_some() {
+            ViewMode::Progress
+        } else if self.query.is_empty() {
             ViewMode::Home
         } else {
             ViewMode::Results

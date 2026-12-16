@@ -32,6 +32,9 @@ impl LauncherSurface {
 
     /// Open a provisional dictation in the query box.
     pub fn begin_dictation(&mut self) -> bool {
+        if self.progress.is_some() {
+            return false;
+        }
         self.query.begin_composition(&mut self.engine)
     }
 
@@ -194,6 +197,8 @@ impl LauncherSurface {
             selected_profile,
             unavailable: None,
             host_warning: None,
+            not_sent: Vec::new(),
+            progress: None,
             recent_queries: Vec::new(),
             pinned: Vec::new(),
             filters: FilterState::default(),

@@ -586,6 +586,8 @@ pub struct Agent {
     global_consent: Option<koru_voice_consent::Granted>,
     consent_refresh_generation: u64,
     voice_window: crate::voice_window::VoiceWindowHost,
+    /// What confirms a captured task once the overlay is gone.
+    toast_window: crate::toast_window::ToastWindowHost,
     voice_write: Option<VoiceWrite>,
     voice_retry: Option<VoiceIntent>,
     voice_forced_off: bool,
@@ -1037,6 +1039,7 @@ impl Agent {
             global_consent,
             consent_refresh_generation: 0,
             voice_window: crate::voice_window::VoiceWindowHost::default(),
+            toast_window: crate::toast_window::ToastWindowHost::default(),
             voice_write: None,
             voice_retry: None,
             voice_forced_off: false,
@@ -5046,6 +5049,7 @@ impl Agent {
         // looking at, which reads exactly like nothing happening. A no-op
         // everywhere else.
         koru_window::activate_app();
+        self.dismiss_toast();
         if self.overlay.is_none() {
             // **The caret this overlay draws is the one the main app draws.**
             // The agent is a separate process and cannot see the shell's
@@ -6230,6 +6234,12 @@ impl Agent {
             "overlay choice deferred source={source} kind={}",
             chosen.label()
         ));
+        self.leave_overlay_for(chosen);
+        true
+    }
+
+    /// Do `chosen` once the overlay is gone.
+    fn leave_overlay_for(&mut self, chosen: launcher::Chosen) {
         // Drop the always-on-top overlay before handing foreground to Koru.
         // Otherwise it can remain above the very window the choice opened.
         self.close_overlay();
@@ -6238,7 +6248,6 @@ impl Agent {
             stage: DeferredStage::ClosingOverlay,
             deadline: Instant::now(),
         });
-        true
     }
 }
 
@@ -7188,6 +7197,9 @@ impl WindowApp for Agent {
         if self.voice_window.visible() {
             return self.voice_window.window(window_icon());
         }
+        if self.shows_a_toast() {
+            return self.toast_window.window(window_icon());
+        }
 
         #[allow(unused_mut)]
         let height = search_window_height(&self.search_geometry);
@@ -7251,16 +7263,21 @@ impl WindowApp for Agent {
 
     /// **Windowless until asked.** An agent lives in the notification area.
     fn wants_window(&self) -> bool {
-        self.overlay.is_some() || self.voice_window.visible()
+        self.overlay.is_some() || self.voice_window.visible() || self.shows_a_toast()
     }
 
     fn window_activation(&self) -> koru_window::WindowActivation {
+        if self.shows_a_toast() {
+            return koru_window::WindowActivation::Passive;
+        }
         self.voice_window.window_activation()
     }
 
     fn window_generation(&self) -> u64 {
         if self.voice_window.visible() {
             self.voice_window.generation()
+        } else if self.shows_a_toast() {
+            self.toast_window.generation()
         } else {
             1
         }
@@ -7274,6 +7291,10 @@ impl WindowApp for Agent {
     /// requires an answer here because a transient window and its process have
     /// independent lifetimes.
     fn close_requested(&mut self) {
+        if self.shows_a_toast() {
+            self.dismiss_toast();
+            return;
+        }
         if self.voice_window.close_all()
             || matches!(
                 self.window_transition,
@@ -7305,7 +7326,7 @@ impl WindowApp for Agent {
             self.ignore_blur_until = None;
             return false;
         }
-        if self.voice_window.visible() {
+        if self.voice_window.visible() || self.waits_for_a_document() {
             return false;
         }
         if self
@@ -7484,7 +7505,9 @@ impl WindowApp for Agent {
                 // the overlay already up did nothing visible, which reads as
                 // the shortcut having stopped working — and it was the second
                 // half of the overlay never closing at all.
-                if self.overlay.is_some() {
+                if self.waits_for_a_document() {
+                    // It closes by itself, or at `Esc`.
+                } else if self.overlay.is_some() {
                     self.close_overlay();
                 } else {
                     self.open_overlay();
@@ -8130,6 +8153,7 @@ impl WindowApp for Agent {
                 false
             }
             AgentEvent::Capture(event) => self.capture_said(event),
+            AgentEvent::DocumentSaved { document, stored } => self.document_saved(document, stored),
             AgentEvent::LauncherFacts { facts } => self.launcher_facts_read(*facts),
             AgentEvent::ChatLink { chat, block } => {
                 self.show_workspace_chat(chat, block, None);
@@ -8448,6 +8472,8 @@ impl WindowApp for Agent {
             self.account_work_at,
             self.dictation.deadline(),
             self.voice_window.maintenance_deadline(),
+            self.launching.made.deadline(),
+            self.toast_window.deadline(Instant::now()),
         ]
         .into_iter()
         .flatten()
@@ -8478,6 +8504,8 @@ impl WindowApp for Agent {
             .overlay
             .as_mut()
             .is_some_and(|surface| surface.maintain(now));
+        self.launching.prompts.maintain(now);
+        changed |= self.maintain_made(now);
         changed |= self.feed_overlay();
         if let Some(transition) = self.window_transition.take() {
             match transition {
@@ -8549,7 +8577,6 @@ impl WindowApp for Agent {
                 }
             }
         }
-        self.launching.prompts.maintain(now);
         let expired = self.router.expire(now);
         for intent in &expired.intents {
             self.routing_log.event(format_args!(
@@ -8574,7 +8601,9 @@ impl WindowApp for Agent {
     }
 
     fn animating(&self) -> bool {
-        self.overlay.as_ref().is_some_and(|s| s.animating()) || self.voice_window.animating()
+        self.overlay.as_ref().is_some_and(|s| s.animating())
+            || self.voice_window.animating()
+            || self.toast_window.animating(Instant::now())
     }
 
     fn scale_factor_changed(&mut self, _scale_factor: f64) -> bool {
@@ -8618,6 +8647,9 @@ impl WindowApp for Agent {
                 .surface_mut()
                 .is_some_and(|surface| surface.pointer_moved(x, y));
         }
+        if self.shows_a_toast() {
+            return self.toast_window.pointer_moved(x, y);
+        }
         self.overlay
             .as_mut()
             .is_some_and(|s| s.mouse_move(x, y - DRAG_RAIL_H))
@@ -8627,12 +8659,19 @@ impl WindowApp for Agent {
         if let Some(surface) = self.voice_window.surface_mut() {
             return surface.pointer_left();
         }
+        if self.shows_a_toast() {
+            return self.toast_window.pointer_moved(-1.0, -1.0);
+        }
         false
     }
 
-    fn click(&mut self, _engine: &mut TextEngine, x: f32, y: f32, ctrl: bool) -> bool {
+    fn click(&mut self, engine: &mut TextEngine, x: f32, y: f32, ctrl: bool) -> bool {
         if let Some(surface) = self.voice_window.surface_mut() {
             return surface.mouse_down(x, y);
+        }
+        if self.shows_a_toast() {
+            let pressed = self.toast_window.click(engine, x, y);
+            return self.toast_pressed(pressed);
         }
         if self.voice_window.has_hud() {
             if self.voice_window.hud_action_at(x, y) == Some(koru_voice_ui::HudAction::Finish) {
@@ -8652,7 +8691,7 @@ impl WindowApp for Agent {
     }
 
     fn double_click(&mut self, _engine: &mut TextEngine, x: f32, y: f32) -> bool {
-        if self.voice_window.has_hud() {
+        if self.voice_window.has_hud() || self.shows_a_toast() {
             return true;
         }
         let interrupted = self.interrupt_dictation(koru_dictation::Interruption::LocalEvent);
@@ -8739,6 +8778,10 @@ impl WindowApp for Agent {
 
     fn draw(&mut self, scene: &mut Scene, engine: &mut TextEngine, w: f32, h: f32) {
         if self.voice_window.draw(scene, engine, w, h) {
+            return;
+        }
+        if self.shows_a_toast() {
+            self.toast_window.draw(scene, engine, Instant::now());
             return;
         }
         let pins = self.registry.pinned_rows();

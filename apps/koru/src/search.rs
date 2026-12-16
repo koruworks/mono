@@ -229,8 +229,12 @@ impl SearchSurface {
                     Some((recent_choice(item, disposition)?, disposition))
                 }
                 // Only asked where no window says: this one has a profile and
-                // a workspace.
-                LauncherAction::Destination { .. } | LauncherAction::SetUp => None,
+                // a workspace, and waits for nothing on its way.
+                LauncherAction::Destination { .. }
+                | LauncherAction::SetUp
+                | LauncherAction::SendAgain { .. }
+                | LauncherAction::ThrowAway { .. }
+                | LauncherAction::StopSaving => None,
                 LauncherAction::OpenTabs => {
                     Some((Choice::OpenTabs, koru_search_ui::Disposition::CurrentWindow))
                 }

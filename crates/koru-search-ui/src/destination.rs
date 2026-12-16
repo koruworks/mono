@@ -26,6 +26,11 @@ impl LauncherSurface {
         Some((profile, *preferred.or(open.first())?))
     }
 
+    /// What a workspace is called, once it is known which ones there are.
+    pub fn workspace_name(&self, workspace: WorkspaceId) -> Option<String> {
+        self.catalog.workspace_name(workspace).map(str::to_owned)
+    }
+
     /// What its menu lists: the profile's workspaces, by name.
     pub(crate) fn destination_choices(&self) -> Vec<WorkspaceId> {
         let Some(profile) = self.selected_profile else {

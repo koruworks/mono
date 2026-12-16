@@ -1372,6 +1372,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru-agent/src/session_worker.rs"),
     ),
     (
+        "apps/koru-agent/src/toast_window.rs",
+        include_str!("../../../../../../../apps/koru-agent/src/toast_window.rs"),
+    ),
+    (
         "apps/koru-agent/src/tray.rs",
         include_str!("../../../../../../../apps/koru-agent/src/tray.rs"),
     ),
@@ -1944,6 +1948,14 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("io: the Bots engine and Bot worker process roles; draws nothing"),
             ),
             ("build_stamp", Module::Excluded("data: the build record")),
+            (
+                "capture_spool",
+                Module::Excluded("io: what was captured and is not delivered yet, on the disk"),
+            ),
+            (
+                "chat_prompts",
+                Module::Excluded("orchestration: which chats have their first words"),
+            ),
             ("cli", Module::Excluded("orchestration: the command line")),
             (
                 "cli_updates",
@@ -1974,6 +1986,10 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "dictation_coordinator",
                 Module::Excluded("orchestration: the dictation phases the voice windows show"),
+            ),
+            (
+                "document_save",
+                Module::Excluded("io: a document named in the Launcher, made in the Store"),
             ),
             ("enrollment", Module::Excluded("io: device enrollment")),
             (
@@ -2038,6 +2054,11 @@ pub(super) const ROOTS: &[Root] = &[
             ),
             ("session_host", Module::Excluded("io: the session host")),
             ("session_worker", Module::Excluded("io: the session worker")),
+            (
+                "task_capture",
+                Module::Excluded("io: captured tasks, delivered to the Store"),
+            ),
+            ("toast_window", Module::Records(&["C-AGENT-TOAST-WINDOW"])),
             ("tray", Module::Records(&["C-AGENT-TRAY"])),
             (
                 "update",

@@ -59,6 +59,26 @@ impl Receipt {
     pub fn node(&self) -> NodeId {
         self.planted.node()
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(id: Uuid, profile: ProfileId, workspace: WorkspaceId) -> Self {
+        let node = NodeId::from_uuid(Uuid::new_v4());
+        let mut doc = WorkspaceDoc::create(
+            koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+            "Tasks",
+        )
+        .unwrap();
+        tasks::seed_task_list(&mut doc).unwrap();
+        tasks::plant_native_task_with_id(&mut doc, node, "a task", None, None, None, None).unwrap();
+        Self {
+            id,
+            profile,
+            workspace,
+            document: DocumentId::new(),
+            list: None,
+            planted: PlantedTask::read(&doc, node).unwrap(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Receipt {
@@ -160,17 +180,26 @@ enum Trouble {
 
 impl From<Error> for Trouble {
     fn from(error: Error) -> Self {
-        match error.code {
-            Code::WorkspaceNotFound
+        if is_final(error.code) {
+            Self::Never(error)
+        } else {
+            Self::Refused(error)
+        }
+    }
+}
+
+/// Whether asking again would get the same answer.
+pub(crate) fn is_final(code: Code) -> bool {
+    matches!(
+        code,
+        Code::WorkspaceNotFound
             | Code::InvalidRequest
             | Code::InvalidId
             | Code::PayloadTooLarge
             | Code::SchemaTooNew
             | Code::CorruptState
-            | Code::CrdtRejected => Self::Never(error),
-            _ => Self::Refused(error),
-        }
-    }
+            | Code::CrdtRejected
+    )
 }
 
 struct Worker {

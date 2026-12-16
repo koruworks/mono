@@ -206,8 +206,24 @@ fn with_no_profile() -> LauncherSurface {
     surface
 }
 
+fn saving() -> LauncherSurface {
+    let (mut surface, _) = crate::tests::everywhere::everywhere();
+    set_query(&mut surface, "Signed vendor copy");
+    crate::tests::pending::saving(&mut surface);
+    surface
+}
+
+fn saved() -> LauncherSurface {
+    let (mut surface, _) = crate::tests::everywhere::everywhere();
+    surface.set_progress(Some(crate::Progress::Said {
+        glyph: koru_draw::icons::CHECK,
+        words: "Saved to Week 49".into(),
+    }));
+    surface
+}
+
 type State = (&'static str, fn() -> LauncherSurface);
-const STATES: [State; 17] = [
+const STATES: [State; 20] = [
     ("empty", a_surface),
     ("landing", landing),
     ("results", results),
@@ -225,6 +241,9 @@ const STATES: [State; 17] = [
     ("everywhere results", over_the_screen_with_results),
     ("where new things go", choosing_where_new_things_go),
     ("no profile", with_no_profile),
+    ("not sent", crate::tests::pending::with_not_sent),
+    ("saving", saving),
+    ("saved", saved),
 ];
 
 /// **No element is asked for something its frame cannot give**, whatever the

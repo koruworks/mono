@@ -20,7 +20,7 @@ fn home() -> Home {
 }
 
 /// A window on `at`, and what it is sent.
-fn window(agent: &mut Agent, id: u64, at: Home) -> std::sync::mpsc::Receiver<FromAgent> {
+pub(super) fn window(agent: &mut Agent, id: u64, at: Home) -> std::sync::mpsc::Receiver<FromAgent> {
     let connection = ConnectionId(id);
     let (live, queue) = Connection::for_test(connection);
     agent.connections.push(live);
@@ -40,7 +40,7 @@ fn window(agent: &mut Agent, id: u64, at: Home) -> std::sync::mpsc::Receiver<Fro
     queue
 }
 
-fn pushed(queue: &std::sync::mpsc::Receiver<FromAgent>) -> Vec<Push> {
+pub(super) fn pushed(queue: &std::sync::mpsc::Receiver<FromAgent>) -> Vec<Push> {
     std::iter::from_fn(|| queue.try_recv().ok())
         .filter_map(|frame| match frame {
             FromAgent::Push { body } => Some(body),
@@ -442,4 +442,49 @@ fn words_the_disk_refuses_stay_in_the_launcher() {
     assert!(agent.kept(chosen).is_none());
     let overlay = agent.overlay.as_ref().expect("it is still open");
     assert!(overlay.host_warning().is_some());
+}
+
+/// The words of a chat that never opened are the Launcher's first row. Enter
+/// sends the same record again, so a window that has it knows it; Delete takes
+/// it off the disk.
+#[test]
+fn words_that_were_not_sent_are_sent_again_or_thrown_away() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = agent_at(root.path());
+    let at = home();
+    let chosen = agent
+        .kept(Chosen::Start(at, Uuid::new_v4(), a_question()))
+        .unwrap();
+    let Chosen::Start(_, first, _) = &chosen else {
+        panic!("a chat is started");
+    };
+    let first = *first;
+    // Koru does not start in a test.
+    agent.open_chosen(chosen);
+    agent.open_overlay();
+    agent.feed_overlay();
+    let press = |agent: &mut Agent, key| {
+        let surface = agent.overlay.as_mut().expect("it is open");
+        surface.key(&Key::Named(key), None, ModifiersState::empty());
+        agent.take_chosen()
+    };
+    let again = press(&mut agent, NamedKey::Enter);
+    assert!(
+        matches!(
+            &again,
+            Some(Chosen::Start(home, id, LauncherIntent::NewChat { prompt: Some(words), auto_send: true, .. }))
+                if *home == at && *id == first && words == "what is due"
+        ),
+        "{again:?}"
+    );
+    assert_eq!(agent.launching.prompts.not_sent().count(), 0, "on its way");
+    assert_eq!(on_the_disk(&agent), 1);
+
+    agent.open_chosen(again.unwrap());
+    agent.feed_overlay();
+    assert_eq!(agent.launching.prompts.not_sent().count(), 1);
+    assert_eq!(press(&mut agent, NamedKey::Delete), None);
+    assert_eq!(on_the_disk(&agent), 0);
+    assert_eq!(press(&mut agent, NamedKey::Enter), None, "the row is gone");
 }

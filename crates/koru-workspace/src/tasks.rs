@@ -733,23 +733,7 @@ pub fn create_seeded_task_list(
     workspace: koru_store_core::ids::WorkspaceId,
     id: koru_store_core::ids::DocumentId,
 ) -> Result<koru_store_core::ids::DocumentId, koru_store_core::errors::Error> {
-    let mut doc =
-        WorkspaceDoc::create(WorkspaceId::from_uuid(workspace.as_uuid()), TASK_LIST_TITLE)
-            .map_err(internal)?;
-    seed_task_list(&mut doc)?;
-    doc.stamp_schema_version().map_err(internal)?;
-    let content = doc.export_snapshot().map_err(internal)?;
-    match client.store().import_document_at(
-        workspace,
-        id,
-        TASK_LIST_TITLE,
-        KIND_TASK_LIST,
-        None,
-        content,
-    ) {
-        Err(error) if error.code == koru_store_core::errors::Code::DocumentExists => Ok(id),
-        other => other,
-    }
+    crate::create_seeded(client, workspace, id, TASK_LIST_TITLE, KIND_TASK_LIST)
 }
 
 /// Give a freshly created tasks document the shape every Koru document has: a
@@ -902,7 +886,7 @@ pub fn plant_native_task_with_id(
 /// that is what MCP maps and what a test asserts on ([ADR-286]).
 ///
 /// [ADR-286]: ../../../docs/decisions/ADR-276-300.md#adr-286-taskboundary--six-canonical-commands-own-task-state-and-every-host-is-a-thin-wrapper-around-them
-fn internal(e: koru_core::StoreError) -> koru_store_core::errors::Error {
+pub(crate) fn internal(e: koru_core::StoreError) -> koru_store_core::errors::Error {
     use koru_core::StoreError as E;
     match e {
         E::TaskRejected { why, .. } => koru_store_core::errors::Error::new(

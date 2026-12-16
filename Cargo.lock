@@ -5441,6 +5441,7 @@ dependencies = [
  "koru-store-wire",
  "koru-sync-control",
  "koru-time-zone",
+ "koru-ui",
  "koru-update",
  "koru-url-scheme",
  "koru-voice",

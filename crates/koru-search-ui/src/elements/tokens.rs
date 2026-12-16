@@ -20,6 +20,8 @@ pub(super) const LINK_HEIGHT: Metric = Metric::new("LAUNCHER_LINK_H", 28.0);
 /// One New tile: a line in the panel, two in a tab.
 pub(super) const TILE_HEIGHT: Metric = Metric::new("LAUNCHER_TILE_H", 38.0);
 pub(super) const TALL_TILE_HEIGHT: Metric = Metric::new("LAUNCHER_TALL_TILE_H", 54.0);
+/// Words no chat took: what they are, and why they are still here.
+pub(crate) const NOT_SENT_HEIGHT: Metric = Metric::new("LAUNCHER_NOT_SENT_H", 46.0);
 /// The search box of a tab, which has an edge of its own.
 pub(super) const BOX_HEIGHT: Metric = Metric::new("LAUNCHER_BOX_H", 44.0);
 /// The date read from the typed words.

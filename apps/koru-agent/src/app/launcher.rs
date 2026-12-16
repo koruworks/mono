@@ -27,6 +27,7 @@ use crate::registry::ConnectionId;
 use crate::route::{Intent, Started};
 use crate::task_capture::{CaptureEvent, Captures};
 
+mod captured;
 #[cfg(test)]
 mod tests;
 
@@ -84,6 +85,10 @@ pub(super) struct Launching {
     left: Vec<Record>,
     /// What delivers tasks. `None` until the Agent runs.
     captures: Option<Captures>,
+    /// What was made in the overlay and is still to be confirmed.
+    pub(super) made: captured::Made,
+    /// Whether a task is confirmed in a window that floats, or in the overlay.
+    toasts: bool,
     /// What [`Facts`] were last asked about, while the overlay is open.
     asked: Option<Option<WorkspaceId>>,
     facts: Facts,
@@ -106,11 +111,20 @@ impl Launching {
             spool,
             left,
             captures: None,
+            made: captured::Made::default(),
+            toasts: koru_window::non_activating::is_supported(),
             asked: None,
             facts: Facts::default(),
             fed: None,
             cleared: None,
         }
+    }
+}
+
+fn place((profile, workspace): Home) -> koru_agent_wire::Place {
+    koru_agent_wire::Place {
+        profile: profile.to_storage(),
+        workspace: workspace.to_storage(),
     }
 }
 
@@ -209,10 +223,6 @@ fn defaults(
 /// `window` is the workspace of the profile's window, for what opens in one.
 /// `None` is something only a window offers, or an id nobody can read.
 fn chosen(action: LauncherAction, home: Option<Home>, window: Option<Home>) -> Option<Chosen> {
-    let place = |(profile, workspace): Home| koru_agent_wire::Place {
-        profile: profile.to_storage(),
-        workspace: workspace.to_storage(),
-    };
     let in_window = window.or(home);
     let start = |at: Option<Home>, intent: &dyn Fn(koru_agent_wire::Place) -> LauncherIntent| {
         at.map(|at| Chosen::Start(at, Uuid::new_v4(), intent(place(at))))
@@ -246,6 +256,7 @@ fn chosen(action: LauncherAction, home: Option<Home>, window: Option<Home>) -> O
             create: Create::Ask { text },
             ..
         } => chat(Some(text), true),
+        // Made here, with no window: see `captured`.
         LauncherAction::Create { .. } => None,
         LauncherAction::Command { command, .. } => match command {
             Command::NewShell => terminal(SessionKind::Shell, None, None),
@@ -258,7 +269,11 @@ fn chosen(action: LauncherAction, home: Option<Home>, window: Option<Home>) -> O
         },
         LauncherAction::Recent { item, disposition } => recent(item, disposition, home, window),
         LauncherAction::SetUp => Some(Chosen::SetUp),
-        LauncherAction::OpenTabs | LauncherAction::Destination { .. } => None,
+        LauncherAction::OpenTabs
+        | LauncherAction::Destination { .. }
+        | LauncherAction::SendAgain { .. }
+        | LauncherAction::ThrowAway { .. }
+        | LauncherAction::StopSaving => None,
     }
 }
 
@@ -306,10 +321,7 @@ fn recent(
                 RecentKind::Bot | RecentKind::Settings => own.or(window).or(home)?,
                 _ => own.or(home)?,
             };
-            let place = koru_agent_wire::Place {
-                profile: at.0.to_storage(),
-                workspace: at.1.to_storage(),
-            };
+            let place = place(at);
             let intent = match item.kind {
                 RecentKind::Bot => LauncherIntent::OpenBot {
                     place,
@@ -382,6 +394,20 @@ impl Agent {
             surface.set_new_defaults(Some(defaults.clone()));
             self.launching.fed = Some(defaults);
         }
+        let not_sent = self
+            .launching
+            .prompts
+            .not_sent()
+            .filter_map(|record| match &record.what {
+                Captured::ChatPrompt(prompt) => Some(koru_search_ui::NotSent {
+                    id: record.id.to_string(),
+                    words: prompt.prompt.clone(),
+                    workspace: record.workspace_id,
+                }),
+                Captured::Task(_) => None,
+            })
+            .collect();
+        let changed = surface.set_not_sent(not_sent) | changed;
         let cleared = surface.recents_cleared();
         if let Some((profile, at)) = cleared
             && cleared != self.launching.cleared
@@ -417,22 +443,26 @@ impl Agent {
         }
     }
 
-    /// Start delivering tasks: first those an earlier Agent left, whether or
-    /// not a window is ever opened.
-    pub(super) fn start_captures(&mut self, waker: crate::event::Waker) {
+    /// What connects a thread to this Agent's Store, starting it if need be.
+    fn store_factory(&self) -> koru_workspace::store::ClientFactory {
         let paths = self.paths.clone();
-        let connect = std::sync::Arc::new(move || {
+        std::sync::Arc::new(move || {
             crate::service::store_client(&paths, None).map_err(|error| {
                 koru_store_core::errors::Error::new(
                     koru_store_core::errors::Code::StoreUnreachable,
                     error,
                 )
             })
-        });
+        })
+    }
+
+    /// Start delivering tasks: first those an earlier Agent left, whether or
+    /// not a window is ever opened.
+    pub(super) fn start_captures(&mut self, waker: crate::event::Waker) {
         let started = Captures::start(
             self.launching.spool.clone(),
             self.paths.store_dir(),
-            connect,
+            self.store_factory(),
             std::mem::take(&mut self.launching.left),
             move |event| waker.wake(crate::event::AgentEvent::Capture(event)),
         );
@@ -440,12 +470,6 @@ impl Agent {
             Ok(captures) => self.launching.captures = Some(captures),
             Err(error) => tracing::error!(%error, "captured tasks cannot be delivered"),
         }
-    }
-
-    pub(super) fn capture_said(&mut self, event: CaptureEvent) -> bool {
-        // Ids only: what was captured is nobody's business but its writer's.
-        self.routing_log.event(format_args!("capture {event:?}"));
-        false
     }
 
     /// What was chosen in the overlay since the last input, if anything. A new
@@ -457,32 +481,74 @@ impl Agent {
             return match surface.take_target()? {
                 Target::Place { id, .. } => {
                     let at = self.profile_window(home).or(home)?;
-                    let place = koru_agent_wire::Place {
-                        profile: at.0.to_storage(),
-                        workspace: at.1.to_storage(),
+                    let intent = LauncherIntent::OpenSettings {
+                        place: place(at),
+                        page: id,
                     };
-                    let intent = LauncherIntent::OpenSettings { place, page: id };
                     Some(Chosen::Start(at, Uuid::new_v4(), intent))
                 }
                 target => Some(Chosen::Target(target)),
             };
         };
-        if let LauncherAction::Destination { workspace, .. } = action {
-            let patch = koru_settings::GlobalPatch {
-                launcher_destination_workspace: koru_settings::Field::Set(workspace.to_storage()),
-                ..Default::default()
-            };
-            self.settings
-                .save(patch, |patch, stored| patch.clone().apply(stored));
-            self.feed_overlay();
-            return None;
+        match action {
+            LauncherAction::Destination { workspace, .. } => {
+                let patch = koru_settings::GlobalPatch {
+                    launcher_destination_workspace: koru_settings::Field::Set(
+                        workspace.to_storage(),
+                    ),
+                    ..Default::default()
+                };
+                self.settings
+                    .save(patch, |patch, stored| patch.clone().apply(stored));
+                self.feed_overlay();
+                None
+            }
+            LauncherAction::Create {
+                create: create @ (Create::Task { .. } | Create::Document { .. }),
+                disposition,
+            } => {
+                self.make(home?, create, disposition);
+                None
+            }
+            LauncherAction::StopSaving => {
+                self.stop_saving();
+                None
+            }
+            LauncherAction::ThrowAway { id } => {
+                self.launching.prompts.done(&id);
+                self.feed_overlay();
+                None
+            }
+            LauncherAction::SendAgain { id } => self.send_again(&id),
+            action => {
+                let chosen = chosen(action, home, self.profile_window(home))?;
+                self.kept(chosen)
+            }
         }
-        let chosen = chosen(action, home, self.profile_window(home))?;
-        self.kept(chosen)
     }
 
-    /// `chosen`, once the words in it are on the disk. When the disk refuses
-    /// them the overlay stays, with the words in it and the reason.
+    /// The words of a chat that was not sent, once more and under their own
+    /// id: a window that has them already knows them.
+    fn send_again(&mut self, id: &str) -> Option<Chosen> {
+        let record = self.launching.prompts.get(Uuid::parse_str(id).ok()?)?;
+        let record = record.clone();
+        let Captured::ChatPrompt(prompt) = &record.what else {
+            return None;
+        };
+        let home = (record.profile_id, record.workspace_id);
+        let chosen = Chosen::Start(
+            home,
+            record.id,
+            LauncherIntent::NewChat {
+                place: place(home),
+                prompt: Some(prompt.prompt.clone()),
+                auto_send: prompt.auto_send,
+            },
+        );
+        self.keep(record).then_some(chosen)
+    }
+
+    /// `chosen`, once the words in it are on the disk.
     fn kept(&mut self, chosen: Chosen) -> Option<Chosen> {
         let Chosen::Start(
             (profile, workspace),
@@ -507,17 +573,23 @@ impl Agent {
             }),
         );
         record.id = *id;
-        if let Err(error) = self.launching.prompts.send(record, Instant::now()) {
-            tracing::warn!(error = %error.kind(), "a chat's words could not be kept");
-            if let Some(surface) = self.overlay.as_mut() {
-                let lang = koru_i18n::current();
-                surface.set_host_warning(Some(
-                    koru_i18n::t(lang, koru_i18n::Key::LchNotKept).to_owned(),
-                ));
-            }
-            return None;
+        self.keep(record).then_some(chosen)
+    }
+
+    /// Whether the disk took the words. When it refuses them the overlay
+    /// stays, with the words in it and the reason.
+    fn keep(&mut self, record: Record) -> bool {
+        let Err(error) = self.launching.prompts.send(record, Instant::now()) else {
+            return true;
+        };
+        tracing::warn!(error = %error.kind(), "a chat's words could not be kept");
+        if let Some(surface) = self.overlay.as_mut() {
+            let lang = koru_i18n::current();
+            surface.set_host_warning(Some(
+                koru_i18n::t(lang, koru_i18n::Key::LchNotKept).to_owned(),
+            ));
         }
-        Some(chosen)
+        false
     }
 
     /// Where the profile's window is, which is where its settings and other

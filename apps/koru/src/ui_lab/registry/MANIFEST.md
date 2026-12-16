@@ -245,16 +245,16 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 397 |
-| domain crate lib.rs modules | 301 |
-| domain crate lib.rs public modules | 127 |
+| domain crate source files | 398 |
+| domain crate lib.rs modules | 302 |
+| domain crate lib.rs public modules | 128 |
 | domain crate modules excluded | 103 |
 | app crates baselined | 5 |
-| app source files | 386 |
+| app source files | 387 |
 | app files baselined | 24 |
-| app modules classified | 309 |
-| app modules excluded | 171 |
-| records: app crates | 65 |
+| app modules classified | 314 |
+| app modules excluded | 175 |
+| records: app crates | 66 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
 | native files: macOS | 1 |
@@ -262,30 +262,30 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 335 |
+| records | 336 |
 | records: foundations | 61 |
 | records: controls | 89 |
-| records: application compositions | 185 |
+| records: application compositions | 186 |
 | records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
 | kind: domain composition | 57 |
-| kind: app-local | 60 |
+| kind: app-local | 61 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2482 |
+| symbols | 2484 |
 | symbols with typed recipes | 22 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
 | disposition: story exists | 21 |
-| disposition: no story yet | 192 |
+| disposition: no story yet | 193 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 435 |
+| symbol story: no story yet | 437 |
 | symbol story: nonvisual | 1728 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
@@ -293,7 +293,7 @@ batch's counts.
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2430 |
+| A2UI: not supported | 2432 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +302,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 267 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 287 | 0 | 1 | 3 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 287 | 0 | 0 | 7 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 196 | 28 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 212 | 34 | 6 | 1 |
+| Windows | 21 | 268 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 287 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 287 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 196 | 29 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 212 | 35 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -1628,7 +1628,8 @@ the lifted `C-MEDIA-VIEWER`), `C-FORMAT-BUBBLE`*, `C-DOCUMENT-MENUS`*,
 code read, `tray.rs` by declarations, `voice_window.rs` in full, the rest
 classified from declarations): `C-AGENT-SEARCH-WINDOW`* (hosts
 `C-SEARCH-SURFACE` under a local drag rail), `C-AGENT-VOICE-WINDOWS`*
-(hosts `C-VOICE-SURFACE` and `C-VOICE-HUD`), `C-AGENT-TRAY`*
+(hosts `C-VOICE-SURFACE` and `C-VOICE-HUD`), `C-AGENT-TOAST-WINDOW`*
+(hosts `C-TOAST`), `C-AGENT-TRAY`*
 (`NativeOwned` on all three desktops: tray-icon on Windows and macOS,
 ksni on Linux). Both crates' `lib.rs` are baselined; the workspace app
 does not depend on `koru-agent`.
@@ -2103,6 +2104,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-FIND-REPLACE` | unavailable | unavailable | CATCHUP *Global search*: no search on a phone at all |
 | `C-AGENT-SEARCH-WINDOW` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
 | `C-AGENT-VOICE-WINDOWS` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
+| `C-AGENT-TOAST-WINDOW` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
 | `C-AGENT-TRAY` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
 | `H-APP-LEAF` | native partial | native partial | the document screen a document opens in: C-ANDROID-DOCUMENT-VIEWER, C-IOS-DOCUMENT-VIEW |
 | `H-MAIN-VIEW` | native partial | native partial | the navigation host: C-ANDROID-APP, C-IOS-APP |

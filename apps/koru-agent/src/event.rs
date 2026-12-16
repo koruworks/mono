@@ -349,6 +349,11 @@ pub enum AgentEvent {
     },
     /// What became of a task typed into the Launcher.
     Capture(crate::task_capture::CaptureEvent),
+    /// Whether the Store has a document that was named in the Launcher.
+    DocumentSaved {
+        document: koru_store_core::ids::DocumentId,
+        stored: bool,
+    },
     /// What the Launcher's tiles start, as read for the workspace it named.
     LauncherFacts {
         facts: Box<crate::app::launcher::Facts>,
@@ -524,6 +529,7 @@ impl AgentEvent {
             Self::ChatLink { .. } => "ChatLink",
             Self::ChatPlaced { .. } => "ChatPlaced",
             Self::Capture(_) => "Capture",
+            Self::DocumentSaved { .. } => "DocumentSaved",
             Self::LauncherFacts { .. } => "LauncherFacts",
             Self::AgentsCatalog { .. } => "AgentsCatalog",
         }

@@ -520,3 +520,67 @@ fn captures_write_on_one_saved_identity() {
     // The one that made the document, and the one every capture wrote on.
     assert!(writers <= 2, "{writers} writers for three tasks");
 }
+
+/// **A document named in the Launcher while the Store is still starting** is
+/// there once, whole, under the id that is opened afterwards.
+#[test]
+fn a_named_document_waits_for_the_store_and_is_made_once() {
+    let desk = Desk::new();
+    desk.wire.cut.store(true, Ordering::Relaxed);
+    let (told, heard) = std::sync::mpsc::channel();
+    let save = crate::document_save::DocumentSave::start(
+        desk.connect.clone(),
+        desk.workspace,
+        "Plans".into(),
+        move |document, stored| told.send((document, stored)).unwrap(),
+    )
+    .unwrap();
+    assert!(heard.recv_timeout(Duration::from_millis(300)).is_err());
+    desk.wire.cut.store(false, Ordering::Relaxed);
+    let answer = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(answer, (save.document, true));
+
+    let client = (desk.direct)().unwrap();
+    // Asked again, as after an answer that was lost.
+    koru_workspace::create_document_with_id(&client, desk.workspace, save.document, "Plans")
+        .unwrap();
+    let listed = client.store().documents(desk.workspace).unwrap();
+    let plans: Vec<_> = listed
+        .iter()
+        .filter(|entry| entry.title == "Plans")
+        .collect();
+    assert!(matches!(&plans[..], [entry] if entry.id == save.document));
+    let snapshot = client
+        .store()
+        .snapshot(desk.workspace, save.document)
+        .unwrap();
+    let doc = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+    let roots = doc.children(Parent::Root).unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(doc.children(Parent::Node(roots[0])).unwrap().len(), 1);
+}
+
+/// Stopped before the Store was there, nothing is made and nobody is told.
+#[test]
+fn a_named_document_that_was_stopped_is_not_made() {
+    let desk = Desk::new();
+    desk.wire.cut.store(true, Ordering::Relaxed);
+    let (told, heard) = std::sync::mpsc::channel();
+    let save = crate::document_save::DocumentSave::start(
+        desk.connect.clone(),
+        desk.workspace,
+        "Plans".into(),
+        move |document, stored| told.send((document, stored)).unwrap(),
+    )
+    .unwrap();
+    save.stop();
+    // Its end of the line is dropped with the thread.
+    assert_eq!(
+        heard.recv_timeout(Duration::from_secs(20)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    desk.wire.cut.store(false, Ordering::Relaxed);
+    let client = (desk.direct)().unwrap();
+    let listed = client.store().documents(desk.workspace).unwrap();
+    assert!(listed.iter().all(|entry| entry.title != "Plans"));
+}

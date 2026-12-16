@@ -9,6 +9,8 @@ use crate::*;
 /// Something the keyboard can be on and `↵` can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
+    /// Words no chat took.
+    NotSent(usize),
     /// A pinned chip.
     Pin(usize),
     /// Something to start.
@@ -31,7 +33,7 @@ impl LauncherSurface {
     /// The stops, line by line from the top.
     pub(crate) fn lines(&self) -> Vec<Vec<Stop>> {
         let each = |count: usize, stop: fn(usize) -> Stop| (0..count).map(move |at| vec![stop(at)]);
-        if self.needs_profile() {
+        if self.needs_profile() || self.progress.is_some() {
             return Vec::new();
         }
         if !self.query.is_empty() {
@@ -41,7 +43,7 @@ impl LauncherSurface {
                 .chain(each(self.create_count(), Stop::Create))
                 .collect();
         }
-        let mut lines = Vec::new();
+        let mut lines: Vec<_> = each(self.not_sent.len(), Stop::NotSent).collect();
         if !self.pinned.is_empty() {
             lines.push((0..self.pinned.len()).map(Stop::Pin).collect());
         }

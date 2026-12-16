@@ -114,6 +114,7 @@ impl LauncherSurface {
                 &self.page.hits[index]
             }
             Some(Stop::New(item)) => return self.start(item, disposition),
+            Some(Stop::NotSent(at)) => return self.act_on_not_sent(at, true),
             Some(Stop::Create(row)) => {
                 let Some(row) = self.create_rows().into_iter().nth(row) else {
                     return;

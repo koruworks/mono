@@ -15,8 +15,9 @@ use koru_ui::el_leaves::KeyChipLeaf;
 use koru_ui::highlighted_text::valid_spans;
 
 use crate::elements::{
-    self, BODY_KEY, Destination, Excerpt, Footer, Heading, HeadingAction, Lead, Link, Mark,
-    OfferButton, OfferSpec, Page, Pin, Row, RowContent, Section, Spec, StartLine, Tile, Words,
+    self, BODY_KEY, Band, Destination, Excerpt, Footer, Heading, HeadingAction, Lead, Link, Mark,
+    NotSentRow, OfferButton, OfferSpec, Page, Pin, Row, RowContent, Section, Spec, StartLine, Tile,
+    Words,
 };
 use crate::home::{ShownRecent, pin_parts};
 use crate::offer::band::offer_style;
@@ -38,6 +39,9 @@ pub(crate) enum Press {
     ClearRecent,
     Command(Command),
     OpenTabs,
+    /// Delete words no chat took.
+    ThrowAway(usize),
+    StopSaving,
 }
 
 /// The places left to look when a query finds nothing here.
@@ -434,7 +438,9 @@ impl LauncherSurface {
             ),
             row_height: Self::row_height(),
         };
-        let sections = if self.needs_profile() {
+        let sections = if self.progress.is_some() {
+            self.progress_sections(&mut build)
+        } else if self.needs_profile() {
             let key = ElKey::surface(elements::SURFACE, "set-up");
             vec![
                 Section::Message {
@@ -452,9 +458,13 @@ impl LauncherSurface {
         } else {
             self.answer_sections(&mut build)
         };
-        let offer = self.offer_spec(&mut build);
+        let offer = match self.progress {
+            Some(_) => None,
+            None => self.offer_spec(&mut build),
+        };
         // A tab's start page ends with its own line, and looks nowhere yet.
-        let footer = (!self.needs_profile()
+        let footer = (self.progress.is_none()
+            && !self.needs_profile()
             && (self.frame == LauncherFrame::Compact || !self.query.is_empty()))
         .then(|| self.footer_spec());
         if footer.as_ref().is_some_and(|footer| footer.widen) {
@@ -494,6 +504,18 @@ impl LauncherSurface {
             return Vec::new();
         }
         let mut sections = Vec::new();
+        if !self.not_sent.is_empty() {
+            let hint = tooltip_chord("↵")
+                .map(|key| fill(t(koru_i18n::current(), Word::LchNotSentHint), &[&key]));
+            sections.push(Section::Heading(Heading {
+                part: "not-sent",
+                words: Word::LchNotSent,
+                action: None,
+                hint,
+            }));
+            sections.push(Section::NotSent(self.not_sent_rows(build)));
+            build.y += 28.0;
+        }
         if !self.pinned.is_empty() {
             sections.push(heading("pinned", Word::LchPinned));
             sections.push(Section::Pins(self.pins(build)));
@@ -558,6 +580,7 @@ impl LauncherSurface {
                     words: Word::LchClear,
                     spoken: Word::LchClearRecent,
                 }),
+                hint: None,
             }));
             sections.push(Section::Rows(
                 recents
@@ -591,6 +614,68 @@ impl LauncherSurface {
                 build.y += 30.0;
             }
         }
+    }
+
+    fn not_sent_rows(&mut self, build: &mut Builder) -> Vec<NotSentRow> {
+        let lang = koru_i18n::current();
+        let not_sent = self.not_sent.clone();
+        not_sent
+            .into_iter()
+            .enumerate()
+            .map(
+                |(
+                    at,
+                    NotSent {
+                        id,
+                        words,
+                        workspace,
+                    },
+                )| {
+                    build.y += elements::NOT_SENT_HEIGHT.value + 2.0;
+                    let stop = Stop::NotSent(at);
+                    let key = build.key(&id, "not-sent");
+                    let delete = build.key(&id, "not-sent-delete");
+                    let selected = build.current == Some(stop);
+                    let happened = t(lang, Word::LchChatNotOpened);
+                    // One line, whatever was typed.
+                    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                    NotSentRow {
+                        key: build.press(key, Press::Stop(stop)),
+                        delete: build.press(delete, Press::ThrowAway(at)),
+                        title: fill(t(lang, Word::LchNotSentNamed), &[&words]),
+                        detail: match self.catalog.workspace_name(workspace) {
+                            Some(name) => format!("{name}{}{happened}", row_text::SEPARATOR),
+                            None => happened.to_owned(),
+                        },
+                        chord: self.chord_chip(selected.then(|| menu_chord("↵")).flatten()),
+                        selected,
+                    }
+                },
+            )
+            .collect()
+    }
+
+    fn progress_sections(&mut self, build: &mut Builder) -> Vec<Section> {
+        let Some(progress) = self.progress.clone() else {
+            return Vec::new();
+        };
+        vec![Section::Band(match progress {
+            Progress::Saving { title, detail } => {
+                build.press(elements::STOP_KEY, Press::StopSaving);
+                Band {
+                    glyph: icons::CLOCK,
+                    title,
+                    detail: Some(detail),
+                    stop: Some(self.chord_chip(menu_chord("Esc"))),
+                }
+            }
+            Progress::Said { glyph, words } => Band {
+                glyph,
+                title: words,
+                detail: None,
+                stop: None,
+            },
+        })]
     }
 
     fn chord_chip(&mut self, chord: Option<String>) -> Option<KeyChipLeaf> {
@@ -1173,16 +1258,17 @@ impl LauncherSurface {
     /// What the keys do to the row they are on, while they are on one. The
     /// last search offered again says first how it is replaced.
     fn key_hint(&self) -> Option<String> {
+        if self.query.is_empty() && !self.not_sent.is_empty() {
+            return Some(fill(
+                t(koru_i18n::current(), Word::LchEscKeepsNotSent),
+                &[&tooltip_chord("Esc")?],
+            ));
+        }
         if self.query.is_empty() || self.current_stop().is_none() {
             return None;
         }
         let lang = koru_i18n::current();
-        let key = |chord| {
-            koru_keys::show_hint(
-                koru_keys::Hinted::Literal(chord),
-                koru_keys::Section::Tooltip,
-            )
-        };
+        let key = tooltip_chord;
         if self.remembered {
             return Some(fill(t(lang, Word::LchReopenHint), &[&key("Esc")?]));
         }
@@ -1203,11 +1289,25 @@ impl LauncherSurface {
     }
 }
 
+/// A chord as it is written in a sentence, or on a chip; `None` while hints
+/// are turned off there.
+fn tooltip_chord(chord: &'static str) -> Option<String> {
+    koru_keys::show_hint(
+        koru_keys::Hinted::Literal(chord),
+        koru_keys::Section::Tooltip,
+    )
+}
+
+fn menu_chord(chord: &'static str) -> Option<String> {
+    koru_keys::show_hint(koru_keys::Hinted::Literal(chord), koru_keys::Section::Menu)
+}
+
 fn heading(part: &'static str, words: Word) -> Section {
     Section::Heading(Heading {
         part,
         words,
         action: None,
+        hint: None,
     })
 }
 

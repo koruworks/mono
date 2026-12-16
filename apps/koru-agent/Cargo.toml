@@ -177,6 +177,9 @@ koru-search-ui = { path = "../../crates/koru-search-ui" }
 # links no document, workspace or session crate, so neither does this.
 koru-settings-ui = { path = "../../crates/koru-settings-ui" }
 koru-voice-ui = { path = "../../crates/koru-voice-ui" }
+# The toast that confirms a captured task. Already in the graph through
+# `koru-search-ui`.
+koru-ui = { path = "../../crates/koru-ui" }
 # A task typed into the Launcher goes into the tasks document from here, also
 # with no window open: the document model, the one crate that writes tasks into
 # a workspace, and the date phrase the Launcher read. `koru-workspace` came
