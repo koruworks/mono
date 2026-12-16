@@ -612,9 +612,6 @@ pub(crate) enum ToastPayload {
     Open(koru_core::DocumentId),
     /// Switch Explore to Files and reveal the imported file there.
     ShowFile(koru_core::DocumentId),
-    /// A running import. Its action asks the shell to cancel; the marker also
-    /// prevents worker updates from recreating the toast after it is closed.
-    ImportProgress,
     /// A running speech-model download. Its action is **Stop** and asks the
     /// shell for cooperative cancellation; the marker keeps a stage update
     /// from recreating the toast somebody closed, exactly as the import's
@@ -1067,6 +1064,9 @@ pub struct MainView {
     /// with a path to reveal. A plain notice (including Move to… undo) carries
     /// [`ToastPayload::None`].
     toast: Option<(koru_ui::Toast, ToastPayload)>,
+    /// Dedicated slot for an active import's progress bar so transient notices
+    /// (such as Cloud sync paused / note limit) never overwrite or hide it.
+    import_toast: Option<koru_ui::Toast>,
     /// The registration of Koru's bridge in an agent's configuration that is
     /// running (`agent_mcp.rs`), and what it will answer.
     agent_mcp: agent_mcp::Install,
@@ -2250,6 +2250,7 @@ impl MainView {
             file_images: file_images::FileImages::default(),
             pending_file_paste_draft: None,
             toast: None,
+            import_toast: None,
             agent_mcp: agent_mcp::Install::default(),
             move_undo: None,
             move_to: None,
@@ -14584,6 +14585,11 @@ impl View for MainView {
         }
         // The toast sits over the document: the plain arrow across the whole
         // chip — never the I-beam the row underneath would earn.
+        if let Some(toast) = &self.import_toast
+            && toast.over_chip()
+        {
+            return toast.cursor();
+        }
         if let Some((toast, _)) = &self.toast
             && toast.over_chip()
         {
@@ -17079,15 +17085,14 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        self.toast = Some((
+        self.import_toast = Some(
             koru_ui::Toast::new(message, Some("Stop"), Instant::now()).with_progress(progress),
-            ToastPayload::ImportProgress,
-        ));
+        );
         true
     }
 
     fn cancel_import_progress(&mut self, message: String) -> bool {
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(toast) = self.import_toast.as_mut() {
             toast.set_progress(
                 message,
                 koru_ui::ProgressMode::Indeterminate,
@@ -17111,7 +17116,7 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(toast) = self.import_toast.as_mut() {
             toast.set_progress(message, progress, Instant::now());
         }
         // This container owns import feedback even when the person dismissed
@@ -17120,14 +17125,7 @@ impl View for MainView {
     }
 
     fn clear_import_progress(&mut self) -> bool {
-        if matches!(
-            self.toast.as_ref().map(|(_, payload)| payload),
-            Some(ToastPayload::ImportProgress)
-        ) {
-            self.toast = None;
-            return true;
-        }
-        false
+        self.import_toast.take().is_some()
     }
 
     fn show_import_notice(
@@ -19166,6 +19164,7 @@ impl View for MainView {
             || self.quick_switch.is_some()
             || self.tooltip.is_present()
             || self.toast.is_some()
+            || self.import_toast.is_some()
             || self.split_intent.is_some()
             || self.divider_drag.is_some()
             || self.sidebar_drag.is_some()

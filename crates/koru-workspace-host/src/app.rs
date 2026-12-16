@@ -2143,11 +2143,15 @@ fn workspace_remote_files(
 ) -> Result<Vec<koru_core::DocumentId>, String> {
     let began = Instant::now();
     let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid());
+    let connect_began = Instant::now();
     let client = client_at_segment(segment, root).map_err(|e| e.to_string())?;
+    let connect_ms = connect_began.elapsed().as_millis() as u64;
     // The Store answers from its own index in one request. Only the files it
     // cannot describe yet are read one by one, and those are the few that
     // arrived since the index last caught up.
+    let locality_began = Instant::now();
     let answer = client.file_locality(store_ws).map_err(|e| e.to_string())?;
+    let file_locality_ms = locality_began.elapsed().as_millis() as u64;
     let core =
         |id: &koru_store_core::ids::DocumentId| koru_core::DocumentId::from_uuid(id.as_uuid());
     let remote: std::collections::HashSet<koru_core::DocumentId> =
@@ -2165,13 +2169,18 @@ fn workspace_remote_files(
         .filter(|file| unindexed.contains(file))
         .collect();
     let mut read = 0;
+    let mut blobs_ms = 0u64;
+    let mut sweep_ms = 0u64;
     if !unanswered.is_empty() {
+        let blobs_began = Instant::now();
         let local: std::collections::HashSet<String> = client
             .blobs(store_ws)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|blob| blob.hash.as_str().to_owned())
             .collect();
+        blobs_ms = blobs_began.elapsed().as_millis() as u64;
+        let sweep_began = Instant::now();
         let sweep = known
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2180,6 +2189,7 @@ fn workspace_remote_files(
                 let snapshot = client.snapshot(store_ws, store_id).ok()?;
                 snapshot_blob_hash(&snapshot)
             });
+        sweep_ms = sweep_began.elapsed().as_millis() as u64;
         read = sweep.read;
         remote.extend(sweep.remote);
     }
@@ -2192,6 +2202,10 @@ fn workspace_remote_files(
             unindexed = unanswered.len(),
             read,
             remote = remote.len(),
+            connect_ms,
+            file_locality_ms,
+            blobs_ms,
+            sweep_ms,
             took_ms = began.elapsed().as_millis() as u64,
             "the window asked the Store which files this device holds"
         );
@@ -6272,7 +6286,13 @@ impl<H: Host> App<H> {
             let mut waited = false;
             loop {
                 match open_store(selected) {
-                    Err(error) if store_open_should_wait(error.code(), started.elapsed()) => {
+                    Err(error)
+                        if store_open_should_wait(
+                            error.code(),
+                            &error.to_string(),
+                            started.elapsed(),
+                        ) =>
+                    {
                         // **Once, on the first retry.** Waiting for a store
                         // that is still binding is ordinary and says nothing;
                         // waiting *at all* is what distinguishes a launch that
@@ -21719,13 +21739,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now)));
             return;
         }
-        // When a `WaitUntil` wake requested a frame, Windows delivers
-        // `RedrawRequested` right away and winit invokes `about_to_wait` a
-        // second time milliseconds later with no intervening events. Re-arm
-        // the already-computed deadline instead of running full maintenance
-        // twice per frame.
+        // When `about_to_wait` fires again before `last_maintain_deadline` with
+        // no intervening events (e.g. Windows delivering `RedrawRequested` right
+        // after a `WaitUntil` wake, or macOS `CFRunLoopBeforeWaiting` waking on
+        // an internal AppKit source), re-arm the already-computed deadline
+        // instead of running full maintenance again.
         if !self.events_since_maintain
-            && self.redrew_since_maintain
             && !self
                 .panes
                 .values()
@@ -22240,6 +22259,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             if let Some(due) = background {
                 wake = wake.min(due);
             }
+            self.last_maintain_deadline = Some(wake);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
         }
@@ -22789,20 +22809,32 @@ fn stop_the_store_if_nothing_else_wants_it(root: Option<&std::path::Path>) {
 }
 
 /// How long a window waits for the store it expects its agent to be starting,
-/// and how often it asks again. The bound is `ensure_running`'s own launch
-/// timeout, because the thing being waited for is the same process coming up.
-const STORE_OPEN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+/// and how often it asks again. Large workspaces (tens of thousands of notes)
+/// can take several seconds to open their search index and projection on cold
+/// start before the gateway binds its listener.
+const STORE_OPEN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 const STORE_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Only "nothing is listening" is worth waiting on, and only inside the
-/// patience window. A refused session, a version mismatch or a missing profile
-/// would still be one after a wait, and waiting on those hides the real error
-/// behind ten seconds of nothing.
+/// Only "nothing is listening yet" or a transient `EAGAIN` / `WouldBlock`
+/// (`Resource temporarily unavailable (os error 35)` on macOS while the gateway
+/// socket is still coming up) is worth waiting on, and only inside the patience
+/// window. A refused session, a version mismatch, a missing profile, or a real
+/// storage failure would still fail after a wait, so those surface immediately.
 fn store_open_should_wait(
     code: koru_store_core::errors::Code,
+    message: &str,
     elapsed: std::time::Duration,
 ) -> bool {
-    code == koru_store_core::errors::Code::StoreUnreachable && elapsed < STORE_OPEN_PATIENCE
+    if elapsed >= STORE_OPEN_PATIENCE {
+        return false;
+    }
+    if code == koru_store_core::errors::Code::StoreUnreachable {
+        return true;
+    }
+    code == koru_store_core::errors::Code::StorageFailed
+        && (message.contains("Resource temporarily unavailable")
+            || message.contains("os error 35")
+            || message.contains("WouldBlock"))
 }
 
 /// Whether closing this window is the moment to ask "keep Koru ready?" (or to
@@ -24018,22 +24050,37 @@ mod tests {
         use std::time::Duration;
         assert!(store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             Duration::ZERO
         ));
         assert!(store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             Duration::from_secs(9)
         ));
         assert!(!store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             STORE_OPEN_PATIENCE
+        ));
+        assert!(store_open_should_wait(
+            Code::StorageFailed,
+            "storage_failed: Resource temporarily unavailable (os error 35)",
+            Duration::from_secs(5)
+        ));
+        assert!(!store_open_should_wait(
+            Code::StorageFailed,
+            "storage_failed: database disk image is malformed",
+            Duration::ZERO
         ));
         assert!(!store_open_should_wait(
             Code::ProfileNotFound,
+            "",
             Duration::ZERO
         ));
         assert!(!store_open_should_wait(
             Code::Unauthenticated,
+            "",
             Duration::ZERO
         ));
     }
@@ -24315,15 +24362,15 @@ mod tests {
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 0, 1, false),
-            "File is already known."
+            "File is already in this workspace (skipped)."
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1, true),
-            "Import succeeded. One file was already known. See Import report for items that need attention."
+            "Import succeeded. One file was already in this workspace and was skipped. See Import report for items that need attention."
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1_204, false),
-            "Import succeeded. 1,204 files were already known."
+            "Import succeeded. 1,204 files were already in this workspace and were skipped."
         );
         for lang in koru_i18n::Lang::ALL {
             let forms = [
