@@ -18953,6 +18953,14 @@
             ],
             "description": "The agent a new chat starts with; `null` is *Auto*."
           },
+          "default_agent_terminal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Nullable_string"
+              }
+            ],
+            "description": "The agent a new agent terminal starts; `null` is the last used."
+          },
           "default_canvas_background": {
             "anyOf": [
               {
@@ -18993,6 +19001,14 @@
               }
             ],
             "description": "The permission a new chat with any other agent starts in: *Manual*\nor *Yolo* — an agent with no auto mode has no *Auto* to start in."
+          },
+          "default_task_lists": {
+            "additionalProperties": {
+              "nullable": true,
+              "type": "string"
+            },
+            "description": "Workspaces whose default task list changes: a list id sets it, `null`\nputs the Inbox back, and a workspace not named keeps what it has.",
+            "type": "object"
           },
           "default_view_mode": {
             "anyOf": [
@@ -19175,6 +19191,14 @@
                 "nullable": true
               }
             ]
+          },
+          "launcher_destination_workspace": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Nullable_string"
+              }
+            ],
+            "description": "The workspace the launcher puts new things in; `null` is the last used."
           },
           "link_previews": {
             "nullable": true,
@@ -19498,6 +19522,12 @@
             "nullable": true,
             "type": "string"
           },
+          "default_agent_terminal": {
+            "default": null,
+            "description": "**The agent a new agent terminal starts**, by agent key, or `None` for\nthe last one used. Its own choice, apart from the chat's\n`default_agent`.",
+            "nullable": true,
+            "type": "string"
+          },
           "default_canvas_background": {
             "$ref": "#/components/schemas/CanvasBackground"
           },
@@ -19518,6 +19548,14 @@
             ],
             "default": "manual",
             "description": "The same for every other agent — one with no auto mode (OpenCode):\n*Manual* or *Yolo*, never *Auto*. *Manual* by default."
+          },
+          "default_task_lists": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "**The list a new task goes to**, by workspace id. A workspace that is\nnot here, or whose list is gone, uses its Inbox.",
+            "type": "object"
           },
           "default_view_mode": {
             "$ref": "#/components/schemas/ViewModeChoice"
@@ -19611,6 +19649,12 @@
             ],
             "default": null,
             "description": "`None` follows the build's default artwork, now and later; it is\npersisted as no key, like a font role that follows the app."
+          },
+          "launcher_destination_workspace": {
+            "default": null,
+            "description": "**Where the launcher puts something new**, by workspace id, or `None`\nfor the workspace last used. One that is gone reads as `None`.",
+            "nullable": true,
+            "type": "string"
           },
           "link_previews": {
             "default": true,

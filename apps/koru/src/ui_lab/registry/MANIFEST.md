@@ -240,7 +240,7 @@ batch's counts.
 <!-- counts:begin -->
 | Count | Value |
 | --- | --- |
-| koru-ui public modules | 62 |
+| koru-ui public modules | 63 |
 | koru-ui private modules | 1 |
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |

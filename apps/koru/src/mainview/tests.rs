@@ -10677,12 +10677,19 @@ fn reminder_numeric_date_order_uses_the_raw_locale_region() {
         ("ja-JP", Language::Japanese, DateOrder::YearFirst),
     ] {
         let locale = koru_i18n::time::LocaleFormat::for_system(Some(tag), None);
-        assert_eq!(reminder_language(locale.lang()), language, "{tag}");
-        assert_eq!(reminder_date_order(&locale), order, "{tag}");
+        assert_eq!(
+            koru_ui::dates::phrase_language(locale.lang()),
+            language,
+            "{tag}"
+        );
+        assert_eq!(koru_ui::dates::typed_date_order(&locale), order, "{tag}");
     }
     let fallback = koru_i18n::time::LocaleFormat::for_system(None, None);
     assert_eq!(fallback.lang(), koru_i18n::Lang::En);
-    assert_eq!(reminder_date_order(&fallback), DateOrder::MonthFirst);
+    assert_eq!(
+        koru_ui::dates::typed_date_order(&fallback),
+        DateOrder::MonthFirst
+    );
 }
 
 #[test]
@@ -10797,8 +10804,8 @@ fn canadian_reminder_fields_round_trip_through_year_first_resolution() {
                 .unwrap()
                 .and_utc()
                 .timestamp_millis(),
-            language: reminder_language(locale.lang()),
-            date_order: reminder_date_order(&locale),
+            language: koru_ui::dates::phrase_language(locale.lang()),
+            date_order: koru_ui::dates::typed_date_order(&locale),
             current_zone: TimeZoneName::utc(),
             selection: None,
             end_of_day: None,

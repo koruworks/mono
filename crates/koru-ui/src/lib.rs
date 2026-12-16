@@ -46,6 +46,7 @@ pub mod dialog_frame;
 pub mod dictation;
 pub mod divider;
 pub mod dropdown;
+pub mod el_leaves;
 pub mod emoji_row;
 pub mod exit_list;
 pub mod file_icon;

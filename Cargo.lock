@@ -7987,6 +7987,7 @@ dependencies = [
  "chrono-tz",
  "iana-time-zone",
  "koru-core",
+ "koru-when",
 ]
 
 [[package]]

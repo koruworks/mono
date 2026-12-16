@@ -672,6 +672,37 @@ pub const REGISTRY: &[SettingSpec] = &[
               follows the named ones. Device-local beside disabled_agents.",
     },
     SettingSpec {
+        field: "launcher_destination_workspace",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The workspace the launcher puts new documents, tasks and chats \
+              in, by workspace id. `null` — and an absent key — is the \
+              workspace last used, and so is one that no longer exists.",
+    },
+    SettingSpec {
+        field: "default_task_lists",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The list a new task goes to, by workspace id. A workspace that \
+              is not named, or whose list is gone, uses its Inbox. A patch \
+              changes only the workspaces it names; `null` for one puts its \
+              Inbox back.",
+    },
+    SettingSpec {
+        field: "default_agent_terminal",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The agent a new agent terminal starts, by agent key. `null` — \
+              and an absent key — is the last one used. Separate from \
+              default_agent, which is the chat's.",
+    },
+    SettingSpec {
         field: "text_rendering_backends",
         section: Section::Global,
         storage: StorageClass::DeviceLocal,

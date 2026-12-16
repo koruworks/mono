@@ -315,19 +315,6 @@ fn epoch_millis() -> i64 {
         .unwrap_or(0)
 }
 
-fn reminder_language(lang: koru_i18n::Lang) -> koru_editor::utils::when::Language {
-    match lang {
-        koru_i18n::Lang::En => koru_editor::utils::when::Language::English,
-        koru_i18n::Lang::Es => koru_editor::utils::when::Language::Spanish,
-        koru_i18n::Lang::PtBr => koru_editor::utils::when::Language::PortugueseBrazil,
-        koru_i18n::Lang::De => koru_editor::utils::when::Language::German,
-        koru_i18n::Lang::Fr => koru_editor::utils::when::Language::French,
-        koru_i18n::Lang::Ar => koru_editor::utils::when::Language::Arabic,
-        koru_i18n::Lang::ZhHans => koru_editor::utils::when::Language::ChineseSimplified,
-        koru_i18n::Lang::Ja => koru_editor::utils::when::Language::Japanese,
-    }
-}
-
 fn reminder_system_week_start() -> koru_editor::utils::when::WeekStart {
     use koru_editor::utils::when::WeekStart;
     use koru_workspace_host::environment::FirstDayOfWeek;
@@ -362,8 +349,8 @@ fn reminder_environment() -> ReminderEnvironment {
     );
     let resolution = koru_editor::utils::when::ResolutionContext {
         now_ms: chrono::Utc::now().timestamp_millis(),
-        language: reminder_language(locale.lang()),
-        date_order: reminder_date_order(&locale),
+        language: koru_ui::dates::phrase_language(locale.lang()),
+        date_order: koru_ui::dates::typed_date_order(&locale),
         current_zone,
         selection: None,
         end_of_day: None,
@@ -375,19 +362,6 @@ fn reminder_environment() -> ReminderEnvironment {
         resolution,
         locale,
         display_rules,
-    }
-}
-
-fn reminder_date_order(
-    locale: &koru_i18n::time::LocaleFormat,
-) -> koru_editor::utils::when::DateOrder {
-    use koru_editor::utils::when::DateOrder;
-    use koru_i18n::time::NumericDateOrder;
-
-    match locale.date_order() {
-        NumericDateOrder::MonthDayYear => DateOrder::MonthFirst,
-        NumericDateOrder::DayMonthYear => DateOrder::DayFirst,
-        NumericDateOrder::YearMonthDay => DateOrder::YearFirst,
     }
 }
 
