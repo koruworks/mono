@@ -249,3 +249,46 @@ fn a_task_lands_where_a_search_for_it_would() {
     assert!(main.dock_item(&w.ws, item, false).is_none());
     assert!(main.search_landing.pending());
 }
+
+/// The shell tells every window which document is the active one. A chat in a
+/// window of its own got that document as a second tab, in front of the chat.
+#[test]
+fn a_document_opened_in_koru_is_no_tab_in_a_window_of_its_own() {
+    let (_, mut w) = container();
+    let root = a_document(&mut w.ws, "Elsewhere");
+    let id = koru_core::DocumentId::new();
+    w.ws.stamp_document_id(id).unwrap();
+
+    let chat = ChatId::new();
+    let mut v = chat_window(chat);
+    View::show_active_document(&mut v, &w.ws, Some(id));
+    assert_eq!(v.tabs().len(), 1);
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(chat));
+    assert!(v.dock_rect().is_some(), "still one thing, still dockable");
+
+    // Asked for from this window, it does open here.
+    assert!(View::open_search_target(
+        &mut v,
+        &w.ws,
+        Some(NodeId::from_uuid(id.as_uuid())),
+        None,
+        None,
+        None,
+    ));
+    assert_eq!(v.document_root(), Some(root));
+    assert_eq!(v.tabs().len(), 2);
+}
+
+#[test]
+fn the_tab_that_was_docked_is_in_view_in_a_full_strip() {
+    let (mut main, w) = container();
+    View::set_viewport(&mut main, WIDE.0, WIDE.1);
+    for _ in 0..12 {
+        assert!(main.open_ai_chat_tab_for(ChatId::new()));
+    }
+    main.select(0);
+    let before = main.tab_scroll();
+    let item = chat_window(ChatId::new()).docked().expect("a chat");
+    assert!(main.dock_item(&w.ws, item, false).is_none());
+    assert!(main.tab_scroll() > before, "scrolled to the last tab");
+}

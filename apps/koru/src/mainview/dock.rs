@@ -64,6 +64,14 @@ impl MainView {
         }
     }
 
+    /// Whether this is a window of its own with nothing asked for from it, so
+    /// that a document somebody opened elsewhere has no place in it. One asked
+    /// for here waits in `deferred_search_target`, or is landed by the shell's
+    /// answer to the one who asked.
+    pub(super) fn keeps_to_itself(&self) -> bool {
+        self.dock.offered() && self.deferred_search_target.is_none() && self.holds().is_some()
+    }
+
     /// Where the button stands: right of the tabs, left of the Offline chip
     /// when there is one.
     pub(super) fn dock_rect(&self) -> Option<Rect> {
@@ -125,8 +133,11 @@ impl MainView {
         item: Docked,
         replace: bool,
     ) -> Option<Docked> {
-        match item {
-            Docked::Page(root) => View::restore_tab(self, ws, root),
+        let left = match item {
+            Docked::Page(root) => {
+                View::restore_tab(self, ws, root);
+                None
+            }
             Docked::Task { document, node } => {
                 let target = koru_workspace_host::TasksTarget::Task { document, node };
                 if !View::open_tasks_target(self, target, None)
@@ -134,6 +145,7 @@ impl MainView {
                 {
                     View::restore_tab(self, ws, root);
                 }
+                None
             }
             Docked::Session(session) => {
                 self.handed_over = Some(HandedOver {
@@ -142,17 +154,20 @@ impl MainView {
                     again: None,
                 });
                 View::open_session_tab(self, session);
+                None
             }
             Docked::Tab(tab) => match tab.downcast::<Tab>() {
-                Ok(tab) => {
-                    return self
-                        .dock_chat(*tab, replace)
-                        .map(|tab| Docked::Tab(Box::new(tab)));
-                }
-                Err(other) => return Some(Docked::Tab(other)),
+                Ok(tab) => self
+                    .dock_chat(*tab, replace)
+                    .map(|tab| Docked::Tab(Box::new(tab))),
+                Err(other) => Some(Docked::Tab(other)),
             },
+        };
+        if left.is_none() {
+            // In view in a strip that is already full.
+            self.ensure_tab_visible(self.tabs().active());
         }
-        None
+        left
     }
 
     /// Take a chat tab as it stands: its messages, where it is scrolled to and

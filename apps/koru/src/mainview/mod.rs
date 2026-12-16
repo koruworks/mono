@@ -15950,6 +15950,11 @@ impl View for MainView {
             self.finish_explore_gesture(ws);
             return true;
         }
+        // A chat, a shell or a page in a window of its own stays that. What
+        // was opened in another window is no tab here.
+        if active != was && self.keeps_to_itself() {
+            return true;
+        }
         // Shell announcement, not a user gesture — history was recorded when
         // the person asked to leave where they were (explore click, pill, Back).
         let opened = self.land_on(ws, root, false, None);
