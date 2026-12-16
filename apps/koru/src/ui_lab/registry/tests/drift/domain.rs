@@ -525,6 +525,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/offer/band.rs"),
     ),
     (
+        "crates/koru-search-ui/src/pasted.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/pasted.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/pending.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/pending.rs"),
     ),
@@ -2002,6 +2006,7 @@ pub(super) const CRATES: &[Crate] = &[
             ("modal", Module::Records(&["C-SEARCH-MODAL"])),
             ("mode", Module::Records(&["C-SEARCH-SURFACE"])),
             ("offer", Module::Records(&["C-SEARCH-SURFACE"])),
+            ("pasted", Module::Records(&["C-SEARCH-SURFACE"])),
             ("pending", Module::Records(&["C-SEARCH-SURFACE"])),
             (
                 "reader",

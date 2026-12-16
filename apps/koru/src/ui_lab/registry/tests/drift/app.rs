@@ -2001,10 +2001,6 @@ pub(super) const ROOTS: &[Root] = &[
                 "dictation_coordinator",
                 Module::Excluded("orchestration: the dictation phases the voice windows show"),
             ),
-            (
-                "document_save",
-                Module::Excluded("io: a document named in the Launcher, made in the Store"),
-            ),
             ("enrollment", Module::Excluded("io: device enrollment")),
             (
                 "event",
