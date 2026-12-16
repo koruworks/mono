@@ -369,7 +369,8 @@ explains the handful of behaviours that are not what you would guess.
 
 ## Global Koru Voice on Windows
 
-Open notification area > Voice > Voice settings…. Before first enable,
+Open notification area > Voice > Start dictation. While dictation into other
+apps is not enabled, this opens the Koru Voice window. Before first enable,
 the window explains that Koru types into the focused application, refuses
 password/protected fields, and keeps Koru Agent available after sign-in. First
 Enable also enables silent Agent launch; untick Start Koru Agent when I sign in
@@ -2750,7 +2751,10 @@ structured edits appropriate to the focused surface.
 And the notification area's **Voice** entry is the only place to ask when no
 window is open. Before Voice is set up it holds one line, *Not set up*, with the
 size of the download when it is known, then **Set up Voice…** and **Voice
-settings…**. Once it is set up, it says:
+settings…**. Both open **Settings** on its **Voice** page, in the Koru window
+you used last, or open Koru first when no window is open. That page is where
+Voice is set up and where its microphone, quality and shortcut are chosen. Once
+Voice is set up, the entry says:
 
 - **Whether a dictation is happening now**, while one is.
 - **Whether this works, and with what**: *Ready*, the quality installed on this
@@ -2768,7 +2772,8 @@ settings…**. Once it is set up, it says:
   has gone wrong.
 
 Then **Start dictation**, which brings a window forward and warms the program
-that listens, so the first hold is instant, and **Voice settings…**.
+that listens, so the first hold is instant, and **Voice settings…**, which
+opens the same Settings page.
 
 Last, **Microphone ▸**: which microphone is being listened to and every one this
 computer can see. Its own title carries the answer — *Microphone: Yeti Nano* —

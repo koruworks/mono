@@ -571,3 +571,46 @@ fn a_chat_without_words_is_listed_as_what_goes_with_it() {
         seen.push(record.id);
     }
 }
+
+/// What a window was asked to open, by the token of the Settings page.
+fn settings_pages(queue: &std::sync::mpsc::Receiver<FromAgent>) -> Vec<String> {
+    pushed(queue)
+        .into_iter()
+        .filter_map(|push| match push {
+            Push::LauncherIntent {
+                intent: LauncherIntent::OpenSettings { page, .. },
+                ..
+            } => Some(page),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The tray's two Voice rows open Settings on its Voice page, in the window
+/// last in use.
+#[test]
+fn voice_settings_open_in_the_window_last_in_use() {
+    let mut agent = agent();
+    let queue = window(&mut agent, 1, home());
+    let _ = pushed(&queue);
+
+    assert!(agent.offer_voice_settings());
+
+    assert_eq!(settings_pages(&queue), ["voice"]);
+    assert!(!agent.voice_settings_owed);
+}
+
+/// **A press with no window open is not lost.** The page is owed to the next
+/// window and to that one only.
+#[test]
+fn voice_settings_with_no_window_wait_for_one() {
+    let mut agent = agent();
+
+    assert!(!agent.offer_voice_settings());
+    assert!(agent.voice_settings_owed, "the ask was dropped");
+
+    let first = window(&mut agent, 1, home());
+    assert_eq!(settings_pages(&first), ["voice"]);
+    let second = window(&mut agent, 2, home());
+    assert_eq!(settings_pages(&second), Vec::<String>::new());
+}

@@ -3283,11 +3283,11 @@ fn tray_start_and_open_voice_settings_remain_distinct_when_enabled_and_idle() {
             ..Default::default()
         });
     settings_agent.dictation_shortcut = crate::tray::Shortcut::Absent;
-    assert!(settings_agent.wake(AgentEvent::Tray(TrayAsk::VoiceSettings)));
-    assert!(
-        settings_agent.voice_window.has_surface(),
-        "settings is always reopenable"
-    );
+    // Settings are a page of Koru's, so the Agent's own surface does not
+    // change: with no window, the page is owed to the next one.
+    assert!(!settings_agent.wake(AgentEvent::Tray(TrayAsk::VoiceSettings)));
+    assert!(!settings_agent.voice_window.has_surface());
+    assert!(settings_agent.voice_settings_owed);
     assert!(!settings_agent.tray_voice_start);
 }
 
@@ -3321,49 +3321,6 @@ fn a_worker_reading_survives_the_next_disk_reading() {
         devices: Vec::new(),
     }));
     assert!(agent.voice().worker.is_none());
-}
-
-// ------------------------------------------------------------ voice setup
-
-/// **A press with no window open is not lost.** `restore_windows` spawns one,
-/// and a push sent into an empty connection list would be a menu row that
-/// opened a window and then did nothing — the most confusing possible answer to
-/// a press. The ask is latched and spent by the next `Hello`.
-#[test]
-fn a_voice_offer_with_no_window_waits_for_one() {
-    let mut agent = agent();
-    assert!(agent.connections.is_empty());
-
-    agent.offer_voice_setup();
-
-    assert!(agent.voice_setup_owed, "the ask was dropped");
-
-    let connection = ConnectionId(91);
-    let (conn, queue) = Connection::for_test(connection);
-    agent.connections.push(conn);
-    agent.push_voice_setup_to(connection);
-
-    assert_eq!(queue.recv(), Ok(FromAgent::Push { body: Push::Voice }));
-    assert!(
-        !agent.voice_setup_owed,
-        "taken rather than read: a second window must not be asked again"
-    );
-}
-
-/// With a window already there the offer goes straight out and nothing is
-/// latched — otherwise the *next* window to connect would open a second modal
-/// for a question somebody had already answered.
-#[test]
-fn a_voice_offer_with_a_window_is_sent_rather_than_latched() {
-    let mut agent = agent();
-    let connection = ConnectionId(92);
-    let (conn, queue) = Connection::for_test(connection);
-    agent.connections.push(conn);
-
-    agent.offer_voice_setup();
-
-    assert_eq!(queue.recv(), Ok(FromAgent::Push { body: Push::Voice }));
-    assert!(!agent.voice_setup_owed);
 }
 
 #[test]

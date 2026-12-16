@@ -717,6 +717,55 @@ impl Agent {
         false
     }
 
+    /// Settings on its Voice page, for the tray's *Set up Voice…* and *Voice
+    /// settings…*: in the window last in use, which comes forward.
+    ///
+    /// Answers whether a window took it. With none it is owed to the next one
+    /// to say `Hello` ([`Self::push_voice_settings_to`]), and opening that
+    /// window is the caller's.
+    pub(super) fn offer_voice_settings(&mut self) -> bool {
+        let Some(home) = self
+            .registry
+            .most_recent()
+            .map(|shell| (shell.profile, shell.workspace))
+        else {
+            self.voice_settings_owed = true;
+            return false;
+        };
+        self.show_voice_settings(home);
+        true
+    }
+
+    /// Hand the owed Voice page to the window that just arrived.
+    ///
+    /// **Taken, not read**, so it reaches exactly one window: the Agent
+    /// outlives many windows, and a flag left set would open Settings in every
+    /// one of them.
+    pub(super) fn push_voice_settings_to(&mut self, connection: ConnectionId) {
+        let Some(home) = self
+            .registry
+            .shell(connection)
+            .map(|shell| (shell.profile, shell.workspace))
+        else {
+            return;
+        };
+        if std::mem::take(&mut self.voice_settings_owed) {
+            self.show_voice_settings(home);
+        }
+    }
+
+    fn show_voice_settings(&mut self, home: Home) {
+        let page = koru_settings_ui::FoundPage::Page(koru_settings_ui::PageId::Voice).token();
+        self.start_intent(
+            home,
+            Uuid::new_v4(),
+            LauncherIntent::OpenSettings {
+                place: place(home),
+                page: page.to_owned(),
+            },
+        );
+    }
+
     /// Hand something started in the Launcher to a window on its workspace, or
     /// start one. The router keeps it until that window says `Hello`.
     pub(super) fn start_intent(

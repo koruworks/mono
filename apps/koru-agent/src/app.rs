@@ -709,11 +709,11 @@ pub struct Agent {
     dictation: koru_dictation::Dictation,
     /// The physical key whose release finishes the current push-to-talk hold.
     dictation_key: Option<winit::keyboard::PhysicalKey>,
-    /// **A consent step the notification area asked for while no window
-    /// existed.** Spent by the next `Hello` — see
-    /// [`Self::push_voice_setup_to`], and `push_whats_new_to` beside it for the
-    /// same shape and the same reason.
-    voice_setup_owed: bool,
+    /// **Settings on its Voice page, asked for from the notification area
+    /// while no window existed.** Spent by the next `Hello` — see
+    /// `push_voice_settings_to`, and `push_whats_new_to` for the same shape and
+    /// the same reason.
+    voice_settings_owed: bool,
     /// Send feedback asked from the tray while no window existed.
     feedback_owed: bool,
     /// **A microphone chosen in the notification area while no window
@@ -1005,7 +1005,7 @@ impl Agent {
         ));
         Self {
             paths,
-            voice_setup_owed: false,
+            voice_settings_owed: false,
             feedback_owed: false,
             voice_input_owed: None,
             registry: Registry::new(),
@@ -2923,27 +2923,17 @@ impl Agent {
         self.push(connection, Push::ShowFeedback);
     }
 
-    fn offer_voice_setup(&mut self) {
-        let ids: Vec<ConnectionId> = self.connections.iter().map(|c| c.id()).collect();
-        if ids.is_empty() {
-            self.voice_setup_owed = true;
-            return;
-        }
-        for id in ids {
-            self.push(id, Push::Voice);
-        }
-    }
-
-    /// Hand a latched voice offer to the window that just arrived.
+    /// The tray's *Set up Voice…* and *Voice settings…*: Settings on its
+    /// Voice page, in a Koru window.
     ///
-    /// **Taken, not read**, so it reaches exactly one window and never opens a
-    /// second modal — the agent outlives many shells, and a flag left set would
-    /// greet every one of them with a question somebody answered last week.
-    fn push_voice_setup_to(&mut self, connection: ConnectionId) {
-        if !std::mem::take(&mut self.voice_setup_owed) {
-            return;
+    /// **One place for all of it.** Setting Voice up, its download, the
+    /// microphone, the quality and the shortcut are all on that page, so the
+    /// menu sends a person there and draws nothing of its own.
+    fn open_voice_settings(&mut self) -> bool {
+        if self.offer_voice_settings() {
+            return false;
         }
-        self.push(connection, Push::Voice);
+        self.restore_windows()
     }
 
     /// Hand a latched microphone choice to the window that just arrived.
@@ -4226,9 +4216,9 @@ impl Agent {
                 // agent outlives many shells and every one of them would
                 // otherwise be greeted by an update that happened last Tuesday.
                 self.push_whats_new_to(connection);
-                // And a voice consent step the notification area asked for
-                // while there was no window to ask it in.
-                self.push_voice_setup_to(connection);
+                // And Settings on its Voice page, asked for from the
+                // notification area while there was no window to show it in.
+                self.push_voice_settings_to(connection);
                 self.push_voice_input_to(connection);
                 self.push_feedback_to(connection);
                 // And a chat link or overlay hit that came in meanwhile.
@@ -8155,26 +8145,17 @@ impl WindowApp for Agent {
                     // what begins it, and the worker being up already is what
                     // makes the first hold instant.
                     crate::tray::VoiceRow::Installed => unreachable!("handled above"),
-                    // **Hand the question to a window**, which is the whole of
-                    // what the agent can do towards a download: the consent
-                    // step is a modal panel and the progress toast is a toast,
-                    // and this process draws neither. The window fetches and
-                    // verifies the catalog itself — see `koru_agent_wire::Push`
-                    // for why the offer's terms do not travel on the message
-                    // (Q-V67).
+                    // **Settings on its Voice page**, which is where Voice is
+                    // set up and where a download in progress is shown.
                     crate::tray::VoiceRow::NotInstalled { .. }
                     | crate::tray::VoiceRow::Downloading { .. } => {
-                        koru_ipc::ipc_debug!("tray: asking a window to set voice input up");
-                        self.offer_voice_setup();
-                        return self.restore_windows();
+                        koru_ipc::ipc_debug!("tray: showing Settings on its Voice page");
+                        return self.open_voice_settings();
                     }
                 }
                 false
             }
-            AgentEvent::Tray(TrayAsk::VoiceSettings) => {
-                self.open_voice_surface_fresh();
-                true
-            }
+            AgentEvent::Tray(TrayAsk::VoiceSettings) => self.open_voice_settings(),
             AgentEvent::Tray(TrayAsk::OpenWorkspace(connection)) => {
                 self.open_workspace_window(connection);
                 false
