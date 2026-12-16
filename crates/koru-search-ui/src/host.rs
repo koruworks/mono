@@ -79,11 +79,11 @@ pub enum Disposition {
     NewWindow,
 }
 
-/// **A row the host offers above the results: what the typed text could
+/// **A row the host offers after the results: what the typed text could
 /// become.** The surface knows no document and no task; the host names the
 /// thing (*New task*, *New document*), where it would land (the subtitle)
-/// and the glyph, and the surface draws them as the first group, CREATE,
-/// while there is a query. A host that supplies none sees no group — the
+/// and the glyph, and the surface draws them as the group Create while there
+/// is a query. A host that supplies none sees no group — the
 /// Agent's overlay is that host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateRow {

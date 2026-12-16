@@ -2,6 +2,8 @@
 
 //! The popovers: sort, profiles, `#tag` and `/key`.
 
+use koru_i18n::{Key as Word, t};
+
 use crate::*;
 
 /// The sort menu, in the order it is shown: the variant, the row's label, and
@@ -16,12 +18,16 @@ use crate::*;
 ///
 /// The third column is the header chip's glyph: the chip is an icon and
 /// nothing else, and its tooltip and the menu say the name.
-pub(crate) const SORTS: [(SearchSort, &str, char); 3] = [
-    (SearchSort::Relevance, "Relevance", icons::STAR),
-    (SearchSort::ObservedModified, "Last modified", icons::DATE),
+pub(crate) const SORTS: [(SearchSort, Word, char); 3] = [
+    (SearchSort::Relevance, Word::LchSortRelevance, icons::STAR),
+    (
+        SearchSort::ObservedModified,
+        Word::LchSortModified,
+        icons::DATE,
+    ),
     (
         SearchSort::LastUsedWorkspace,
-        "Last used workspace",
+        Word::LchSortWorkspace,
         icons::CLOCK,
     ),
 ];
@@ -32,7 +38,7 @@ pub(crate) fn sort_name(sort: SearchSort) -> &'static str {
     SORTS
         .iter()
         .find(|(candidate, ..)| *candidate == sort)
-        .map(|(_, name, _)| *name)
+        .map(|(_, name, _)| t(koru_i18n::current(), *name))
         .unwrap_or_default()
 }
 
@@ -461,8 +467,7 @@ impl SearchSurface {
                     self.select_profile(profile);
                     self.menu = SearchMenu::None;
                     self.page.hits.clear();
-                    self.list.selected = 0;
-                    self.list.scroll = 0.0;
+                    self.reset_selection();
                     self.clear_selection_memory();
                     self.refresh();
                 }
@@ -527,7 +532,7 @@ impl SearchSurface {
                 rows.extend(
                     SORTS
                         .iter()
-                        .map(|&(sort, label, _)| (label.to_owned(), self.sort == sort)),
+                        .map(|&(sort, ..)| (sort_name(sort).to_owned(), self.sort == sort)),
                 );
             }
             SearchMenu::Profiles => {

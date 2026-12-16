@@ -14,7 +14,7 @@ use super::*;
 
 use koru_api_client::SearchResponse;
 
-fn set_query(surface: &mut SearchSurface, text: &str) {
+pub(crate) fn set_query(surface: &mut SearchSurface, text: &str) {
     surface.query.set_text(&mut surface.engine, text);
     // Tests that install their own page are modelling a completed read,
     // not the asynchronous landing-page request started by `new`.
@@ -28,7 +28,11 @@ fn set_query(surface: &mut SearchSurface, text: &str) {
 /// so the surface asks the catalog whose workspace it is — and refuses the
 /// navigation when nothing answers, which is the correct behaviour and
 /// exactly what an empty test catalog would produce.
-fn with_catalog(surface: &mut SearchSurface, profile: ProfileId, workspace: WorkspaceId) {
+pub(crate) fn with_catalog(
+    surface: &mut SearchSurface,
+    profile: ProfileId,
+    workspace: WorkspaceId,
+) {
     surface.catalog = Catalog::for_test(
         vec![(workspace, "Roadmap".into(), profile)],
         vec![(profile, "Profile".into())],
@@ -41,7 +45,7 @@ fn with_catalog(surface: &mut SearchSurface, profile: ProfileId, workspace: Work
 /// The index stores one as text and this crate has no type for it — see the
 /// module note. Minting a `DocumentId` is simply the shortest way to a
 /// fresh uuid in a crate that holds no other id generator.
-fn a_node_id() -> String {
+pub(crate) fn a_node_id() -> String {
     DocumentId::new().to_storage()
 }
 
@@ -50,7 +54,7 @@ fn a_node_id() -> String {
 /// **The profile is no longer on it**, so the parameter stays only to keep
 /// every caller's shape — a hit belongs to a workspace, and whose workspace
 /// that is comes from the catalog.
-fn hit(_profile: ProfileId, workspace: WorkspaceId, node: &str) -> SearchHit {
+pub(crate) fn hit(_profile: ProfileId, workspace: WorkspaceId, node: &str) -> SearchHit {
     SearchHit {
         workspace: workspace.to_string(),
         workspace_name: "Roadmap".into(),
@@ -81,7 +85,7 @@ fn hit(_profile: ProfileId, workspace: WorkspaceId, node: &str) -> SearchHit {
 /// A surface with a tag table, and nothing else set up.
 fn surface_with_tags() -> SearchSurface {
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
     surface.tags = ["fun", "fun/home", "fun/outside", "later"]
         .iter()
         .enumerate()
@@ -140,7 +144,7 @@ fn a_scope_of_definitions() -> Vec<koru_store_wire::attributes::AttributeDefinit
 /// A surface whose scope tables have arrived, and nothing else set up.
 fn surface_with_filters() -> SearchSurface {
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
     surface.definitions = filters::digest(&a_scope_of_definitions());
     surface.scope_tables_requested = true;
     surface
@@ -211,7 +215,7 @@ fn press(surface: &mut SearchSurface, key: NamedKey) -> bool {
 
 fn command_bar() -> SearchSurface {
     let mut surface = SearchSurface::new();
-    surface.viewport = (640.0, 400.0);
+    surface.set_viewport(640.0, 400.0);
     surface.set_create_rows(vec![
         CreateRow {
             icon: 'a',
@@ -225,4 +229,20 @@ fn command_bar() -> SearchSurface {
         },
     ]);
     surface
+}
+
+/// The middle of what does `press`, as the surface is drawn now.
+fn middle_of(surface: &mut SearchSurface, press: view::Press) -> (f32, f32) {
+    surface.lay_out();
+    let key = surface
+        .key_of(press)
+        .unwrap_or_else(|| panic!("{press:?} is not drawn"));
+    let rect = surface.rect_of(key);
+    (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+}
+
+/// Whether anything on the surface does `press`.
+fn is_drawn(surface: &mut SearchSurface, press: view::Press) -> bool {
+    surface.lay_out();
+    surface.key_of(press).is_some()
 }

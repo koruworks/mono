@@ -3,6 +3,7 @@
 //! Keys, presses and dictation.
 
 use super::*;
+use crate::view::Press;
 
 #[test]
 fn escape_closes_a_menu_before_clearing_the_query() {
@@ -26,7 +27,8 @@ fn one_click_requests_the_selected_result() {
     result.spans = vec![koru_store_wire::search::MatchSpan { start: 0, end: 9 }];
     surface.page.hits = vec![result];
 
-    assert!(surface.mouse_down(PAD, HEADER_H + 2.0, false));
+    let (x, y) = middle_of(&mut surface, Press::Stop(Stop::Hit(0)));
+    assert!(surface.mouse_down(x, y, false));
     assert!(matches!(
         surface.take_target(),
         Some(Target::Store {
@@ -54,7 +56,8 @@ fn control_click_requests_a_new_window() {
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &node)];
 
-    assert!(surface.mouse_down(PAD, HEADER_H + 2.0, true));
+    let (x, y) = middle_of(&mut surface, Press::Stop(Stop::Hit(0)));
+    assert!(surface.mouse_down(x, y, true));
     assert!(matches!(
         surface.take_target(),
         Some(Target::Store {

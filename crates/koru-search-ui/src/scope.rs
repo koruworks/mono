@@ -51,9 +51,7 @@ impl SearchSurface {
         remember_session_profile(Some(*profile));
         self.scope = SearchScope::Global;
         self.archived_only = false;
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
-        self.selected_recent_query = None;
+        self.reset_selection();
         self.clear_selection_memory();
         self.filters.clear();
         self.menu = super::SearchMenu::None;
@@ -73,9 +71,7 @@ impl SearchSurface {
         };
         self.scope = home;
         self.archived_only = false;
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
-        self.selected_recent_query = None;
+        self.reset_selection();
         self.clear_selection_memory();
         self.filters.clear();
         self.menu = super::SearchMenu::None;

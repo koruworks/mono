@@ -61,7 +61,7 @@ pub(super) const RECORDS: &[Entry] = &[
         Family::Compositions,
         Kind::DomainComposition,
         None,
-        &["Reading offer", "Search scope chip"],
+        &[],
         source(OWNER, "koru_search_ui", SURFACE),
         DESKTOP_NOT_ON_PHONES,
         &[
@@ -116,6 +116,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_search_ui::SearchSurface::resume"),
             support("koru_search_ui::SearchSurface::resume_in_workspace"),
             support("koru_search_ui::SearchSurface::workspace_scope"),
+            support("koru_search_ui::SearchSurface::semantics"),
             support("koru_search_ui::SearchSurface::set_pinned"),
             support("koru_search_ui::SearchSurface::set_footer_chips"),
             support("koru_search_ui::SearchSurface::set_create_rows"),

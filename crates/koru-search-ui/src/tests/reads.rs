@@ -22,7 +22,7 @@ fn reopening_restores_the_same_result_by_stable_identity() {
     });
 
     assert!(!surface.apply_selection_restore());
-    assert_eq!(surface.list.selected, 0);
+    assert_eq!(surface.selected_hit(), Some(0));
     assert!(surface.selection_restore.is_none());
 }
 
@@ -43,7 +43,7 @@ fn reopening_falls_back_to_the_saved_position_if_the_result_disappeared() {
     });
 
     assert!(!surface.apply_selection_restore());
-    assert_eq!(surface.list.selected, 4);
+    assert_eq!(surface.selected_hit(), Some(4));
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn reopening_loads_later_pages_before_restoring_a_deep_selection() {
 
     assert!(surface.apply_selection_restore());
     assert_eq!(surface.selection_restore, Some(selection));
-    assert_eq!(surface.list.selected, 0);
+    assert_eq!(surface.selected_hit(), Some(0));
 }
 
 #[test]

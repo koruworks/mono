@@ -89,8 +89,7 @@ impl SearchSurface {
         // effect. Without this the page under the panel is the *previous*
         // query's, which reads as a filter that found the wrong rows rather
         // than as one that never ran.
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
+        self.reset_selection();
         self.clear_selection_memory();
         self.refresh();
     }
@@ -277,8 +276,7 @@ impl SearchSurface {
         self.query.select_range(&mut self.engine, caret..caret);
         remember_session_query(self.query.raw_text());
         self.close_filter_completion();
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
+        self.reset_selection();
         self.clear_selection_memory();
         self.refresh();
         self.refresh_completions();
@@ -359,8 +357,7 @@ impl SearchSurface {
         self.close_filter_completion();
         // **The text changed, so the answer has to.** A chosen filter is not a
         // typing aid that waits for the next keystroke to take effect.
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
+        self.reset_selection();
         self.clear_selection_memory();
         self.refresh();
         // And the value list opens on the key that was just chosen, in the

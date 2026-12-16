@@ -40,7 +40,7 @@ fn a_chosen_date_raises_the_step_and_the_filter_reaches_the_query() {
     let mut surface = surface_with_filters();
     type_str(&mut surface, "quarterly /due ");
     aim_at(&mut surface, day);
-    surface.list.selected = 2;
+    surface.selected = Some(Stop::Hit(2));
 
     assert!(press(&mut surface, NamedKey::Enter));
     assert!(
@@ -55,7 +55,8 @@ fn a_chosen_date_raises_the_step_and_the_filter_reaches_the_query() {
 
     assert!(press(&mut surface, NamedKey::ArrowDown));
     assert_eq!(
-        surface.list.selected, 2,
+        surface.selected,
+        Some(Stop::Hit(2)),
         "the hit under Enter did not move while the picker owned the keyboard"
     );
     assert!(press(&mut surface, NamedKey::Enter));

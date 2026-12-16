@@ -2,7 +2,11 @@
 
 //! Keys and the pointer.
 
+use crate::view::{Elsewhere, Press};
 use crate::*;
+
+/// What one notch of a wheel scrolls.
+const WHEEL_NOTCH: f32 = 49.0;
 
 impl SearchSurface {
     pub(crate) fn edit_query(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) {
@@ -44,10 +48,7 @@ impl SearchSurface {
     /// key, paste, completion, or a final dictation transcript.
     pub(crate) fn query_changed(&mut self) {
         remember_session_query(self.query.raw_text());
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
-        self.selected_recent_query = None;
-        self.selected_create = None;
+        self.reset_selection();
         self.clear_selection_memory();
         self.menu = SearchMenu::None;
         self.refresh();
@@ -55,7 +56,7 @@ impl SearchSurface {
 
     pub(crate) fn set_query_text(&mut self, text: &str) {
         self.query.set_text(&mut self.engine, text);
-        self.selected_recent_query = None;
+        self.reset_selection();
         self.clear_selection_memory();
         remember_session_query(self.query.raw_text());
     }
@@ -262,11 +263,11 @@ impl SearchSurface {
             Key::Named(NamedKey::ArrowDown) => self.move_selection(1),
             Key::Named(NamedKey::ArrowUp) => self.move_selection(-1),
             Key::Named(NamedKey::ArrowLeft) if self.query.is_empty() => {
-                let _ = self.move_pin_horizontal(-1);
+                self.move_along_line(-1);
                 true
             }
             Key::Named(NamedKey::ArrowRight) if self.query.is_empty() => {
-                let _ = self.move_pin_horizontal(1);
+                self.move_along_line(1);
                 true
             }
             Key::Named(NamedKey::PageDown) => self.move_selection(8),
@@ -334,147 +335,66 @@ impl SearchSurface {
             }
             return true;
         }
-        if self.sort_rect().contains(x, y) {
-            self.open_menu(SearchMenu::Sort);
+        self.lay_out();
+        if self.grab_scrollbar(x, y) {
             return true;
         }
-        if PROFILE_PICKER
-            && matches!(self.scope, SearchScope::Global)
-            && self.profiles_chip_rect().contains(x, y)
-        {
-            self.open_menu(SearchMenu::Profiles);
-            return true;
+        let Some(key) = self.target_at(x, y) else {
+            return false;
+        };
+        if key == elements::QUERY_KEY {
+            let field = self.query_rect();
+            return self.query.click(&mut self.engine, field, x, y);
         }
-        if self.scope_chip_rect().contains(x, y) {
-            // The chip is Ctrl+Space under the pointer: this workspace only,
-            // or every workspace, and back. A search that was opened wide has
+        let Some(press) = self.press_of(key) else {
+            return false;
+        };
+        match press {
+            Press::Sort => self.open_menu(SearchMenu::Sort),
+            // The chip is Ctrl+Space under the pointer: this workspace only, or
+            // every workspace, and back. A search that was opened wide has
             // nowhere to narrow to, and the chip is its workspaces filter.
-            if !self.toggle_scope() {
-                self.open_menu(SearchMenu::Workspaces);
+            Press::Scope => {
+                if !self.toggle_scope() {
+                    self.open_menu(SearchMenu::Workspaces);
+                }
             }
-            return true;
-        }
-        if self.filters_resettable() && self.reset_filters_rect().contains(x, y) {
-            self.reset_filters();
-            return true;
-        }
-        let query_rect = self.query_rect();
-        if self.query.click(&mut self.engine, query_rect, x, y) {
-            return true;
-        }
-        if let Some(action) = self.offer_action_at(x, y) {
-            self.offer.focus = None;
-            return self.press_offer(action);
-        }
-        if self.lifecycle == LifecycleFilter::Live
-            && !self.filters.active()
-            && self.page.hits.is_empty()
-            && !self.query.is_empty()
-            && self.empty_page_is_verdict()
-            && self
-                .profile_workspaces_rect()
-                .is_some_and(|rect| rect.contains(x, y))
-        {
-            self.switch_to_profile_scope();
-            return true;
-        }
-        // The scrollbar is above every row, including compact recent-query
-        // rows whose wide hit rectangles reach into its gutter.
-        if self.in_scrollbar_gutter(x, y) {
-            if let Some(bar) = self.scrollbar() {
-                let thumb = self.scrollbar_rect().unwrap();
-                let grab = if thumb.contains(x, y) {
-                    y - thumb.y
+            Press::Reset => self.reset_filters(),
+            Press::Elsewhere(Elsewhere::AllWorkspaces) => {
+                self.switch_to_profile_scope();
+            }
+            Press::Elsewhere(Elsewhere::Archived) => self.search_archived_workspaces(),
+            Press::Elsewhere(Elsewhere::Deleted) => self.toggle_deleted_pages(),
+            Press::Offer(action) => {
+                self.offer.focus = None;
+                return self.press_offer(action);
+            }
+            Press::Stop(stop) => {
+                // An older answer's row: see `open_selected`.
+                if self.replacing_results() {
+                    return true;
+                }
+                self.select(stop);
+                self.request_open(if ctrl {
+                    Disposition::NewWindow
                 } else {
-                    bar.thumb_height * 0.5
-                };
-                self.list.scroll = bar.scroll_for_pointer(y, grab);
-                self.scroll_drag = Some(grab);
-            }
-            return true;
-        }
-        if self.query.is_empty() {
-            for index in 0..self.landing_pin_count() {
-                if self.pin_chip_rect(index).contains(x, y) {
-                    self.selected_pin = Some(index);
-                    self.selected_recent_query = None;
-                    self.request_open(if ctrl {
-                        Disposition::NewWindow
-                    } else {
-                        Disposition::CurrentWindow
-                    });
-                    return true;
-                }
+                    Disposition::CurrentWindow
+                });
             }
         }
-        if self.query.is_empty() && self.shows_recent_queries() {
-            for index in 0..self.recent_query_count() {
-                if self.recent_query_rect(index).contains(x, y) {
-                    self.activate_recent_query(index);
-                    return true;
-                }
-            }
-        }
-        if self.lifecycle == LifecycleFilter::Live
-            && !self.filters.active()
-            && self.page.hits.is_empty()
-            && !self.query.is_empty()
-            && self.empty_page_is_verdict()
-            && self
-                .archived_workspaces_rect()
-                .is_some_and(|rect| rect.contains(x, y))
-        {
-            self.search_archived_workspaces();
-            return true;
-        }
-        if self.lifecycle == LifecycleFilter::Live
-            && !self.filters.active()
-            && self.page.hits.is_empty()
-            && !self.query.is_empty()
-            && self.empty_page_is_verdict()
-            && self.deleted_pages_rect().contains(x, y)
-        {
-            self.toggle_deleted_pages();
-            return true;
-        }
-        if let Some(row) = self.create_row_at(y)
-            && self.create_row_rect(row).contains(x, y)
-        {
-            self.selected_create = Some(row);
-            self.request_open(if ctrl {
-                Disposition::NewWindow
-            } else {
-                Disposition::CurrentWindow
-            });
-            return true;
-        }
-        if self.results_rect().contains(x, y)
-            && let Some(row) = self.list.row_at(
-                self.results_top()
-                    + if self.query.is_empty() {
-                        self.opened_rows_offset()
-                    } else {
-                        0.0
-                    },
-                y,
-                self.visible_hit_count(),
-            )
-        {
-            self.list.selected = row;
-            self.selected_recent_query = None;
-            self.selected_pin = None;
-            self.remember_current_selection();
-            if !self.query.is_empty() && row.saturating_add(5) >= self.page.hits.len() {
-                self.load_more();
-            }
-            self.request_open(if ctrl {
-                Disposition::NewWindow
-            } else {
-                Disposition::CurrentWindow
-            });
-            return true;
-        }
-        false
+        true
+    }
+
+    /// Take hold of the scrollbar, or bring its thumb under a press beside it.
+    /// It is above every row, whose wide targets reach into its gutter.
+    fn grab_scrollbar(&mut self, x: f32, y: f32) -> bool {
+        let Some(bar) = self.scrollbar().filter(|bar| bar.in_gutter(x, y)) else {
+            return false;
+        };
+        let grab = bar.grab_at(x, y);
+        self.scroll = bar.scroll_for_pointer(y, grab);
+        self.scroll_drag = Some(grab);
+        true
     }
 
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
@@ -487,50 +407,39 @@ impl SearchSurface {
                 let next = self.popover_row_at(x, y);
                 let changed = next != self.menu_selected;
                 self.menu_selected = next;
-                return changed | self.hover.take().is_some() | self.tooltip.clear();
+                return changed | self.hot.take().is_some() | self.tooltip.clear();
             } else if self.temporal.is_some() {
                 let rect = self.popover().map(|shell| shell.rect);
                 let changed = match (rect, &mut self.temporal) {
                     (Some(rect), Some(picker)) => picker.hover(x - rect.x, y - rect.y),
                     _ => false,
                 };
-                return changed | self.hover.take().is_some() | self.tooltip.clear();
+                return changed | self.hot.take().is_some() | self.tooltip.clear();
             }
-            let changed = self.hover.take().is_some();
+            let changed = self.hot.take().is_some();
             return changed | self.tooltip.clear();
         }
         let tooltip_changed = self
             .tooltip
             .set_hover(self.tooltip_at(x, y), Instant::now());
-        let query_rect = self.query_rect();
-        if self.query.drag(&mut self.engine, query_rect, x) {
+        let field = self.query_rect();
+        if self.query.drag(&mut self.engine, field, x) {
             return true;
         }
         if let Some(grab) = self.scroll_drag
             && let Some(bar) = self.scrollbar()
         {
             let next = bar.scroll_for_pointer(y, grab);
-            let changed = (next - self.list.scroll).abs() > f32::EPSILON;
-            self.list.scroll = next;
+            let changed = (next - self.scroll).abs() > f32::EPSILON;
+            self.scroll = next;
             return changed || tooltip_changed;
         }
-        let next = if self.results_rect().contains(x, y) && !self.in_scrollbar_gutter(x, y) {
-            self.list
-                .row_at(self.results_top(), y, self.visible_hit_count())
-        } else {
-            None
-        };
-        let changed = next != self.hover;
-        self.hover = next;
-        let next_offer = self.offer_action_at(x, y);
-        let offer_changed = next_offer != self.offer.hover;
-        self.offer.hover = next_offer;
-        let next_create = self
-            .create_row_at(y)
-            .filter(|row| self.create_row_rect(*row).contains(x, y));
-        let create_changed = next_create != self.hover_create;
-        self.hover_create = next_create;
-        changed || create_changed || tooltip_changed || offer_changed
+        let hot = self
+            .target_at(x, y)
+            .filter(|_| !self.scrollbar().is_some_and(|bar| bar.in_gutter(x, y)));
+        let changed = hot != self.hot;
+        self.hot = hot;
+        changed || tooltip_changed
     }
 
     pub fn mouse_up(&mut self) -> bool {
@@ -551,17 +460,23 @@ impl SearchSurface {
         if self.menu != SearchMenu::None {
             return self.mouse_down(x, y, false);
         }
-        let query_rect = self.query_rect();
-        if self.query.double_click(&mut self.engine, query_rect, x, y) {
+        let field = self.query_rect();
+        if self.query.double_click(&mut self.engine, field, x, y) {
             return true;
         }
-        self.request_open(Disposition::CurrentWindow);
-        true
+        let on_row = self
+            .target_at(x, y)
+            .and_then(|key| self.press_of(key))
+            .is_some_and(|press| matches!(press, Press::Stop(_)));
+        if on_row {
+            self.request_open(Disposition::CurrentWindow);
+        }
+        on_row
     }
 
     pub fn scroll_by(&mut self, delta: MouseScrollDelta) {
         let amount = match delta {
-            MouseScrollDelta::LineDelta(_, y) => -y * self.list.row_height * 0.7,
+            MouseScrollDelta::LineDelta(_, y) => -y * WHEEL_NOTCH,
             MouseScrollDelta::PixelDelta(pos) => -pos.y as f32,
         };
         if self.menu != SearchMenu::None {
@@ -580,80 +495,30 @@ impl SearchSurface {
             }
             return;
         }
-        let content_height = self.scroll_content_height();
-        self.list
-            .scroll_by_content(amount, content_height, self.results_height());
+        self.scroll = (self.scroll + amount).max(0.0);
+        self.lay_out();
         if self.query.is_empty() {
             return;
         }
-        let visible_bottom = self.list.scroll + self.results_height();
-        if visible_bottom + self.list.row_height * 5.0
-            >= self.page.hits.len() as f32 * self.list.row_height
-        {
+        if self.list_left_below() <= Self::row_height() * 5.0 {
             self.load_more();
         }
     }
 
     pub fn cursor_icon(&self) -> CursorIcon {
-        let deleted = self.lifecycle == LifecycleFilter::Live
-            && !self.filters.active()
-            && self.page.hits.is_empty()
-            && !self.query.is_empty()
-            && self.empty_page_is_verdict()
-            && self
-                .deleted_pages_rect()
-                .contains(self.pointer.0, self.pointer.1);
-        let profile_workspaces = self.lifecycle == LifecycleFilter::Live
-            && !self.filters.active()
-            && self.page.hits.is_empty()
-            && !self.query.is_empty()
-            && self.empty_page_is_verdict()
-            && self
-                .profile_workspaces_rect()
-                .is_some_and(|rect| rect.contains(self.pointer.0, self.pointer.1));
-        let control = self.sort_rect().contains(self.pointer.0, self.pointer.1)
-            || (PROFILE_PICKER
-                && matches!(self.scope, SearchScope::Global)
-                && self
-                    .profiles_chip_rect()
-                    .contains(self.pointer.0, self.pointer.1))
-            || self
-                .scope_chip_rect()
-                .contains(self.pointer.0, self.pointer.1)
-            || (self.filters_resettable()
-                && self
-                    .reset_filters_rect()
-                    .contains(self.pointer.0, self.pointer.1))
-            || self
-                .popover()
-                .is_some_and(|popover| popover.contains(self.pointer.0, self.pointer.1))
-            || self
-                .recent_queries
-                .iter()
-                .take(RECENT_QUERY_LIMIT)
-                .enumerate()
-                .any(|(index, _)| {
-                    self.query.is_empty()
-                        && self.shows_recent_queries()
-                        && self
-                            .recent_query_rect(index)
-                            .contains(self.pointer.0, self.pointer.1)
-                });
+        let (x, y) = self.pointer;
         // Whole hit lane (wider than the drawn pill), and while a drag is held
         // even if the pointer leaves it.
-        if self.scroll_drag.is_some() || self.in_scrollbar_gutter(self.pointer.0, self.pointer.1) {
-            CursorIcon::NsResize
-        } else if (self.hover.is_some() && !self.replacing_results())
-            || self.offer.hover.is_some()
-            || deleted
-            || profile_workspaces
-            || control
-        {
-            koru_ui::cursor::PRESS
-        } else if self.query_rect().contains(self.pointer.0, self.pointer.1) {
-            CursorIcon::Text
-        } else {
-            CursorIcon::Default
+        if self.scroll_drag.is_some() || self.scrollbar().is_some_and(|bar| bar.in_gutter(x, y)) {
+            return CursorIcon::NsResize;
+        }
+        if self.popover().is_some_and(|popover| popover.contains(x, y)) {
+            return koru_ui::cursor::PRESS;
+        }
+        match self.target_at(x, y) {
+            Some(elements::QUERY_KEY) => CursorIcon::Text,
+            Some(_) => koru_ui::cursor::PRESS,
+            None => CursorIcon::Default,
         }
     }
 }

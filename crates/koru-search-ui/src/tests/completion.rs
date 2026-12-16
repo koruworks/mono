@@ -87,7 +87,7 @@ fn arrows_move_the_completion_and_not_the_results() {
     // **After typing, not before**: a keystroke resets the results
     // selection to the top, which is its own correct behaviour and would
     // otherwise be mistaken here for the popover moving it.
-    surface.list.selected = 2;
+    surface.selected = Some(Stop::Hit(2));
     assert_eq!(surface.menu_selected, Some(0));
 
     for _ in 0..2 {
@@ -98,7 +98,11 @@ fn arrows_move_the_completion_and_not_the_results() {
         ));
     }
     assert_eq!(surface.menu_selected, Some(2));
-    assert_eq!(surface.list.selected, 2, "the hit under Enter did not move");
+    assert_eq!(
+        surface.selected,
+        Some(Stop::Hit(2)),
+        "the hit under Enter did not move"
+    );
 }
 
 /// Moving the caret out of the token closes the list even though no
@@ -292,7 +296,7 @@ fn arrows_move_the_chooser_and_not_the_results() {
     // After typing, not before: a keystroke resets the results selection to
     // the top, which would otherwise be mistaken here for the popover
     // moving it.
-    surface.list.selected = 2;
+    surface.selected = Some(Stop::Hit(2));
     assert_eq!(surface.menu_selected, Some(0));
 
     for _ in 0..2 {
@@ -303,7 +307,11 @@ fn arrows_move_the_chooser_and_not_the_results() {
         ));
     }
     assert_eq!(surface.menu_selected, Some(2));
-    assert_eq!(surface.list.selected, 2, "the hit under Enter did not move");
+    assert_eq!(
+        surface.selected,
+        Some(Stop::Hit(2)),
+        "the hit under Enter did not move"
+    );
 }
 
 /// Moving the caret out of the filter closes the chooser even though no
@@ -323,7 +331,7 @@ fn the_tables_are_asked_for_once_and_narrowing_is_local() {
     let (reader, _responses, _requests, background) =
         reader::SearchReader::test_pair_with_background();
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
     surface.reader = Some(reader);
     surface.definitions = filters::digest(&a_scope_of_definitions());
 

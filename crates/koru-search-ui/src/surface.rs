@@ -72,7 +72,7 @@ impl SearchSurface {
         self.unavailable = warning;
         if self.unavailable.is_some() {
             self.page.hits.clear();
-            self.pending_replace = None;
+            self.set_replacing(None);
         }
         true
     }
@@ -156,7 +156,7 @@ impl SearchSurface {
     pub(crate) fn with_scope_at(scope: SearchScope, root: Option<std::path::PathBuf>) -> Self {
         let mut engine = TextEngine::new();
         let session = initial_session_state();
-        let query = TextInput::with_text(&mut engine, theme::role::row(), &session.query);
+        let query = TextInput::with_text(&mut engine, theme::role::ui(), &session.query);
         let reader = Self::start_reader(root);
         let catalog_ready = reader.is_none();
         let selected_profile = match &scope {
@@ -176,11 +176,14 @@ impl SearchSurface {
             next_cursor: None,
             include_ai: session.include_ai,
             ai_targets: HashMap::new(),
-            list: SelectableList::new(ROW_H),
+            selected: None,
+            column: 0,
+            scroll: 0.0,
+            hot: None,
+            laid: view::Laid::default(),
             viewport: (860.0, 620.0),
             engine,
             pointer: (0.0, 0.0),
-            hover: None,
             scope,
             lifecycle: LifecycleFilter::Live,
             archived_only: false,
@@ -192,10 +195,7 @@ impl SearchSurface {
             unavailable: None,
             host_warning: None,
             recent_queries: Vec::new(),
-            selected_recent_query: None,
             pinned: Vec::new(),
-            selected_pin: None,
-            pin_cursor: 0,
             filters: FilterState::default(),
             sort: session.sort,
             menu: SearchMenu::None,
@@ -212,8 +212,6 @@ impl SearchSurface {
             create_rows: Vec::new(),
             footer_chips: Vec::new(),
             places: Vec::new(),
-            selected_create: None,
-            hover_create: None,
             create: None,
             placeholder: None,
             tooltip: Tooltip::default(),
@@ -223,6 +221,8 @@ impl SearchSurface {
             request_seq: 0,
             pending_read: None,
             pending_replace: None,
+            replacing_since: None,
+            said_searching: false,
             pending_catalog: reader.is_some(),
             selection_restore: session.selection,
             reader,
@@ -239,6 +239,7 @@ impl SearchSurface {
             .take()
             .filter(|selection| selection.context == surface.selection_context());
         surface.refresh();
+        surface.lay_out();
         surface
     }
 
@@ -269,8 +270,9 @@ impl SearchSurface {
     /// row it was on; the hits keep their selection.
     pub fn set_create_rows(&mut self, rows: Vec<CreateRow>) {
         self.create_rows = rows;
-        self.selected_create = None;
-        self.hover_create = None;
+        if matches!(self.selected, Some(Stop::Create(_))) {
+            self.selected = None;
+        }
     }
 
     /// The host's places: listed first among the results while the query
@@ -301,98 +303,17 @@ impl SearchSurface {
     }
 
     pub(crate) fn paint(&mut self, canvas: &mut Scene, root: Affine, caret_on: bool) {
-        self.list.row_height = Self::density_row_height();
-        self.clamp_scroll();
-        let p = theme::p();
         scene::fill(
             canvas,
             root,
-            p.bg,
+            theme::p().bg,
             &scene::rect(0.0, 0.0, self.viewport.0, self.viewport.1),
         );
-        scene::fill(
-            canvas,
-            root,
-            p.bg,
-            &scene::rect(0.0, 0.0, self.results_width(), HEADER_H),
-        );
-        let outline = self.query_outline_rect();
-        scene::stroke(
-            canvas,
-            root,
-            p.panel_border,
-            theme::BORDER_W,
-            &scene::rrect(outline.x, outline.y, outline.w, outline.h, INPUT_RADIUS),
-        );
-        let icon_rect = self.search_icon_rect();
-        let icon = self.engine.icon_layout(icons::SEARCH, QUERY_ICON_SIZE);
-        scene::draw_layout_first_line(
-            canvas,
-            root,
-            &icon,
-            icon_rect.x,
-            icon_rect.y,
-            Some(p.text_dim),
-        );
-        let query_rect = self.query_rect();
-        let placeholder = match (&self.placeholder, &self.scope) {
-            (Some(words), _) => words.as_str(),
-            (None, SearchScope::Global) => "Search pages, tasks, comments, and workspaces",
-            (None, SearchScope::Workspace { .. }) => "Search this workspace",
-        };
-        let placeholder = placeholder.to_owned();
-        self.query.draw(
-            canvas,
-            root,
-            &mut self.engine,
-            query_rect,
-            // The document editor and Search must use the same caret quad.
-            // Baseline-clamping this field silently replaced the configured
-            // caret height, so one preference produced two different carets.
-            InputStyle::bare(theme::role::row()),
-            Some(placeholder.as_str()),
-            caret_on,
-        );
-        self.paint_header_controls(canvas, root);
-        // **No *Showing results for …* line** (owner, 2026-11-16). A typo's
-        // correction shows in the results themselves, where the corrected
-        // word is highlighted; a line announcing it pushed the list down as
-        // it came and went with each keystroke.
-
-        if self.warning_message().is_some() {
-            self.paint_availability_warning(canvas, root);
-        }
-
-        if self.create_shown() {
-            self.paint_create(canvas, root);
-        }
-        if self.unavailable.is_some() {
-            // The warning is the result state. Painting an empty page below it
-            // would falsely say that the query completed with no matches.
-        } else if self.query.is_empty() {
-            self.paint_landing(canvas, root);
-        } else if self.page.hits.is_empty() {
-            if let Some(heading) = self.indexing_heading() {
-                self.paint_indexing(
-                    canvas,
-                    root,
-                    &heading,
-                    "No matches yet — results appear as the index catches up.",
-                );
-            } else if let Some((heading, detail)) = self.reading_heading() {
-                self.paint_indexing(canvas, root, &heading, &detail);
-            } else {
-                self.paint_empty_results(canvas, root);
-            }
-        } else {
-            self.paint_results(canvas, root);
-        }
-        // At most one line, in whichever of its two positions fits.
-        self.paint_offer(canvas, root);
+        self.paint_tree(canvas, root, caret_on);
+        self.paint_exiting(canvas, root);
         if self.menu != SearchMenu::None {
             self.paint_popover(canvas, root);
         }
-        self.paint_footer(canvas, root);
         self.tooltip.draw(
             canvas,
             root,
@@ -404,7 +325,7 @@ impl SearchSurface {
 
     pub fn set_viewport(&mut self, w: f32, h: f32) {
         self.viewport = (w, h);
-        self.clamp_scroll();
+        self.lay_out();
     }
 
     pub fn invalidate(&mut self) {
@@ -452,7 +373,10 @@ impl SearchSurface {
                 self.offer.asked();
             }
         }
-        let changed = self.apply_ready_reads() || self.tooltip.maintain(now) || sliding;
+        let mut changed = self.apply_ready_reads() || self.tooltip.maintain(now) || sliding;
+        let searching = self.searching_for_long();
+        changed |= searching != self.said_searching;
+        self.said_searching = searching;
         if self.exiting.maintain(now) {
             self.exiting_hits.clear();
             return true;

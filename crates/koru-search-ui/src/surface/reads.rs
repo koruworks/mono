@@ -140,7 +140,7 @@ impl SearchSurface {
         if matches!(self.scope, SearchScope::Global) && !self.catalog_ready && self.reader.is_some()
         {
             self.pending_read = None;
-            self.pending_replace = Some(self.request_seq);
+            self.set_replacing(Some(self.request_seq));
             return;
         }
         if matches!(self.scope, SearchScope::Global) {
@@ -156,7 +156,7 @@ impl SearchSurface {
             // safe query is no query at all.
             if searchable.as_ref().is_none_or(Vec::is_empty) {
                 self.pending_read = None;
-                self.pending_replace = None;
+                self.set_replacing(None);
                 self.page.hits.clear();
                 self.page.next_offset = None;
                 self.next_cursor = None;
@@ -195,11 +195,18 @@ impl SearchSurface {
             .is_some_and(|reader| reader.request(seq, kind));
         self.pending_read = sent.then_some(seq);
         if replaces {
-            self.pending_replace = sent.then_some(seq);
+            self.set_replacing(sent.then_some(seq));
             if !sent {
                 self.page.hits.clear();
             }
         }
+    }
+
+    /// A read is replacing the list, or no longer is. The wait is counted from
+    /// the first of several in a row: typing on does not start it again.
+    pub(crate) fn set_replacing(&mut self, seq: Option<u64>) {
+        self.pending_replace = seq;
+        self.replacing_since = seq.map(|_| self.replacing_since.unwrap_or_else(Instant::now));
     }
 
     pub(crate) fn replacing_results(&self) -> bool {
@@ -260,11 +267,11 @@ impl SearchSurface {
                     refresh_after_catalog = !was_ready && matches!(self.scope, SearchScope::Global);
                 } else if matches!(self.scope, SearchScope::Global) {
                     self.unavailable = Some(
-                        "Search is unavailable — the workspace catalog is not answering."
+                        koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchCatalogDown)
                             .to_owned(),
                     );
                     self.page.hits.clear();
-                    self.pending_replace = None;
+                    self.set_replacing(None);
                 }
                 changed = true;
                 continue;
@@ -287,9 +294,6 @@ impl SearchSurface {
                     }
                     if let Some(recent_queries) = answer.recent_queries {
                         self.recent_queries = recent_queries;
-                        self.selected_recent_query = self
-                            .selected_recent_query
-                            .and_then(|index| (index < self.recent_query_count()).then_some(index));
                     }
                     if append {
                         self.page.hits.append(&mut page.hits);
@@ -299,7 +303,7 @@ impl SearchSurface {
                         self.page.request_seq = response.seq;
                     } else {
                         self.page = page;
-                        self.pending_replace = None;
+                        self.set_replacing(None);
                     }
                     keep_top_hit_per_target(&mut self.page.hits);
                     drop_hidden_kinds(&mut self.page.hits);
@@ -309,7 +313,7 @@ impl SearchSurface {
                     if self.selection_restore.is_some() {
                         continue_selection_restore = self.apply_selection_restore();
                     } else {
-                        self.ensure_current_selection_visible();
+                        self.reveal_selected();
                         self.remember_current_selection();
                     }
                     changed = true;
@@ -325,7 +329,8 @@ impl SearchSurface {
                     // ours, and the surface says which.
                     if store::unavailable(&error) {
                         self.unavailable = Some(
-                            "Search is unavailable — the Koru Store is not answering.".to_owned(),
+                            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchStoreDown)
+                                .to_owned(),
                         );
                     } else {
                         crate::search_debug!(
@@ -335,7 +340,7 @@ impl SearchSurface {
                         self.unavailable = None;
                     }
                     self.page.hits.clear();
-                    self.pending_replace = None;
+                    self.set_replacing(None);
                     changed = true;
                 }
                 SearchReadResult::Page { .. } => {}
@@ -366,9 +371,6 @@ impl SearchSurface {
                     }
                     if let Some(recent_queries) = answer.recent_queries {
                         self.recent_queries = recent_queries;
-                        self.selected_recent_query = self
-                            .selected_recent_query
-                            .and_then(|index| (index < self.recent_query_count()).then_some(index));
                     }
                     if append {
                         self.page.hits.append(&mut converted);
@@ -376,7 +378,7 @@ impl SearchSurface {
                     } else {
                         self.page.hits = converted;
                         self.ai_targets = targets;
-                        self.pending_replace = None;
+                        self.set_replacing(None);
                     }
                     self.next_cursor = answer.page.next_cursor;
                     self.page.next_offset = None;
@@ -394,7 +396,7 @@ impl SearchSurface {
                     if self.selection_restore.is_some() {
                         continue_selection_restore = self.apply_selection_restore();
                     } else {
-                        self.ensure_current_selection_visible();
+                        self.reveal_selected();
                         self.remember_current_selection();
                     }
                     changed = true;
@@ -405,7 +407,8 @@ impl SearchSurface {
                 } => {
                     if store::unavailable(&error) {
                         self.unavailable = Some(
-                            "Search is unavailable — the Koru API is not answering.".to_owned(),
+                            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchStoreDown)
+                                .to_owned(),
                         );
                     } else {
                         crate::search_debug!(
@@ -417,7 +420,7 @@ impl SearchSurface {
                     self.page.hits.clear();
                     self.ai_targets.clear();
                     self.next_cursor = None;
-                    self.pending_replace = None;
+                    self.set_replacing(None);
                     changed = true;
                 }
                 SearchReadResult::FederatedPage { .. } => {}
@@ -464,9 +467,7 @@ impl SearchSurface {
     pub(crate) fn search_archived_workspaces(&mut self) {
         self.scope = SearchScope::Global;
         self.archived_only = true;
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
-        self.selected_recent_query = None;
+        self.reset_selection();
         self.clear_selection_memory();
         self.filters.clear();
         self.menu = SearchMenu::None;
@@ -546,8 +547,7 @@ impl SearchSurface {
             LifecycleFilter::Live => LifecycleFilter::Trash,
             LifecycleFilter::Trash | LifecycleFilter::All => LifecycleFilter::Live,
         };
-        self.list.selected = 0;
-        self.list.scroll = 0.0;
+        self.reset_selection();
         self.clear_selection_memory();
         self.menu = SearchMenu::None;
         self.refresh();

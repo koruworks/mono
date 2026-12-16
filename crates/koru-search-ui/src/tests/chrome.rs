@@ -3,32 +3,29 @@
 //! The search box, sorting, the footer and the warning.
 
 use super::*;
+use crate::elements::{BODY_KEY, QUERY_KEY, SORT_KEY};
 use crate::menus::SORTS;
 
 #[test]
-fn input_outline_radius_is_concentric_with_the_search_surface() {
+fn the_search_bar_holds_the_glass_the_field_and_the_sort_on_one_line() {
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
 
-    assert_eq!(SURFACE_RADIUS, 8.0);
-    assert_eq!(INPUT_RADIUS, 4.0);
-    let outline = surface.query_outline_rect();
-    assert_eq!(outline, Rect::new(4.0, 4.0, 592.0, 36.0));
-
-    let icon = surface.search_icon_rect();
-    let input = surface.query_rect();
-    let sort = surface.sort_rect();
-    assert_eq!(icon.x - outline.x, 12.0);
-    assert_eq!(input.x + koru_ui::text_field::PAD, icon.x + icon.w + 12.0);
-    assert_eq!(outline.x + outline.w - (sort.x + sort.w), 12.0);
-    assert_eq!(input.y, outline.y);
-    assert_eq!(input.h, outline.h);
-    assert_eq!(icon.y + icon.h * 0.5, outline.y + outline.h * 0.5);
-    assert_eq!(sort.y + sort.h * 0.5, outline.y + outline.h * 0.5);
+    let frame = &surface.lay_out().frame;
+    let icon = frame.rect_of("Search icon").unwrap();
+    let field = frame.node(QUERY_KEY).unwrap().rect;
+    let sort = frame.node(SORT_KEY).unwrap().rect;
+    assert_eq!((icon.x, icon.w), (16.0, 16.0));
+    assert_eq!(field.x, icon.x + icon.w, "the field's own inset is the gap");
     assert_eq!(
-        (outline.h - theme::BORDER_W as f32 * 2.0 - theme::role::row().metrics.line_height) * 0.5,
-        8.0
+        field.h, HEADER_H,
+        "the whole height of the bar is the field"
     );
+    assert_eq!(field.x + field.w, sort.x);
+    assert_eq!(600.0 - (sort.x + sort.w), 10.0);
+    for control in [icon, sort] {
+        assert_eq!(control.y + control.h * 0.5, HEADER_H * 0.5);
+    }
 }
 
 /// The workspaces filter is the footer's scope chip now: nothing sits
@@ -36,34 +33,31 @@ fn input_outline_radius_is_concentric_with_the_search_surface() {
 #[test]
 fn the_scope_chip_is_at_the_footers_left_and_takes_no_row_of_its_own() {
     let mut surface = SearchSurface::new();
-    surface.pending_read = None;
-    surface.pending_replace = None;
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
 
-    // Widened or not, it is in the one place: pressing it changes its
-    // words and moves nothing.
     let chip = surface.scope_chip_rect();
-    assert_eq!(chip.x, PAD);
-    assert!(chip.y >= surface.viewport.1 - FOOTER_H);
-    assert!(chip.y + chip.h <= surface.viewport.1);
-    assert_eq!(surface.results_top(), HEADER_H + LANDING_INSET);
+    assert!(chip.y >= 400.0 - FOOTER_H);
+    assert!(chip.y + chip.h <= 400.0);
+    let body = surface.rect_of(BODY_KEY);
+    assert_eq!(body.y, HEADER_H + 1.0, "a hairline under the search bar");
 
-    // In one workspace there is no profile chip, and it leads the footer.
+    // Widened or not, it is in the one place: pressing it changes its words
+    // and moves nothing.
     surface.scope = SearchScope::Workspace {
         profile: ProfileId::new(),
         workspace: WorkspaceId::new(),
         name: "Koru".into(),
     };
-    assert_eq!(surface.scope_chip_rect().x, PAD);
+    surface.lay_out();
+    assert_eq!(surface.scope_chip_rect().x, chip.x);
 }
 
 #[test]
 fn global_profile_control_is_anchored_in_the_footer() {
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
 
     let profile = surface.profiles_chip_rect();
-    assert_eq!(profile.x, PAD);
     assert!(profile.y >= surface.viewport.1 - FOOTER_H);
     assert!(profile.y + profile.h <= surface.viewport.1);
 }
@@ -73,7 +67,7 @@ fn global_profile_control_is_anchored_in_the_footer() {
 fn footer_profile_control_opens_the_shared_picker_above_results() {
     let profile = ProfileId::new();
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
     surface.catalog = Catalog::for_test(Vec::new(), vec![(profile, "Steven".into())]);
     surface.selected_profile = Some(profile);
 
@@ -128,7 +122,7 @@ fn profile_picker_arrows_move_its_rows_instead_of_search_results() {
     );
     surface.selected_profile = Some(alpha);
     surface.page.hits = vec![hit(alpha, workspace, &a_node_id()); 3];
-    surface.list.selected = 1;
+    surface.selected = Some(Stop::Hit(1));
     surface.open_menu(SearchMenu::Profiles);
 
     assert!(surface.key(
@@ -138,7 +132,8 @@ fn profile_picker_arrows_move_its_rows_instead_of_search_results() {
     ));
     assert_eq!(surface.menu_selected, Some(1));
     assert_eq!(
-        surface.list.selected, 1,
+        surface.selected_hit(),
+        Some(1),
         "the result selection did not move"
     );
 
@@ -163,7 +158,7 @@ fn profile_picker_arrows_move_its_rows_instead_of_search_results() {
 #[test]
 fn a_long_profile_picker_is_capped_at_300() {
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 600.0);
+    surface.set_viewport(600.0, 600.0);
     surface.catalog = Catalog::for_test(
         Vec::new(),
         (0..20)
@@ -194,7 +189,7 @@ fn profile_picker_blocks_pointer_state_and_clicks_from_results_beneath_it() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
     set_query(&mut surface, "result");
     with_catalog(&mut surface, profile, workspace);
     surface.page.hits = vec![hit(profile, workspace, &a_node_id()); 10];
@@ -203,18 +198,17 @@ fn profile_picker_blocks_pointer_state_and_clicks_from_results_beneath_it() {
     let picker = surface.popover().expect("profile picker");
     let x = picker.rect.x + picker.rect.w * 0.5;
     let y = picker.rect.y + picker.rect.h * 0.5;
-    assert!(surface.results_rect().contains(x, y));
-    surface.hover = Some(0);
+    surface.lay_out();
+    assert!(surface.rect_of(BODY_KEY).contains(x, y));
+    surface.hot = surface.target_at(x, y);
+    assert!(surface.hot.is_some());
 
     assert!(surface.mouse_move(x, y));
-    assert_eq!(
-        surface.hover, None,
-        "a result still reacted under the picker"
-    );
+    assert_eq!(surface.hot, None, "a result still reacted under the picker");
 
     // Dismissing the picker over a result consumes that same press.
     let dismiss_x = surface.viewport.0 - 4.0;
-    let dismiss_y = surface.results_top() + 4.0;
+    let dismiss_y = HEADER_H + 4.0;
     assert!(!picker.rect.contains(dismiss_x, dismiss_y));
     assert!(surface.mouse_down(dismiss_x, dismiss_y, false));
     assert_eq!(surface.menu, SearchMenu::None);
@@ -241,6 +235,7 @@ fn the_sort_chip_names_every_sort_at_one_width() {
     let query_right = surface.query_rect().x + surface.query_rect().w;
     for (sort, _, chip) in SORTS {
         surface.sort = sort;
+        surface.lay_out();
         assert_eq!(sort_glyph(sort), chip);
         assert_eq!(surface.sort_rect().w, width);
         assert_eq!(surface.query_rect().x + surface.query_rect().w, query_right);
@@ -271,7 +266,7 @@ fn every_sort_row_chooses_the_sort_it_shows() {
         surface.open_menu(SearchMenu::Sort);
         assert_eq!(surface.menu_row_count(), SORTS.len());
         surface.activate_popover_row(row);
-        assert_eq!(surface.sort, sort, "row {row} is labelled {label}");
+        assert_eq!(surface.sort, sort, "row {row} is labelled {label:?}");
     }
 }
 
@@ -280,12 +275,13 @@ fn every_sort_row_chooses_the_sort_it_shows() {
 #[test]
 fn the_scope_chip_and_ctrl_space_toggle_the_scope() {
     let mut surface = SearchSurface::new();
-    surface.viewport = (600.0, 400.0);
+    surface.set_viewport(600.0, 400.0);
     surface.scope = SearchScope::Workspace {
         profile: ProfileId::new(),
         workspace: WorkspaceId::new(),
         name: "Koru".into(),
     };
+    surface.lay_out();
     let chip = surface.scope_chip_rect();
     surface.mouse_down(chip.x + 4.0, chip.y + 4.0, false);
     assert_eq!(surface.scope, SearchScope::Global);
@@ -293,6 +289,7 @@ fn the_scope_chip_and_ctrl_space_toggle_the_scope() {
 
     // Pressed again it narrows back to where it was opened, as
     // Ctrl+Space does.
+    surface.lay_out();
     let chip = surface.scope_chip_rect();
     surface.mouse_down(chip.x + 4.0, chip.y + 4.0, false);
     assert!(matches!(surface.scope, SearchScope::Workspace { .. }));
@@ -303,7 +300,7 @@ fn the_scope_chip_and_ctrl_space_toggle_the_scope() {
 
     // Opened wide, there is nowhere to narrow to: the chip is the filter.
     let mut wide = SearchSurface::new();
-    wide.viewport = (600.0, 400.0);
+    wide.set_viewport(600.0, 400.0);
     let chip = wide.scope_chip_rect();
     wide.mouse_down(chip.x + 4.0, chip.y + 4.0, false);
     assert_eq!(wide.menu, SearchMenu::Workspaces);
@@ -314,16 +311,19 @@ fn an_availability_warning_reserves_a_banner_and_clears_stale_results() {
     let mut surface = SearchSurface::new();
     set_query(&mut surface, "roadmap");
     surface.page.hits = vec![hit(ProfileId::new(), WorkspaceId::new(), &a_node_id())];
-    let before = surface.results_top();
+    surface.lay_out();
+    let before = surface.rect_of(BODY_KEY).y;
 
     assert!(surface.set_availability_warning(Some("Store unavailable".into())));
     assert_eq!(surface.availability_warning(), Some("Store unavailable"));
-    assert_eq!(surface.results_top(), before + WARNING_H);
+    surface.lay_out();
+    assert_eq!(surface.rect_of(BODY_KEY).y, before + WARNING_H);
     assert!(surface.page.hits.is_empty());
     assert!(!surface.set_availability_warning(Some("Store unavailable".into())));
 
     assert!(surface.set_availability_warning(None));
-    assert_eq!(surface.results_top(), before);
+    surface.lay_out();
+    assert_eq!(surface.rect_of(BODY_KEY).y, before);
 }
 
 #[test]

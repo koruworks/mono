@@ -3,6 +3,7 @@
 //! Which workspaces and profile a search covers.
 
 use super::*;
+use crate::view::{Elsewhere, Press};
 
 #[test]
 fn workspace_surface_scopes_queries_to_that_one_workspace() {
@@ -133,11 +134,9 @@ fn archived_fallback_searches_only_live_archived_workspaces() {
         vec![],
     );
     surface.selected_profile = Some(owner);
-    let rect = surface
-        .archived_workspaces_rect()
-        .expect("archived fallback");
+    let (x, y) = middle_of(&mut surface, Press::Elsewhere(Elsewhere::Archived));
 
-    assert!(surface.mouse_down(rect.x + 2.0, rect.y + 2.0, false));
+    assert!(surface.mouse_down(x, y, false));
     assert_eq!(surface.query.raw_text(), "missing");
     assert!(surface.archived_only);
     let query = surface.search_query(0);
@@ -221,9 +220,9 @@ fn no_result_action_switches_to_deleted_pages() {
     let mut surface = SearchSurface::new();
     set_query(&mut surface, "missing");
     surface.page.hits.clear();
-    let rect = surface.deleted_pages_rect();
+    let (x, y) = middle_of(&mut surface, Press::Elsewhere(Elsewhere::Deleted));
 
-    assert!(surface.mouse_down(rect.x + 2.0, rect.y + 2.0, false));
+    assert!(surface.mouse_down(x, y, false));
     assert_eq!(surface.lifecycle, LifecycleFilter::Trash);
 }
 
@@ -243,9 +242,9 @@ fn workspace_no_result_action_expands_to_its_profile_without_clearing_query() {
     );
     set_query(&mut surface, "emoji");
     surface.page.hits.clear();
-    let rect = surface.profile_workspaces_rect().expect("workspace action");
+    let (x, y) = middle_of(&mut surface, Press::Elsewhere(Elsewhere::AllWorkspaces));
 
-    assert!(surface.mouse_down(rect.x + 2.0, rect.y + 2.0, false));
+    assert!(surface.mouse_down(x, y, false));
     assert_eq!(surface.query.raw_text(), "emoji");
     assert_eq!(surface.workspace_scope(), None);
     assert_eq!(surface.selected_profile, Some(profile));

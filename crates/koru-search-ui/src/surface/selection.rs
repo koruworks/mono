@@ -39,14 +39,11 @@ impl SearchSurface {
     }
 
     pub(crate) fn selection_snapshot(&self) -> Option<state::SearchSessionSelection> {
-        if self.selected_recent_query.is_some() {
-            return None;
-        }
-        let hit = self.page.hits.get(self.list.selected)?;
+        let index = self.selected_hit()?;
         Some(state::SearchSessionSelection {
             context: self.selection_context(),
-            hit_key: hit_key(hit),
-            index: self.list.selected,
+            hit_key: hit_key(self.page.hits.get(index)?),
+            index,
         })
     }
 
@@ -57,28 +54,6 @@ impl SearchSurface {
     pub(crate) fn clear_selection_memory(&mut self) {
         self.selection_restore = None;
         remember_session_selection(None);
-    }
-
-    pub(crate) fn ensure_current_selection_visible(&mut self) {
-        if self.query.is_empty() {
-            let opened = self.landing_opened_count();
-            if let Some(_recent) = self.selected_recent_query {
-                self.ensure_landing_selection_visible();
-            } else if opened > 0 {
-                self.list.selected = self.list.selected.min(opened - 1);
-                self.ensure_landing_selection_visible();
-            } else {
-                self.list.selected = 0;
-                self.clamp_scroll();
-            }
-        } else {
-            self.list.selected = self
-                .list
-                .selected
-                .min(self.page.hits.len().saturating_sub(1));
-            self.list
-                .ensure_visible(self.page.hits.len(), self.results_height());
-        }
     }
 
     pub(crate) fn prepare_selection_restore(&mut self) {
@@ -100,64 +75,18 @@ impl SearchSurface {
             .iter()
             .position(|hit| hit_key(hit) == selection.hit_key)
         {
-            self.list.selected = index;
+            self.selected = Some(Stop::Hit(index));
         } else if selection.index >= self.page.hits.len()
             && (self.next_cursor.is_some() || self.page.next_offset.is_some())
         {
             self.selection_restore = Some(selection);
             return true;
         } else {
-            self.list.selected = selection.index.min(self.page.hits.len().saturating_sub(1));
+            self.selected = Some(Stop::Hit(selection.index));
         }
-        self.ensure_current_selection_visible();
+        self.reveal_selected();
         self.remember_current_selection();
         false
-    }
-
-    pub(crate) fn move_selection(&mut self, delta: isize) -> bool {
-        if self.query.is_empty() {
-            return self.move_landing_selection(delta);
-        }
-        // The CREATE rows are above the hits and the arrows walk both as one
-        // column: Up from the first hit lands on the last CREATE row, Down
-        // from the last CREATE row on the first hit.
-        if self.create_shown() {
-            let last = self.create_rows.len() - 1;
-            match self.selected_create {
-                Some(row) if delta > 0 => {
-                    if row < last {
-                        self.selected_create = Some(row + 1);
-                    } else if !self.page.hits.is_empty() {
-                        self.selected_create = None;
-                        self.list.selected = 0;
-                    }
-                    return true;
-                }
-                Some(row) => {
-                    self.selected_create = Some(row.saturating_sub(1));
-                    return true;
-                }
-                None if delta < 0 && self.list.selected == 0 => {
-                    self.selected_create = Some(last);
-                    return true;
-                }
-                None if delta > 0 && self.page.hits.is_empty() => {
-                    self.selected_create = Some(0);
-                    return true;
-                }
-                None => {}
-            }
-        }
-        let changed = self
-            .list
-            .step(delta, self.page.hits.len(), self.results_height());
-        if delta > 0 && self.list.selected.saturating_add(5) >= self.page.hits.len() {
-            self.load_more();
-        }
-        if changed {
-            self.remember_current_selection();
-        }
-        changed
     }
 
     pub(crate) fn request_open(&mut self, disposition: Disposition) {
@@ -174,15 +103,9 @@ impl SearchSurface {
         if self.replacing_results() {
             return;
         }
-        if self.create_shown() {
-            // The row the keyboard is on; with nothing found, `↵` on the typed
-            // text means the first thing it could become.
-            let row = match self.selected_create {
-                Some(row) => Some(row),
-                None if self.page.hits.is_empty() => Some(0),
-                None => None,
-            };
-            if let Some(row) = row {
+        let hit = match self.current_stop() {
+            Some(Stop::Hit(index)) => &self.page.hits[index],
+            Some(Stop::Create(row)) => {
                 self.create = Some(Create {
                     row,
                     query: self.query.raw_text().trim().to_owned(),
@@ -190,21 +113,12 @@ impl SearchSurface {
                 });
                 return;
             }
-        }
-        if self.query.is_empty()
-            && let Some(index) = self.selected_pin
-        {
-            self.activate_pin(index, disposition);
-            return;
-        }
-        if self.query.is_empty()
-            && let Some(index) = self.selected_recent_query
-        {
-            self.activate_recent_query(index);
-            return;
-        }
-        let Some(hit) = self.page.hits.get(self.list.selected) else {
-            return;
+            Some(Stop::Pin(index)) => return self.activate_pin(index, disposition),
+            Some(Stop::RecentQuery(index)) => {
+                self.activate_recent_query(index);
+                return;
+            }
+            None => return,
         };
         if let Some(&(chat, message, block, profile)) = self.ai_targets.get(&hit_key(hit)) {
             self.target = Some(Target::Chat {

@@ -245,8 +245,8 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 390 |
-| domain crate lib.rs modules | 294 |
+| domain crate source files | 394 |
+| domain crate lib.rs modules | 296 |
 | domain crate lib.rs public modules | 127 |
 | domain crate modules excluded | 101 |
 | app crates baselined | 5 |
@@ -275,10 +275,10 @@ batch's counts.
 | kind: app-local | 60 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2476 |
+| symbols | 2477 |
 | symbols with typed recipes | 22 |
-| inspector identities | 57 |
-| inspector identity registration sites | 61 |
+| inspector identities | 55 |
+| inspector identity registration sites | 59 |
 | disposition: story exists | 21 |
 | disposition: no story yet | 193 |
 | disposition: nonvisual | 63 |
@@ -286,14 +286,14 @@ batch's counts.
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
 | symbol story: no story yet | 438 |
-| symbol story: nonvisual | 1719 |
+| symbol story: nonvisual | 1720 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2424 |
+| A2UI: not supported | 2425 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -2673,6 +2673,14 @@ story forces them.
   control while it has four options or fewer *and* they fit the properties
   column in the display language; the split button's four tones do not in
   French and are a dropdown there.
+
+## The Launcher on the element layer (2026-12-16)
+
+`C-SEARCH-SURFACE` no longer registers component identities of its own. The
+surface is one element tree (`koru-search-ui/src/elements.rs`), so *Reading
+offer* and what *Search scope chip* was (*Search scope*) are element names
+under `Launcher` in the inspector, beside the search bar, the list and its
+rows.
 
 ## Keeping the inventory true
 

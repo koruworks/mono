@@ -25,11 +25,12 @@
 //! whatever a node is to *it*, and refuses the navigation if it cannot.
 
 use std::collections::HashMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod catalog;
 mod chrome;
 mod due_picker;
+mod elements;
 mod entity_search;
 mod filters;
 mod host;
@@ -40,14 +41,15 @@ mod metrics;
 mod modal;
 mod offer;
 mod reader;
-mod result_layout;
 mod results;
 mod row_text;
 mod scope;
 mod session;
 mod state;
+mod stops;
 mod store;
 mod surface;
+mod view;
 
 use catalog::Catalog;
 pub use entity_search::{EntityDocument, EntitySearch, EntitySearchUpdate, EntityWorkspace};
@@ -65,19 +67,19 @@ pub use offer::{LineAction, LineView, import_summary, install_line};
 #[cfg(test)]
 use reader::SearchReadResponse;
 use reader::{SearchReadKind, SearchReadResult, SearchReader};
-use result_layout::ResultContent;
-use results::ai_display_hit;
+use results::{ai_display_hit, relative_age};
 use scope::SearchScope;
 use session::*;
 pub use state::persist_choices_in;
 use state::{
     DEFAULT_SORT, FilterState, SearchMenu, drop_hidden_kinds, hit_key, keep_top_hit_per_target,
 };
+use stops::Stop;
 
 use koru_ai_core::{ChatId, MessageBlockId, MessageId};
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
-use koru_draw::{icons, inspect, scene, split_leading_emoji, theme};
+use koru_draw::{icons, scene, split_leading_emoji, theme};
 use koru_store_core::ids::{DocumentId, ProfileId, WorkspaceId};
 // **The store's vocabulary, not the app's.** These used to come from
 // the app's own search crate, since deleted: an index it owned became an
@@ -86,9 +88,8 @@ use koru_api_client::{RecentQuery, SearchHit, SearchPage, SearchQuery};
 use koru_store_wire::search::{
     Lifecycle, LifecycleFilter, SearchFacet, SearchFacets, SearchSort, field,
 };
-use koru_ui::highlighted_text::{Span, draw_highlighted_line};
+use koru_ui::highlighted_text::Span;
 use koru_ui::profile_picker;
-use koru_ui::selectable_list::{ListScrollbar, SelectableList};
 use koru_ui::text_input::{InputStyle, TextInput};
 use koru_ui::{ExitList, PopoverAlign, PopoverShell, Tooltip, TooltipContent};
 use koru_window::WindowRequest;
@@ -138,11 +139,20 @@ pub struct SearchSurface {
     next_cursor: Option<String>,
     include_ai: bool,
     ai_targets: HashMap<String, (ChatId, MessageId, MessageBlockId, Option<ProfileId>)>,
-    list: SelectableList,
+    /// Where the keyboard was put; [`SearchSurface::current_stop`] says where
+    /// it is.
+    selected: Option<Stop>,
+    /// The place in a line of several that the up and down arrows come back to.
+    column: usize,
+    /// How far the list is scrolled.
+    scroll: f32,
+    /// The target under the pointer.
+    hot: Option<koru_draw::el::Key>,
+    /// The surface as it was last laid out.
+    laid: view::Laid,
     viewport: (f32, f32),
     engine: TextEngine,
     pointer: (f32, f32),
-    hover: Option<usize>,
     scope: SearchScope,
     lifecycle: LifecycleFilter,
     /// Global search normally leaves archived workspaces out. The no-result
@@ -178,10 +188,7 @@ pub struct SearchSurface {
     /// Store recovery must not clear this independently owned message.
     host_warning: Option<String>,
     recent_queries: Vec<RecentQuery>,
-    selected_recent_query: Option<usize>,
     pinned: Vec<(String, DocumentId, WorkspaceId, bool)>,
-    selected_pin: Option<usize>,
-    pin_cursor: usize,
     filters: FilterState,
     sort: SearchSort,
     menu: SearchMenu,
@@ -223,15 +230,12 @@ pub struct SearchSurface {
     /// the results list so an open profile picker cannot move the result that
     /// Enter would otherwise open.
     menu_selected: Option<usize>,
-    /// The host's CREATE rows, drawn first while there is a query.
+    /// The host's CREATE rows, drawn after the results while there is a query.
     create_rows: Vec<CreateRow>,
     /// The host's footer chips, drawn instead of the hint line when any.
     footer_chips: Vec<FooterChip>,
     /// The host's places ([`Place`]).
     places: Vec<Place>,
-    /// The CREATE row the keyboard is on, if it is on one rather than a hit.
-    selected_create: Option<usize>,
-    hover_create: Option<usize>,
     /// What `↵` on a CREATE row asked for, until the host takes it.
     create: Option<Create>,
     /// The host's words in the empty box, over the surface's own.
@@ -243,6 +247,10 @@ pub struct SearchSurface {
     request_seq: u64,
     pending_read: Option<u64>,
     pending_replace: Option<u64>,
+    /// Since when the rows on screen have been an older answer's.
+    replacing_since: Option<Instant>,
+    /// The footer says *Searching…*.
+    said_searching: bool,
     /// The lifecycle catalog is read on the background channel. While it is
     /// pending the standalone agent window still needs a maintenance wake,
     /// even though no search page can safely be requested yet.
