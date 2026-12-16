@@ -10,7 +10,7 @@ use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::tokens::{Profile, Space};
 
-use crate::{BUTTON_H, COMPOSER_PAD_TOP, COMPOSER_TEXT_GAP};
+use crate::{BUTTON_H, COMPOSER_PAD_TOP, COMPOSER_STACKED_TEXT_PAD_TOP, COMPOSER_TEXT_GAP};
 
 const CONTROL_GAP: f32 = Space::S2.px(Profile::Desktop);
 
@@ -103,7 +103,12 @@ pub(crate) fn layout_with_controls(
     right: RightControls<'_>,
     review: Option<(&str, f32)>,
 ) -> Shell {
-    let text_region = COMPOSER_PAD_TOP + text_height + COMPOSER_TEXT_GAP;
+    let text_pad_top = if !inline && band_height == 0.0 {
+        COMPOSER_STACKED_TEXT_PAD_TOP
+    } else {
+        COMPOSER_PAD_TOP
+    };
+    let text_region = text_pad_top + text_height + COMPOSER_TEXT_GAP;
     let model_w = match right {
         RightControls::Idle { .. } => BUTTON_H + 8.0,
         RightControls::Pill { .. } => 0.0,

@@ -319,6 +319,11 @@ const COMPOSER_TOOLBAR_H: f32 = BUTTON_H;
 /// chrome field padding, 7 px, which left the words flush with the border.
 const COMPOSER_PAD_X: f32 = 12.0;
 const COMPOSER_PAD_TOP: f32 = 6.0;
+/// Stacked (two-row) composer text insets: double top breathing room and wider
+/// horizontal inset so the first line stays comfortably clear of the 18 px
+/// rounded top corners while the toolbar row below keeps `COMPOSER_PAD_X`.
+const COMPOSER_STACKED_TEXT_PAD_X: f32 = 16.0;
+const COMPOSER_STACKED_TEXT_PAD_TOP: f32 = 12.0;
 const COMPOSER_TEXT_GAP: f32 = 6.0;
 const COMPOSER_PAD_BOTTOM: f32 = 8.0;
 /// Bottom breathing room beneath the docked composer pill.
@@ -3494,6 +3499,11 @@ impl ChatSurface {
         if let Some(handled) = self.picker_mouse_down(x, y) {
             return handled;
         }
+        // The Routine filter / Clear all popover floats over the conversation
+        // and composer: its rows take the press, and a press outside closes it.
+        if let Some(handled) = self.review_menu_press(x, y) {
+            return handled;
+        }
         if let Some(handled) = self.strip_mouse_down(x, y) {
             return handled;
         }
@@ -3952,6 +3962,7 @@ impl ChatSurface {
             changed = true;
         }
         changed |= self.close_microphones();
+        changed |= self.dismiss_review_menu();
         if self.destination_open.take().is_some() {
             changed = true;
         }
@@ -7641,18 +7652,35 @@ impl ChatSurface {
             && !self.dictating_compact_with_draft()
             && compact_width >= 80.0
             && self.composer.fits_single_line(compact_width);
+        let band = self.strip_band();
+        let text_pad_x = if inline {
+            COMPOSER_PAD_X
+        } else {
+            COMPOSER_STACKED_TEXT_PAD_X
+        };
+        let text_pad_top = if !inline && band == 0.0 {
+            COMPOSER_STACKED_TEXT_PAD_TOP
+        } else {
+            COMPOSER_PAD_TOP
+        };
+        let stacked_available = (width - text_pad_x * 2.0).max(1.0);
         // One to eight visual lines of the composer's own text, then it
         // scrolls — measured by the editor at this width.
         let text_h = self
             .composer
             .text_height(
-                if inline { compact_width } else { available }.max(1.0),
+                if inline {
+                    compact_width
+                } else {
+                    stacked_available
+                }
+                .max(1.0),
                 COMPOSER_MIN_LINES,
                 COMPOSER_MAX_LINES,
             )
             .ceil();
-        let height = self.strip_band()
-            + COMPOSER_PAD_TOP
+        let height = band
+            + text_pad_top
             + text_h
             + COMPOSER_TEXT_GAP
             + if inline { 0.0 } else { COMPOSER_TOOLBAR_H }
@@ -7705,7 +7733,8 @@ impl ChatSurface {
             self.viewport.w,
             (text.y + text.h - top).max(1.0),
         );
-        self.composer.place(text, panels);
+        self.composer
+            .place_with_padding(text, panels, text_pad_x, text_pad_top);
         rect
     }
 
@@ -9011,6 +9040,7 @@ impl ChatSurface {
         {
             self.response_menu = None;
             self.response_menu_anchor = None;
+            self.dismiss_review_menu();
             self.suppress_composer_dwell(ComposerDwellTarget::Microphone);
             self.dictation.tooltip_clear();
             return if self.microphone_panel_open() {
@@ -9025,12 +9055,22 @@ impl ChatSurface {
         {
             self.response_menu = None;
             self.response_menu_anchor = None;
+            self.dismiss_review_menu();
             self.suppress_composer_dwell(ComposerDwellTarget::ApprovalMode);
             return if self.approval_mode_open {
                 self.close_approval_modes()
             } else {
                 self.open_approval_modes()
             };
+        }
+        if !self.dictating()
+            && self
+                .composer_shell
+                .as_ref()
+                .and_then(|shell| shell.review())
+                .is_some_and(|review| review.contains(x, y))
+        {
+            return self.review_pill_context_menu();
         }
         false
     }
@@ -9051,6 +9091,7 @@ impl ChatSurface {
             || self.tool_access_open
             || self.tool_mode_open
             || self.destination_open.is_some()
+            || self.review_menu_open()
         {
             return None;
         }
@@ -16596,7 +16637,7 @@ mod tests {
             grown
                 <= line * COMPOSER_MAX_LINES as f32
                     + gaps
-                    + COMPOSER_PAD_TOP
+                    + COMPOSER_STACKED_TEXT_PAD_TOP
                     + COMPOSER_TEXT_GAP
                     + COMPOSER_TOOLBAR_H
                     + COMPOSER_PAD_BOTTOM

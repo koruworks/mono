@@ -263,6 +263,9 @@ pub struct ChatComposer {
     extras: ExtraSection,
     /// The box the text sits in, in host coordinates, padding included.
     text: Rect,
+    /// Active horizontal and top padding inside [`Self::text`].
+    pad_x: f32,
+    pad_top: f32,
     /// Where host coordinates put the editor's view origin.
     origin: (f32, f32),
     open_request: Option<koru_link::KoruLink>,
@@ -321,6 +324,8 @@ impl ChatComposer {
             recent_documents: Vec::new(),
             extras: ExtraSection::default(),
             text: Rect::new(0.0, 0.0, 1.0, 1.0),
+            pad_x: PAD_X,
+            pad_top: PAD_TOP,
             origin: (0.0, 0.0),
             open_request: None,
             bot_faces: std::collections::HashMap::new(),
@@ -513,10 +518,10 @@ impl ChatComposer {
     /// status rows align with the editor's first line.
     pub(crate) fn inner_rect(&self) -> Rect {
         Rect::new(
-            self.text.x + PAD_X,
-            self.text.y + PAD_TOP,
-            (self.text.w - 2.0 * PAD_X).max(1.0),
-            (self.text.h - PAD_TOP - PAD_BOTTOM).max(1.0),
+            self.text.x + self.pad_x,
+            self.text.y + self.pad_top,
+            (self.text.w - 2.0 * self.pad_x).max(1.0),
+            (self.text.h - self.pad_top - PAD_BOTTOM).max(1.0),
         )
     }
 
@@ -999,12 +1004,26 @@ impl ChatComposer {
 
     /// Place the editor in `text` (host coordinates, padding included), with
     /// `panels` the room its picker may float in.
+    #[cfg(test)]
     pub(crate) fn place(&mut self, text: Rect, panels: Rect) {
+        self.place_with_padding(text, panels, PAD_X, PAD_TOP);
+    }
+
+    /// Place the editor in `text` using explicit horizontal and top padding
+    /// (stacked composers use wider top/side insets than single-line inline
+    /// composers so text clears the rounded top corners).
+    pub(crate) fn place_with_padding(
+        &mut self,
+        text: Rect,
+        panels: Rect,
+        pad_x: f32,
+        pad_top: f32,
+    ) {
         let inner = Rect::new(
-            text.x + PAD_X,
-            text.y + PAD_TOP,
-            (text.w - 2.0 * PAD_X).max(1.0),
-            (text.h - PAD_TOP - PAD_BOTTOM).max(1.0),
+            text.x + pad_x,
+            text.y + pad_top,
+            (text.w - 2.0 * pad_x).max(1.0),
+            (text.h - pad_top - PAD_BOTTOM).max(1.0),
         );
         // Center the visible letters, not the font's asymmetric line box.
         // The shared origin also moves the placeholder, caret and hit targets.
@@ -1024,6 +1043,8 @@ impl ChatComposer {
             panels: Rect::new(panels.x - origin.0, panels.y - origin.1, panels.w, panels.h),
         };
         self.text = text;
+        self.pad_x = pad_x;
+        self.pad_top = pad_top;
         self.origin = origin;
         self.editor.view.embedded = Some(embedded);
         let (w, h) = self.editor.view.viewport;
