@@ -449,6 +449,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/catalog.rs"),
     ),
     (
+        "crates/koru-search-ui/src/chrome.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/chrome.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/debug.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/debug.rs"),
     ),
@@ -465,8 +469,28 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/filters.rs"),
     ),
     (
+        "crates/koru-search-ui/src/host.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/host.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/input.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/input.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/landing.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/landing.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/lib.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/lib.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/menus.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/menus.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/metrics.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/metrics.rs"),
     ),
     (
         "crates/koru-search-ui/src/modal.rs",
@@ -477,12 +501,20 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/offer.rs"),
     ),
     (
+        "crates/koru-search-ui/src/offer/band.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/offer/band.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/reader.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/reader.rs"),
     ),
     (
         "crates/koru-search-ui/src/result_layout.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/result_layout.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/results.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/results.rs"),
     ),
     (
         "crates/koru-search-ui/src/row_text.rs",
@@ -493,12 +525,32 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/scope.rs"),
     ),
     (
+        "crates/koru-search-ui/src/session.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/session.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/state.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/state.rs"),
     ),
     (
         "crates/koru-search-ui/src/store.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/store.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/surface.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/surface.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/surface/completion.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/surface/completion.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/surface/reads.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/surface/reads.rs"),
+    ),
+    (
+        "crates/koru-search-ui/src/surface/selection.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/surface/selection.rs"),
     ),
     (
         "crates/koru-settings-ui/src/action.rs",
@@ -1890,12 +1942,23 @@ pub(super) const CRATES: &[Crate] = &[
                     "data: the workspace and profile catalog the surface reads from the store (GET /v1/workspaces and /v1/profiles) to scope queries by profile and lifecycle; every item is pub(super)",
                 ),
             ),
+            ("chrome", Module::Records(&["C-SEARCH-SURFACE"])),
             ("due_picker", Module::Records(&["C-SEARCH-SURFACE"])),
             ("entity_search", Module::Records(&["H-ENTITY-SEARCH"])),
             (
                 "filters",
                 Module::Excluded(
                     "private helper: the /key attribute-filter grammar the query box parses and splits into wire filters; every item is pub(crate), no painter",
+                ),
+            ),
+            ("host", Module::Records(&["C-SEARCH-SURFACE"])),
+            ("input", Module::Records(&["C-SEARCH-SURFACE"])),
+            ("landing", Module::Records(&["C-SEARCH-SURFACE"])),
+            ("menus", Module::Records(&["C-SEARCH-SURFACE"])),
+            (
+                "metrics",
+                Module::Excluded(
+                    "the surface's own sizes; the one public item is its corner radius",
                 ),
             ),
             ("modal", Module::Records(&["C-SEARCH-MODAL"])),
@@ -1907,6 +1970,7 @@ pub(super) const CRATES: &[Crate] = &[
                 ),
             ),
             ("result_layout", Module::Records(&["C-SEARCH-SURFACE"])),
+            ("results", Module::Records(&["C-SEARCH-SURFACE"])),
             (
                 "row_text",
                 Module::Excluded(
@@ -1914,6 +1978,12 @@ pub(super) const CRATES: &[Crate] = &[
                 ),
             ),
             ("scope", Module::Records(&["C-SEARCH-SURFACE"])),
+            (
+                "session",
+                Module::Excluded(
+                    "data: what a search remembers until Koru is closed; every item is pub(crate)",
+                ),
+            ),
             (
                 "state",
                 Module::Excluded(
@@ -1926,6 +1996,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "io: the store client handle the reader threads share, with re-discovery on failure; every item is pub(super)",
                 ),
             ),
+            ("surface", Module::Records(&["C-SEARCH-SURFACE"])),
             (
                 "debug",
                 Module::Excluded(

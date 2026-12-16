@@ -69,6 +69,8 @@
 //! Escape leaves the line without clearing the query. Anything else gives the
 //! keyboard back and is handled as it would have been.
 
+mod band;
+
 use std::time::{Duration, Instant};
 
 use koru_i18n::{Key, Lang, fill, number, t};

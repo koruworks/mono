@@ -10,9 +10,10 @@ use super::*;
 const OWNER: &str = "koru-search-ui";
 
 const ENTITY_SEARCH: &str = "crates/koru-search-ui/src/entity_search.rs";
-const LIB: &str = "crates/koru-search-ui/src/lib.rs";
+const HOST: &str = "crates/koru-search-ui/src/host.rs";
 const MODAL: &str = "crates/koru-search-ui/src/modal.rs";
 const OFFER: &str = "crates/koru-search-ui/src/offer.rs";
+const SURFACE: &str = "crates/koru-search-ui/src/surface.rs";
 
 /// Every record of this crate, in the order the navigator lists them.
 pub(super) const RECORDS: &[Entry] = &[
@@ -45,7 +46,7 @@ pub(super) const RECORDS: &[Entry] = &[
         ],
     ),
     // Construction: services and side effects: new, new_at, for_workspace and
-    // for_workspace_at all go through with_scope_at (lib.rs:575), which starts
+    // for_workspace_at all go through with_scope_at (surface.rs), which starts
     // SearchReader (two named threads dialling the store on this channel, or
     // at --root) unless cfg(test) or the no-reader feature, asks it for the
     // catalog, and seeds query, sort, profile and selection from the process
@@ -61,7 +62,7 @@ pub(super) const RECORDS: &[Entry] = &[
         Kind::DomainComposition,
         None,
         &["Reading offer", "Search scope chip"],
-        source(OWNER, "koru_search_ui", LIB),
+        source(OWNER, "koru_search_ui", SURFACE),
         DESKTOP_NOT_ON_PHONES,
         &[
             // The one line about pictures and scans (reconciled against
@@ -89,7 +90,7 @@ pub(super) const RECORDS: &[Entry] = &[
                 &[values(
                     Key::UiLabControlMode,
                     "koru_search_ui::SearchSurface",
-                    LIB,
+                    SURFACE,
                     Declared::Functions,
                     &[
                         labelled("new", Key::UiLabOptionAllWorkspaces),
@@ -130,7 +131,7 @@ pub(super) const RECORDS: &[Entry] = &[
                 &[values(
                     Key::UiLabControlKind,
                     "koru_search_ui::Target",
-                    LIB,
+                    HOST,
                     Declared::Enum,
                     &[
                         literal("Store"),
@@ -145,7 +146,7 @@ pub(super) const RECORDS: &[Entry] = &[
                 &[values(
                     Key::UiLabControlValues,
                     "koru_search_ui::Disposition",
-                    LIB,
+                    HOST,
                     Declared::Enum,
                     &[literal("CurrentWindow"), literal("NewWindow")],
                 )],
