@@ -4293,16 +4293,16 @@ computer, then **Manage…**, which opens **Settings → Coding → Agent runtim
 to turn the others on or install them. A shell that is not installed is shown
 greyed out with *Not installed*.
 
-The left navigator's fourth mode — the robot icon, beside Documents, Files
-and Tasks — is **Agents**: every running session, grouped by project. Click one to open or
-focus its tab. Use the **+** on the Projects heading to make a project;
+**Projects**, the cube in the left navigator, shows your projects and the
+sessions running in each. Click a session to open or focus its tab. Use the
+**+** beside the heading to make a project;
 right-click a project for **Shell / Agents** to start a session inside
 it, or to rename or delete it; drag a session onto a project to move it.
 Right-click a session for **Open in new tab**, **Move to new window**, **Move
 to project**, or **Terminate**.
 
 A session belongs to your machine, not to the tab. **Closing a tab leaves the
-session running** — reopen it from the Agents list. Typing `exit` (or Ctrl+C)
+session running** — reopen it from **Projects**. Typing `exit` (or Ctrl+C)
 ends the shell itself, and its tab closes. Close Koru and reopen it and your
 session tabs come back, reattached, as long as the background Koru Agent kept
 running. If it was stopped — a restart of the computer, a crash, or **Quit**
@@ -4312,7 +4312,7 @@ most recent conversation in that folder where the agent can, and **Start new**;
 nothing starts until you choose. If the resume launch fails, Koru tries a fresh
 session once in the same tab and folder and shows a toast: “Session couldn't be
 restored, starting a new one”. If that launch also fails, the error stays visible.
-What was on the screen is not brought back. The Koru Agent's tray menu has the same **Agents** list, so you
+What was on the screen is not brought back. The Koru Agent's tray menu lists them under **Agents**, so you
 can jump to a session from there too. The composer (for sending a message to a
 managed agent) is hidden until you need it — **Ctrl+Shift+U** shows it. A message you send to Codex while it is working is added to the turn in progress instead of being refused.
 

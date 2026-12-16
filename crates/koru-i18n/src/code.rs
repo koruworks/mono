@@ -25,7 +25,7 @@ macro_rules! catalog {
 }
 
 catalog! {
-    Title => ["Code", "Código", "Código", "Code", "Code", "البرمجة", "代码", "コード"],
+    Title => ["Projects", "Proyectos", "Projetos", "Projekte", "Projets", "المشاريع", "项目", "プロジェクト"],
     NewWorktree => ["New worktree", "Nuevo árbol de trabajo", "Nova árvore de trabalho", "Neuer Worktree", "Nouvel arbre de travail", "شجرة عمل جديدة", "新建工作树", "新しいワークツリー"],
     RemoveWorktree => ["Remove worktree", "Eliminar árbol de trabajo", "Remover árvore de trabalho", "Worktree entfernen", "Supprimer l’arbre de travail", "إزالة شجرة العمل", "移除工作树", "ワークツリーを削除"],
     OpenTerminal => ["Open terminal", "Abrir terminal", "Abrir terminal", "Terminal öffnen", "Ouvrir le terminal", "فتح الطرفية", "打开终端", "ターミナルを開く"],
@@ -65,7 +65,7 @@ catalog! {
     RemoveAnyway => ["Remove anyway", "Eliminar de todos modos", "Remover mesmo assim", "Trotzdem entfernen", "Supprimer quand même", "الإزالة على أي حال", "仍然移除", "強制的に削除"],
     ShowInFolder => ["Show in folder", "Mostrar en carpeta", "Mostrar na pasta", "Im Ordner anzeigen", "Afficher dans le dossier", "إظهار في المجلد", "在文件夹中显示", "フォルダで表示"],
     FilesRemainLabel => ["Worktree was unlisted, but files remain at", "El árbol se desregistró, pero quedan archivos en", "A árvore foi desregistrada, mas restam arquivos em", "Worktree wurde ausgetragen, aber Dateien verbleiben unter", "L’arbre a été retiré, mais des fichiers restent dans", "تمت إزالة تسجيل شجرة العمل، لكن بقيت ملفات في", "工作树已取消注册，但以下路径仍有残留文件", "ワークツリーは登録解除されましたが、ファイルが残っています"],
-    NeedsGitMessage => ["Koru Code needs Git 2.36 or later", "Koru Code necesita Git 2.36 o posterior", "O Koru Code precisa do Git 2.36 ou posterior", "Koru Code benötigt Git 2.36 oder neuer", "Koru Code nécessite Git 2.36 ou une version ultérieure", "يتطلب Koru Code إصدار Git 2.36 أو أحدث", "Koru Code 需要 Git 2.36 或更高版本", "Koru Code には Git 2.36 以降が必要です"],
+    NeedsGitMessage => ["Projects need Git 2.36 or later", "Los proyectos necesitan Git 2.36 o posterior", "Os projetos precisam do Git 2.36 ou posterior", "Projekte benötigen Git 2.36 oder neuer", "Les projets nécessitent Git 2.36 ou une version ultérieure", "تتطلب المشاريع إصدار Git 2.36 أو أحدث", "项目需要 Git 2.36 或更高版本", "プロジェクトには Git 2.36 以降が必要です"],
     NotStarted => ["Not started", "No iniciado", "Não iniciado", "Nicht gestartet", "Non démarré", "لم يبدأ", "未启动", "未開始"],
     TaskUnreadable => ["Task unreadable", "Tarea ilegible", "Tarefa ilegível", "Aufgabe unlesbar", "Tâche illisible", "المهمة غير قابلة للقراءة", "任务无法读取", "タスクを読み取れません"],
     FolderMissing => ["Folder missing", "Carpeta faltante", "Pasta ausente", "Ordner fehlt", "Dossier manquant", "المجلد مفقود", "文件夹缺失", "フォルダが見つかりません"],

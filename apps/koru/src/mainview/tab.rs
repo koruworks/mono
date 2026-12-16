@@ -456,7 +456,7 @@ impl TabView {
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
             Self::BotMetrics(_) => Some(koru_draw::icons::ACTIVITY),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
-            Self::CodeHome(_) => Some(koru_draw::icons::CODE),
+            Self::CodeHome(_) => Some(koru_draw::icons::CUBE),
             Self::CodeWorktree(_) => Some(koru_draw::icons::GIT_BRANCH),
             Self::CodeFile(f) => Some(crate::code::files_pane::file_icon_for_name(f.title())),
             Self::Diff(_) => Some(crate::diff::tab_icon()),

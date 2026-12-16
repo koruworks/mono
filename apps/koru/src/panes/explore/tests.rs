@@ -5315,15 +5315,19 @@ fn a_navigator_showing_documents_does_not_turn_for_a_working_run() {
     );
 }
 
-/// P7: the mode switcher's Agents button is a robot, distinct from the terminal
-/// glyph the per-row marks fall back to.
+/// The Projects view wears a cube, which no other view and no kind of terminal
+/// uses. `</>` is the agent terminal's.
 #[test]
-fn the_agents_mode_button_is_a_robot() {
+fn the_projects_view_is_a_cube_named_projects() {
+    let cube = ExploreView::navigator_mode_icon(NavigatorMode::Code);
+    assert_eq!(cube, koru_draw::icons::CUBE);
+    for other in [koru_draw::icons::CODE, koru_draw::icons::TERMINAL] {
+        assert_ne!(cube, other);
+    }
     assert_eq!(
-        ExploreView::navigator_mode_icon(NavigatorMode::Code),
-        koru_draw::icons::CODE
+        koru_i18n::code::t(koru_i18n::Lang::En, koru_i18n::code::Key::Title),
+        "Projects"
     );
-    assert_ne!(koru_draw::icons::CODE, koru_draw::icons::TERMINAL);
 }
 
 /// Dragging a session between projects: past the arm threshold the release on

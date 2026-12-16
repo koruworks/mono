@@ -938,7 +938,7 @@ pub struct ExploreView {
     code_worktree_ended_counts: HashMap<String, usize>,
     /// Collapsed worktree summary per row: `(any_needs_you, running_provider_ids, ended_count)`.
     code_worktree_collapsed_badges: HashMap<NodeId, (bool, Vec<String>, usize)>,
-    /// Informational rows under a project (e.g. *Koru Code needs Git 2.36 or later*).
+    /// Informational rows under a project (e.g. *Projects need Git 2.36 or later*).
     code_info_rows: HashSet<NodeId>,
     rows: Vec<Row>,
     scroll: f32,
@@ -5494,7 +5494,7 @@ impl ExploreView {
             NavigatorMode::Documents => icons::FILES,
             NavigatorMode::Files => icons::FOLDER,
             NavigatorMode::Tasks => icons::CHECK_SQUARE_OFFSET,
-            NavigatorMode::Code => icons::CODE,
+            NavigatorMode::Code => icons::CUBE,
             // Named by the surface, so the mode row and the column cannot
             // disagree about which picture means *artifacts*.
             NavigatorMode::Artifacts => koru_artifacts_ui::MODE_ICON,
