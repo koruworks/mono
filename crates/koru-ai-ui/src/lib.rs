@@ -823,6 +823,8 @@ pub struct ChatSurface {
     words_keeper: Option<WordsKeeper>,
     /// What came with them and is not attached yet.
     brought: Option<Brought>,
+    /// Whether the chat said that it is waiting.
+    brought_said: bool,
     /// **A new chat not made yet**: the id of the transcript on screen when
     /// it is a stand-in this surface built ([`ChatSurface::begin_unmade_chat`])
     /// rather than one the service holds. Its model, folder, privacy and
@@ -1505,6 +1507,7 @@ impl ChatSurface {
             asked: None,
             words_keeper: None,
             brought: None,
+            brought_said: false,
             unmade_chat: None,
             paste_after_create: None,
             openai_key,
@@ -4767,7 +4770,7 @@ impl ChatSurface {
         }
     }
 
-    fn send_model_prefetch(&mut self, provider: AiProviderId) {
+    pub(crate) fn send_model_prefetch(&mut self, provider: AiProviderId) {
         let Some(reader) = &self.reader else {
             return;
         };
@@ -6457,6 +6460,7 @@ impl ChatSurface {
         self.tool_mode_open = false;
         self.approval_mode_open = false;
         self.chat_model_open = true;
+        self.status = None;
         self.refresh_agent_status();
         self.prefetch_agent_models();
         self.reset_picker();
@@ -15625,6 +15629,40 @@ pub(crate) mod tests {
             Command::Create(request) if request.chat_id == chat
         ));
         assert_eq!(surface.paste_after_create, Some(chat));
+    }
+
+    /// With nobody chosen to answer, the chat says that what was brought is
+    /// still coming: the message box shows only the words.
+    #[test]
+    fn a_chat_without_an_agent_says_that_what_was_brought_waits() {
+        let mut surface = ChatSurface::new();
+        let (reader, _commands, _updates) = Reader::test_pair();
+        surface.reader = Some(reader);
+        surface.hand_words("what is this?", true);
+        surface.bring(Brought::Files(vec!["plan.pdf".into()]));
+        assert!(!surface.maintain_brought(), "nobody knows yet who answers");
+        surface.settings = Some(unchosen_settings(&["agent-claude"]));
+        let now = Instant::now();
+        surface.maintain_brought();
+        surface.maintain_asked(now);
+        let waits = koru_i18n::t(surface.lang, koru_i18n::Key::LchBroughtWaits);
+        assert_eq!(surface.status.as_deref(), Some(waits));
+        assert!(surface.waits_for_brought());
+        // Dismissed, it stays away.
+        surface.status = None;
+        assert!(!surface.maintain_brought());
+        assert!(surface.status.is_none());
+    }
+
+    /// The list of agents asks about all of them at once, more than the queue
+    /// takes. That is not the person's to wait for.
+    #[test]
+    fn opening_the_list_of_agents_never_says_that_koru_is_busy() {
+        let (mut surface, _commands, _updates) = unmade_claude_chat();
+        for _ in 0..9 {
+            surface.refresh_agent_status();
+        }
+        assert!(surface.status.is_none());
     }
 
     /// What the Launcher brings to a new chat makes it too, once, and is

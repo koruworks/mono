@@ -1077,7 +1077,9 @@ impl crate::ChatSurface {
             self.agent_status
                 .entry(id.clone())
                 .or_insert(AgentStatus::Checking);
-            self.send_command(crate::reader::Command::Validate(id));
+            // Nobody waits for it, so a full queue is nothing to report: one
+            // that did not fit still reads as checking, and is asked again.
+            self.send_model_prefetch(id);
         }
     }
 

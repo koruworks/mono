@@ -38,6 +38,7 @@ impl ChatSurface {
     /// it was pasted there.
     pub fn bring(&mut self, brought: Brought) {
         self.brought = Some(brought);
+        self.brought_said = false;
     }
 
     /// Whether something was brought that is not attached yet.
@@ -48,11 +49,31 @@ impl ChatSurface {
     /// Attach what was brought, once there is a chat. One that is not made yet
     /// is made for it, and takes it when the service has it.
     pub(crate) fn maintain_brought(&mut self) -> bool {
-        if self.brought.is_none() || self.transcript.is_none() || self.paste_after_create.is_some()
-        {
+        if self.brought.is_none() || self.paste_after_create.is_some() {
             return false;
         }
+        if self.transcript.is_none() {
+            // Nobody is chosen to answer here. Said once: it can be dismissed.
+            let says = self.settings.is_some() && !self.brought_said;
+            if says {
+                self.say_brought_waits();
+            }
+            return says;
+        }
+        if self.brought_said && self.status.as_deref() == Some(self.brought_waits()) {
+            self.status = None;
+        }
         self.begin_attachment_paste()
+    }
+
+    fn brought_waits(&self) -> &'static str {
+        koru_i18n::t(self.lang, koru_i18n::Key::LchBroughtWaits)
+    }
+
+    /// It is not in the message box yet, so the chat says where it is.
+    fn say_brought_waits(&mut self) {
+        self.brought_said = true;
+        self.status = Some(self.brought_waits().to_owned());
     }
 
     /// Nobody here can look at it, which the chat says: the words wait for the
@@ -108,7 +129,12 @@ impl ChatSurface {
             return self.asked_too_long_ago(now);
         }
         self.asked = None;
-        self.send_composer()
+        let sent = self.send_composer();
+        if self.brought.is_some() && self.transcript.is_none() {
+            // Opening the list of agents may have said something else.
+            self.say_brought_waits();
+        }
+        sent
     }
 }
 

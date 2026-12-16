@@ -6377,13 +6377,15 @@ pub enum Key {
     LchPastedSavingStopped,
     LchFileSaved,
     LchFilesSaved,
+    // ------------------------------------------------- The Launcher: a chat without an agent
+    LchBroughtWaits,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4710] = [
+    pub const ALL: [Key; 4711] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11094,6 +11096,7 @@ impl Key {
         Key::LchPastedSavingStopped,
         Key::LchFileSaved,
         Key::LchFilesSaved,
+        Key::LchBroughtWaits,
     ];
 }
 
@@ -28330,4 +28333,5 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchPastedSavingStopped, en: "Saving was stopped. Some of it may have been saved.", es: "Se ha detenido el guardado. Puede que se haya guardado una parte.", pt_br: "O salvamento foi interrompido. Parte pode ter sido salva.", de: "Das Speichern wurde angehalten. Ein Teil wurde vielleicht gespeichert.", fr: "L'enregistrement a été arrêté. Une partie a peut-être été enregistrée.", ar: "أُوقف الحفظ. ربما حُفظ جزء منه.", zh_hans: "已停止保存。部分内容可能已保存。", ja: "保存を中止しました。一部は保存済みの可能性があります。" },
     Row { key: Key::LchFileSaved, en: "“{}” is in Files in {}.", es: "«{}» está en Archivos, en {}.", pt_br: "“{}” está em Arquivos, em {}.", de: "„{}“ ist jetzt in {} unter „Dateien“.", fr: "« {} » se trouve dans Fichiers, dans {}.", ar: "«{}» موجود ضمن «الملفات» في {}.", zh_hans: "“{}”已保存到“文件”（{}）。", ja: "「{}」を「ファイル」（{}）に保存しました。" },
     Row { key: Key::LchFilesSaved, en: "{} files are in Files in {}.", es: "{} archivos están en Archivos, en {}.", pt_br: "{} arquivos estão em Arquivos, em {}.", de: "{} Dateien sind jetzt in {} unter „Dateien“.", fr: "{} fichiers se trouvent dans Fichiers, dans {}.", ar: "{} ملفات موجودة ضمن «الملفات» في {}.", zh_hans: "{} 个文件已保存到“文件”（{}）。", ja: "{} 個のファイルを「ファイル」（{}）に保存しました。" },
+    Row { key: Key::LchBroughtWaits, en: "What you pasted is added once you choose an agent.", es: "Lo que pegaste se añadirá cuando elijas un agente.", pt_br: "O que você colou será adicionado quando você escolher um agente.", de: "Das Eingefügte wird hinzugefügt, sobald Sie einen Agenten wählen.", fr: "Ce que vous avez collé sera ajouté dès que vous aurez choisi un agent.", ar: "سيُضاف ما لصقته بمجرد اختيار وكيل.", zh_hans: "选择代理后，将添加您粘贴的内容。", ja: "エージェントを選ぶと、貼り付けた内容が追加されます。" },
 ];
