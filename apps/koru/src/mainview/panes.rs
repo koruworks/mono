@@ -262,6 +262,10 @@ impl TabGroup {
                     .face()
                     .map(|(face, name)| tabs::TabIcon::Face { face, name })
             })
+            .or_else(|| match t.view {
+                TabView::NewTab(_) => t.view.icon().map(tabs::TabIcon::Accent),
+                _ => None,
+            })
             .or_else(|| {
                 t.view
                     .icon()

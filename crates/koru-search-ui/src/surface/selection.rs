@@ -278,6 +278,19 @@ impl LauncherSurface {
         });
     }
 
+    /// Where `command` is on the surface, for what it opens to stand beside
+    /// it. `None` while it is not shown.
+    pub fn place_of(&self, command: Command) -> Option<Rect> {
+        let row = self
+            .trailing
+            .iter()
+            .position(|offered| *offered == Offered::Command(command));
+        let key = row
+            .and_then(|row| self.key_of(crate::view::Press::Stop(Stop::Trailing(row))))
+            .or_else(|| self.key_of(crate::view::Press::Command(command)))?;
+        Some(self.rect_of(key)).filter(|place| place.h > 0.0)
+    }
+
     fn open_offered(&mut self, offered: Option<Offered>, disposition: Disposition) {
         let Some(offered) = offered else {
             return;

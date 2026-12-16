@@ -16,6 +16,7 @@
 use std::time::{Duration, Instant};
 
 use koru_core::WorkspaceId;
+use koru_draw::geometry::Rect;
 use koru_editor::SplitSide;
 use koru_i18n::{Key as Word, t};
 use koru_search_ui::{Command, Create, Disposition, NewDefaults, NewItem};
@@ -24,7 +25,7 @@ use koru_session_protocol::{ProcessState, ProfileKind, SessionSummary};
 use koru_workspace_host::tasks::TaskCommand;
 use koru_workspace_host::{PaneRequest, SearchTargetDisposition, View};
 
-use super::context_menu::{self, Anchor as MenuAnchor, ContextMenu, MenuSubject};
+use super::context_menu::{self, Anchor as MenuAnchor, MenuSubject};
 use super::tab::{Tab, TabView};
 use super::{Landing, MainView};
 use crate::panes::explore::rail::RailTarget;
@@ -203,6 +204,14 @@ impl MainView {
             if koru_features::tasks() {
                 places.extend(crate::search::queue_places(workspace));
             }
+            if koru_features::code() {
+                places.extend(
+                    self.explore
+                        .agent_menu_projects()
+                        .into_iter()
+                        .map(|(id, name)| crate::search::project_place(workspace, id, name)),
+                );
+            }
             if crate::bots::shown() {
                 places.extend(self.explore.bots().bots().iter().map(|bot| {
                     crate::search::bot_place(
@@ -321,17 +330,17 @@ impl MainView {
     // ------------------------------------------------- shared with other menus
 
     /// What to import: files, then each content format.
-    fn open_import_list(&mut self) -> bool {
-        self.open_centered_list(context_menu::import_menu_items())
+    fn open_import_list(&mut self, from: Option<Rect>) -> bool {
+        self.open_list(context_menu::import_menu_items(), from)
     }
 
-    /// The profiles of `kind`, as a list in the middle of the window.
+    /// The profiles of `kind`, as a list.
     ///
     /// **Agents end in *Manage…*** (product decision, 2026-11-05): only
     /// installed agents are listed, so the way to install another is the
     /// list's last row, and a machine with none still gets a row that does
     /// something.
-    fn open_profile_list(&mut self, kind: ProfileKind) -> bool {
+    fn open_profile_list(&mut self, kind: ProfileKind, from: Option<Rect>) -> bool {
         let items = match kind {
             ProfileKind::Agent => {
                 let mut items = context_menu::agent_profile_items();
@@ -343,26 +352,40 @@ impl MainView {
             }
             _ => context_menu::shell_profile_items(),
         };
-        self.open_centered_list(items)
+        self.open_list(items, from)
     }
 
     /// The agent profiles on their own: the tray's *Agents ▸ New*.
     pub(super) fn open_agent_profiles(&mut self) -> bool {
-        self.open_profile_list(ProfileKind::Agent)
+        self.open_profile_list(ProfileKind::Agent, None)
     }
 
-    fn open_centered_list(&mut self, items: Vec<context_menu::MenuAction>) -> bool {
-        let mut menu = ContextMenu::aligned(
-            &mut self.engine,
-            MenuSubject::NewTab,
-            (self.viewport.0 * 0.5, self.viewport.1 * 0.5),
-            items,
-            MenuAnchor::Centre,
-        );
-        let enabled = self.enabled_items(&menu);
-        menu.step(&enabled, 1);
-        self.menu = Some(menu);
-        true
+    /// Where `command` is on the New Tab in front.
+    fn command_on_page(&self, command: Command) -> Option<Rect> {
+        let TabView::NewTab(page) = &self.tabs().active_tab().view else {
+            return None;
+        };
+        let place = page.surface()?.place_of(command)?;
+        let view = self.focused_view_rect();
+        Some(Rect::new(
+            view.x + place.x,
+            view.y + place.y,
+            place.w,
+            place.h,
+        ))
+    }
+
+    /// A list at the row or link it was asked `from`; in the middle of the
+    /// window when that is gone.
+    fn open_list(&mut self, items: Vec<context_menu::MenuAction>, from: Option<Rect>) -> bool {
+        let (at, anchor) = match from {
+            Some(from) => ((from.x, from.y), MenuAnchor::Button { height: from.h }),
+            None => (
+                (self.viewport.0 * 0.5, self.viewport.1 * 0.5),
+                MenuAnchor::Centre,
+            ),
+        };
+        self.open_subject_menu_hung(MenuSubject::NewTab, items, at, anchor)
     }
 
     /// `target`'s Tasks page in front, with the caret in its *Add a task* row.

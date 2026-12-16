@@ -6681,8 +6681,7 @@ fn close_all_leaves_one_new_tab() {
 
 /// **Dimmed on a lone tab.** *Close All Tabs* means *start again*, and with one
 /// tab open it starts you again where you already are — an item that does
-/// nothing visible reads as broken. Getting rid of that last tab is ✕'s job,
-/// and ✕ now closes the window.
+/// nothing visible reads as broken. Getting rid of that last tab is ✕'s job.
 #[test]
 fn close_all_is_dimmed_when_there_is_only_one_tab() {
     let (mut v, mut w) = container();
@@ -10089,11 +10088,11 @@ fn pressing_a_caption_control_clears_its_tooltip() {
 
 // ------------------------------------------------- closing the last tab
 
-/// **✕ on the only tab closes the window**, rather than replacing it with a
-/// welcome tab you did not ask for. All three ways of saying "close this tab"
-/// agree: the box on the tab, `Ctrl+W`, and *Close* in its menu.
+/// **Closing the only tab leaves a New Tab, and the window stays.** All three
+/// ways of saying "close this tab" agree: the box on the tab, `Ctrl+W`, and
+/// *Close* in its menu.
 #[test]
-fn closing_the_last_tab_by_hand_closes_the_window() {
+fn closing_the_last_tab_by_hand_leaves_a_new_tab() {
     for gesture in ["box", "chord", "menu"] {
         let (mut v, mut workspace) = container();
         assert_eq!(v.tabs().len(), 1, "a fresh container has one tab");
@@ -10114,16 +10113,16 @@ fn closing_the_last_tab_by_hand_closes_the_window() {
                 v.run_menu_action(MenuSubject::Tab(0), MenuAction::Close);
             }
         }
-        assert_eq!(
-            v.take_window_request(),
-            Some(WindowRequest::Close),
+        assert_eq!(v.take_window_request(), None, "{gesture}: the window stays");
+        assert_eq!(v.tabs().len(), 1, "{gesture}");
+        assert!(
+            matches!(v.tabs().active_tab().view, TabView::NewTab(_)),
             "{gesture} on the last tab"
         );
     }
 }
 
-/// ...and with more than one open it is still just a tab closing. The window
-/// only goes when the thing you closed was the last of them.
+/// ...and with more than one open it is just a tab closing.
 #[test]
 fn closing_one_of_several_tabs_leaves_the_window_alone() {
     let (mut v, _workspace) = on_document();
@@ -10135,8 +10134,7 @@ fn closing_one_of_several_tabs_leaves_the_window_alone() {
     assert_eq!(v.take_window_request(), None, "the window stays");
 }
 
-/// In a split, ✕ on a pane's last tab closes **the pane**, not the window —
-/// the window only goes when the pane that went was the last one standing.
+/// In a split, ✕ on a pane's last tab closes **the pane**.
 #[test]
 fn closing_the_last_tab_of_a_pane_closes_the_pane_not_the_window() {
     use crate::mainview::panes::{PanePath, SplitDir};
@@ -10172,15 +10170,13 @@ fn closing_the_last_tab_of_a_pane_closes_the_pane_not_the_window() {
         "the surviving pane kept its own tabs"
     );
 
-    // And now that one pane is all that stands, the same gesture is the
-    // window's again.
+    // And now that one pane is all that stands, its last tab leaves a New Tab.
     assert!(v.close_requested(v.tabs().active()));
-    assert_eq!(v.take_window_request(), Some(WindowRequest::Close));
+    assert_eq!(v.take_window_request(), None);
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
 }
 
-/// *Close All Tabs* means **start again**, not *go away* — so it lands on a
-/// fresh New Tab even though it closed the last tab to get there. This is
-/// the case the gesture above must not swallow.
+/// *Close All Tabs* means **start again**: one fresh New Tab.
 #[test]
 fn close_all_still_leaves_a_new_tab_rather_than_closing_the_window() {
     let (mut v, _workspace) = on_document();

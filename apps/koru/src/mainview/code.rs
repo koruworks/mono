@@ -29,7 +29,7 @@ use winit::keyboard::{Key, ModifiersState};
 use super::context_menu::{self, ContextMenu, MenuSubject};
 use super::tab::{Tab, TabView};
 use super::{MainView, ProjectFolderAsk};
-use crate::code::dialog::{AgentOption, ProjectGitSettingsAction, ProjectGitSettingsDialog};
+use crate::code::agent_option::AgentOption;
 use crate::code::files_pane::FilesPaneAction;
 use crate::code::header::HeaderAction;
 use crate::code::home::{CodeHomeAction, NewSessionContext, NewWorktreeContext, StartSurface};
@@ -50,7 +50,7 @@ use crate::panes::explore::NavigatorMode;
 impl MainView {
     /// Whether any Koru Code modal dialog is currently open.
     pub(super) fn code_modal_open(&self) -> bool {
-        self.code.remove_dialog.is_some() || self.code.settings_dialog.is_some()
+        self.code.remove_dialog.is_some()
     }
 
     /// Update Code navigator visibility and trigger a refresh when opening Code (§5).
@@ -162,19 +162,6 @@ impl MainView {
             }
             CodeEventAction::CreateFailed { message } => {
                 self.deliver_code_home_error(message);
-                true
-            }
-            CodeEventAction::OpenProjectSettings {
-                project_id,
-                project_name,
-                settings,
-            } => {
-                self.code.settings_dialog = Some(ProjectGitSettingsDialog::open(
-                    &mut self.engine,
-                    project_id,
-                    project_name,
-                    &settings,
-                ));
                 true
             }
         }
@@ -507,24 +494,7 @@ impl MainView {
                 .unwrap_or_else(|| "HEAD".to_owned()),
             _ => "HEAD".to_owned(),
         };
-        let configured_folder = self
-            .code
-            .project_settings
-            .get(&project_id)
-            .and_then(|s| s.worktree_folder.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let parent_folder = match configured_folder {
-            Some(cfg) => {
-                let p = PathBuf::from(cfg);
-                if p.is_absolute() {
-                    p
-                } else {
-                    project_root.join(p)
-                }
-            }
-            None => project_root.join(".wt"),
-        };
+        let parent_folder = project_root.join(".wt");
         let ctx = NewWorktreeContext {
             project_id,
             project_name,
@@ -533,17 +503,7 @@ impl MainView {
             parent_folder,
             custom_folder: false,
         };
-        let default_agent = self
-            .code
-            .project_agents
-            .get(&project_id)
-            .cloned()
-            .or_else(|| {
-                self.code
-                    .project_settings
-                    .get(&project_id)
-                    .and_then(|s| s.agent.clone())
-            });
+        let default_agent = self.code.project_agents.get(&project_id).cloned();
 
         let existing = self
             .tabs()
@@ -606,13 +566,7 @@ impl MainView {
         };
         let default_agent = agent_override
             .map(str::to_owned)
-            .or_else(|| self.code.project_agents.get(&project_id).cloned())
-            .or_else(|| {
-                self.code
-                    .project_settings
-                    .get(&project_id)
-                    .and_then(|s| s.agent.clone())
-            });
+            .or_else(|| self.code.project_agents.get(&project_id).cloned());
 
         let existing = self
             .tabs()
@@ -1985,22 +1939,6 @@ impl MainView {
         true
     }
 
-    /// Open **Project Git settings** dialog (`koru.worktreeFolder`, `koru.setup`, `koru.branchPrefix`).
-    pub(super) fn open_project_git_settings(&mut self, project_id: ProjectId) -> bool {
-        let project_name = self
-            .explore
-            .agent_project_name(project_id)
-            .unwrap_or("Project")
-            .to_owned();
-        if let Some(sender) = self.session_verbs() {
-            self.code
-                .request_project_settings(&sender, project_id, project_name);
-            true
-        } else {
-            false
-        }
-    }
-
     /// Open a terminal tab for `agent_id` (e.g. `"agent-codex"` → Codex CLI,
     /// `"agent-claude"` → Claude CLI, `"agent-opencode"` → OpenCode CLI), or
     /// the platform shell when `agent_id` is `None` or has no matching profile.
@@ -2191,20 +2129,10 @@ impl MainView {
 
     // --------------------------------------------------------- Code modals
 
-    pub(super) fn code_modal_key(
-        &mut self,
-        key: &Key,
-        text: Option<&str>,
-        mods: ModifiersState,
-    ) -> bool {
+    pub(super) fn code_modal_key(&mut self, key: &Key, mods: ModifiersState) -> bool {
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
             let action = dialog.key(key, mods);
             self.settle_remove_action(action);
-            return true;
-        }
-        if let Some(dialog) = self.code.settings_dialog.as_mut() {
-            let action = dialog.key(&mut self.engine, key, text, mods);
-            self.settle_settings_action(action);
             return true;
         }
         false
@@ -2212,9 +2140,6 @@ impl MainView {
 
     pub(super) fn code_modal_mouse_move(&mut self, x: f32, y: f32) -> Option<bool> {
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
-            return Some(dialog.pointer_move(x, y));
-        }
-        if let Some(dialog) = self.code.settings_dialog.as_mut() {
             return Some(dialog.pointer_move(x, y));
         }
         None
@@ -2227,19 +2152,12 @@ impl MainView {
             self.settle_remove_action(action);
             return true;
         }
-        if let Some(dialog) = self.code.settings_dialog.as_mut() {
-            let action = dialog.pointer_press(x, y, viewport);
-            self.settle_settings_action(action);
-            return true;
-        }
         false
     }
 
     pub(super) fn draw_code_modals(&mut self, scene: &mut Scene, root: Affine) {
         let viewport = self.viewport;
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
-            dialog.draw(scene, root, &mut self.engine, viewport);
-        } else if let Some(dialog) = self.code.settings_dialog.as_mut() {
             dialog.draw(scene, root, &mut self.engine, viewport);
         }
     }
@@ -2269,25 +2187,6 @@ impl MainView {
             RemoveDialogAction::ShowInFolder { path } => {
                 let _ = koru_workspace_host::reveal::reveal(std::path::Path::new(&path));
                 self.code.remove_dialog = None;
-            }
-        }
-    }
-
-    fn settle_settings_action(&mut self, action: ProjectGitSettingsAction) {
-        match action {
-            ProjectGitSettingsAction::Keep => {}
-            ProjectGitSettingsAction::Cancel => {
-                self.code.settings_dialog = None;
-            }
-            ProjectGitSettingsAction::Save {
-                project_id,
-                settings,
-            } => {
-                self.code.settings_dialog = None;
-                if let Some(sender) = self.session_verbs() {
-                    self.code
-                        .save_project_settings(&sender, project_id, settings);
-                }
             }
         }
     }

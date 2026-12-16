@@ -1093,7 +1093,7 @@ pub enum Key {
     TerminalRenameProject,
     /// `SetProjectRoot`. Named "folder" rather than "root" because that is the
     /// word the person sees everywhere else a directory is chosen.
-    TerminalSetFolder,
+    TerminalChangeFolder,
     TerminalCloseAllTabs,
     TerminalDeleteProject,
     /// **The refusal, in as many words** (ADR-264): delete is bookkeeping and
@@ -7142,7 +7142,7 @@ impl Key {
         Key::TerminalNewProject,
         Key::TerminalNewSession,
         Key::TerminalRenameProject,
-        Key::TerminalSetFolder,
+        Key::TerminalChangeFolder,
         Key::TerminalCloseAllTabs,
         Key::TerminalDeleteProject,
         Key::TerminalDeleteProjectRunning,
@@ -16410,7 +16410,7 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::TerminalNewProject, en: "New project", es: "Nuevo proyecto", pt_br: "Novo projeto", de: "Neues Projekt", fr: "Nouveau projet", ar: "مشروع جديد", zh_hans: "新建项目", ja: "新しいプロジェクト" },
     Row { key: Key::TerminalNewSession, en: "New session", es: "Nueva sesión", pt_br: "Nova sessão", de: "Neue Sitzung", fr: "Nouvelle session", ar: "جلسة جديدة", zh_hans: "新建会话", ja: "新しいセッション" },
     Row { key: Key::TerminalRenameProject, en: "Rename", es: "Cambiar nombre", pt_br: "Renomear", de: "Umbenennen", fr: "Renommer", ar: "إعادة تسمية", zh_hans: "重命名", ja: "名前を変更" },
-    Row { key: Key::TerminalSetFolder, en: "Set folder", es: "Elegir carpeta", pt_br: "Definir pasta", de: "Ordner festlegen", fr: "Choisir le dossier", ar: "تعيين المجلد", zh_hans: "设置文件夹", ja: "フォルダーを設定" },
+    Row { key: Key::TerminalChangeFolder, en: "Change folder", es: "Cambiar carpeta", pt_br: "Alterar pasta", de: "Ordner ändern", fr: "Changer de dossier", ar: "تغيير المجلد", zh_hans: "更改文件夹", ja: "フォルダーを変更" },
     Row { key: Key::TerminalCloseAllTabs, en: "Close all tabs", es: "Cerrar todas las pestañas", pt_br: "Fechar todas as abas", de: "Alle Tabs schließen", fr: "Fermer tous les onglets", ar: "إغلاق كل علامات التبويب", zh_hans: "关闭所有标签页", ja: "すべてのタブを閉じる" },
     Row { key: Key::TerminalDeleteProject, en: "Delete project", es: "Eliminar proyecto", pt_br: "Excluir projeto", de: "Projekt löschen", fr: "Supprimer le projet", ar: "حذف المشروع", zh_hans: "删除项目", ja: "プロジェクトを削除" },
     Row { key: Key::TerminalDeleteProjectRunning, en: "This project still has running sessions. Move or end them first.", es: "Este proyecto todavía tiene sesiones en ejecución. Muévelas o ciérralas primero.", pt_br: "Este projeto ainda tem sessões em execução. Mova-as ou encerre-as primeiro.", de: "Dieses Projekt hat noch laufende Sitzungen. Verschieben oder beenden Sie sie zuerst.", fr: "Ce projet a encore des sessions en cours. Déplacez-les ou terminez-les d'abord.", ar: "لا يزال لهذا المشروع جلسات قيد التشغيل. انقلها أو أنهها أولًا.", zh_hans: "该项目仍有正在运行的会话。请先移动或结束它们。", ja: "このプロジェクトにはまだ実行中のセッションがあります。先に移動するか終了してください。" },
@@ -16426,7 +16426,7 @@ pub const ROWS: &[Row] = &[
     // The orphan area's second resolution (protocol v13). Not yet reviewed by a native speaker.
     Row { key: Key::TerminalMoveToWorkspace, en: "Move to workspace", es: "Mover a un espacio de trabajo", pt_br: "Mover para um espaço de trabalho", de: "In Arbeitsbereich verschieben", fr: "Déplacer vers un espace de travail", ar: "نقل إلى مساحة عمل", zh_hans: "移动到工作区", ja: "ワークスペースへ移動" },
     Row { key: Key::TerminalWorkspaceNotADestination, en: "Archived and deleted workspaces cannot hold a project.", es: "Los espacios de trabajo archivados o eliminados no pueden contener un proyecto.", pt_br: "Espaços de trabalho arquivados ou excluídos não podem conter um projeto.", de: "Archivierte und gelöschte Arbeitsbereiche können kein Projekt aufnehmen.", fr: "Les espaces de travail archivés ou supprimés ne peuvent pas contenir de projet.", ar: "لا يمكن لمساحات العمل المؤرشفة أو المحذوفة أن تحتوي على مشروع.", zh_hans: "已归档或已删除的工作区无法容纳项目。", ja: "アーカイブ済みまたは削除済みのワークスペースはプロジェクトを保持できません。" },
-    Row { key: Key::TerminalProjectRootMissing, en: "This project's folder is not there. Choose another with Set folder…", es: "La carpeta de este proyecto no existe. Elige otra con Elegir carpeta…", pt_br: "A pasta deste projeto não existe. Escolha outra em Definir pasta…", de: "Der Ordner dieses Projekts ist nicht vorhanden. Wählen Sie mit „Ordner festlegen…“ einen anderen.", fr: "Le dossier de ce projet est introuvable. Choisissez-en un autre avec « Choisir le dossier… ».", ar: "مجلد هذا المشروع غير موجود. اختر مجلدًا آخر عبر «تعيين المجلد…».", zh_hans: "该项目的文件夹不存在。请通过“设置文件夹…”另选一个。", ja: "このプロジェクトのフォルダーがありません。「フォルダーを設定…」で別のフォルダーを選んでください。" },
+    Row { key: Key::TerminalProjectRootMissing, en: "This project's folder is not there. Choose another with Change folder", es: "La carpeta de este proyecto no existe. Elige otra con Cambiar carpeta", pt_br: "A pasta deste projeto não existe. Escolha outra em Alterar pasta", de: "Der Ordner dieses Projekts ist nicht vorhanden. Wählen Sie mit „Ordner ändern“ einen anderen.", fr: "Le dossier de ce projet est introuvable. Choisissez-en un autre avec « Changer de dossier ».", ar: "مجلد هذا المشروع غير موجود. اختر مجلدًا آخر عبر «تغيير المجلد».", zh_hans: "该项目的文件夹不存在。请通过“更改文件夹”另选一个。", ja: "このプロジェクトのフォルダーがありません。「フォルダーを変更」で別のフォルダーを選んでください。" },
     Row { key: Key::TerminalProjectNamePlaceholder, en: "Project name", es: "Nombre del proyecto", pt_br: "Nome do projeto", de: "Projektname", fr: "Nom du projet", ar: "اسم المشروع", zh_hans: "项目名称", ja: "プロジェクト名" },
     Row { key: Key::TerminalProjectFolderPlaceholder, en: "Folder path", es: "Ruta de la carpeta", pt_br: "Caminho da pasta", de: "Ordnerpfad", fr: "Chemin du dossier", ar: "مسار المجلد", zh_hans: "文件夹路径", ja: "フォルダーのパス" },
     Row { key: Key::TerminalSave, en: "Save", es: "Guardar", pt_br: "Salvar", de: "Speichern", fr: "Enregistrer", ar: "حفظ", zh_hans: "保存", ja: "保存" },

@@ -11,8 +11,8 @@
 //! - the Project Git Settings and Remove confirmation dialogs
 //!   (`dialog.rs`, `remove.rs`).
 
+pub mod agent_option;
 pub mod agent_picker;
-pub mod dialog;
 pub mod file_view;
 pub mod files_pane;
 pub mod header;
@@ -82,12 +82,12 @@ use koru_ai_wire::{
 use koru_git::{normalize_path_for_compare, paths_equal, platform_case_insensitive};
 use koru_session_backend::{CodeRequest, CodeResponse, InteractionSender, code_call_blocking};
 use koru_session_protocol::{
-    PendingTaskResult, ProjectGitSettings, ProjectId, RemoveWorktreeOutcome, SessionFailure,
-    SessionId, WorktreeListOutcome, WorktreeStartSpec, WorktreeStatus, WorktreeSummary,
+    PendingTaskResult, ProjectId, RemoveWorktreeOutcome, SessionFailure, SessionId,
+    WorktreeListOutcome, WorktreeStartSpec, WorktreeStatus, WorktreeSummary,
 };
 use koru_workspace_host::app::Wake;
 
-use self::dialog::{AgentOption, ProjectGitSettingsDialog};
+use self::agent_option::AgentOption;
 use self::header::{SessionHeaderMode, WorktreeHeaderData};
 use self::home::StartSurface;
 use self::refresh::RefreshCoordinator;
@@ -169,7 +169,6 @@ pub struct HomeCreateFinished {
 pub struct CodeState {
     pub worktrees: HashMap<ProjectId, WorktreeListOutcome>,
     pub statuses: HashMap<String, WorktreeStatus>,
-    pub project_settings: HashMap<ProjectId, ProjectGitSettings>,
     pub refresh: RefreshCoordinator,
     pub fetch_fallback_paths: HashSet<String>,
     pub pending_setups: HashMap<SessionId, PendingSetup>,
@@ -190,7 +189,6 @@ pub struct CodeState {
     pub files_pane_width: f32,
     pub row_errors: HashMap<String, String>,
     pub remove_dialog: Option<RemoveWorktreeDialog>,
-    pub settings_dialog: Option<ProjectGitSettingsDialog>,
     /// Per-worktree (normalized path) cache of discovered sessions (Koru chats +
     /// external CLI sessions) so reopening a worktree's picker is instant.
     pub worktree_sessions_cache: HashMap<String, CachedWorktreeSessions>,
@@ -204,7 +202,6 @@ pub struct CodeState {
     pub pending_create_launch: Option<PendingWorktreeLaunch>,
     pub pending_check_req: Option<u64>,
     pub pending_remove_req: Option<u64>,
-    pub pending_settings_req: Option<(u64, ProjectId, String)>,
     pub pending_rename_worktree: Option<String>,
     start_agent_rx: Option<mpsc::Receiver<StartAgentFinished>>,
     manual_send_rx: Option<mpsc::Receiver<ManualSendFinished>>,
@@ -217,7 +214,6 @@ impl Default for CodeState {
         Self {
             worktrees: HashMap::new(),
             statuses: HashMap::new(),
-            project_settings: HashMap::new(),
             refresh: RefreshCoordinator::new(),
             fetch_fallback_paths: HashSet::new(),
             pending_setups: HashMap::new(),
@@ -229,14 +225,12 @@ impl Default for CodeState {
             files_pane_width: files_pane::FILES_PANE_WIDTH,
             row_errors: HashMap::new(),
             remove_dialog: None,
-            settings_dialog: None,
             worktree_sessions_cache: HashMap::new(),
             resumed_external_sessions: HashMap::new(),
             pending_create_req: None,
             pending_create_launch: None,
             pending_check_req: None,
             pending_remove_req: None,
-            pending_settings_req: None,
             pending_rename_worktree: None,
             start_agent_rx: None,
             manual_send_rx: None,
@@ -254,10 +248,6 @@ impl CodeState {
         let before = self.worktrees.len();
         self.worktrees.retain(|pid, _| live.contains(pid));
         changed |= self.worktrees.len() != before;
-
-        let before = self.project_settings.len();
-        self.project_settings.retain(|pid, _| live.contains(pid));
-        changed |= self.project_settings.len() != before;
 
         let before = self.project_agents.len();
         self.project_agents.retain(|pid, _| live.contains(pid));
@@ -277,14 +267,6 @@ impl CodeState {
             .is_some_and(|d| !live.contains(&d.project_id))
         {
             self.remove_dialog = None;
-            changed = true;
-        }
-        if self
-            .settings_dialog
-            .as_ref()
-            .is_some_and(|d| !live.contains(&d.project_id))
-        {
-            self.settings_dialog = None;
             changed = true;
         }
         changed
@@ -396,33 +378,6 @@ impl CodeState {
                 anyway,
                 delete_branch,
             },
-        );
-    }
-
-    /// Request project Git settings before opening the settings dialog.
-    pub fn request_project_settings(
-        &mut self,
-        sender: &InteractionSender,
-        project: ProjectId,
-        project_name: String,
-    ) {
-        let req_id = self.refresh.alloc_standalone_id();
-        self.pending_settings_req = Some((req_id, project, project_name));
-        sender.code_request(req_id, CodeRequest::ProjectGitSettings { project });
-    }
-
-    /// Persist project Git settings.
-    pub fn save_project_settings(
-        &mut self,
-        sender: &InteractionSender,
-        project: ProjectId,
-        settings: ProjectGitSettings,
-    ) {
-        self.project_settings.insert(project, settings.clone());
-        let req_id = self.refresh.alloc_standalone_id();
-        sender.code_request(
-            req_id,
-            CodeRequest::SetProjectGitSettings { project, settings },
         );
     }
 
@@ -963,21 +918,6 @@ impl CodeState {
             }
         }
 
-        if let Some((req_id, project, name)) = self.pending_settings_req.clone()
-            && req_id == request_id
-        {
-            self.pending_settings_req = None;
-            if let Ok(CodeResponse::ProjectGitSettings { settings, .. }) = result {
-                self.project_settings.insert(project, settings.clone());
-                return CodeEventAction::OpenProjectSettings {
-                    project_id: project,
-                    project_name: name,
-                    settings,
-                };
-            }
-            return CodeEventAction::None;
-        }
-
         // Otherwise this is a refresh read (`ListWorktrees` or `WorktreeStatus`).
         let (accepted, follow_up) = self.refresh.finish_request(request_id, Instant::now());
         if !accepted {
@@ -1049,11 +989,6 @@ pub enum CodeEventAction {
     },
     CreateFailed {
         message: String,
-    },
-    OpenProjectSettings {
-        project_id: ProjectId,
-        project_name: String,
-        settings: ProjectGitSettings,
     },
 }
 

@@ -808,7 +808,7 @@ fn creating_a_project_sends_the_create_verb_with_a_minted_id() {
     assert_eq!(scope.profile.as_uuid(), profile.as_uuid());
     assert_eq!(scope.workspace.as_uuid(), workspace_id.as_uuid());
 
-    // Choosing a folder right after creation (or via Set folder…) sends
+    // Choosing a folder right after creation (or via Change folder) sends
     // `SetProjectRoot` for that project.
     assert!(koru_workspace_host::View::project_folder_chosen(
         &mut v,
@@ -975,7 +975,7 @@ fn remove_project_with_running_sessions_asks_to_stop_them_then_removes() {
         &mut v.engine,
         MenuSubject::AgentTree { project: Some(id) },
         (100.0, 100.0),
-        crate::mainview::context_menu::agent_tree_items(true, false),
+        crate::mainview::context_menu::agent_tree_items(true, false, false),
     );
     let delete = menu
         .items()

@@ -218,8 +218,6 @@ impl LauncherSurface {
             let found = presses.iter().find(|(_, press)| *press == focused);
             found.map(|(key, _)| *key)
         });
-        // Otherwise the search box has the keyboard, and a tab's says so.
-        let focused = focused.or(Some(elements::BOX_KEY));
         let interaction = Interaction {
             hot: self.hot,
             pressed: self.scroll_drag.map(|_| BODY_KEY),
@@ -350,6 +348,10 @@ impl LauncherSurface {
     pub(crate) fn paint_tree(&mut self, canvas: &mut Scene, root: Affine, caret_on: bool) {
         let Built { tree, frame } = self.lay_out();
         let placeholder = self.placeholder_words();
+        let edge = match self.offer_focus() {
+            Some(_) => theme::p().control_border,
+            None => theme::p().accent,
+        };
         let query = &mut self.query;
         frame.paint_with_host(
             &tree,
@@ -357,6 +359,19 @@ impl LauncherSurface {
             root,
             &mut self.engine,
             |node, scene, at, engine| {
+                // The edge every field has, in the accent while it has the
+                // caret. Not a focus ring: a press would hide that.
+                if node.key == Some(elements::BOX_KEY) {
+                    let Rect { x, y, w, h } = node.rect;
+                    let radius = theme::Radius::L.px(theme::Profile::Desktop, w, h);
+                    scene::stroke(
+                        scene,
+                        at,
+                        edge,
+                        theme::BORDER_W,
+                        &scene::rrect(x, y, w, h, radius),
+                    );
+                }
                 if node.key == Some(elements::QUERY_KEY) {
                     query.draw(
                         scene,

@@ -32,11 +32,11 @@ pub(crate) mod leaves;
 mod tokens;
 
 use koru_draw::el::{
-    Action, El, Key, Length, Look, Ring, Role, StateRecipe, boxed, col, divider, icon, leaf, row,
+    Action, El, Key, Length, Look, Role, StateRecipe, boxed, col, divider, icon, leaf, row,
     scroll_y, text,
 };
 use koru_draw::icons;
-use koru_draw::theme::{Accent, IconSize, Ink, Line, Radius, Space, Surface, roles};
+use koru_draw::theme::{IconSize, Ink, Line, Radius, Space, Surface, roles};
 use koru_i18n::Key as Word;
 use koru_ui::el_leaves::{KeyChipLeaf, WorkspaceTileLeaf};
 
@@ -125,11 +125,6 @@ static CONTROL_STATES: StateRecipe = recipe(
     Look::bg(Surface::Chip),
     Look::bg(Surface::Hover),
 );
-/// The search box of a tab, ringed in the accent while it has the keyboard.
-static BOX_STATES: StateRecipe = StateRecipe {
-    focus: Some(Ring::Accent(Accent::Base)),
-    ..recipe("launcher box", Look::NONE, Look::NONE, Look::NONE)
-};
 /// A pinned chip.
 static PIN_STATES: StateRecipe = recipe(
     "launcher pin",
@@ -391,11 +386,7 @@ pub(crate) fn tree(spec: Spec) -> El {
 
 fn search_bar(spec: &Spec) -> El {
     let bar = match spec.page {
-        Some(_) => row(SEARCH_BAR)
-            .h(BOX_HEIGHT)
-            .radius(Radius::L)
-            .states(&BOX_STATES)
-            .id(BOX_KEY),
+        Some(_) => row(SEARCH_BAR).h(BOX_HEIGHT).radius(Radius::L).id(BOX_KEY),
         None => row(SEARCH_BAR).h(HEADER_HEIGHT),
     };
     let height: Length = match spec.page {

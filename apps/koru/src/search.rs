@@ -65,6 +65,8 @@ pub(crate) enum Choice {
         bot: uuid::Uuid,
         workspace: Option<WorkspaceId>,
     },
+    /// A project, to be shown in its view.
+    Project(koru_session_protocol::ProjectId),
     /// A page of Settings, by its token.
     Settings(String),
     /// A shell or an agent that is running.
@@ -101,13 +103,15 @@ pub(crate) enum Choice {
 
 impl Choice {
     /// Whether it can be put beside what is open. Settings is one tab, a
-    /// running terminal is where it is, and the rest open no page.
+    /// running terminal is where it is, a project is in the sidebar, and the
+    /// rest open no page.
     pub(crate) fn has_a_place(&self) -> bool {
         use koru_search_ui::Command;
         !matches!(
             self,
             Self::Settings(_)
                 | Self::Session(_)
+                | Self::Project(_)
                 | Self::OpenTabs
                 | Self::New {
                     item: koru_search_ui::NewItem::Bot,
@@ -120,7 +124,7 @@ impl Choice {
     /// Whether another window can open on it: all but what belongs to this
     /// one.
     pub(crate) fn has_a_window(&self) -> bool {
-        !matches!(self, Self::OpenTabs | Self::Session(_))
+        !matches!(self, Self::OpenTabs | Self::Session(_) | Self::Project(_))
     }
 }
 
@@ -277,6 +281,8 @@ impl SearchSurface {
             }
         } else if let Some(session) = place_after(&id, SESSION_PREFIX) {
             Choice::Session(session)
+        } else if let Some(project) = place_after(&id, PROJECT_PREFIX) {
+            Choice::Project(project)
         } else if let Some(token) = id.strip_prefix(SETTINGS_PREFIX) {
             Choice::Settings(token.to_owned())
         } else {
@@ -292,6 +298,14 @@ impl SearchSurface {
             })
         };
         Some((choice, disposition))
+    }
+
+    /// Where `command` is on this surface.
+    pub(crate) fn place_of(
+        &self,
+        command: koru_search_ui::Command,
+    ) -> Option<koru_draw::geometry::Rect> {
+        self.surface.place_of(command)
     }
 
     /// Whether nothing is typed.
@@ -443,6 +457,7 @@ const QUEUES: [(
 /// What each kind of place's id begins with; which one follows.
 const BOT_PREFIX: &str = "bot:";
 const SESSION_PREFIX: &str = "session:";
+const PROJECT_PREFIX: &str = "project:";
 const SETTINGS_PREFIX: &str = "settings:";
 
 fn place_after<T: std::str::FromStr>(id: &str, prefix: &str) -> Option<T> {
@@ -495,6 +510,23 @@ pub(crate) fn session_place(
         detail: koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchRunning).to_owned(),
         name,
         glyph,
+        face: None,
+    }
+}
+
+/// A project the window's workspace shows.
+pub(crate) fn project_place(
+    workspace: WorkspaceId,
+    project: koru_session_protocol::ProjectId,
+    name: String,
+) -> koru_search_ui::Place {
+    koru_search_ui::Place {
+        id: format!("{PROJECT_PREFIX}{project}"),
+        workspace: Some(store_workspace(workspace)),
+        detail: koru_i18n::t(koru_i18n::current(), koru_i18n::Key::TerminalDetailProject)
+            .to_owned(),
+        name,
+        glyph: koru_draw::icons::CUBE,
         face: None,
     }
 }

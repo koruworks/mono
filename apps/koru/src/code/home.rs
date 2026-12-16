@@ -30,8 +30,8 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+use crate::code::agent_option::AgentOption;
 use crate::code::agent_picker::{AgentModelChoice, AgentModelPopover, draw_agent_mark};
-use crate::code::dialog::AgentOption;
 
 // ---------------------------------------------------------------- Layout tokens
 
@@ -656,7 +656,7 @@ impl CodeHomeView {
         let p = theme::p();
         let (vw, vh) = self.viewport;
 
-        let mark = self.engine.icon_layout(icons::CODE, START_ICON_SIZE);
+        let mark = self.engine.icon_layout(icons::CUBE, START_ICON_SIZE);
         let heading = self.engine.simple_layout(
             "Open a project",
             theme::role::title().with_weight(theme::FontWeight::Bold),

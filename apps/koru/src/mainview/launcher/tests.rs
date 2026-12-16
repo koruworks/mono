@@ -680,6 +680,46 @@ fn a_terminal_asked_for_by_name_offers_them_all() {
 
 // ----------------------------------------------------------- telling Recent
 
+#[test]
+fn a_project_is_found_by_name_and_shown_in_its_view() {
+    let (mut v, mut w) = placed();
+    let project = koru_session_protocol::ProjectSummary {
+        id: koru_session_protocol::ProjectId::mint(),
+        name: "build".into(),
+        root_directory: None,
+        workspace_scope: None,
+        created_at_ms: 1,
+    };
+    let row = koru_core::NodeId::from_uuid(project.id.as_uuid());
+    v.explore.set_agent_projects(vec![project]);
+    v.open_new_tab();
+    v.feed_launchers();
+    write(&mut v, &mut w, "build");
+    press(&mut v, &mut w, &Key::Named(NamedKey::Enter), NONE);
+    v.service_launchers();
+    assert_eq!(
+        v.explore.navigator_mode(),
+        crate::panes::explore::NavigatorMode::Code
+    );
+    assert_eq!(v.explore.selection_nodes(), [row]);
+    assert_eq!(v.explore.focused(), Some(row));
+    assert!(v.sidebar.is_open());
+}
+
+/// **What to import is asked at the link that was pressed**, not in the
+/// middle of the window.
+#[test]
+fn the_import_list_stands_at_its_link() {
+    let (mut v, mut w) = placed();
+    v.open_new_tab();
+    v.feed_launchers();
+    click(&mut v, &mut w, word(Word::LchImport), false);
+    let link = v.command_on_page(Command::Import).expect("the link");
+    let list = v.menu.as_ref().expect("the list").panel(v.viewport);
+    assert_eq!(list.x, link.x);
+    assert!(list.y >= link.y + link.h || list.y + list.h <= link.y);
+}
+
 fn recorded(v: &mut MainView) -> Vec<(koru_api_client::RecentKind, String)> {
     v.maintain_opened(Instant::now());
     std::mem::take(&mut v.opened.recorded)

@@ -1034,7 +1034,8 @@ taskbar menu. Your other profiles keep theirs. The list is kept on this computer
 only.
 
 **Type and it becomes a search.** Running terminals whose name matches come
-first, then what is in the workspace, then commands and settings pages — type
+first, then projects (`Enter` shows the project in **Projects**), then what is in
+the workspace, then commands and settings pages — type
 *appearance* and `Enter` opens that page of Settings. Below them the words
 themselves can become something:
 
@@ -1326,9 +1327,8 @@ another collaborating window, open titles update when that change arrives.
 
 A window holds **tabs**, in the same row as the minimise, maximise and close
 buttons. It opens on a welcome tab showing what you had open recently, and every
-tab closes — **including the last one, which closes the window**, the way a
-browser does. *Close All Tabs* is the exception: it means *start again*, so it
-leaves you on a fresh New tab rather than going away. Closing the tab you
+tab closes. **Closing the last one leaves a New tab**, and so does *Close All
+Tabs*; the window stays until you close it with its own **✕**. Closing the tab you
 are looking at takes you **back to the tab you were in before it** — the trail
 of what you actually visited — not to whichever tab happens to sit beside it.
 
@@ -4297,7 +4297,9 @@ greyed out with *Not installed*.
 sessions running in each. Click a session to open or focus its tab. Use the
 **+** beside the heading to make a project;
 right-click a project for **Shell / Agents** to start a session inside
-it, or to rename or delete it; drag a session onto a project to move it.
+it, **Change folder** to point it at another folder, or to rename or remove it.
+A project whose folder is a Git repository also offers **New worktree**. Drag a
+session onto a project to move it.
 Right-click a session for **Open in new tab**, **Move to new window**, **Move
 to project**, or **Terminate**.
 

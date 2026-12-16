@@ -327,7 +327,6 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
             MenuAction::SetProjectFolder,
             MenuAction::DeleteProject,
             MenuAction::CodeNewWorktree,
-            MenuAction::CodeProjectSettings,
             MenuAction::CodeRemoveWorktree,
             MenuAction::CodeNewSession,
             MenuAction::CodeOpenTerminalHere,

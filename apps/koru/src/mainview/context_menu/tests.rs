@@ -1613,3 +1613,17 @@ fn a_forward_menus_bot_row_keeps_room_for_its_face() {
     assert!(forward_face_side() > 0.0 && forward_face_side() <= bot.height());
     assert_eq!(chat.reserved_lead(), 0.0);
 }
+
+/// A folder that is no Git repository is offered nothing of Git.
+#[test]
+fn a_project_outside_git_is_offered_no_worktree() {
+    let plain = agent_tree_items(true, false, false);
+    assert!(!plain.contains(&MenuAction::CodeNewWorktree));
+    assert!(!plain.contains(&MenuAction::CodeViewInGitHub));
+    assert!(
+        !plain
+            .windows(2)
+            .any(|pair| pair == [MenuAction::Divider, MenuAction::Divider])
+    );
+    assert!(agent_tree_items(true, true, false).contains(&MenuAction::CodeNewWorktree));
+}

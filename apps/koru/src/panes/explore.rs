@@ -2771,14 +2771,17 @@ impl ExploreView {
             .agent_projects
             .iter()
             .find(|p| NodeId::from_uuid(p.id.as_uuid()) == node)?;
-        if project.root_directory.is_none() {
-            return None;
-        }
+        (project.root_directory.is_some() && self.agent_project_has_git(project.id))
+            .then_some(project.id)
+    }
+
+    /// Whether the project's folder is in a Git repository, as far as it has
+    /// been read.
+    pub fn agent_project_has_git(&self, id: ProjectId) -> bool {
         matches!(
-            self.code_worktrees.get(&project.id),
+            self.code_worktrees.get(&id),
             Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
         )
-        .then_some(project.id)
     }
 
     /// Whether this row names a session (as against a project group).
@@ -8912,10 +8915,7 @@ impl ExploreView {
             } else if let Some(project_id) = self.agent_project_at(row.node) {
                 let glyph = if self.code_github_projects.contains(&project_id) {
                     icons::GITHUB
-                } else if matches!(
-                    self.code_worktrees.get(&project_id),
-                    Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
-                ) {
+                } else if self.agent_project_has_git(project_id) {
                     icons::GIT_BRANCH
                 } else {
                     icons::FOLDER

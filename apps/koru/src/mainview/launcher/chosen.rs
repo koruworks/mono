@@ -229,6 +229,17 @@ impl MainView {
             }
             Choice::Ask(request) => self.ask_pane(request),
             Choice::Bot { bot, workspace } => self.open_chosen_bot(bot, workspace),
+            Choice::Project(project) => {
+                self.reveal_in_column(crate::mainview::layout::ColumnPlace::CodeItem {
+                    project,
+                    worktree_path: None,
+                    session: None,
+                });
+                // No tab is on it, so only a chosen row keeps it marked.
+                self.explore
+                    .select_only(koru_core::NodeId::from_uuid(project.as_uuid()));
+                true
+            }
             Choice::Settings(page) => self.open_found_page(&page),
             Choice::Session(session) => self.open_session_tab_for_existing(session),
             Choice::Terminal { key, folder } => self.reopen_terminal(&key, folder),
@@ -358,7 +369,7 @@ impl MainView {
             None if kind == ProfileKind::Agent => {
                 self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
             }
-            None => self.open_profile_list(kind),
+            None => self.open_profile_list(kind, None),
         }
     }
 
@@ -446,14 +457,15 @@ impl MainView {
     }
 
     fn run_command(&mut self, command: Command) -> bool {
+        let from = self.command_on_page(command);
         match command {
             // By name they offer every one there is; the tiles start the usual.
-            Command::NewShell => self.open_profile_list(ProfileKind::Shell),
+            Command::NewShell => self.open_profile_list(ProfileKind::Shell, from),
             Command::NewBot => self.start_new(NewItem::Bot, None),
-            Command::NewAgentTerminal => self.open_agent_profiles(),
+            Command::NewAgentTerminal => self.open_profile_list(ProfileKind::Agent, from),
             Command::NewCanvas => self.new_canvas(),
             Command::Socials => self.open_socials_tab(),
-            Command::Import => self.open_import_list(),
+            Command::Import => self.open_import_list(from),
             Command::Welcome => self.open_welcome_tab(),
         }
     }

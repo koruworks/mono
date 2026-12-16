@@ -778,7 +778,7 @@ fn code_home_open_project_chooser_and_existing_folder_setup() {
     use vello::kurbo::Affine;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-    use super::dialog::AgentOption;
+    use super::agent_option::AgentOption;
     use super::home::{CodeHomeAction, CodeHomeStep, CodeHomeView, FolderSource, StartSurface};
 
     let agents = vec![AgentOption {
@@ -896,7 +896,7 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
     use koru_workspace_host::View;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-    use super::dialog::AgentOption;
+    use super::agent_option::AgentOption;
     use super::home::{
         CodeHomeAction, CodeHomeStep, CodeHomeView, NewWorktreeContext, StartSurface,
     };
@@ -1354,8 +1354,8 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
     use vello::kurbo::Affine;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+    use super::agent_option::AgentOption;
     use super::agent_picker::{AgentModelPopover, friendly_agent_name};
-    use super::dialog::AgentOption;
 
     assert_eq!(friendly_agent_name("opencode"), "OpenCode");
     assert_eq!(friendly_agent_name("claude"), "Claude");
@@ -1471,8 +1471,8 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
     use vello::Scene;
     use vello::kurbo::Affine;
 
+    use super::agent_option::AgentOption;
     use super::agent_picker::AgentModelPopover;
-    use super::dialog::AgentOption;
 
     let mut agents = vec![AgentOption {
         id: "agent-codex".to_owned(),
@@ -1672,7 +1672,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
     use vello::Scene;
     use vello::kurbo::Affine;
 
-    use super::dialog::AgentOption;
+    use super::agent_option::AgentOption;
     use super::sessions::{WorktreeSessionItem, WorktreeSessionTarget};
     use super::worktree_view::{
         RunningSessionRow, WorktreeOverviewAction, WorktreeOverviewData, WorktreeOverviewView,

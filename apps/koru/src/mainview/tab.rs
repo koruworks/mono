@@ -1344,7 +1344,7 @@ impl Tab {
         tab
     }
 
-    pub fn code_home(agents: Vec<crate::code::dialog::AgentOption>) -> Self {
+    pub fn code_home(agents: Vec<crate::code::agent_option::AgentOption>) -> Self {
         let mut tab = Self::welcome();
         let view = crate::code::home::CodeHomeView::new(agents);
         tab.label = view.tab_title().to_string();

@@ -3469,7 +3469,7 @@ impl MainView {
             .agent_project_root(project_id)
             .map(std::path::PathBuf::from);
         self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
-            title: koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalSetFolder)
+            title: koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalChangeFolder)
                 .to_owned(),
             start,
         });
@@ -3704,12 +3704,13 @@ impl MainView {
     ) -> bool {
         self.profile_probe.refresh(self.agent.wake_proxy());
         self.snapshot_session_menus();
+        let has_git = project.is_some_and(|id| self.explore.agent_project_has_git(id));
         let has_github = project.and_then(|id| self.project_github_url(id)).is_some();
         let mut menu = ContextMenu::new(
             &mut self.engine,
             MenuSubject::AgentTree { project },
             at,
-            context_menu::agent_tree_items(project.is_some(), has_github),
+            context_menu::agent_tree_items(project.is_some(), has_git, has_github),
         );
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -4762,14 +4763,9 @@ impl MainView {
     /// Close tab `i` **because the user asked for this tab to go** — its ✕,
     /// `Ctrl+W`, or *Close* in its menu.
     ///
-    /// **Closing the last one closes what contains it.** `TabSet` still refuses
-    /// to be empty, and mints a welcome tab rather than leaving none; that is
-    /// right for every other way a tab goes away — popping one out leaves the
-    /// window you popped it from, and *Close All Tabs* means *start again*,
-    /// which is why both keep going through [`close`](Self::close) directly. But
-    /// ✕ on the only tab you have is the gesture every browser answers by going
-    /// away — so the *pane* goes when the split has others, and only the last
-    /// pane standing answers with the window close.
+    /// **The last tab of a pane takes the pane with it** while the split has
+    /// others; the last tab of the window leaves a New Tab, and the window
+    /// stays. Only the window's own ✕ closes the window.
     fn close_requested(&mut self, i: usize) -> bool {
         if self.draft_close_veto(|index| index == i) {
             return true;
@@ -4781,24 +4777,22 @@ impl MainView {
             return true;
         }
         self.remember_closed_tab(i);
-        if self.tabs().pinned_count() == 0 && self.tabs().len() <= 1 {
-            if self.panes.iter_groups().count() > 1 {
-                // Take, not close: close floors at a welcome tab, and this pane
-                // is meant to go away, not to start again.
-                let before = self.shown_documents();
-                if self.panes.focused_mut().take_tab(i).is_none() {
-                    return false;
-                }
-                self.panes.collapse_empty_groups();
-                self.released(before);
-                self.flush_closed_tab_bursts();
-                self.slides_mut().clear();
-                self.mark_tab_widths_stale();
-                self.relayout();
-                self.wake_workspaces_tab();
-                return true;
+        let last_here = self.tabs().pinned_count() == 0 && self.tabs().len() <= 1;
+        if last_here && self.panes.iter_groups().count() > 1 {
+            // Take, not close: close leaves a New Tab, and this pane is meant
+            // to go away.
+            let before = self.shown_documents();
+            if self.panes.focused_mut().take_tab(i).is_none() {
+                return false;
             }
-            return self.ask_window(WindowRequest::Close);
+            self.panes.collapse_empty_groups();
+            self.released(before);
+            self.flush_closed_tab_bursts();
+            self.slides_mut().clear();
+            self.mark_tab_widths_stale();
+            self.relayout();
+            self.wake_workspaces_tab();
+            return true;
         }
         self.close(i)
     }
@@ -5213,8 +5207,8 @@ impl MainView {
                 // A missing shell dims; a missing agent is not listed.
                 MenuAction::TerminalProfile(index) => self.profile_probe.row_enabled(index),
                 MenuAction::SetProjectFolder | MenuAction::Rename => project.is_some(),
-                MenuAction::CodeNewWorktree | MenuAction::CodeProjectSettings => {
-                    project.is_some_and(|id| self.explore.agent_project_root(id).is_some())
+                MenuAction::CodeNewWorktree => {
+                    project.is_some_and(|id| self.explore.agent_project_has_git(id))
                 }
                 MenuAction::CodeViewInGitHub => project.is_some(),
                 // Always offered on a project row: if sessions are running, the
@@ -5751,9 +5745,6 @@ impl MainView {
                 }
                 MenuAction::CodeNewWorktree => {
                     project.is_some_and(|id| self.open_new_worktree_tab(id))
-                }
-                MenuAction::CodeProjectSettings => {
-                    project.is_some_and(|id| self.open_project_git_settings(id))
                 }
                 MenuAction::CodeViewInGitHub => {
                     if let Some(url) = project.and_then(|id| self.project_github_url(id)) {
@@ -19318,7 +19309,7 @@ impl MainView {
             self.mark_tab_used();
         }
         self.trace_input_state("key");
-        if self.code_modal_key(key, text, mods) {
+        if self.code_modal_key(key, mods) {
             return true;
         }
         // **The blocking prefix, in an order this function no longer owns.**

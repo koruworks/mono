@@ -340,8 +340,6 @@ pub enum MenuAction {
     DeleteProject,
     /// Create a new Git worktree under this project (Koru Code).
     CodeNewWorktree,
-    /// Configure `koru.worktreeFolder`, `koru.setup`, and `koru.branchPrefix`.
-    CodeProjectSettings,
     /// Open the Remove worktree safety check and confirmation dialog.
     CodeRemoveWorktree,
     /// Start a new session inside a worktree (Frame 6 context menu).
@@ -1046,7 +1044,6 @@ impl MenuAction {
             Self::SetProjectFolder
             | Self::DeleteProject
             | Self::CodeNewWorktree
-            | Self::CodeProjectSettings
             | Self::CodeRemoveWorktree
             | Self::CodeNewSession
             | Self::CodeOpenTerminalHere
@@ -1231,7 +1228,7 @@ impl MenuAction {
             MenuAction::SetProjectFolder => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::TerminalSetFolder,
+                    koru_i18n::Key::TerminalChangeFolder,
                 ));
             }
             MenuAction::DeleteProject => {
@@ -1244,12 +1241,6 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::code::t(
                     crate::format::lang(),
                     koru_i18n::code::Key::NewWorktree,
-                ));
-            }
-            MenuAction::CodeProjectSettings => {
-                return Cow::Borrowed(koru_i18n::code::t(
-                    crate::format::lang(),
-                    koru_i18n::code::Key::ProjectSettings,
                 ));
             }
             MenuAction::CodeRemoveWorktree => {
@@ -2614,13 +2605,17 @@ fn profile_items_of_kind(kind: ProfileKind) -> Vec<MenuAction> {
 /// every launch surface in the window.
 /// A project row adds Rename… and Delete project; the bucket and empty space
 /// offer only the launches — the bucket cannot be renamed or deleted
-/// (ADR-264), and a menu should not list what cannot be chosen there.
-pub fn agent_tree_items(project: bool, has_github: bool) -> Vec<MenuAction> {
+/// (ADR-264), and a menu should not list what cannot be chosen there. For the
+/// same reason a folder that is no Git repository is offered no worktree.
+pub fn agent_tree_items(project: bool, has_git: bool, has_github: bool) -> Vec<MenuAction> {
     let mut items = vec![MenuAction::NewShell, MenuAction::NewAgent];
     if project {
-        items.push(MenuAction::Divider);
-        items.push(MenuAction::CodeNewWorktree);
-        items.push(MenuAction::CodeProjectSettings);
+        if has_git || has_github {
+            items.push(MenuAction::Divider);
+        }
+        if has_git {
+            items.push(MenuAction::CodeNewWorktree);
+        }
         if has_github {
             items.push(MenuAction::CodeViewInGitHub);
         }
