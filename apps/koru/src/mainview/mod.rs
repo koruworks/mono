@@ -1214,6 +1214,8 @@ pub struct MainView {
     offline_open: bool,
     /// *Dock in Koru*, in the caption of a window of its own.
     dock: crate::dock_button::DockButton,
+    /// A docked session the window it came from has not let go of yet.
+    handed_over: Option<dock::HandedOver>,
     /// **What the Store has confirmed, per document, and what has already been
     /// said about it.** Pushed by the shell — and only while a screen reader is
     /// attached, so an ordinary session never fills it in. The subsystem is
@@ -2288,6 +2290,7 @@ impl MainView {
             trash_empties: false,
             offline_open: false,
             dock: crate::dock_button::DockButton::default(),
+            handed_over: None,
             save_status: accessibility::persistence::Persistence::default(),
             reminder_news: accessibility::reminders::ReminderNews::default(),
             active_document: None,
@@ -18157,7 +18160,7 @@ impl View for MainView {
                 .listing_deadline()
                 .map(|at| (at, "view:ai_listing"))
         };
-        let clocks: [Option<(Instant, &'static str)>; 42] = [
+        let clocks: [Option<(Instant, &'static str)>; 43] = [
             self.files_reader
                 .pending
                 .then(|| (Instant::now() + Duration::from_millis(50), "view:files")),
@@ -18241,6 +18244,7 @@ impl View for MainView {
                 .map(|at| (at, "view:welcome")),
             self.opened.deadline().map(|at| (at, "view:recents")),
             self.launcher_deadline().map(|at| (at, "view:launcher")),
+            self.handed_over_deadline().map(|at| (at, "view:dock")),
             self.task_pages_deadline().map(|at| (at, "view:task_pages")),
             self.reminders.deadline().map(|at| (at, "view:reminders")),
             self.reminder_shell
@@ -18576,7 +18580,7 @@ impl View for MainView {
         if self.explore.take_quick_filter_stale() {
             self.explore_stale = true;
         }
-        let landing_changed = self.finish_search_landing(now);
+        let landing_changed = self.finish_search_landing(now) | self.ask_for_handed_over(now);
         let context_tasks_changed = self.refresh_context_tasks(ws) | landing_changed;
         let workspace = self.current_workspace();
         let mut page_changed = self.maintain_task_pages(now, told);

@@ -70,7 +70,9 @@ impl Fixture {
     }
 
     fn said(&self) -> Vec<SemanticNode> {
-        self.pane.semantics(ViewSlot::from_raw(1), Scope::Whole)
+        let mut root = self.pane.semantics(ViewSlot::from_raw(1), Scope::Whole);
+        assert_eq!(root.len(), 1, "everything hangs from one node");
+        root.remove(0).children
     }
 
     fn chip(&self, is: fn(&ChipSpec) -> bool) -> Rect {
@@ -340,5 +342,63 @@ fn the_frame_lays_out_in_every_theme_language_and_size() {
                 }
             }
         });
+    }
+}
+
+/// After the first tree a client is sent differences, which leave the window's
+/// own node out. A control that came later has to be under something in them:
+/// AccessKit ends the process over a node without a parent, and did when the
+/// notes of a task arrived after its window.
+#[test]
+fn what_comes_later_is_never_without_a_parent() {
+    use koru_workspace_host::accessibility::{WindowSemantics, projection::build};
+    use std::collections::{HashMap, HashSet};
+
+    let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+    let task = ws
+        .insert(Parent::Root, Node::document("Buy oat milk").unwrap())
+        .unwrap();
+    let mut f = Fixture {
+        pane: TaskPane::open(&ws, task),
+        workspace: Workspace::new(ws),
+        task,
+    };
+    let say = |f: &Fixture, scope| WindowSemantics {
+        window: WindowSlot::from_raw(1),
+        label: "t".into(),
+        scale: 1.0,
+        client: Rect::new(0.0, 0.0, SIZE.0.0, SIZE.0.1),
+        focus: None,
+        children: f.pane.semantics(ViewSlot::from_raw(1), scope),
+        scope,
+        retired: Vec::new(),
+    };
+    // Published before the window was ever laid out.
+    let first = build(&say(&f, Scope::Whole), &HashMap::new());
+    let held: HashSet<_> = first.update.nodes.iter().map(|(id, _)| *id).collect();
+    let known = first.occurrences;
+
+    let ws = &mut f.workspace.ws;
+    koru_core::tasks::ensure_task(ws, task, TaskReason::Explicit).unwrap();
+    ws.insert(Parent::Node(task), Node::paragraph("Two cartons").unwrap())
+        .unwrap();
+    f.pane.adopt(ws);
+    f.pane.set_dockable(true);
+    f.pane.set_viewport(SIZE.0.0, SIZE.0.1);
+    f.draw();
+    let later = build(&say(&f, Scope::Delta), &known);
+    assert!(later.update.nodes.len() > held.len(), "more than at first");
+    let named: HashSet<_> = later
+        .update
+        .nodes
+        .iter()
+        .flat_map(|(_, node)| node.children().to_vec())
+        .collect();
+    for (id, node) in &later.update.nodes {
+        assert!(
+            held.contains(id) || named.contains(id),
+            "{:?} hangs from nothing",
+            node.label()
+        );
     }
 }

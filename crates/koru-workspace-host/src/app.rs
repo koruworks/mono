@@ -9273,7 +9273,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             if *id == except {
                 continue;
             }
-            pane.view.adopt(&self.runtime.workspace.ws);
+            child_document::adopt(&mut pane.view, &self.runtime.workspace);
             pane.window.request_redraw();
         }
     }
@@ -16870,7 +16870,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     fn adopt_everywhere(&mut self) {
         for pane in self.panes.values_mut() {
-            pane.view.adopt(&self.runtime.workspace.ws);
+            child_document::adopt(&mut pane.view, &self.runtime.workspace);
             pane.window.request_redraw();
         }
     }
@@ -17162,7 +17162,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             if !pane.view.visible_after_restore() {
                 continue;
             }
-            pane.view.adopt(&self.runtime.workspace.ws);
+            child_document::adopt(&mut pane.view, &self.runtime.workspace);
             // A window that was on screen all along stays as it is, minimized
             // included: it was never part of what was hidden.
             if was_stowed && pane.window.is_minimized() == Some(true) {

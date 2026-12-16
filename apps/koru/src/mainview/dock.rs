@@ -3,6 +3,8 @@
 //! Both halves of *Dock in Koru* in a window with tabs: the window of its own
 //! that hands over its one tab, and the main window that takes it.
 
+use std::time::{Duration, Instant};
+
 use accesskit::{Action, Role};
 use koru_session_protocol::SessionId;
 use koru_workspace_host::Docked;
@@ -12,6 +14,23 @@ use super::accessibility::{Shell, surface_of};
 use super::*;
 
 const DOCK: &str = "dock";
+
+/// How long a docked session may still be held by the window it came from, and
+/// how often it is asked for meanwhile.
+const LETS_GO: Duration = Duration::from_secs(5);
+const ASK_AGAIN: Duration = Duration::from_millis(100);
+
+/// **A session on its way here from a window that is closing.**
+///
+/// That window lets go of it over its own connection, so this one can ask
+/// first and be refused. Until it was let go the refusal means *not yet*, and
+/// not that it is open somewhere else.
+pub(super) struct HandedOver {
+    session: SessionId,
+    until: Instant,
+    /// When to ask again, after a refusal.
+    again: Option<Instant>,
+}
 
 /// What the one tab of a window of its own is, for docking it.
 enum Holds {
@@ -117,6 +136,11 @@ impl MainView {
                 }
             }
             Docked::Session(session) => {
+                self.handed_over = Some(HandedOver {
+                    session,
+                    until: Instant::now() + LETS_GO,
+                    again: None,
+                });
                 View::open_session_tab(self, session);
             }
             Docked::Tab(tab) => match tab.downcast::<Tab>() {
@@ -185,6 +209,46 @@ impl MainView {
         }
         self.dock.press();
         true
+    }
+}
+
+impl MainView {
+    /// The session host refused `session` because a window still has it.
+    /// `true` when that is the window it is coming from, and it is asked for
+    /// again soon.
+    pub(super) fn still_handed_over(&mut self, session: SessionId, now: Instant) -> bool {
+        match &mut self.handed_over {
+            Some(coming) if coming.session == session && now < coming.until => {
+                coming.again = Some(now + ASK_AGAIN);
+                self.session_attaching = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn handed_over_deadline(&self) -> Option<Instant> {
+        self.handed_over.as_ref()?.again
+    }
+
+    /// Ask again when it is time, as long as its tab is the one this window
+    /// shows.
+    pub(super) fn ask_for_handed_over(&mut self, now: Instant) -> bool {
+        let Some(coming) = &mut self.handed_over else {
+            return false;
+        };
+        if coming.again.is_none_or(|at| now < at) {
+            return false;
+        }
+        coming.again = None;
+        let session = coming.session;
+        match self.session_tab_for(session) {
+            Some(tab) if self.session_settled == Some(tab) => self.take_session_controller(tab),
+            _ => {
+                self.handed_over = None;
+                false
+            }
+        }
     }
 }
 

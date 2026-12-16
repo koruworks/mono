@@ -786,7 +786,15 @@ impl View for TaskPane {
             );
         }
         out.splice(foot..foot, task);
-        out
+        // **One node that is always there, with the rest under it.** After the
+        // first tree a screen reader is sent only what changed, without the
+        // window's own node. Notes or a chip that came later would belong to
+        // nothing in that, and AccessKit ends the process over it.
+        vec![
+            SemanticNode::new(cx.surface(SURFACE, ControlPart::ROOT), Role::Group)
+                .with_bounds(Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1))
+                .with_children(out),
+        ]
     }
 
     fn accessibility_action(

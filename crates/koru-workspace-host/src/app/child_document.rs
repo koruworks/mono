@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::ChildDocumentRequest;
-use koru_core::DocumentId;
+use koru_core::{DocumentId, WorkspaceDoc};
 
 fn resident_restore_target(
     current: WorkspaceId,
@@ -22,6 +22,33 @@ fn resident_restore_target(
         return None;
     }
     Some((workspace, document))
+}
+
+/// What a window is told the document says. A window with tabs is told about
+/// the active document and knows what to do with another one. A window that
+/// *is* one document, or one task of it, is told about its own: refreshed from
+/// the active one it would look for its lines there, find none, and go blank.
+/// `None` when its document is not in memory, and then it keeps what it has.
+fn told_about<'a>(
+    active: &'a WorkspaceDoc,
+    own: Option<DocumentId>,
+    resident: impl FnOnce(DocumentId) -> Option<&'a WorkspaceDoc>,
+) -> Option<&'a WorkspaceDoc> {
+    match own {
+        Some(document) => resident(document),
+        None => Some(active),
+    }
+}
+
+/// Refresh one window from the document it is about.
+pub(super) fn adopt<V: View>(view: &mut V, workspace: &Workspace) {
+    let own = (!view.is_container())
+        .then(|| view.editing_document())
+        .flatten()
+        .map(|(_, document)| document);
+    if let Some(ws) = told_about(&workspace.ws, own, |id| workspace.document(id)) {
+        view.adopt(ws);
+    }
 }
 
 pub(super) struct Pending {

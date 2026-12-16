@@ -79,6 +79,15 @@ pub(super) struct SessionBackend {
     pub(super) events: Arc<Mutex<VecDeque<BackendEvent>>>,
 }
 
+/// **The window gives its session back when it goes.** Its connection runs on
+/// a thread that outlives it, and for as long as that held the session every
+/// other window was told it is open somewhere else. The process keeps running.
+impl Drop for SessionBackend {
+    fn drop(&mut self) {
+        self.sender.close();
+    }
+}
+
 impl SessionBackend {
     pub(super) fn drain(&self) -> Vec<BackendEvent> {
         let mut queue = self
@@ -1765,8 +1774,17 @@ impl MainView {
                         return self.close_gone_session_tabs(&[tab]);
                     }
                 }
-                let notice = Self::session_failure_notice(&failure.code);
                 let attaching = self.session_attaching;
+                if launch
+                    && failure.code == ErrorCode::ControllerConflict
+                    && let Some(session) = session_id.or_else(|| {
+                        attaching.and_then(|tab| self.session_view_by_tab(tab)?.session)
+                    })
+                    && self.still_handed_over(session, std::time::Instant::now())
+                {
+                    return true;
+                }
+                let notice = Self::session_failure_notice(&failure.code);
                 let view = match session_id.and_then(|id| self.session_tab_for(id)) {
                     Some(tab) => self.session_view_by_tab(tab),
                     // A failed launch has no session named yet: the tab that

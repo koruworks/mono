@@ -7,6 +7,10 @@
 //! what its two words are, not what they do; the owner is told which one was
 //! pressed. Shown only where
 //! [`is_supported`](koru_window::non_activating::is_supported) says so.
+//!
+//! **The chip is the window.** On Windows a window cannot be seen through: it is
+//! cut to a rounded shape, and whatever the shape holds is opaque. Room around
+//! the chip for a shadow would be a white box around it.
 
 use std::time::Instant;
 
@@ -40,8 +44,14 @@ struct Shown {
 }
 
 impl Shown {
+    /// What the toast is placed in, so that the chip fills the window.
     fn over(&self) -> Rect {
-        Rect::new(0.0, 0.0, self.size.0, self.size.1)
+        let (w, h) = self.size;
+        Rect::new(-MARGIN, -MARGIN, w + MARGIN * 2.0, h + MARGIN * 2.0)
+    }
+
+    fn floor(&self) -> f32 {
+        self.size.1 + MARGIN
     }
 }
 
@@ -69,11 +79,7 @@ impl ToastWindowHost {
             toast,
             engine,
             display,
-            // Room for the shadow on every side.
-            size: (
-                (chip.w + MARGIN * 2.0).ceil(),
-                (chip.h + MARGIN * 2.0).ceil(),
-            ),
+            size: (chip.w.ceil(), chip.h.ceil()),
         });
     }
 
@@ -110,18 +116,33 @@ impl ToastWindowHost {
             return;
         };
         let alpha = shown.toast.alpha(now).unwrap_or(0.0);
+        let (w, h) = shown.size;
+        // Under the chip, so that its words fade into it and not into the
+        // color a window starts with.
+        koru_draw::scene::fill(
+            scene,
+            Affine::IDENTITY,
+            koru_draw::theme::p().bubble_bg,
+            &koru_draw::scene::rect(0.0, 0.0, w, h),
+        );
         let over = shown.over();
-        shown
-            .toast
-            .draw(scene, Affine::IDENTITY, engine, over, over.h, alpha, now);
+        shown.toast.draw(
+            scene,
+            Affine::IDENTITY,
+            engine,
+            over,
+            shown.floor(),
+            alpha,
+            now,
+        );
     }
 
     /// What was pressed; a press beside the chip is nothing.
     pub fn click(&mut self, engine: &mut TextEngine, x: f32, y: f32) -> Outcome {
         match &mut self.shown {
             Some(shown) => {
-                let over = shown.over();
-                shown.toast.mouse_down(engine, over, over.h, x, y)
+                let (over, floor) = (shown.over(), shown.floor());
+                shown.toast.mouse_down(engine, over, floor, x, y)
             }
             None => Outcome::Miss,
         }
@@ -130,10 +151,8 @@ impl ToastWindowHost {
     /// The pointer on the chip holds it there.
     pub fn pointer_moved(&mut self, x: f32, y: f32) -> bool {
         self.shown.as_mut().is_some_and(|shown| {
-            let over = shown.over();
-            shown
-                .toast
-                .mouse_move(&mut shown.engine, over, over.h, x, y)
+            let (over, floor) = (shown.over(), shown.floor());
+            shown.toast.mouse_move(&mut shown.engine, over, floor, x, y)
         })
     }
 
@@ -171,7 +190,7 @@ fn position(display: TargetDisplay, width: f32, height: f32) -> PhysicalPosition
     let physical = |logical: f32| (f64::from(logical) * scale).round() as i32;
     PhysicalPosition::new(
         left + (right - left - physical(width)) / 2,
-        bottom - physical(height),
+        bottom - physical(height + MARGIN),
     )
 }
 
@@ -237,21 +256,23 @@ mod tests {
         assert!(host.deadline(Instant::now()).is_some());
     }
 
-    /// Its window holds the chip and its shadow, and nothing is pressed that
-    /// is not under the pointer.
+    /// The chip fills its window, and nothing is pressed that is not under the
+    /// pointer.
     #[test]
     fn its_words_are_pressed_where_they_are() {
         let mut host = ToastWindowHost::default();
         let mut engine = TextEngine::new();
         host.show(saved(Instant::now()), Some(DISPLAY));
         let shown = host.shown.as_ref().unwrap();
-        let over = shown.over();
-        let chip = shown.toast.rect(&mut engine, over, over.h);
-        assert!(chip.x >= MARGIN - 1.0 && chip.y >= MARGIN - 1.0);
-        let open = shown.toast.action_rect(&mut engine, over, over.h).unwrap();
+        let (over, floor) = (shown.over(), shown.floor());
+        let chip = shown.toast.rect(&mut engine, over, floor);
+        let (w, h) = shown.size;
+        assert!(chip.x.abs() < 1.0 && chip.y.abs() < 1.0, "{chip:?}");
+        assert!((w - chip.w).abs() < 1.0 && (h - chip.h).abs() < 1.0);
+        let open = shown.toast.action_rect(&mut engine, over, floor).unwrap();
         let undo = shown
             .toast
-            .secondary_rect(&mut engine, over, over.h)
+            .secondary_rect(&mut engine, over, floor)
             .unwrap();
         for (at, expected) in [(open, Outcome::Action), (undo, Outcome::Secondary)] {
             let (x, y) = at.centre();
@@ -263,7 +284,7 @@ mod tests {
     #[test]
     fn it_stands_at_the_foot_of_its_display() {
         let at = position(DISPLAY, 400.0, 80.0);
-        assert_eq!((at.x, at.y), (1920 + (1920 - 600) / 2, 1032 - 120));
+        assert_eq!((at.x, at.y), (1920 + (1920 - 600) / 2, 1032 - 120 - 30));
     }
 
     /// Each has a window of its own size, and none is the Launcher's.
