@@ -1054,6 +1054,48 @@ last search, selected, so typing replaces it.
 `Ctrl+Enter` in a window of its own. `Esc` clears the words first and then closes
 the panel.
 
+#### From anywhere on the computer
+
+`Ctrl+Shift+K` opens the same Launcher over whatever you are doing, also when
+Koru's window is hidden or closed. It looks in all your workspaces. **New items
+go to** names the workspace that gets what you make; choose another one there.
+
+`Enter` on a result opens it in Koru. `Ctrl+Enter` opens it in a window of its
+own, and so does a new page, chat, shell or agent terminal.
+
+- **A task** is saved and the Launcher closes at once. A message at the foot of
+  the screen says where the task went, with **Open** and **Undo**. It never takes
+  the keyboard from the app you are in. If Koru is still starting, the message
+  says that the task is saved on this computer and will appear in Tasks when Koru
+  is ready. You do not have to do anything. `Ctrl+Enter` saves the task and opens
+  it in a small window.
+- **A document with a title** keeps the Launcher open until it is saved, even when
+  you click into another app. `Esc` stops waiting.
+- **A question** opens a chat and is sent. If the chat never opened, the question
+  is the first row the next time you open the Launcher, under **Not sent**:
+  `Enter` tries again, `Delete` or the × throws it away.
+
+On macOS and Linux the Launcher says itself that a task was saved, and then
+closes.
+
+### A window of its own
+
+A document, a task, a chat, a shell and an agent terminal can each have a window
+to themselves. If Koru was hidden it stays hidden: only that window appears.
+
+**Dock in Koru**, in the window's title bar, moves what it holds into the main
+window as a tab. Your other tabs stay as they were. A chat brings along what you
+typed and did not send, and Koru asks first if the main window has other unsent
+text in the same chat. A shell keeps running; what it has already printed and a
+command you have not run yet do not come along. The button is there while the
+window holds one tab. It is missing when the main window has been closed.
+
+A task's window shows its title and checkbox, its list, date and priority, which
+you change by clicking them, and its notes.
+
+When you close the last window you can see, Koru does what **Settings** says
+about closing: it quits, or it keeps running in the notification area.
+
 ### Words inside pictures, PDFs and text files
 
 The **Files** heading's **…** menu always offers **OCR Settings**, with **On**
@@ -7004,7 +7046,7 @@ paragraph ready for typing. The title remains unchanged.
 | `Up` / `Down` (in local search) | previous / next match |
 | `Enter` (in local replacement) | replace the active match and advance |
 | `Ctrl+Enter` (in local search) | replace all current matches |
-| `Ctrl+Shift+K` | open global search from anywhere on the machine (literal Ctrl on macOS too) |
+| `Ctrl+Shift+K` | open the Launcher from anywhere on the machine (literal Ctrl on macOS too) |
 | click the tray icon (Windows) | bring back the window you used last — or open global search when none is open |
 | `Alt+↑` / `Alt+↓` (in Koru AI) | previous / next authored question; past the newest question returns to the composer |
 | `Ctrl+Enter` (in search) | open the selected search result in a new window |
