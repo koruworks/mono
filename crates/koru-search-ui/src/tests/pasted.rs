@@ -128,6 +128,7 @@ fn the_chords_act_on_what_was_pasted() {
         ("c", PastedRow::Chat),
         ("d", PastedRow::Document),
         ("t", PastedRow::Task),
+        ("f", PastedRow::Files),
     ] {
         assert!(chord(&mut surface, letter));
         let expected = surface.pasted_use(row);
@@ -135,6 +136,18 @@ fn the_chords_act_on_what_was_pasted() {
             panic!("{letter} left the picture behind");
         };
         assert_eq!(into, expected);
+    }
+}
+
+/// Text is no file, and with nothing held there is nothing to save.
+#[test]
+fn the_chord_for_files_is_free_where_no_row_has_it() {
+    for mut surface in [
+        holding(Pasted::Text(LONG.into())),
+        in_app(LauncherFrame::Compact),
+    ] {
+        chord(&mut surface, "f");
+        assert!(surface.take_action().is_none());
     }
 }
 
@@ -188,12 +201,11 @@ fn it_stays_until_the_host_is_done_with_it() {
 }
 
 #[test]
-fn only_a_long_text_is_kept_out_of_the_box() {
+fn only_more_than_a_line_is_kept_out_of_the_box() {
     let mut surface = in_app(LauncherFrame::NewTab);
-    assert!(!surface.paste_text("two\nlines".into()));
-    assert!(!surface.paste_text("word ".repeat(50)));
+    assert!(!surface.paste_text("one line\n".into()));
     assert!(surface.attached().is_none());
-    assert!(surface.paste_text("word ".repeat(60)));
+    assert!(surface.paste_text("two\nlines".into()));
     surface.clear_words();
     assert!(surface.paste_text(LONG.into()));
     assert_eq!(**surface.attached().unwrap(), Pasted::Text(LONG.into()));

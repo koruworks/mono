@@ -44,7 +44,7 @@ pub enum SessionKind {
     Agent,
 }
 
-/// What was pasted for a chat, as files on this computer. The Agent keeps the
+/// What was pasted for a chat: a text, or files on this computer. The Agent keeps the
 /// picture until the chat is [`AckState::Done`] with it.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attached {
@@ -54,6 +54,9 @@ pub struct Attached {
     /// Files that were copied, where they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PathBuf>,
+    /// A text of more than a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// How many, and never which: a path names its owner.
@@ -62,13 +65,14 @@ impl std::fmt::Debug for Attached {
         out.debug_struct("Attached")
             .field("picture", &self.picture.is_some())
             .field("files", &self.files.len())
+            .field("text", &self.text.is_some())
             .finish()
     }
 }
 
 impl Attached {
     pub fn is_empty(&self) -> bool {
-        self.picture.is_none() && self.files.is_empty()
+        self.picture.is_none() && self.files.is_empty() && self.text.is_none()
     }
 }
 

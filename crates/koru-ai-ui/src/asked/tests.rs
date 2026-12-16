@@ -40,6 +40,49 @@ fn words_to_send_go_once_the_chat_can_send() {
     assert!(!surface.maintain_asked(now), "and not a second time");
 }
 
+/// **The agent chosen before is checked first**, which takes a moment after
+/// the settings are there: the words wait for it, the list of agents stays
+/// shut, and they go by themselves.
+#[test]
+fn words_wait_while_the_agent_chosen_before_is_checked() {
+    let mut surface = ChatSurface::new();
+    let (reader, commands, _updates) = Reader::test_pair();
+    surface.reader = Some(reader);
+    surface.hand_words("what did the vet say?", true);
+    surface.bring(Brought::Text("one\ntwo".into()));
+    let claude = AiProviderId::parse("agent-claude").unwrap();
+    let mut settings = unchosen_settings(&["agent-claude"]);
+    settings.selected_provider = Some(claude.clone());
+    surface.apply_update(Update::Boot {
+        settings,
+        chats: Vec::new(),
+        transcript: None,
+        link_missing: false,
+        destinations: Vec::new(),
+        destination_error: None,
+    });
+    let now = Instant::now();
+    surface.maintain_brought();
+    surface.maintain_asked(now);
+    assert!(surface.waits_to_send());
+    assert!(!surface.chat_model_open);
+    assert!(surface.status.is_none());
+
+    surface.apply_update(Update::Validation(ProviderValidationResponse {
+        provider: claude,
+        status: ProviderValidationStatus::Ready,
+        models: Vec::new(),
+        selected_model: None,
+        failure: None,
+    }));
+    surface.maintain_brought();
+    let made = surface.transcript.clone().expect("a chat to send it to");
+    surface.apply_update(Update::Created(made));
+    assert_eq!(surface.strip().len(), 1, "the text is attached");
+    assert!(surface.waits_to_send(), "until the text is stored");
+    drop(commands);
+}
+
 /// Nobody is set up to answer: the words are kept in the box.
 #[test]
 fn words_nobody_can_answer_stay_in_the_box() {

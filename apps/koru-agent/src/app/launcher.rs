@@ -227,6 +227,8 @@ fn words_of(prompt: &ChatPrompt) -> String {
         prompt.prompt.clone()
     } else if prompt.picture {
         koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchPastedImage).to_owned()
+    } else if let Some(text) = &prompt.text {
+        Pasted::Text(text.clone()).title()
     } else {
         Pasted::Files(prompt.files.clone()).name()
     }
@@ -573,11 +575,12 @@ impl Agent {
         note: &str,
     ) -> Option<Chosen> {
         let mut prompt = ChatPrompt {
-            prompt: pasted.message(note),
+            prompt: note.to_owned(),
             auto_send: !note.is_empty(),
             agent_key: None,
             picture: false,
             files: Vec::new(),
+            text: None,
             state: PromptState::PendingDelivery,
         };
         let mut picture = None;
@@ -587,7 +590,7 @@ impl Agent {
                 picture = Some(&shown.bytes);
             }
             Pasted::Files(files) => prompt.files.clone_from(files),
-            Pasted::Text(_) => {}
+            Pasted::Text(text) => prompt.text = Some(text.clone()),
         }
         let record = Record::new(profile, workspace, Captured::ChatPrompt(prompt));
         if let Some(png) = picture
@@ -615,6 +618,7 @@ impl Agent {
             attached: Attached {
                 picture,
                 files: prompt.files.clone(),
+                text: prompt.text.clone(),
             },
         };
         let chosen = Chosen::Start(home, record.id, intent);
@@ -644,6 +648,7 @@ impl Agent {
                 agent_key: None,
                 picture: false,
                 files: Vec::new(),
+                text: None,
                 state: PromptState::PendingDelivery,
             }),
         );

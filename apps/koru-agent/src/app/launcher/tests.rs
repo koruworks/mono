@@ -544,17 +544,21 @@ fn a_chat_without_words_is_listed_as_what_goes_with_it() {
     let mut agent = agent_at(root.path());
     agent.open_overlay();
     let files = Pasted::Files(vec!["plan.pdf".into()]);
+    let text = Pasted::Text("# Plan\nFirst the site.".into());
     let mut seen = Vec::new();
     for (pasted, note, words) in [
         (&files, "", "plan.pdf"),
         (&files, "sign this?", "sign this?"),
-        (
-            &Pasted::Text("a\nb\nc".into()),
-            "short?",
-            "short?\n\na\nb\nc",
-        ),
+        (&text, "", "Plan"),
+        (&text, "short?", "short?"),
     ] {
-        agent.ask_about(home(), pasted, note).expect("it is kept");
+        let asked = agent.ask_about(home(), pasted, note).expect("it is kept");
+        let Chosen::Start(_, _, LauncherIntent::NewChat { attached, .. }) = &asked else {
+            panic!("a chat");
+        };
+        let goes_along =
+            matches!(pasted, Pasted::Text(text) if attached.text.as_ref() == Some(text));
+        assert_eq!(goes_along, *pasted == text);
         let record = Spool::beside(&agent.paths.store_dir())
             .open()
             .into_iter()

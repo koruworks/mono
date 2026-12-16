@@ -900,6 +900,21 @@ impl ChatComposer {
         std::mem::take(&mut self.editor.view.wants_paste_attachment)
     }
 
+    /// Whether a pasted text of more than a line is handed out
+    /// ([`take_pasted_aside`](Self::take_pasted_aside)) instead of put here.
+    pub(crate) fn set_long_paste_aside(&mut self, aside: bool) {
+        self.editor.view.sets_long_paste_aside = aside;
+    }
+
+    pub(crate) fn take_pasted_aside(&mut self) -> Option<String> {
+        self.editor.view.wants_paste_aside.take()
+    }
+
+    /// Put `text` at the caret, as a paste does.
+    pub(crate) fn insert_text(&mut self, text: &str) {
+        koru_editor::clipboard::insert_lines(&mut self.editor, &mut self.ws, text);
+    }
+
     /// Arm the paste flag as a paste with no text would, for a test that
     /// must not touch the desktop clipboard.
     #[cfg(test)]

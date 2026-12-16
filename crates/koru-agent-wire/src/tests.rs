@@ -1348,6 +1348,7 @@ fn every_launcher_intent() -> Vec<LauncherIntent> {
             attached: Attached {
                 picture: Some("/private/picture.png".into()),
                 files: vec!["/private/plan.pdf".into()],
+                text: Some("one\ntwo".into()),
             },
         },
         LauncherIntent::NewTask { place: place() },

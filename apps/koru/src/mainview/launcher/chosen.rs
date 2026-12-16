@@ -6,6 +6,7 @@ use koru_ai_ui::Brought;
 use koru_search_ui::{Pasted, PastedUse};
 
 use super::*;
+use koru_agent_wire::Attached;
 
 impl MainView {
     /// Act on what was chosen on the New Tab in front, or on the panel.
@@ -240,10 +241,16 @@ impl MainView {
                 attached,
             } => {
                 self.dismiss_bots_empty();
-                let brought = match attached.picture {
-                    Some(picture) => Some(Brought::PictureFile(picture)),
-                    None if attached.files.is_empty() => None,
-                    None => Some(Brought::Files(attached.files)),
+                let brought = match attached {
+                    Attached {
+                        picture: Some(picture),
+                        ..
+                    } => Some(Brought::PictureFile(picture)),
+                    Attached {
+                        text: Some(text), ..
+                    } => Some(Brought::Text(text)),
+                    Attached { files, .. } if files.is_empty() => None,
+                    Attached { files, .. } => Some(Brought::Files(files)),
                 };
                 self.open_chat_with(words.as_deref(), send, brought)
             }
@@ -359,14 +366,13 @@ impl MainView {
     /// one the chat waits for the words.
     fn open_chat_about(&mut self, pasted: &Pasted, note: &str) -> bool {
         self.dismiss_bots_empty();
-        let words = pasted.message(note);
         let brought = match pasted {
-            Pasted::Picture(picture) => Some(Brought::Picture(picture.clone())),
-            Pasted::Files(files) => Some(Brought::Files(files.clone())),
-            Pasted::Text(_) => None,
+            Pasted::Picture(picture) => Brought::Picture(picture.clone()),
+            Pasted::Files(files) => Brought::Files(files.clone()),
+            Pasted::Text(text) => Brought::Text(text.clone()),
         };
-        let words = (!words.is_empty()).then_some(words);
-        self.open_chat_with(words.as_deref(), !note.is_empty(), brought)
+        let asks = !note.is_empty();
+        self.open_chat_with(asks.then_some(note), asks, Some(brought))
     }
 
     /// A new chat, with `words` in its message box — and on their way, when

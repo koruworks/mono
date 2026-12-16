@@ -13,13 +13,11 @@ use std::sync::mpsc;
 
 use koru_clipboard::{AttachmentPayload, PngBitmap};
 use koru_i18n::{Key as Word, fill, t};
+use koru_keys::{ShortcutId, registry};
 
 use crate::start::task_of;
 use crate::*;
 
-/// A text of this many lines or letters is kept out of the search box.
-const LONG_LINES: usize = 3;
-const LONG_CHARS: usize = 280;
 /// The most of a line that a title takes over.
 const TITLE_CHARS: usize = 80;
 
@@ -81,8 +79,14 @@ impl PastedRow {
         }
     }
 
-    /// The tile that makes the same thing, and so whose chord does.
-    pub(crate) fn item(self) -> Option<NewItem> {
+    /// The chord of the tile that makes the same thing. No tile makes files.
+    pub(crate) fn shortcut(self) -> ShortcutId {
+        self.item()
+            .map_or(ShortcutId::LaunchFiles, NewItem::shortcut)
+    }
+
+    /// The tile that makes the same thing.
+    fn item(self) -> Option<NewItem> {
         match self {
             Self::Chat => Some(NewItem::Chat),
             Self::Document => Some(NewItem::Document),
@@ -163,7 +167,7 @@ impl Pasted {
     }
 
     /// What something made of it is called when there is no note.
-    fn title(&self) -> String {
+    pub fn title(&self) -> String {
         match self {
             Self::Text(text) => title_of(text),
             _ => self.name(),
@@ -173,16 +177,6 @@ impl Pasted {
     /// What a pasted picture is called once it is a file.
     pub fn picture_file_name() -> String {
         koru_ai_core::attachments::screenshot_name(std::time::SystemTime::now())
-    }
-
-    /// What a chat is asked: the note, and a text under it. The rest goes
-    /// along beside the words.
-    pub fn message(&self, note: &str) -> String {
-        match self {
-            Self::Text(text) if note.is_empty() => text.clone(),
-            Self::Text(text) => format!("{note}\n\n{text}"),
-            _ => note.to_owned(),
-        }
     }
 
     /// A chat takes every picture and text, and the files an agent can read.
@@ -214,11 +208,6 @@ fn title_of(text: &str) -> String {
     let cut: String = line.chars().take(TITLE_CHARS).collect();
     let words = cut.rsplit_once(char::is_whitespace).map(|(words, _)| words);
     format!("{}…", words.unwrap_or(&cut).trim_end())
-}
-
-fn is_long(text: &str) -> bool {
-    let text = text.trim();
-    text.lines().count() >= LONG_LINES || text.chars().nth(LONG_CHARS).is_some()
 }
 
 type ClipboardAnswer = Result<AttachmentPayload, koru_clipboard::Error>;
@@ -290,7 +279,7 @@ impl LauncherSurface {
 
     /// Text from the clipboard: held when it is long, and the box's when not.
     pub(crate) fn paste_text(&mut self, text: String) -> bool {
-        let long = is_long(&text);
+        let long = koru_ui::clipboard::is_more_than_a_line(&text);
         if long {
             self.attach(Pasted::Text(text));
         }
@@ -393,11 +382,15 @@ impl LauncherSurface {
         });
     }
 
-    /// A tile's chord while something is held: the row that makes the same.
-    pub(crate) fn pasted_chord(&mut self, item: NewItem, disposition: Disposition) {
-        let rows = self.pasted_rows();
-        if let Some(row) = rows.into_iter().find(|row| row.item() == Some(item)) {
-            self.use_pasted(row, disposition);
-        }
+    /// The row a chord names while something is held.
+    pub(crate) fn chord_row(
+        &self,
+        key: &Key,
+        text: Option<&str>,
+        mods: ModifiersState,
+    ) -> Option<PastedRow> {
+        self.pasted_rows()
+            .into_iter()
+            .find(|row| registry::get(row.shortcut()).chord.matches(key, text, mods))
     }
 }

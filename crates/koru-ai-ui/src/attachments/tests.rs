@@ -238,6 +238,54 @@ fn a_paste_on_a_chat_that_is_not_an_agents_says_so_and_reads_nothing() {
     assert!(!surface.clipboard_reading);
 }
 
+const LONG: &str = "First the site.\nThen the mail.";
+
+/// **A long text stands beside the message**, as a file the agent reads. Two
+/// of them can be told apart.
+#[test]
+fn a_pasted_text_stands_beside_the_message() {
+    let (mut surface, _chat, _commands) = surface_with_agent_chat();
+    surface.composer.set_text("is this clear?");
+    for _ in 0..2 {
+        surface.bring(Brought::Text(LONG.into()));
+        assert!(surface.begin_attachment_paste());
+    }
+    let names: Vec<_> = surface
+        .strip()
+        .iter()
+        .map(|d| d.file_name.as_str())
+        .collect();
+    assert_eq!(names, ["Pasted text.txt", "Pasted text 2.txt"]);
+    for draft in surface.strip() {
+        assert_eq!(draft.kind, AttachmentKind::File);
+        assert_eq!(draft.bytes.as_deref(), Some(LONG.as_bytes()));
+    }
+    assert_eq!(surface.composer.text(), "is this clear?");
+}
+
+/// The message box keeps the text where nobody can take it beside: in a chat
+/// with a model that reads no files, and in a message that is full.
+#[test]
+fn a_text_stays_in_the_message_where_it_cannot_stand_beside_it() {
+    let mut surface = ChatSurface::new();
+    surface.transcript = Some(agent_transcript(AiProviderId::OPENAI));
+    assert!(!surface.takes_text_aside());
+    // From the Launcher, which cannot know who answers.
+    surface.hand_words("is this clear?", true);
+    surface.bring(Brought::Text(LONG.into()));
+    assert!(surface.begin_attachment_paste());
+    assert_eq!(surface.composer.text(), format!("is this clear?\n\n{LONG}"));
+    assert!(surface.status.is_none());
+    assert!(surface.asked.is_some(), "and it still goes by itself");
+
+    let (mut surface, chat, _commands) = surface_with_agent_chat();
+    assert!(surface.takes_text_aside());
+    for _ in 0..koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE {
+        surface.add_draft(chat, Draft::pasted_text("a\nb".into(), "a.txt".into()));
+    }
+    assert!(!surface.takes_text_aside());
+}
+
 #[test]
 fn a_draft_widens_the_composer_and_holds_the_send_until_it_is_stored() {
     let (mut surface, chat, commands) = surface_with_agent_chat();

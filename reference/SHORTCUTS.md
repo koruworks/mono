@@ -155,3 +155,4 @@ Chords are shown as this platform writes them.
 | `Alt+B` | New bot |
 | `Alt+S` | New shell |
 | `Alt+A` | New agent terminal |
+| `Alt+F` | Save what was pasted to workspace files |

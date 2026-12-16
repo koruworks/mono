@@ -17,6 +17,7 @@ fn words(prompt: &str) -> Record {
             agent_key: None,
             picture: false,
             files: Vec::new(),
+            text: None,
             state: PromptState::WaitingInLauncher,
         }),
     )

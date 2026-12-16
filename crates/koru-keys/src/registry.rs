@@ -433,6 +433,9 @@ pub enum ShortcutId {
     LaunchBot,
     LaunchShell,
     LaunchAgentTerminal,
+    /// Keep what was pasted into the search box as files of the workspace.
+    /// Nothing pasted, nothing to keep: the chord is free then.
+    LaunchFiles,
 }
 
 /// One row of the table.
@@ -1286,6 +1289,12 @@ pub const REGISTRY: &[Shortcut] = &[
         Layer::Launcher,
         "New agent terminal",
         Chord::new(On::Letter('a'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchFiles,
+        Layer::Launcher,
+        "Save what was pasted to workspace files",
+        Chord::new(On::Letter('f'), crate::VIEW),
     ),
 ];
 

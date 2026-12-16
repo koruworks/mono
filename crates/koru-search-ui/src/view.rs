@@ -1196,7 +1196,7 @@ impl LauncherSurface {
             .filter(|words| !words.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
-        let chord = row.item().and_then(|item| self.tile_chord(item));
+        let chord = koru_keys::show_hint(row.shortcut(), koru_keys::Section::Menu);
         let chord = self.chord_chip(chord);
         let called = (!called.is_empty()).then(|| Excerpt {
             lead: Lead::None,

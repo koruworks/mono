@@ -822,7 +822,7 @@ pub struct ChatSurface {
     asked: Option<asked::Asked>,
     words_keeper: Option<WordsKeeper>,
     /// What came with them and is not attached yet.
-    brought: Option<Brought>,
+    brought: Vec<Brought>,
     /// Whether the chat said that it is waiting.
     brought_said: bool,
     /// **A new chat not made yet**: the id of the transcript on screen when
@@ -1506,7 +1506,7 @@ impl ChatSurface {
             fresh_chat_wanted: false,
             asked: None,
             words_keeper: None,
-            brought: None,
+            brought: Vec::new(),
             brought_said: false,
             unmade_chat: None,
             paste_after_create: None,
@@ -3035,7 +3035,12 @@ impl ChatSurface {
         if self.observing_bot_thread() {
             return false;
         }
+        self.composer.set_long_paste_aside(self.takes_text_aside());
         let handled = self.composer.key(key, text, mods);
+        if let Some(text) = self.composer.take_pasted_aside() {
+            self.bring(Brought::Text(text));
+            return self.begin_attachment_paste() || handled;
+        }
         // A `$` typed, its query grown, or the caret moved out of it (D121).
         let handled = self.sync_skill_list() || handled;
         if self.composer.take_wants_paste_attachment() {
@@ -5036,7 +5041,7 @@ impl ChatSurface {
                     self.unmade_chat = Some(chat);
                 }
                 // What was brought here stays for the chat the next send makes.
-                if self.paste_after_create == Some(chat) && self.brought.is_none() {
+                if self.paste_after_create == Some(chat) && self.brought.is_empty() {
                     self.paste_after_create = None;
                 }
                 self.waiting = false;
@@ -6703,6 +6708,9 @@ impl ChatSurface {
         // **A provisional dictation is not sent.** The words are still being
         // heard; the send waits for them to become text.
         if self.composer.composing() {
+            return true;
+        }
+        if self.send_once_attached() {
             return true;
         }
         // A reply's or a forward's bar goes into the message as its quote.
@@ -15631,6 +15639,31 @@ pub(crate) mod tests {
         assert_eq!(surface.paste_after_create, Some(chat));
     }
 
+    /// `Enter` right after pasting into a chat that is still being made: the
+    /// message waits for the text and never goes without it.
+    #[test]
+    fn a_message_never_leaves_before_the_text_pasted_into_it() {
+        let (mut surface, commands, _updates) = unmade_claude_chat();
+        while commands.try_recv().is_ok() {}
+        surface.composer.set_text("is this clear?");
+        surface.bring(Brought::Text("one\ntwo".into()));
+        assert!(surface.begin_attachment_paste());
+        assert!(surface.send_composer());
+        let sends = |commands: &std::sync::mpsc::Receiver<Command>| {
+            let sent = |command: &Command| matches!(command, Command::Send(_));
+            commands.try_iter().filter(sent).count()
+        };
+        assert_eq!(sends(&commands), 0);
+        assert_eq!(surface.composer.text(), "is this clear?");
+
+        let made = surface.transcript.clone().unwrap();
+        surface.apply_update(Update::Created(made));
+        assert_eq!(surface.strip().len(), 1);
+        surface.maintain_asked(Instant::now());
+        assert_eq!(sends(&commands), 0, "it is being stored");
+        assert!(surface.asked.is_some());
+    }
+
     /// With nobody chosen to answer, the chat says that what was brought is
     /// still coming: the message box shows only the words.
     #[test]
@@ -15659,9 +15692,24 @@ pub(crate) mod tests {
     #[test]
     fn opening_the_list_of_agents_never_says_that_koru_is_busy() {
         let (mut surface, _commands, _updates) = unmade_claude_chat();
-        for _ in 0..9 {
+        for _ in 0..100 {
             surface.refresh_agent_status();
         }
+        assert!(surface.status.is_none());
+    }
+
+    /// Asking about every agent leaves room for what the person does. It was
+    /// refused in that moment, and the chat said that Koru AI is busy.
+    #[test]
+    fn asking_about_every_agent_leaves_room_for_the_person() {
+        let (mut surface, _commands, _updates) = unmade_claude_chat();
+        let agents = ["agent-claude"; 12];
+        surface.settings = Some(unchosen_settings(&agents));
+        // Twice: the answers to the first round may still be on their way.
+        surface.refresh_agent_status();
+        surface.refresh_agent_status();
+        surface.composer.set_text("hello");
+        assert!(surface.send_composer());
         assert!(surface.status.is_none());
     }
 
@@ -15683,7 +15731,7 @@ pub(crate) mod tests {
         assert!(surface.strip().is_empty());
         surface.apply_update(Update::Created(made));
         assert_eq!(surface.strip().len(), 1);
-        assert!(surface.brought.is_none());
+        assert!(surface.brought.is_empty());
     }
 
     /// **A chat chosen before opens as it did, without being made**: the

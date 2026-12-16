@@ -107,6 +107,9 @@ pub struct ChatPrompt {
     /// Copied files that go with it, where they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PathBuf>,
+    /// A pasted text that goes with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub state: PromptState,
 }
 

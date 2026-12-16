@@ -31,30 +31,32 @@ pub enum Brought {
     /// name of its own.
     PictureFile(PathBuf),
     Files(Vec<PathBuf>),
+    /// A text of more than a line.
+    Text(String),
 }
 
 impl ChatSurface {
     /// Attach `brought` as soon as there is a chat to attach it to, just as if
     /// it was pasted there.
     pub fn bring(&mut self, brought: Brought) {
-        self.brought = Some(brought);
+        self.brought.push(brought);
         self.brought_said = false;
     }
 
     /// Whether something was brought that is not attached yet.
     pub fn waits_for_brought(&self) -> bool {
-        self.brought.is_some()
+        !self.brought.is_empty()
     }
 
     /// Attach what was brought, once there is a chat. One that is not made yet
     /// is made for it, and takes it when the service has it.
     pub(crate) fn maintain_brought(&mut self) -> bool {
-        if self.brought.is_none() || self.paste_after_create.is_some() {
+        if self.brought.is_empty() || self.paste_after_create.is_some() {
             return false;
         }
         if self.transcript.is_none() {
             // Nobody is chosen to answer here. Said once: it can be dismissed.
-            let says = self.settings.is_some() && !self.brought_said;
+            let says = !self.who_answers_is_open() && !self.brought_said;
             if says {
                 self.say_brought_waits();
             }
@@ -64,6 +66,26 @@ impl ChatSurface {
             self.status = None;
         }
         self.begin_attachment_paste()
+    }
+
+    /// There is no chat yet, and the service has not said who answers here, or
+    /// is still checking the one chosen before: a chat may open by itself.
+    fn who_answers_is_open(&self) -> bool {
+        if self.transcript.is_some() {
+            return false;
+        }
+        let Some(settings) = &self.settings else {
+            return true;
+        };
+        settings.selected_provider.as_ref().is_some_and(|chosen| {
+            let checked = self.validation.as_ref().map(|checked| &checked.provider);
+            checked != Some(chosen) || self.agent_status.get(chosen) == Some(&AgentStatus::Checking)
+        })
+    }
+
+    /// Whether words wait to be sent.
+    pub(crate) fn waits_to_send(&self) -> bool {
+        self.asked.is_some()
     }
 
     fn brought_waits(&self) -> &'static str {
@@ -76,12 +98,47 @@ impl ChatSurface {
         self.status = Some(self.brought_waits().to_owned());
     }
 
-    /// Nobody here can look at it, which the chat says: the words wait for the
-    /// person to decide.
+    /// Nobody here can look at a picture or a file, which the chat says: the
+    /// words wait for the person to decide. A text can always be read, so it
+    /// goes into the message.
     pub(crate) fn refuse_brought(&mut self) {
-        if self.brought.take().is_some() {
-            self.asked = None;
+        let mut refused = self.brought.is_empty();
+        for brought in std::mem::take(&mut self.brought) {
+            let Brought::Text(text) = brought else {
+                refused = true;
+                continue;
+            };
+            let gap = if self.composer.is_blank() { "" } else { "\n\n" };
+            self.composer.insert_text(&format!("{gap}{text}"));
+            let message = self.composer.message().markdown;
+            if let Some(asked) = &mut self.asked {
+                asked.text = message.trim().to_owned();
+            }
         }
+        if refused {
+            self.asked = None;
+            let says = koru_i18n::Key::AiAttachmentsAgentsOnly;
+            self.status = Some(koru_i18n::t(self.lang, says).to_owned());
+        }
+    }
+
+    /// `Enter` before what was pasted is attached: the message goes as soon as
+    /// it is, and never without it. `false` when there is nothing to wait for.
+    pub(crate) fn send_once_attached(&mut self) -> bool {
+        if self.brought.is_empty() || self.transcript.is_none() {
+            return false;
+        }
+        if self.paste_after_create.is_none() || self.chat_unmade() {
+            self.begin_attachment_paste();
+        }
+        if self.brought.is_empty() {
+            return false;
+        }
+        self.asked = Some(Asked {
+            text: self.composer.message().markdown.trim().to_owned(),
+            since: Instant::now(),
+        });
+        true
     }
 
     /// Put `text` in the message box, with the caret after it. With `send` it
@@ -119,18 +176,17 @@ impl ChatSurface {
             self.asked = None;
             return false;
         }
-        // The service has not said yet who answers here.
-        if self.settings.is_none() && self.transcript.is_none() {
+        if self.who_answers_is_open() {
             return self.asked_too_long_ago(now);
         }
         if let Some(chat) = self.shown_chat_id()
-            && (self.brought.is_some() || self.strips.storing(chat) > 0)
+            && (!self.brought.is_empty() || self.strips.storing(chat) > 0)
         {
             return self.asked_too_long_ago(now);
         }
         self.asked = None;
         let sent = self.send_composer();
-        if self.brought.is_some() && self.transcript.is_none() {
+        if !self.brought.is_empty() && self.transcript.is_none() {
             // Opening the list of agents may have said something else.
             self.say_brought_waits();
         }

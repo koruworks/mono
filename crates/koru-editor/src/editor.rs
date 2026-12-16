@@ -5448,6 +5448,15 @@ pub trait Editing {
             Action::Paste | Action::PastePlain
                 if self.view().policy == crate::policy::Policy::Composer =>
             {
+                // *Paste as plain text* always means the text itself.
+                if action == Action::Paste
+                    && self.view().sets_long_paste_aside
+                    && let Some(text) = crate::clipboard::unformatted_text(ws)
+                    && koru_ui::clipboard::is_more_than_a_line(&text)
+                {
+                    self.view_mut().wants_paste_aside = Some(text);
+                    return true;
+                }
                 if crate::clipboard::paste_as_lines(self, ws) {
                     return true;
                 }

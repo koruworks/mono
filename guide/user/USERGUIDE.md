@@ -1052,13 +1052,14 @@ themselves can become something:
 Words used that way are not kept as a search. `Ctrl+K` otherwise brings back the
 last search, selected, so typing replaces it.
 
-**Paste a picture, files or a long text** and it stands in the search box as one
+**Paste a picture, files or more than a line of text** and it stands in the search box as one
 object, with what you can make from it below: a chat about it, a document or a
 task with it, or, for pictures and files, files in your workspace. What you type
 beside it is a note: the title of the document or task, or the question in the
-chat. A chat without a note waits for your words. A text is long from three
-lines on, or above 280 characters; a shorter one is typed into the box. `Esc` or
-the × takes it out again. Nothing is saved until you choose, and if saving fails
+chat. A chat without a note waits for your words. `Alt+F` saves pictures and
+files to your workspace files; the other shortcuts stay the same. A single line
+goes into the box as words, unless it is longer than 280 characters. `Esc` or the
+× takes the object out again. Nothing is saved until you choose, and if saving fails
 it is still there.
 
 `Enter` opens in this window, `Shift+Enter` in a split beside the page, and
@@ -1832,6 +1833,12 @@ files and other types without an in-app preview offer **Save as…** and
 runs from the chat. Any other type — an `.exe`, a `.zip` — is refused, with one
 line naming it, and a file that only claims an allowed type is refused when
 Koru stores it. Pasting files is not available on Linux yet.
+
+**Paste more than a line of text** into a chat with a local agent or a Bot and it
+stands above your message as **Pasted text.txt** instead of filling the box. Click
+it to read it, or × to take it out. The agent reads it with your message.
+`Ctrl+Shift+V` puts the text into the message itself. What you type always stays
+in the message, and in other chats a pasted text does too.
 
 **Look at a picture closely.** Click a picture on a message, or in the strip
 above the text, and it opens over the whole window — at its own size when it
@@ -7052,6 +7059,7 @@ paragraph ready for typing. The title remains unchanged.
 | --- | --- |
 | `Ctrl+K` / `Ctrl+Shift+F` | search, or start something, over the page you are on |
 | `Alt+D` / `C` / `T` / `B` / `S` / `A` | in the Launcher: a new document, chat, task, Bot, shell or agent terminal |
+| `Alt+F` | in the Launcher: save the picture or files you pasted to workspace files |
 | `Ctrl+F` | find text in the current document |
 | `Ctrl+H` | open local search with Replace expanded |
 | `Ctrl+Alt+F` | alternate Replace shortcut when the keyboard layout delivers it |

@@ -163,11 +163,15 @@ impl LauncherSurface {
             }
             return true;
         }
+        if let Some(row) = self.chord_row(key, text, mods) {
+            self.menu = SearchMenu::None;
+            self.use_pasted(row, Disposition::CurrentWindow);
+            return true;
+        }
         if let Some(item) = self.chord_item(key, text, mods) {
             self.menu = SearchMenu::None;
-            if self.pasted.is_some() {
-                self.pasted_chord(item, Disposition::CurrentWindow);
-            } else {
+            // Not what is held: that would be left behind.
+            if self.pasted.is_none() {
                 self.start(item, Disposition::CurrentWindow);
             }
             return true;

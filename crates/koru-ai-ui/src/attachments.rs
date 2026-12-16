@@ -185,6 +185,23 @@ impl Draft {
         }
     }
 
+    /// A pasted text of more than a line. The agent reads it as a file.
+    pub(crate) fn pasted_text(text: String, file_name: String) -> Self {
+        Self {
+            id: ChatAttachmentId::new(),
+            file_name,
+            source: AttachmentSource::Clipboard,
+            kind: AttachmentKind::File,
+            size: None,
+            byte_count: text.len() as u64,
+            state: DraftState::Storing,
+            bytes: Some(text.into()),
+            path: None,
+            reference_path: None,
+            origin: None,
+        }
+    }
+
     /// A copied file, allowed by its name. Nothing is read here: its size
     /// and bytes are the upload thread's to find out. A picture's tile
     /// shows the picture once the service has made its thumbnail.
@@ -1503,7 +1520,6 @@ impl ChatSurface {
             return false;
         }
         if !self.chat_takes_attachments() {
-            self.status = Some(koru_i18n::t(self.lang, Key::AiAttachmentsAgentsOnly).to_owned());
             self.refuse_brought();
             return true;
         }
@@ -1520,8 +1536,10 @@ impl ChatSurface {
             }
             return true;
         }
-        if let Some(brought) = self.brought.take() {
-            self.attach_brought(brought);
+        if !self.brought.is_empty() {
+            for brought in std::mem::take(&mut self.brought) {
+                self.attach_brought(brought);
+            }
             return true;
         }
         self.clipboard_reading = self.attachment_work.read_clipboard();
@@ -1533,6 +1551,12 @@ impl ChatSurface {
         match brought {
             Brought::Picture(png) => self.on_clipboard(Ok(Bitmap(png))),
             Brought::Files(paths) => self.on_clipboard(Ok(Files(paths))),
+            Brought::Text(text) => {
+                if let Some(chat) = self.current_chat_id() {
+                    let name = self.pasted_text_name();
+                    self.add_draft(chat, Draft::pasted_text(text, name));
+                }
+            }
             Brought::PictureFile(path) => {
                 if let Some(chat) = self.current_chat_id() {
                     let mut draft = Draft::from_path(path, AttachmentSource::Clipboard);
@@ -1541,6 +1565,26 @@ impl ChatSurface {
                 }
             }
         }
+    }
+
+    /// *Pasted text*, with a number from the second in the same message on:
+    /// the agent tells them apart by name.
+    fn pasted_text_name(&self) -> String {
+        let name = koru_i18n::t(self.lang, Key::LchPastedText);
+        let taken = |file: &str| self.strip().iter().any(|draft| draft.file_name == file);
+        (1..)
+            .map(|n| match n {
+                1 => format!("{name}.txt"),
+                n => format!("{name} {n}.txt"),
+            })
+            .find(|file| !taken(file))
+            .expect("a message holds only so many")
+    }
+
+    /// Whether a long text pasted now would stand beside the message.
+    pub(super) fn takes_text_aside(&self) -> bool {
+        self.chat_takes_attachments()
+            && self.strip().len() < koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE
     }
 
     /// Answers from the clipboard, upload and thumbnail threads.
@@ -1643,7 +1687,9 @@ impl ChatSurface {
             self.status = Some(koru_i18n::t(self.lang, Key::AiAttachmentLimit).to_owned());
             return;
         }
-        if let Some(bytes) = &draft.bytes {
+        if let Some(bytes) = &draft.bytes
+            && draft.kind == AttachmentKind::Image
+        {
             // Shared, not copied: the bytes are counted, never duplicated.
             self.thumbnails.pending(draft.id);
             self.attachment_work.decode(draft.id, bytes.clone());
