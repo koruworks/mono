@@ -55,7 +55,11 @@ pub enum Content {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Into {
     /// Files of the workspace. Text has no use for this.
-    Files,
+    Files {
+        /// Words about them, for the note each file carries, and the row they
+        /// become there.
+        note: Option<(NodeId, String)>,
+    },
     Document {
         id: DocumentId,
         title: String,
@@ -180,7 +184,7 @@ impl Work<'_> {
             Content::Text(text) => Body::Text(text),
             Content::Picture {
                 png, width, height, ..
-            } if *into != Into::Files => {
+            } if !matches!(into, Into::Files { .. }) => {
                 let blob = client.put_blob(self.workspace, png.clone(), "image/png", None)?;
                 let stored = StoredBlob {
                     hash: blob.hash.as_str().to_owned(),
@@ -201,7 +205,14 @@ impl Work<'_> {
             return Err(Failure::Stopped);
         }
         match into {
-            Into::Files => {}
+            Into::Files { note: None } => {}
+            Into::Files {
+                note: Some((row, words)),
+            } => {
+                for (file, name) in &saved.files {
+                    self.note_on(&client, *file, name, *row, words)?;
+                }
+            }
             Into::Document { id, title } => {
                 self.make_document(&client, *id, title, &body)?;
                 saved.document = Some(*id);
@@ -373,26 +384,69 @@ impl Work<'_> {
                 None,
             )?;
             write_body(&mut doc, *id, title, body)?;
-            loop {
-                // An error here is the connection's: the session sends the
-                // very same operations again once it is back.
-                let _ = session.publish(&doc);
-                let _ = session.drain(&mut doc);
-                if !session.owes(&doc) {
-                    break;
-                }
-                if let Some(why) = session.stopped() {
-                    return Err(Error::new(Code::StorageFailed, why.to_owned()).into());
-                }
-                if self.stop.load(Ordering::Relaxed) {
-                    return Err(Failure::Stopped);
-                }
-                std::thread::sleep(POLL);
-            }
+            self.until_durable(&mut session, &mut doc)?;
         }
         session.leave();
         let planted = PlantedTask::read(&doc, *id).map_err(tasks::internal)?;
         Ok((document, planted))
+    }
+
+    /// Add `words` to the note `file` carries, which goes by the file's name.
+    fn note_on(
+        &self,
+        client: &koru_api_client::Client,
+        file: koru_core::DocumentId,
+        name: &str,
+        row: NodeId,
+        words: &str,
+    ) -> Result<(), Failure> {
+        let file = DocumentId::from_uuid(file.as_uuid());
+        let note = client.store().ensure_file_note(self.workspace, file)?.id;
+        let (mut session, snapshot) =
+            StoreSession::join_with_client_factory(self.connect.clone(), self.workspace, note)?;
+        let mut doc = WorkspaceDoc::from_snapshot(&snapshot).map_err(tasks::internal)?;
+        let workspace = CoreWorkspace::from_uuid(self.workspace.as_uuid());
+        doc.stamp_workspace_id(workspace).map_err(tasks::internal)?;
+        if doc.read(row).is_err() {
+            let root = match crate::document_root(&doc) {
+                Some(root) => root,
+                None => {
+                    doc.stamp_schema_version().map_err(tasks::internal)?;
+                    doc.insert(Parent::Root, Node::document(name).map_err(shape)?)
+                        .map_err(tasks::internal)?
+                }
+            };
+            let said = Node::paragraph(words).map_err(shape)?.with_id(row);
+            doc.insert(Parent::Node(root), said)
+                .map_err(tasks::internal)?;
+            self.until_durable(&mut session, &mut doc)?;
+        }
+        session.leave();
+        Ok(())
+    }
+
+    /// Stay until the Store has what `doc` holds on its disk.
+    fn until_durable(
+        &self,
+        session: &mut StoreSession,
+        doc: &mut WorkspaceDoc,
+    ) -> Result<(), Failure> {
+        loop {
+            // An error here is the connection's: the session sends the very
+            // same operations again once it is back.
+            let _ = session.publish(doc);
+            let _ = session.drain(doc);
+            if !session.owes(doc) {
+                return Ok(());
+            }
+            if let Some(why) = session.stopped() {
+                return Err(Error::new(Code::StorageFailed, why.to_owned()).into());
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(Failure::Stopped);
+            }
+            std::thread::sleep(POLL);
+        }
     }
 }
 
@@ -439,40 +493,16 @@ pub fn attachment(file: koru_core::DocumentId, name: &str) -> Attr {
     )
 }
 
-/// The most of a line that a title takes over.
-const TITLE_CHARS: usize = 80;
-
-/// What to call something that starts with `text`: its first line, without the
-/// marks that make it a heading, and shortened when it goes on and on.
-pub fn title_of(text: &str) -> String {
-    let line = first_line(text);
-    if line.chars().count() <= TITLE_CHARS {
-        return line.to_owned();
-    }
-    let cut: String = line.chars().take(TITLE_CHARS).collect();
-    let words = cut.rsplit_once(char::is_whitespace).map(|(words, _)| words);
-    format!("{}…", words.unwrap_or(&cut).trim_end())
-}
-
-fn first_line(text: &str) -> &str {
-    let line = text.trim_start().lines().next().unwrap_or_default();
-    let words = line.trim_start_matches('#');
-    let marks = line.len() - words.len();
-    if (1..=6).contains(&marks) && words.starts_with(' ') {
-        words.trim()
-    } else {
-        line.trim()
-    }
-}
-
 /// `text` without its first line, when that line is what the thing is called.
 fn without_title<'a>(text: &'a str, title: &str) -> &'a str {
     let text = text.trim_start();
-    if first_line(text) != title {
-        return text;
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let line = line.trim();
+    if line == title || line.trim_start_matches('#').trim() == title {
+        rest.trim_start_matches(['\r', '\n'])
+    } else {
+        text
     }
-    text.split_once('\n')
-        .map_or("", |(_, rest)| rest.trim_start_matches(['\r', '\n']))
 }
 
 /// The Store's blobs, remembering in its own terms why one was not taken.
@@ -542,17 +572,6 @@ fn shape(error: koru_core::ShapeError) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_first_line_is_the_title() {
-        assert_eq!(title_of("\n## Launch plan ##\nfirst"), "Launch plan ##");
-        assert_eq!(title_of("#hashtag first\nmore"), "#hashtag first");
-        let long = "word ".repeat(40);
-        let title = title_of(&long);
-        assert!(title.ends_with("word…") && title.chars().count() <= TITLE_CHARS + 1);
-        let unbroken = "漢".repeat(100);
-        assert_eq!(title_of(&unbroken).chars().count(), TITLE_CHARS + 1);
-    }
 
     #[test]
     fn a_line_that_became_the_title_is_not_said_twice() {

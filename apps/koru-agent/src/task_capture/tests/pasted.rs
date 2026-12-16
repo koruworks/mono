@@ -8,6 +8,8 @@ use koru_workspace::pasted::{self, Content, Failure, ImportWarningCode, Into, Sa
 
 use super::*;
 
+const FILES: Into = Into::Files { note: None };
+
 fn picture() -> Content {
     Content::Picture {
         png: b"a picture".to_vec(),
@@ -95,7 +97,7 @@ fn under(doc: &WorkspaceDoc, node: NodeId) -> Vec<(Kind, String)> {
 #[test]
 fn a_picture_becomes_a_file_a_document_and_a_task() {
     let desk = Desk::new();
-    let saved = desk.paste(&picture(), &Into::Files).unwrap();
+    let saved = desk.paste(&picture(), &FILES).unwrap();
     assert_eq!(saved.files[0].1, "screenshot.png");
     assert_eq!(desk.files(), ["screenshot.png"]);
 
@@ -117,7 +119,7 @@ fn a_picture_becomes_a_file_a_document_and_a_task() {
 fn a_file_is_stored_once_and_attached_by_reference() {
     let desk = Desk::new();
     let files = Content::Files(vec![desk.file("contract.pdf", b"words")]);
-    let first = desk.paste(&files, &Into::Files).unwrap();
+    let first = desk.paste(&files, &FILES).unwrap();
     let (id, into) = a_document("contract.pdf");
     let second = desk.paste(&files, &into).unwrap();
     assert_eq!(first.files, second.files, "the file it had already");
@@ -148,6 +150,27 @@ fn text_becomes_the_body_without_saying_the_title_twice() {
     assert_eq!(desk.titles(), ["Read the plan"]);
 }
 
+/// What was said about a file is on the file.
+#[test]
+fn a_note_on_a_file_is_the_note_that_file_carries() {
+    let desk = Desk::new();
+    let into = |words: &str| Into::Files {
+        note: Some((NodeId::new(), words.into())),
+    };
+    desk.paste(&picture(), &into("From the meeting")).unwrap();
+    desk.paste(&picture(), &into("Ask about the logo")).unwrap();
+    assert_eq!(desk.files(), ["screenshot.png"]);
+    let client = (desk.direct)().unwrap();
+    let documents = client.store().documents(desk.workspace).unwrap();
+    let note = documents.iter().find_map(|entry| entry.note).unwrap();
+    let words: Vec<_> = desk
+        .rows(note)
+        .into_iter()
+        .map(|(_, words)| words)
+        .collect();
+    assert_eq!(words, ["From the meeting", "Ask about the logo"]);
+}
+
 /// The good ones are stored, and the others are named.
 #[test]
 fn one_bad_file_does_not_keep_the_others_out() {
@@ -155,13 +178,12 @@ fn one_bad_file_does_not_keep_the_others_out() {
     let folder = desk.root.path().join("Holiday");
     std::fs::create_dir(&folder).unwrap();
     let files = Content::Files(vec![folder.clone(), desk.file("kept.txt", b"kept")]);
-    let saved = desk.paste(&files, &Into::Files).unwrap();
+    let saved = desk.paste(&files, &FILES).unwrap();
     assert_eq!(desk.files(), ["kept.txt"]);
     assert_eq!(saved.refused.len(), 1);
     assert_eq!(saved.refused[0].arguments, ["Holiday"]);
 
-    let Err(Failure::Refused(refused)) = desk.paste(&Content::Files(vec![folder]), &Into::Files)
-    else {
+    let Err(Failure::Refused(refused)) = desk.paste(&Content::Files(vec![folder]), &FILES) else {
         panic!("a folder is no file");
     };
     let code = refused[0].code;
@@ -171,7 +193,7 @@ fn one_bad_file_does_not_keep_the_others_out() {
 /// **The Store did it and nobody heard.** Asking again makes no second one.
 #[test]
 fn a_lost_answer_makes_no_second_file_document_or_task() {
-    for into in [Into::Files, a_document("Contract").1, a_task("Sign it")] {
+    for into in [FILES, a_document("Contract").1, a_task("Sign it")] {
         let desk = Desk::new();
         *desk.wire.lose.lock().unwrap() = Some("/documents HTTP");
         let files = Content::Files(vec![desk.file("contract.pdf", b"words")]);
@@ -179,7 +201,7 @@ fn a_lost_answer_makes_no_second_file_document_or_task() {
         assert_eq!(desk.files(), ["contract.pdf"]);
         let client = (desk.direct)().unwrap();
         let documents = client.store().documents(desk.workspace).unwrap();
-        let expected = if into == Into::Files { 1 } else { 2 };
+        let expected = if into == FILES { 1 } else { 2 };
         assert_eq!(documents.len(), expected);
         if matches!(into, Into::Task { .. }) {
             assert_eq!(desk.titles(), ["Sign it"]);
@@ -196,13 +218,7 @@ fn it_waits_for_the_store_until_it_is_stopped() {
     let saving = {
         let (desk, stop) = (desk.clone(), stop.clone());
         std::thread::spawn(move || {
-            pasted::save(
-                &desk.connect,
-                desk.workspace,
-                &picture(),
-                &Into::Files,
-                &stop,
-            )
+            pasted::save(&desk.connect, desk.workspace, &picture(), &FILES, &stop)
         })
     };
     std::thread::sleep(Duration::from_millis(300));
@@ -211,6 +227,6 @@ fn it_waits_for_the_store_until_it_is_stopped() {
     assert!(matches!(saving.join().unwrap(), Err(Failure::Stopped)));
     desk.wire.cut.store(false, Ordering::Relaxed);
     assert!(desk.files().is_empty());
-    desk.paste(&picture(), &Into::Files).unwrap();
+    desk.paste(&picture(), &FILES).unwrap();
     assert_eq!(desk.files(), ["screenshot.png"]);
 }
