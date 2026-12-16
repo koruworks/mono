@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod catalog;
 mod chrome;
+mod destination;
 mod due_picker;
 mod elements;
 mod entity_search;
@@ -235,9 +236,12 @@ pub struct LauncherSurface {
     /// the results list so an open profile picker cannot move the result that
     /// Enter would otherwise open.
     menu_selected: Option<usize>,
-    /// Which shape the surface has, and whether it is inside the app's window.
+    /// Which shape the surface has, and where it is.
     frame: LauncherFrame,
-    in_app: bool,
+    hosted: mode::Hosted,
+    /// The workspaces new things may go to, the likeliest first. See
+    /// [`LauncherSurface::destination`].
+    destinations: Vec<WorkspaceId>,
     /// What the New tiles start by default; `None` while the host offers none.
     new_defaults: Option<NewDefaults>,
     host: Option<Box<dyn LauncherHost>>,

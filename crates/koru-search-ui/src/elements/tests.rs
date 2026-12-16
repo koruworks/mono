@@ -174,8 +174,40 @@ fn unavailable() -> LauncherSurface {
     surface
 }
 
+fn over_the_screen() -> LauncherSurface {
+    let (mut surface, ids) = crate::tests::everywhere::everywhere();
+    surface.recents = Some(vec![
+        a_recent(RecentKind::Document, Some(ids[0]), "Scout State"),
+        a_recent(RecentKind::Bot, Some(ids[1]), "Weekly branch cleanup"),
+        a_recent(RecentKind::TaskList, Some(ids[0]), "Launch plan"),
+    ]);
+    surface
+}
+
+fn over_the_screen_with_results() -> LauncherSurface {
+    let mut surface = over_the_screen();
+    set_query(&mut surface, "growth");
+    let (_, workspace) = surface.destination().expect("there is a workspace");
+    surface.page.hits = vec![hit(ProfileId::new(), workspace, &a_node_id())];
+    surface
+}
+
+fn choosing_where_new_things_go() -> LauncherSurface {
+    let mut surface = over_the_screen();
+    surface.lay_out();
+    surface.open_menu(crate::SearchMenu::Destinations);
+    surface
+}
+
+fn with_no_profile() -> LauncherSurface {
+    let mut surface = over_the_screen();
+    surface.catalog = crate::Catalog::for_test(Vec::new(), Vec::new());
+    surface.selected_profile = None;
+    surface
+}
+
 type State = (&'static str, fn() -> LauncherSurface);
-const STATES: [State; 13] = [
+const STATES: [State; 17] = [
     ("empty", a_surface),
     ("landing", landing),
     ("results", results),
@@ -189,6 +221,10 @@ const STATES: [State; 13] = [
     ("task with a date", a_task_with_a_date),
     ("a setting", a_setting),
     ("offered again", offered_again),
+    ("everywhere", over_the_screen),
+    ("everywhere results", over_the_screen_with_results),
+    ("where new things go", choosing_where_new_things_go),
+    ("no profile", with_no_profile),
 ];
 
 /// **No element is asked for something its frame cannot give**, whatever the
@@ -360,6 +396,18 @@ fn rows_waiting_for_a_newer_answer_are_disabled() {
     let rect = surface.rect_of(key);
     surface.mouse_down(rect.x + 40.0, rect.y + 10.0, false);
     assert!(surface.take_target().is_none());
+}
+
+#[test]
+fn the_footer_names_the_workspace_new_things_go_to() {
+    let mut surface = over_the_screen();
+    let buttons = spoken(&mut surface, Role::Button);
+    assert!(
+        buttons
+            .iter()
+            .any(|name| name == "New items go to Personal"),
+        "{buttons:?}"
+    );
 }
 
 /// The Agent holds its overlay behind a lock its other threads take.

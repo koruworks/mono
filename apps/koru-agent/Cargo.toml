@@ -173,6 +173,9 @@ koru-time-zone = { path = "../../crates/koru-time-zone" }
 koru-native-notifications = { path = "../../crates/koru-native-notifications" }
 # The overlay: the same surface `apps/koru` shows, hosted here.
 koru-search-ui = { path = "../../crates/koru-search-ui" }
+# The pages of Settings and the words they are found by, for the Launcher. It
+# links no document, workspace or session crate, so neither does this.
+koru-settings-ui = { path = "../../crates/koru-settings-ui" }
 koru-voice-ui = { path = "../../crates/koru-voice-ui" }
 # The window, the loop, and the machine-local preferences.
 koru-window = { path = "../../crates/koru-window" }

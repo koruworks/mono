@@ -68,6 +68,10 @@ pub enum LauncherIntent {
         prompt: Option<String>,
         auto_send: bool,
     },
+    /// The Tasks page, with the caret in its *Add a task* row.
+    NewTask {
+        place: Place,
+    },
     NewCanvas {
         place: Place,
     },
@@ -113,6 +117,7 @@ impl LauncherIntent {
             | Self::NewBlankDocument { place }
             | Self::OpenStandaloneTask { place, .. }
             | Self::NewChat { place, .. }
+            | Self::NewTask { place }
             | Self::NewCanvas { place }
             | Self::NewBot { place }
             | Self::OpenBot { place, .. }
@@ -135,7 +140,8 @@ impl LauncherIntent {
             | Self::NewCanvas { .. }
             | Self::OpenSession { .. } => true,
             Self::OpenBot { new_window, .. } => *new_window,
-            Self::NewBot { .. }
+            Self::NewTask { .. }
+            | Self::NewBot { .. }
             | Self::OpenSettings { .. }
             | Self::OpenSocials { .. }
             | Self::OpenImport { .. }
@@ -150,6 +156,7 @@ impl LauncherIntent {
             Self::NewBlankDocument { .. } => "new_blank_document",
             Self::OpenStandaloneTask { .. } => "open_standalone_task",
             Self::NewChat { .. } => "new_chat",
+            Self::NewTask { .. } => "new_task",
             Self::NewCanvas { .. } => "new_canvas",
             Self::NewBot { .. } => "new_bot",
             Self::OpenBot { .. } => "open_bot",

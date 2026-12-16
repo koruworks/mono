@@ -208,7 +208,10 @@ impl LauncherSurface {
         // the arrows move, round the ends, and Enter chooses. They used to
         // answer the pointer only, so Ctrl+O opened a menu the keyboard
         // could not use.
-        if matches!(self.menu, SearchMenu::Sort | SearchMenu::Workspaces) {
+        if matches!(
+            self.menu,
+            SearchMenu::Sort | SearchMenu::Workspaces | SearchMenu::Destinations
+        ) {
             let rows = self.menu_row_count();
             match key {
                 Key::Named(NamedKey::ArrowDown) if rows > 0 => {
@@ -288,7 +291,7 @@ impl LauncherSurface {
             Key::Named(NamedKey::Enter) => {
                 let disposition = if mods.control_key() || mods.super_key() {
                     Disposition::NewWindow
-                } else if mods.shift_key() && self.in_app {
+                } else if mods.shift_key() && self.in_app() {
                     Disposition::Split
                 } else {
                     Disposition::CurrentWindow
@@ -387,6 +390,8 @@ impl LauncherSurface {
                     self.open_menu(SearchMenu::Workspaces);
                 }
             }
+            Press::Destination => self.open_menu(SearchMenu::Destinations),
+            Press::SetUp => self.action = Some(LauncherAction::SetUp),
             Press::Reset => self.reset_filters(),
             Press::Elsewhere(Elsewhere::AllWorkspaces) => {
                 self.switch_to_profile_scope();

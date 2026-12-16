@@ -181,7 +181,7 @@ pub(crate) struct CreateRow {
 impl LauncherSurface {
     /// The tiles on the start page; none until a host in the app offers them.
     pub(crate) fn tiles(&self) -> Vec<NewItem> {
-        if self.new_defaults.is_none() {
+        if self.new_defaults.is_none() || self.needs_profile() {
             return Vec::new();
         }
         NewItem::ALL

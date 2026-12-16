@@ -15,8 +15,8 @@ use koru_ui::el_leaves::KeyChipLeaf;
 use koru_ui::highlighted_text::valid_spans;
 
 use crate::elements::{
-    self, BODY_KEY, Excerpt, Footer, Heading, HeadingAction, Lead, Link, Mark, OfferButton,
-    OfferSpec, Page, Pin, Row, RowContent, Section, Spec, StartLine, Tile, Words,
+    self, BODY_KEY, Destination, Excerpt, Footer, Heading, HeadingAction, Lead, Link, Mark,
+    OfferButton, OfferSpec, Page, Pin, Row, RowContent, Section, Spec, StartLine, Tile, Words,
 };
 use crate::home::{ShownRecent, pin_parts};
 use crate::offer::band::offer_style;
@@ -28,6 +28,10 @@ pub(crate) enum Press {
     Stop(Stop),
     Sort,
     Scope,
+    /// Choosing where new things go.
+    Destination,
+    /// Koru has no profile yet, and can be set up.
+    SetUp,
     Reset,
     Elsewhere(Elsewhere),
     Offer(usize),
@@ -430,20 +434,40 @@ impl LauncherSurface {
             ),
             row_height: Self::row_height(),
         };
-        let sections = if self.query.is_empty() {
+        let sections = if self.needs_profile() {
+            let key = ElKey::surface(elements::SURFACE, "set-up");
+            vec![
+                Section::Message {
+                    title: t(lang, Word::LchNeedsProfile).to_owned(),
+                    detail: None,
+                },
+                Section::Links(vec![Link {
+                    key: build.press(key, Press::SetUp),
+                    words: Word::LchSetUpKoru,
+                    glyph: Some(icons::SPARKLE),
+                }]),
+            ]
+        } else if self.query.is_empty() {
             self.home_sections(&mut build)
         } else {
             self.answer_sections(&mut build)
         };
         let offer = self.offer_spec(&mut build);
         // A tab's start page ends with its own line, and looks nowhere yet.
-        let footer = (self.frame == LauncherFrame::Compact || !self.query.is_empty())
-            .then(|| self.footer_spec());
+        let footer = (!self.needs_profile()
+            && (self.frame == LauncherFrame::Compact || !self.query.is_empty()))
+        .then(|| self.footer_spec());
         if footer.as_ref().is_some_and(|footer| footer.widen) {
             build.press(
                 elements::WIDEN_KEY,
                 Press::Elsewhere(Elsewhere::AllWorkspaces),
             );
+        }
+        if footer
+            .as_ref()
+            .is_some_and(|footer| footer.destination.is_some())
+        {
+            build.press(elements::DESTINATION_KEY, Press::Destination);
         }
         let spec = Spec {
             page: self.page_frame(),
@@ -466,7 +490,7 @@ impl LauncherSurface {
     fn home_sections(&mut self, build: &mut Builder) -> Vec<Section> {
         // The warning says why there is nothing; an empty page under it would
         // say there is nothing to find. What can be started needs no Store.
-        if self.unavailable.is_some() && !self.in_app {
+        if self.unavailable.is_some() && !self.launches() {
             return Vec::new();
         }
         let mut sections = Vec::new();
@@ -516,13 +540,13 @@ impl LauncherSurface {
         sections
     }
 
-    /// What was opened. In the app that is everything; anywhere else, the
-    /// documents opened lately.
+    /// What was opened. In the Launcher that is everything; in a search box,
+    /// the documents opened lately.
     fn recent_sections(&mut self, build: &mut Builder, sections: &mut Vec<Section>) {
         let opened = self.landing_opened_count();
         let recents = self.shown_recents();
         build.y += 28.0;
-        if self.in_app && !recents.is_empty() {
+        if self.launches() && !recents.is_empty() {
             sections.push(Section::Heading(Heading {
                 part: "recent",
                 words: Word::HomeRecent,
@@ -549,7 +573,7 @@ impl LauncherSurface {
                     .map(|index| self.hit_row(build, index))
                     .collect(),
             ));
-        } else if !self.in_app || self.recents.is_some() {
+        } else if !self.launches() || self.recents.is_some() {
             // Said only once it is known: before the first answer the page
             // would tell a person with a full history that they have none.
             sections.push(heading("recent", Word::HomeRecent));
@@ -557,7 +581,7 @@ impl LauncherSurface {
                 t(koru_i18n::current(), Word::LchNothingYet).to_owned(),
             ));
             build.y += 28.0;
-            if self.in_app {
+            if self.launches() {
                 let key = ElKey::surface(elements::SURFACE, "guide");
                 sections.push(Section::Links(vec![Link {
                     key: build.press(key, Press::Command(Command::Welcome)),
@@ -1099,6 +1123,8 @@ impl LauncherSurface {
                 .to_string(),
             scope_spoken: scope,
             scope_glyph: glyph,
+            scope_menu: matches!(self.scope, SearchScope::Global) && self.scope_home.is_none(),
+            destination: self.destination_spec(),
             narrowed: self.filters.active(),
             open: self.menu == SearchMenu::Workspaces,
             reset: self.filters_resettable(),
@@ -1107,10 +1133,28 @@ impl LauncherSurface {
         }
     }
 
+    /// The workspace new things go to, where there is a choice to make.
+    fn destination_spec(&mut self) -> Option<Destination> {
+        const NAME_MAX: f32 = 120.0;
+        let (_, workspace) = self.destination()?;
+        let entry = self.catalog.entry(workspace)?;
+        let (name, icon, color) = (entry.name.clone(), entry.icon.clone(), entry.color.clone());
+        Some(Destination {
+            shown: self
+                .engine
+                .elided(&name, theme::role::meta(), NAME_MAX)
+                .to_string(),
+            open: self.menu == SearchMenu::Destinations,
+            icon,
+            color,
+            name,
+        })
+    }
+
     /// Whether the footer spells out the way to every workspace: in the app,
     /// beside what the keys do, while both have room.
     fn offers_wider_search(&mut self, hint: Option<&str>) -> bool {
-        if !self.in_app
+        if !self.in_app()
             || self.query.is_empty()
             || !matches!(self.scope, SearchScope::Workspace { .. })
             || self.filters_resettable()
@@ -1143,7 +1187,7 @@ impl LauncherSurface {
             return Some(fill(t(lang, Word::LchReopenHint), &[&key("Esc")?]));
         }
         let (open, window) = (key("↵")?, key("Ctrl+↵")?);
-        Some(if self.in_app {
+        Some(if self.in_app() {
             let split = key("Shift+↵")?;
             fill(t(lang, Word::LchFooterApp), &[&open, &split, &window])
         } else {

@@ -36,6 +36,7 @@ pub(crate) fn ask(intent: LauncherIntent, arrival: Arrival) -> Option<AgentAsk> 
             ..
         } => Choice::Create(Create::Ask { text }),
         LauncherIntent::NewChat { prompt, .. } => new(NewItem::Chat, prompt),
+        LauncherIntent::NewTask { .. } => new(NewItem::Task, None),
         LauncherIntent::NewCanvas { .. } => Choice::Command(Command::NewCanvas),
         LauncherIntent::NewBot { .. } => new(NewItem::Bot, None),
         LauncherIntent::OpenBot { bot, .. } => Choice::Bot {

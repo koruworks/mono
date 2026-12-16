@@ -2430,6 +2430,7 @@ fn a_workspace_launch_names_the_exact_destination_and_no_search_content() {
             workspace,
             Some(std::path::Path::new("C:/root")),
             None,
+            false,
         ),
         vec![
             "--store-profile".to_string(),
@@ -2563,7 +2564,7 @@ fn an_update_reopen_claim_reaches_only_that_shell_launch() {
     let profile = ProfileId::new();
     let workspace = WorkspaceId::new();
     let token = "5ee8ffdf-00c8-47ba-b294-054820454a0d";
-    let arguments = shell_launch_arguments(profile, workspace, None, Some(token));
+    let arguments = shell_launch_arguments(profile, workspace, None, Some(token), false);
     assert!(
         arguments
             .windows(2)
@@ -2929,7 +2930,7 @@ fn a_selected_target_waits_one_settle_for_the_overlay_window_to_drop() {
     agent.registry.hello(connection, None, profile, workspace);
     let now = Instant::now();
     agent.deferred_open = Some(DeferredOpen {
-        target: koru_search_ui::Target::Store {
+        chosen: launcher::Chosen::Target(koru_search_ui::Target::Store {
             profile,
             workspace,
             document: None,
@@ -2937,7 +2938,7 @@ fn a_selected_target_waits_one_settle_for_the_overlay_window_to_drop() {
             trashed: false,
             match_text: None,
             disposition: koru_search_ui::Disposition::CurrentWindow,
-        },
+        }),
         stage: DeferredStage::ClosingOverlay,
         deadline: now,
     });

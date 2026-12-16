@@ -245,8 +245,8 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 396 |
-| domain crate lib.rs modules | 300 |
+| domain crate source files | 397 |
+| domain crate lib.rs modules | 301 |
 | domain crate lib.rs public modules | 127 |
 | domain crate modules excluded | 103 |
 | app crates baselined | 5 |
@@ -275,7 +275,7 @@ batch's counts.
 | kind: app-local | 60 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2483 |
+| symbols | 2482 |
 | symbols with typed recipes | 22 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
@@ -285,7 +285,7 @@ batch's counts.
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 436 |
+| symbol story: no story yet | 435 |
 | symbol story: nonvisual | 1728 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
@@ -293,7 +293,7 @@ batch's counts.
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2431 |
+| A2UI: not supported | 2430 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing

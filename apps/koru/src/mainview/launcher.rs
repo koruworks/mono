@@ -290,52 +290,22 @@ impl MainView {
     /// chosen in Settings, else — for an agent — the last one started here,
     /// else the first whose program is on this computer.
     pub(super) fn default_profile(&self, kind: ProfileKind) -> Option<usize> {
-        let order = self.agent_order();
-        let disabled = self.disabled_agents();
-        let mut offered: Vec<_> = built_in_profiles()
-            .into_iter()
-            .enumerate()
-            .filter(|(index, profile)| {
-                let off = profile
-                    .label
-                    .agent_key()
-                    .is_some_and(|key| disabled.iter().any(|off| off == key));
-                profile.kind == kind
-                    && profile.label != koru_session_profiles::ProfileLabel::CodexEmbedded
-                    && !off
-                    && self.profile_probe.row_enabled(*index)
-            })
-            .collect();
-        offered.sort_by_key(|(_, profile)| {
-            super::agent_providers::order_rank(&order, profile.label.agent_key())
-        });
-        let named = |wanted: &str| {
-            offered
-                .iter()
-                .find(|(_, profile)| {
-                    profile.label.agent_key() == Some(wanted)
-                        || crate::terminal_prefs::agent_key(&profile.id) == wanted
-                })
-                .map(|(index, _)| *index)
+        let stored = self.delegate_folder.authoritative();
+        let shell = crate::terminal_prefs::default_shell();
+        let (chosen, last) = match kind {
+            ProfileKind::Agent => (
+                stored.default_agent_terminal.as_deref(),
+                self.launched.last_agent.as_deref(),
+            ),
+            _ => (shell.as_deref(), None),
         };
-        let chosen = match kind {
-            ProfileKind::Agent => self
-                .delegate_folder
-                .authoritative()
-                .default_agent_terminal
-                .clone(),
-            _ => crate::terminal_prefs::default_shell(),
-        };
-        let last = self
-            .launched
-            .last_agent
-            .as_deref()
-            .filter(|_| kind == ProfileKind::Agent);
-        chosen
-            .as_deref()
-            .and_then(named)
-            .or_else(|| last.and_then(named))
-            .or_else(|| offered.first().map(|(index, _)| *index))
+        let preferred: Vec<_> = chosen.into_iter().chain(last).collect();
+        koru_session_profiles::TerminalChoice {
+            preferred: &preferred,
+            order: &stored.agent_order,
+            disabled: &stored.disabled_agents,
+        }
+        .pick(kind, |index| self.profile_probe.row_enabled(index))
     }
 
     /// The profile the window is on.

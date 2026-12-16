@@ -13,6 +13,8 @@ pub(crate) const OFFER_HEIGHT: Metric = Metric::new("LAUNCHER_OFFER_H", 68.0);
 /// A button in the search bar, and one in the footer.
 pub(super) const CONTROL_SIZE: Metric = Metric::new("LAUNCHER_CONTROL", 30.0);
 pub(super) const FOOTER_CONTROL: Metric = Metric::new("LAUNCHER_FOOTER_CONTROL", 26.0);
+/// The workspace's tile beside its name in the footer.
+pub(super) const TILE_SIDE: Metric = Metric::new("LAUNCHER_TILE_SIDE", 18.0);
 pub(super) const PIN_HEIGHT: Metric = Metric::new("LAUNCHER_PIN_H", 26.0);
 pub(super) const LINK_HEIGHT: Metric = Metric::new("LAUNCHER_LINK_H", 28.0);
 /// One New tile: a line in the panel, two in a tab.

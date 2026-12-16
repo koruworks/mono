@@ -301,6 +301,8 @@ pub(super) enum SearchMenu {
     /// scope and refreshes against only the workspaces that profile owns.
     Profiles,
     Workspaces,
+    /// The workspace new things go to.
+    Destinations,
     /// The query box's `#tag` completion.
     ///
     /// **A menu rather than a surface of its own**, so it inherits everything

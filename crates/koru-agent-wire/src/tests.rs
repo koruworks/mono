@@ -1346,6 +1346,7 @@ fn every_launcher_intent() -> Vec<LauncherIntent> {
             prompt: Some("a private question".into()),
             auto_send: true,
         },
+        LauncherIntent::NewTask { place: place() },
         LauncherIntent::NewCanvas { place: place() },
         LauncherIntent::NewBot { place: place() },
         LauncherIntent::OpenBot {

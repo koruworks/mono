@@ -457,6 +457,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-search-ui/src/debug.rs"),
     ),
     (
+        "crates/koru-search-ui/src/destination.rs",
+        include_str!("../../../../../../../crates/koru-search-ui/src/destination.rs"),
+    ),
+    (
         "crates/koru-search-ui/src/due_picker.rs",
         include_str!("../../../../../../../crates/koru-search-ui/src/due_picker.rs"),
     ),
@@ -1971,6 +1975,7 @@ pub(super) const CRATES: &[Crate] = &[
                 ),
             ),
             ("chrome", Module::Records(&["C-SEARCH-SURFACE"])),
+            ("destination", Module::Records(&["C-SEARCH-SURFACE"])),
             ("due_picker", Module::Records(&["C-SEARCH-SURFACE"])),
             ("elements", Module::Records(&["C-SEARCH-SURFACE"])),
             ("entity_search", Module::Records(&["H-ENTITY-SEARCH"])),

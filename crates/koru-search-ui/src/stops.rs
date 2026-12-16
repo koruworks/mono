@@ -31,6 +31,9 @@ impl LauncherSurface {
     /// The stops, line by line from the top.
     pub(crate) fn lines(&self) -> Vec<Vec<Stop>> {
         let each = |count: usize, stop: fn(usize) -> Stop| (0..count).map(move |at| vec![stop(at)]);
+        if self.needs_profile() {
+            return Vec::new();
+        }
         if !self.query.is_empty() {
             return each(self.leading.len(), Stop::Leading)
                 .chain(each(self.page.hits.len(), Stop::Hit))

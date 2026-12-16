@@ -16,6 +16,18 @@ pub enum LauncherFrame {
     Compact,
 }
 
+/// Where the surface is, which decides what it offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Hosted {
+    /// A search box and nothing else.
+    #[default]
+    Plain,
+    /// Inside Koru's window.
+    InApp,
+    /// Over whatever is on the screen, with no window of Koru's behind it.
+    Everywhere,
+}
+
 /// What fills the surface under its search bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMode {
@@ -77,6 +89,7 @@ impl LauncherSurface {
             SearchMenu::Tags => Some(PopoverMode::TagComplete),
             SearchMenu::Filters if self.temporal.is_some() => Some(PopoverMode::DueCalendar),
             SearchMenu::Filters => Some(PopoverMode::AttrFilter),
+            SearchMenu::Destinations => Some(PopoverMode::DestinationWorkspace),
             SearchMenu::Sort | SearchMenu::Workspaces | SearchMenu::Profiles => {
                 Some(PopoverMode::ScopeSort)
             }

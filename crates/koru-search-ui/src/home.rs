@@ -41,19 +41,28 @@ pub(crate) fn pin_parts(title: &str) -> (Option<&str>, &str) {
 
 impl LauncherSurface {
     pub(crate) fn shows_recent_queries(&self) -> bool {
-        self.in_app || matches!(self.scope, SearchScope::Global)
+        self.launches() || matches!(self.scope, SearchScope::Global)
     }
 
-    /// Whether to ask for what was opened lately: only the start page in the
-    /// app shows it.
+    /// Whether this is the Launcher, and not a search box alone.
+    pub(crate) fn launches(&self) -> bool {
+        self.hosted != mode::Hosted::Plain
+    }
+
+    pub(crate) fn in_app(&self) -> bool {
+        self.hosted == mode::Hosted::InApp
+    }
+
+    /// Whether to ask for what was opened lately: only the Launcher's start
+    /// page shows it.
     pub(crate) fn wants_recents(&self) -> bool {
-        self.in_app && self.query.is_empty()
+        self.launches() && self.query.is_empty()
     }
 
     /// What this device opened lately, as many as the page has room for. In a
     /// workspace, only what is in it, and what belongs to none.
     pub(crate) fn shown_recents(&self) -> Vec<ShownRecent> {
-        let Some(recents) = self.recents.as_ref().filter(|_| self.in_app) else {
+        let Some(recents) = self.recents.as_ref().filter(|_| self.launches()) else {
             return Vec::new();
         };
         let scope = match &self.scope {
@@ -114,8 +123,8 @@ impl LauncherSurface {
     }
 
     pub(crate) fn landing_opened_count(&self) -> usize {
-        // In the app, Recent is everything the device opened.
-        if self.in_app {
+        // The Launcher's Recent is everything the device opened.
+        if self.launches() {
             return 0;
         }
         self.page.hits.len().min(LANDING_OPENED_LIMIT)

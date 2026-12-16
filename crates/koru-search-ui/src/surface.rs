@@ -210,7 +210,8 @@ impl LauncherSurface {
             temporal: None,
             menu_selected: None,
             frame: LauncherFrame::default(),
-            in_app: false,
+            hosted: mode::Hosted::default(),
+            destinations: Vec::new(),
             new_defaults: None,
             host: None,
             places: Vec::new(),
@@ -281,7 +282,18 @@ impl LauncherSurface {
     /// as the panel over it. `Shift+↵` opens beside what is open, and Recent
     /// holds everything the device opened.
     pub fn host_in_app(&mut self, frame: LauncherFrame) {
-        self.in_app = true;
+        self.host_as(mode::Hosted::InApp, frame);
+    }
+
+    /// **This surface is over the whole screen**, with no window of Koru's
+    /// behind it: it lists what was opened in every workspace, and asks which
+    /// one new things go to ([`destination`](Self::destination)).
+    pub fn host_everywhere(&mut self) {
+        self.host_as(mode::Hosted::Everywhere, LauncherFrame::Compact);
+    }
+
+    fn host_as(&mut self, hosted: mode::Hosted, frame: LauncherFrame) {
+        self.hosted = hosted;
         self.frame = frame;
         self.offer_last_query();
         self.reset_selection();

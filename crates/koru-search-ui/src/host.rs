@@ -162,6 +162,14 @@ pub enum LauncherAction {
     },
     /// The list of open tabs.
     OpenTabs,
+    /// New things go to this workspace from now on. Nothing was started: the
+    /// Launcher stays open.
+    Destination {
+        profile: ProfileId,
+        workspace: WorkspaceId,
+    },
+    /// Koru has no profile yet, and the person wants to make one.
+    SetUp,
 }
 
 /// What the typed words become.

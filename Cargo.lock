@@ -5432,6 +5432,7 @@ dependencies = [
  "koru-session-runtime",
  "koru-session-wire",
  "koru-settings",
+ "koru-settings-ui",
  "koru-socials-publisher",
  "koru-store-client",
  "koru-store-core",

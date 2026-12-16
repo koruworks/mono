@@ -115,6 +115,11 @@ impl FoundPage {
         }
     }
 
+    /// Its name outside Settings: *Settings · Editor*.
+    pub fn title(self, lang: Lang) -> String {
+        koru_i18n::fill(t(lang, Key::LchSettingsPage), &[self.label(lang)])
+    }
+
     pub fn matches(self, lang: Lang, query: &str) -> bool {
         match self {
             Self::Page(page) => page.matches(lang, query),

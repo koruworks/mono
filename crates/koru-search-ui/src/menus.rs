@@ -101,6 +101,11 @@ impl LauncherSurface {
                 16.0 + (self.workspace_facets().count() + 1) as f32 * 32.0,
                 PopoverAlign::Start,
             ),
+            SearchMenu::Destinations => (
+                self.rect_of(elements::DESTINATION_KEY),
+                12.0 + self.menu_row_count() as f32 * 32.0,
+                PopoverAlign::End,
+            ),
             SearchMenu::Tags => (
                 self.query_rect(),
                 16.0 + self.tag_hits.len().min(TAG_ROWS) as f32 * 32.0,
@@ -131,6 +136,7 @@ impl LauncherSurface {
             SearchMenu::Sort => SORTS.len(),
             SearchMenu::Profiles => self.catalog.profiles().len(),
             SearchMenu::Workspaces => self.workspace_facets().count() + 1,
+            SearchMenu::Destinations => self.destination_choices().len(),
             SearchMenu::Tags => self.tag_hits.len().min(TAG_ROWS),
             // A calendar has no 32px rows; its own hit test answers.
             SearchMenu::Filters if self.temporal.is_some() => 0,
@@ -415,6 +421,11 @@ impl LauncherSurface {
             // The keyboard is in the menu the moment it opens, on the
             // ordering that is on.
             SORTS.iter().position(|(sort, ..)| *sort == self.sort)
+        } else if menu == SearchMenu::Destinations {
+            let current = self.destination().map(|(_, workspace)| workspace);
+            self.destination_choices()
+                .iter()
+                .position(|id| Some(*id) == current)
         } else {
             None
         };
@@ -492,6 +503,10 @@ impl LauncherSurface {
                     self.refresh_after_filter_change();
                 }
             }
+            SearchMenu::Destinations => {
+                self.choose_destination(row);
+                self.menu = SearchMenu::None;
+            }
             SearchMenu::None => {}
         }
     }
@@ -527,6 +542,7 @@ impl LauncherSurface {
         }
         let p = theme::p();
         let mut rows: Vec<(String, bool)> = Vec::new();
+        let mut tiles = Vec::new();
         match self.menu {
             SearchMenu::Sort => {
                 rows.extend(
@@ -556,6 +572,15 @@ impl LauncherSurface {
                         id.is_none_or(|id| !excluded.contains(&id)),
                     )
                 }));
+            }
+            SearchMenu::Destinations => {
+                let current = self.destination().map(|(_, workspace)| workspace);
+                for id in self.destination_choices() {
+                    if let Some(entry) = self.catalog.entry(id) {
+                        rows.push((entry.name.clone(), Some(id) == current));
+                        tiles.push((entry.icon.clone(), entry.color.clone()));
+                    }
+                }
             }
             // Each painted by its own function, above.
             SearchMenu::Tags | SearchMenu::Filters | SearchMenu::None => return,
@@ -602,7 +627,20 @@ impl LauncherSurface {
                     Some(p.text_dim),
                 );
             }
-            let lead = self.menu == SearchMenu::Sort;
+            if let Some((icon, color)) = tiles.get(index) {
+                koru_draw::tile::Tile {
+                    icon: icon.as_deref(),
+                    color: color.as_deref(),
+                    name: label,
+                }
+                .draw(
+                    canvas,
+                    root,
+                    &mut self.engine,
+                    Rect::new(row.x + 6.0, row.y + 7.0, 16.0, 16.0),
+                );
+            }
+            let lead = matches!(self.menu, SearchMenu::Sort | SearchMenu::Destinations);
             if *checked {
                 let check = self.engine.icon_layout(icons::CHECK, 13.0);
                 scene::draw_layout_first_line(

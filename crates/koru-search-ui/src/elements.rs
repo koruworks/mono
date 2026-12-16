@@ -38,13 +38,13 @@ use koru_draw::el::{
 use koru_draw::icons;
 use koru_draw::theme::{Accent, IconSize, Ink, Line, Radius, Space, Surface, roles};
 use koru_i18n::Key as Word;
-use koru_ui::el_leaves::KeyChipLeaf;
+use koru_ui::el_leaves::{KeyChipLeaf, WorkspaceTileLeaf};
 
 use leaves::{ButtonLeaf, ExcerptLeaf, LineLeaf, MarkLeaf, OfferWords, WarningLeaf};
 pub(crate) use leaves::{Excerpt, Lead, Mark, Words};
 use tokens::{
     BOX_HEIGHT, CONTROL_SIZE, DUE_HEIGHT, FOOTER_CONTROL, LINK_HEIGHT, PIN_HEIGHT, START_HEIGHT,
-    TALL_TILE_HEIGHT, TILE_HEIGHT,
+    TALL_TILE_HEIGHT, TILE_HEIGHT, TILE_SIDE,
 };
 pub(crate) use tokens::{FOOTER_HEIGHT, HEADER_HEIGHT, OFFER_HEIGHT, WARNING_HEIGHT};
 
@@ -60,6 +60,7 @@ pub(crate) const BODY_KEY: Key = Key::surface(SURFACE, "body");
 pub(crate) const MESSAGE_KEY: Key = Key::surface(SURFACE, "message");
 pub(crate) const OFFER_KEY: Key = Key::surface(SURFACE, "offer");
 pub(crate) const SCOPE_KEY: Key = Key::surface(SURFACE, "scope");
+pub(crate) const DESTINATION_KEY: Key = Key::surface(SURFACE, "destination");
 pub(crate) const RESET_KEY: Key = Key::surface(SURFACE, "reset");
 pub(crate) const WIDEN_KEY: Key = Key::surface(SURFACE, "widen");
 
@@ -237,6 +238,9 @@ pub(crate) struct Footer {
     pub scope: String,
     pub scope_spoken: String,
     pub scope_glyph: char,
+    /// Pressing it opens a menu; otherwise it switches between two scopes.
+    pub scope_menu: bool,
+    pub destination: Option<Destination>,
     /// Some workspaces are left out of it.
     pub narrowed: bool,
     pub open: bool,
@@ -245,6 +249,16 @@ pub(crate) struct Footer {
     pub widen: bool,
     /// What the keys do to the row they are on.
     pub hint: Option<String>,
+}
+
+/// The workspace new things go to.
+pub(crate) struct Destination {
+    pub name: String,
+    /// The name, cut to its room.
+    pub shown: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub open: bool,
 }
 
 /// How the parts stand in a tab: a column this wide, this far down the page.
@@ -797,38 +811,40 @@ fn offer_band(spec: OfferSpec) -> El {
 }
 
 fn footer(spec: Footer) -> El {
+    let mut scope = row("Search scope")
+        .h(FOOTER_CONTROL)
+        .pad_x(Space::S1_5)
+        .gap(Space::S1_5)
+        .radius(Radius::M)
+        .items_center()
+        .states(&CONTROL_STATES)
+        .id(SCOPE_KEY)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name_text(spec.scope_spoken)
+        .selected(spec.narrowed || spec.open)
+        .child(
+            icon(spec.scope_glyph, IconSize::S)
+                .decorative()
+                .ink(Ink::Accent),
+        )
+        .child(
+            text(spec.scope)
+                .named("Scope name")
+                .role(roles::META)
+                .ink(Ink::Primary),
+        );
+    if spec.scope_menu {
+        scope = scope.child(opens_a_menu());
+    }
     let mut foot = row(FOOTER)
         .h(FOOTER_HEIGHT)
         .bg(Surface::Raised)
         .pad_x(Space::S2)
         .gap(Space::S1)
         .items_center()
-        .child(
-            row("Search scope")
-                .h(FOOTER_CONTROL)
-                .pad_x(Space::S1_5)
-                .gap(Space::S1_5)
-                .radius(Radius::M)
-                .items_center()
-                .states(&CONTROL_STATES)
-                .id(SCOPE_KEY)
-                .hit()
-                .action(Action::Click)
-                .semantics(Role::Button)
-                .name_text(spec.scope_spoken)
-                .selected(spec.narrowed || spec.open)
-                .child(
-                    icon(spec.scope_glyph, IconSize::S)
-                        .decorative()
-                        .ink(Ink::Accent),
-                )
-                .child(
-                    text(spec.scope)
-                        .named("Scope name")
-                        .role(roles::META)
-                        .ink(Ink::Primary),
-                ),
-        );
+        .child(scope);
     if spec.reset {
         foot = foot.child(foot_link("Reset filters", RESET_KEY, Word::LchReset));
     }
@@ -845,7 +861,61 @@ fn footer(spec: Footer) -> El {
     if spec.widen {
         foot = foot.child(foot_link("Widen search", WIDEN_KEY, Word::LchSearchAll));
     }
+    if let Some(destination) = spec.destination {
+        foot = foot.child(destination_control(destination));
+    }
     foot
+}
+
+/// The arrow of a control that opens a menu.
+fn opens_a_menu() -> El {
+    icon(icons::CARET_DOWN, IconSize::XS)
+        .decorative()
+        .ink(Ink::Hint)
+}
+
+/// *New items go to* a workspace, and the way to choose another.
+fn destination_control(spec: Destination) -> El {
+    let lang = koru_i18n::current();
+    let words = koru_i18n::t(lang, Word::LchNewItemsGoTo);
+    row("New items go to")
+        .h(FOOTER_CONTROL)
+        .pad_x(Space::S1_5)
+        .gap(Space::S1_5)
+        .radius(Radius::M)
+        .items_center()
+        .states(&CONTROL_STATES)
+        .id(DESTINATION_KEY)
+        .hit()
+        .action(Action::Click)
+        .semantics(Role::Button)
+        .name_text(format!("{words} {}", spec.name))
+        .selected(spec.open)
+        .child(
+            text(words)
+                .named("Destination label")
+                .role(roles::META)
+                .ink(Ink::Hint),
+        )
+        .child(
+            leaf(
+                "Destination tile",
+                WorkspaceTileLeaf {
+                    icon: spec.icon,
+                    color: spec.color,
+                    name: spec.name,
+                    side: TILE_SIDE.value,
+                },
+            )
+            .decorative(),
+        )
+        .child(
+            text(spec.shown)
+                .named("Destination name")
+                .role(roles::META)
+                .ink(Ink::Primary),
+        )
+        .child(opens_a_menu())
 }
 
 /// A word in the footer that can be pressed.

@@ -3,6 +3,7 @@
 mod chrome;
 mod completion;
 mod due;
+pub(crate) mod everywhere;
 mod home;
 mod host_rows;
 mod input;

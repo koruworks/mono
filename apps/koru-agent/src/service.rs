@@ -1465,6 +1465,44 @@ pub fn place_chat(
     }
 }
 
+/// Read what the Launcher's tiles start in `workspace`: its task lists, the
+/// chosen shell, and which terminals this computer has. On a thread, because
+/// it asks the gateway and walks `PATH`. What cannot be read is left out, and
+/// the tiles name the Inbox and the first terminal there is.
+pub fn read_launcher_facts(
+    paths: Paths,
+    waker: crate::event::Waker,
+    workspace: Option<koru_store_core::ids::WorkspaceId>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("koru-agent launcher facts".into())
+        .spawn(move || {
+            let launchable =
+                koru_session_profiles::probe(koru_session_profiles::built_in_profiles())
+                    .iter()
+                    .map(koru_session_profiles::ProfileRow::launchable)
+                    .collect();
+            let mut facts = crate::app::launcher::Facts {
+                workspace,
+                launchable,
+                ..Default::default()
+            };
+            if let Ok(client) = store_client(&paths, None) {
+                if let Ok(terminal) = client.settings().terminal() {
+                    facts.default_shell = terminal.default_shell;
+                }
+                if let Some(workspace) = workspace
+                    && let Ok(lists) = client.store().task_lists(workspace)
+                {
+                    facts.lists = lists.into_iter().map(|list| (list.id, list.name)).collect();
+                }
+            }
+            waker.wake(crate::event::AgentEvent::LauncherFacts {
+                facts: Box::new(facts),
+            });
+        });
+}
+
 pub fn open_store_stats(paths: Paths, waker: Option<crate::event::Waker>) {
     let _ = std::thread::Builder::new()
         .name("koru-agent store stats".into())

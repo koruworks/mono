@@ -97,6 +97,10 @@ impl LauncherSurface {
     /// document at its line** rather than its page in Tasks — the result
     /// menu's *Open in document*. It changes nothing for any other result.
     pub(crate) fn open_selected(&mut self, disposition: Disposition, in_document: bool) {
+        if self.needs_profile() {
+            self.action = Some(LauncherAction::SetUp);
+            return;
+        }
         let hit = match self.current_stop() {
             Some(Stop::Hit(index)) => {
                 // Rows retained during a replacement read belong to the last

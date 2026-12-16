@@ -122,6 +122,37 @@ impl Leaf for KeyChipLeaf {
     }
 }
 
+/// A workspace's tile, `side` on a side, in the theme of the tree it is in.
+pub struct WorkspaceTileLeaf {
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub name: String,
+    pub side: f32,
+}
+
+impl Leaf for WorkspaceTileLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.side, self.side)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        koru_draw::tile::Tile {
+            icon: self.icon.as_deref(),
+            color: self.color.as_deref(),
+            name: &self.name,
+        }
+        .draw_in(scene, root, engine, at, cx.palette());
+    }
+}
+
 /// The month grid, with its phrase box and its *Clear* row when it has them. A
 /// press goes to [`DateGrid::click`] in the leaf's own coordinates.
 pub struct DateGridLeaf {

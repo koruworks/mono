@@ -6309,13 +6309,17 @@ pub enum Key {
     LchSideRight,
     LchSideDown,
     LchSideLeft,
+    // ------------------------------------------------- the Launcher, over the whole screen
+    LchNewItemsGoTo,
+    LchNeedsProfile,
+    LchSetUpKoru,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4649] = [
+    pub const ALL: [Key; 4652] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10965,6 +10969,9 @@ impl Key {
         Key::LchSideRight,
         Key::LchSideDown,
         Key::LchSideLeft,
+        Key::LchNewItemsGoTo,
+        Key::LchNeedsProfile,
+        Key::LchSetUpKoru,
     ];
 }
 
@@ -28140,4 +28147,7 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchSideRight, en: "Right", es: "Derecha", pt_br: "Direita", de: "Rechts", fr: "À droite", ar: "يمين", zh_hans: "右", ja: "右" },
     Row { key: Key::LchSideDown, en: "Down", es: "Abajo", pt_br: "Abaixo", de: "Unten", fr: "En bas", ar: "أسفل", zh_hans: "下", ja: "下" },
     Row { key: Key::LchSideLeft, en: "Left", es: "Izquierda", pt_br: "Esquerda", de: "Links", fr: "À gauche", ar: "يسار", zh_hans: "左", ja: "左" },
+    Row { key: Key::LchNewItemsGoTo, en: "New items go to", es: "Lo nuevo va a", pt_br: "Novos itens vão para", de: "Neues geht an", fr: "Nouveautés dans", ar: "العناصر الجديدة تذهب إلى", zh_hans: "新项目保存到", ja: "新しい項目の追加先" },
+    Row { key: Key::LchNeedsProfile, en: "Koru needs a profile before you can search or start something.", es: "Koru necesita un perfil antes de que puedas buscar o empezar algo.", pt_br: "O Koru precisa de um perfil antes que você possa pesquisar ou começar algo.", de: "Koru braucht ein Profil, bevor du suchen oder etwas starten kannst.", fr: "Koru a besoin d'un profil avant que vous puissiez rechercher ou commencer quelque chose.", ar: "يحتاج Koru إلى ملف تعريف قبل أن تتمكن من البحث أو بدء أي شيء.", zh_hans: "Koru 需要先有一个配置文件，然后你才能搜索或开始内容。", ja: "検索したり何かを始めたりするには、先に Koru のプロファイルが必要です。" },
+    Row { key: Key::LchSetUpKoru, en: "Set up Koru", es: "Configurar Koru", pt_br: "Configurar o Koru", de: "Koru einrichten", fr: "Configurer Koru", ar: "إعداد Koru", zh_hans: "设置 Koru", ja: "Koru を設定する" },
 ];

@@ -347,6 +347,10 @@ pub enum AgentEvent {
         block: Option<uuid::Uuid>,
         profile: Option<koru_store_core::ids::ProfileId>,
     },
+    /// What the Launcher's tiles start, as read for the workspace it named.
+    LauncherFacts {
+        facts: Box<crate::app::launcher::Facts>,
+    },
     /// The agents-menu watcher read a fresh session-host catalog. The loop
     /// only stores it; the tray re-projects on the wake that delivered it.
     /// Boxed for the reason [`AgentEvent::LinkResolved`] is: every other event
@@ -517,6 +521,7 @@ impl AgentEvent {
             Self::LinkResolved { .. } => "LinkResolved",
             Self::ChatLink { .. } => "ChatLink",
             Self::ChatPlaced { .. } => "ChatPlaced",
+            Self::LauncherFacts { .. } => "LauncherFacts",
             Self::AgentsCatalog { .. } => "AgentsCatalog",
         }
     }

@@ -48,6 +48,8 @@ use crate::routing_log::RoutingLog;
 use crate::{Paths, service};
 use koru_window::SearchGeometry;
 
+pub mod launcher;
+
 fn profile_account_binding(value: &str) -> Option<ProfileAccountBinding> {
     KoruIdentityId::from_str(value)
         .ok()
@@ -55,7 +57,7 @@ fn profile_account_binding(value: &str) -> Option<ProfileAccountBinding> {
 }
 
 struct DeferredOpen {
-    target: koru_search_ui::Target,
+    chosen: launcher::Chosen,
     stage: DeferredStage,
     deadline: Instant,
 }
@@ -597,6 +599,7 @@ pub struct Agent {
     overlay: Option<koru_search_ui::LauncherSurface>,
     search_geometry: SearchGeometry,
     deferred_open: Option<DeferredOpen>,
+    launching: launcher::Launching,
     /// An Agents-menu ask made while no Workspace window was connected —
     /// `Some(Some(id))` is a session to show, `Some(None)` is New. Spent by
     /// the next Workspace `Hello`, the `feedback_owed` shape: the window the
@@ -1046,6 +1049,7 @@ impl Agent {
             overlay: None,
             search_geometry,
             deferred_open: None,
+            launching: launcher::Launching::default(),
             pending_workspace_session: None,
             pending_workspace_chat: None,
             agents_catalog: crate::agents_menu::AgentsCatalog::default(),
@@ -4199,6 +4203,7 @@ impl Agent {
                         workspace.to_storage()
                     ));
                 }
+                self.deliver_waiting_intents(connection, profile, workspace);
                 self.push_pending_reminder_snoozes(connection, profile, workspace);
                 if self.reminder_opens_owed.remove(&profile) || self.reminder_tray_open_owed {
                     self.reminder_tray_open_owed = false;
@@ -4283,6 +4288,7 @@ impl Agent {
                         workspace.to_storage(),
                         self.registry.len()
                     ));
+                    self.deliver_waiting_intents(connection, profile, workspace);
                 }
                 self.reply(connection, id, Response::Ok);
             }
@@ -5051,6 +5057,7 @@ impl Agent {
             self.overlay = Some(koru_search_ui::LauncherSurface::new_at(
                 self.paths.explicit_root().map(std::path::Path::to_path_buf),
             ));
+            self.host_overlay();
             // The observation, on its own thread: a client connect is I/O the
             // event loop must not wait on, and an overlay that opens with no
             // gateway simply goes unrecorded. Fires only when the overlay is
@@ -6012,6 +6019,7 @@ impl Agent {
             self.router.pending_count()
         ));
         let wire = to_wire(target);
+        let own_window = wire.new_window;
         match self
             .router
             .open(&self.registry, profile, workspace, wire, Instant::now())
@@ -6041,7 +6049,7 @@ impl Agent {
                 // Only stable ids go on the command line. The target carries
                 // `match_text`, a fragment of what somebody wrote, and remains
                 // pending in this process until the exact workspace says Hello.
-                match spawn_shell(profile, workspace, self.paths.explicit_root()) {
+                match spawn_shell(profile, workspace, self.paths.explicit_root(), own_window) {
                     Ok(pid) => {
                         let foreground = foreground(pid);
                         self.routing_log.event(format_args!(
@@ -6202,26 +6210,18 @@ impl Agent {
     /// did not, leaving a clicked result pending until another key event. Put
     /// the bridge in one place so click, double-click and Enter cannot drift.
     fn finish_overlay_target(&mut self, source: &'static str) -> bool {
-        let target = self
-            .overlay
-            .as_mut()
-            .and_then(|surface| surface.take_target());
-        let Some(target) = target else { return false };
+        let Some(chosen) = self.take_chosen() else {
+            return false;
+        };
         self.routing_log.event(format_args!(
-            "overlay target deferred source={source} kind={}",
-            match &target {
-                koru_search_ui::Target::Store { .. } => "store",
-                koru_search_ui::Target::List { .. } => "task_list",
-                koru_search_ui::Target::Task { .. } => "task",
-                koru_search_ui::Target::Chat { .. } => "chat",
-                koru_search_ui::Target::Place { .. } => "place",
-            }
+            "overlay choice deferred source={source} kind={}",
+            chosen.label()
         ));
         // Drop the always-on-top overlay before handing foreground to Koru.
         // Otherwise it can remain above the very window the choice opened.
         self.close_overlay();
         self.deferred_open = Some(DeferredOpen {
-            target,
+            chosen,
             stage: DeferredStage::ClosingOverlay,
             deadline: Instant::now(),
         });
@@ -6841,7 +6841,9 @@ fn to_wire(target: koru_search_ui::Target) -> koru_agent_wire::Target {
 }
 
 /// Start a shell, detached, with only stable profile/workspace ids on its
-/// command line. The private search target remains in the router.
+/// command line. The private search target remains in the router. With
+/// `background` its main window stays hidden: what was asked for opens in a
+/// window of its own.
 ///
 /// Beside this executable and never `PATH`, the rule `Launcher` already
 /// follows: the binaries of one channel are installed together, and the first
@@ -6850,6 +6852,7 @@ fn spawn_shell(
     profile: ProfileId,
     workspace: WorkspaceId,
     root: Option<&std::path::Path>,
+    background: bool,
 ) -> std::io::Result<u32> {
     // The socket lifecycle gate needs to observe the interval between the
     // launch decision and the matching window's Hello. A debug-only, rooted
@@ -6861,7 +6864,9 @@ fn spawn_shell(
     if root.is_some() && koru_env::switch(koru_env::name::KORU_AGENT_TEST_HOLD_SHELL_LAUNCH) {
         return Ok(std::process::id());
     }
-    spawn_koru(&shell_launch_arguments(profile, workspace, root, None))
+    spawn_koru(&shell_launch_arguments(
+        profile, workspace, root, None, background,
+    ))
 }
 
 /// Open a profile without choosing one of its workspaces or a product surface.
@@ -6884,6 +6889,7 @@ fn spawn_reopened_shell(
         workspace,
         root,
         Some(claim),
+        false,
     ))
 }
 
@@ -6977,6 +6983,7 @@ fn shell_launch_arguments(
     workspace: WorkspaceId,
     root: Option<&std::path::Path>,
     reopen_claim: Option<&str>,
+    background: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "--store-profile".into(),
@@ -6989,6 +6996,9 @@ fn shell_launch_arguments(
     }
     if let Some(claim) = reopen_claim {
         args.extend(["--reopen-claim".into(), claim.to_string()]);
+    }
+    if background {
+        args.push("--background".into());
     }
     args
 }
@@ -8106,6 +8116,7 @@ impl WindowApp for Agent {
                 }
                 false
             }
+            AgentEvent::LauncherFacts { facts } => self.launcher_facts_read(*facts),
             AgentEvent::ChatLink { chat, block } => {
                 self.show_workspace_chat(chat, block, None);
                 false
@@ -8452,6 +8463,7 @@ impl WindowApp for Agent {
             .overlay
             .as_mut()
             .is_some_and(|surface| surface.maintain(now));
+        changed |= self.feed_overlay();
         if let Some(transition) = self.window_transition.take() {
             match transition {
                 WindowTransition::ClosingSearch => {
@@ -8509,20 +8521,27 @@ impl WindowApp for Agent {
                     open.deadline = now;
                     self.routing_log.event(format_args!(
                         "overlay teardown barrier target={}",
-                        search_target_label(&open.target)
+                        open.chosen.label()
                     ));
                     self.deferred_open = Some(open);
                 }
                 DeferredStage::Ready => {
                     self.routing_log.event(format_args!(
                         "deferred target routing target={}",
-                        search_target_label(&open.target)
+                        open.chosen.label()
                     ));
-                    self.open_target(open.target);
+                    self.open_chosen(open.chosen);
                 }
             }
         }
-        for (profile, workspace) in self.router.expire(now) {
+        let expired = self.router.expire(now);
+        for intent in &expired.intents {
+            self.routing_log.event(format_args!(
+                "launcher intent expired kind={}",
+                intent.intent.as_str()
+            ));
+        }
+        for (profile, workspace) in expired.targets {
             koru_ipc::ipc_debug!(
                 "launch: gave up waiting for profile={} workspace={}",
                 profile.to_storage(),

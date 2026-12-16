@@ -25,10 +25,9 @@ impl LauncherHost for WindowHost {
 
     fn recent_name(&self, item: &RecentItem) -> Option<String> {
         match item.kind {
-            RecentKind::Settings => Some(crate::search::settings_name(
-                FoundPage::from_token(&item.target_id)?,
-                koru_i18n::current(),
-            )),
+            RecentKind::Settings => {
+                Some(FoundPage::from_token(&item.target_id)?.title(koru_i18n::current()))
+            }
             RecentKind::Shell | RecentKind::AgentTerminal => {
                 let index =
                     koru_session_profiles::built_in_profiles()

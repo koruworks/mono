@@ -228,6 +228,9 @@ impl SearchSurface {
                 LauncherAction::Recent { item, disposition } => {
                     Some((recent_choice(item, disposition)?, disposition))
                 }
+                // Only asked where no window says: this one has a profile and
+                // a workspace.
+                LauncherAction::Destination { .. } | LauncherAction::SetUp => None,
                 LauncherAction::OpenTabs => {
                     Some((Choice::OpenTabs, koru_search_ui::Disposition::CurrentWindow))
                 }
@@ -435,22 +438,14 @@ pub(crate) fn session_place(
 
 /// A page of Settings, named *Settings · Editor*.
 pub(crate) fn settings_place(page: koru_settings_ui::FoundPage) -> koru_search_ui::Place {
-    let lang = koru_i18n::current();
     koru_search_ui::Place {
         id: format!("{SETTINGS_PREFIX}{}", page.token()),
         workspace: None,
         detail: String::new(),
-        name: settings_name(page, lang),
+        name: page.title(koru_i18n::current()),
         glyph: koru_draw::icons::GEAR,
         face: None,
     }
-}
-
-pub(crate) fn settings_name(page: koru_settings_ui::FoundPage, lang: koru_i18n::Lang) -> String {
-    koru_i18n::fill(
-        koru_i18n::t(lang, koru_i18n::Key::LchSettingsPage),
-        &[page.label(lang)],
-    )
 }
 
 /// The queue a place id names.
@@ -495,6 +490,18 @@ pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest
             list,
             disposition,
         } => {
+            // The Inbox is the tasks in no list, which show among the queues.
+            if list == "inbox" {
+                return Some(PaneRequest::Navigate {
+                    target: koru_workspace_host::NavigationTarget::TaskQueue {
+                        profile: ProfileId::from_uuid(profile.as_uuid()),
+                        workspace: WorkspaceId::from_uuid(workspace.as_uuid()),
+                        bucket: koru_core::tasks::Bucket::Later,
+                    },
+                    match_text: None,
+                    disposition: host_disposition(disposition),
+                });
+            }
             let Some(list) = koru_core::ids::ListId::parse(&list) else {
                 koru_workspace_host::search_debug!(
                     "[Koru][search-open][pid={}] target rejected: unparseable list id",
