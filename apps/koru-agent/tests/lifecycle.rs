@@ -444,26 +444,23 @@ impl Shell {
 
     /// The next push, or `None` if the agent stays quiet for `within`.
     ///
-    /// Cached Shortcut and ReminderDiagnostics pushes are skipped: both may
-    /// arrive after every Hello and precede whatever a test is actually
-    /// waiting for — it is never the delivery under test here.
+    /// Skip ambient settings and status pushes that can follow Hello
+    /// before the delivery being tested.
     fn next_push(&mut self, within: Duration) -> Option<Push> {
         koru_ipc::set_timeouts(&self.stream, Some(within));
         let mut read = &self.stream;
         let out = loop {
             match koru_ipc::frame::read_raw(&mut read) {
                 Ok((_, raw)) => match koru_ipc::frame::decode::<FromAgent>(&raw) {
-                    // The ambient pushes a connection earns whatever it
-                    // asked for: a Shortcut per Hello (protocol 11),
-                    // reminder diagnostics, and the organization sync
-                    // status, which is broadcast to every window whenever
-                    // it changes (root-catalog Plan 2.2). A test waiting
-                    // for *its* push must not be answered by one of these.
+                    // Every window can receive a shortcut, dictation
+                    // settings, reminder diagnostics and sync status
+                    // independently of the request being tested.
                     Ok(FromAgent::Push {
                         body:
                             Push::Shortcut { .. }
                             | Push::ReminderDiagnostics { .. }
-                            | Push::RootSync { .. },
+                            | Push::RootSync { .. }
+                            | Push::GlobalDictation { .. },
                     }) => continue,
                     Ok(FromAgent::Push { body }) => break Some(body),
                     _ => break None,
@@ -2202,12 +2199,9 @@ fn the_shell_that_was_active_last_receives_the_target() {
     // with a channel deadline the standard library guarantees.
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // Skip the ambient pushes a connection earns regardless of routing:
-        // the Shortcut every Hello earns (protocol 11), reminder
-        // diagnostics, and the organization sync status, which is broadcast
-        // to every window by design (root-catalog Plan 2.2). Silence here
-        // means "no *delivery*", not "no frame of any kind", so anything
-        // else arriving — a `Push::Open` above all — still fails this.
+        // Every window can receive shortcut and dictation settings,
+        // reminder diagnostics and sync status independently of routing.
+        // Any other frame, particularly Push::Open, fails this check.
         loop {
             let frame = second.next_frame();
             if matches!(
@@ -2216,6 +2210,7 @@ fn the_shell_that_was_active_last_receives_the_target() {
                     body: Push::Shortcut { .. }
                         | Push::ReminderDiagnostics { .. }
                         | Push::RootSync { .. }
+                        | Push::GlobalDictation { .. }
                 }
             ) {
                 continue;
