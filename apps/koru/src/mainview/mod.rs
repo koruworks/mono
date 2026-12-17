@@ -4766,7 +4766,14 @@ impl MainView {
     /// **The last tab of a pane takes the pane with it** while the split has
     /// others; the last tab of the window leaves a New Tab, and the window
     /// stays. Only the window's own ✕ closes the window.
+    ///
+    /// **A New Tab that is the window's only tab stays as it is.** Closing it
+    /// would put the same page back, drawn again, with whatever was typed in
+    /// it gone.
     fn close_requested(&mut self, i: usize) -> bool {
+        if self.is_lone_new_tab() {
+            return false;
+        }
         if self.draft_close_veto(|index| index == i) {
             return true;
         }
@@ -4795,6 +4802,14 @@ impl MainView {
             return true;
         }
         self.close(i)
+    }
+
+    /// Whether the window shows one tab in one pane and it is a New Tab:
+    /// what closing the last tab would leave anyway.
+    fn is_lone_new_tab(&self) -> bool {
+        self.panes.iter_groups().count() == 1
+            && self.tabs().len() == 1
+            && matches!(self.tabs().active_tab().view, TabView::NewTab(_))
     }
 
     /// Whether tab `i` is a document that can be popped out into its own window.
@@ -5008,6 +5023,9 @@ impl MainView {
     /// is never empty ([`TabSet`]) — so this is one action rather than a loop
     /// that has to stop before the end.
     fn close_all(&mut self) -> bool {
+        if self.is_lone_new_tab() {
+            return false;
+        }
         if self.draft_close_veto(|_| true) {
             return true;
         }

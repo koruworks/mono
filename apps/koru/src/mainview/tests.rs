@@ -10122,6 +10122,40 @@ fn closing_the_last_tab_by_hand_leaves_a_new_tab() {
     }
 }
 
+/// **A New Tab that is the only tab is left alone.** Closing it would put the
+/// same page back: a second drawing of what was already there, with what was
+/// typed in it gone. So the tab itself stays, by every way of closing it.
+#[test]
+fn closing_a_lone_new_tab_changes_nothing() {
+    for gesture in ["box", "chord", "menu", "all"] {
+        let (mut v, mut workspace) = container();
+        // Down to one tab, and that one a New Tab.
+        v.run_menu_action(MenuSubject::Tab(0), MenuAction::Close);
+        assert_eq!(v.tabs().len(), 1);
+        assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
+        let kept = v.tabs().active_tab().id;
+
+        let changed = match gesture {
+            "box" => {
+                let close = tab_rects(&mut v)[0].close;
+                let (x, y) = close.centre();
+                v.mouse_down(&mut workspace.ws, x, y, false);
+                v.tabs().active_tab().id != kept
+            }
+            "chord" => {
+                v.key(&mut workspace.ws, &ch("w"), Some("w"), PRIMARY);
+                v.tabs().active_tab().id != kept
+            }
+            "menu" => v.run_menu_action(MenuSubject::Tab(0), MenuAction::Close),
+            _ => v.run_menu_action(MenuSubject::Tab(0), MenuAction::CloseAll),
+        };
+        assert!(!changed, "{gesture}");
+        assert_eq!(v.take_window_request(), None, "{gesture}: the window stays");
+        assert_eq!(v.tabs().len(), 1, "{gesture}");
+        assert_eq!(v.tabs().active_tab().id, kept, "{gesture}: the same tab");
+    }
+}
+
 /// ...and with more than one open it is just a tab closing.
 #[test]
 fn closing_one_of_several_tabs_leaves_the_window_alone() {

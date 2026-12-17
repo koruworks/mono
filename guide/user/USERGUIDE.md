@@ -1552,7 +1552,8 @@ would make: left, right, above or below. The middle of the view does nothing,
 so an ordinary drop is always there; in a corner, the nearer edge wins. Let go
 and the window splits: each pane has its own tab strip and its own `+`, the
 hairline between them drags to resize (panes never go below 400 × 200), and
-closing a pane's last tab closes the pane, not the window. **The wheel moves the
+closing a pane's last tab closes the pane, not the window. Closing the window's
+last tab leaves a New Tab, and closing that New Tab does nothing. **The wheel moves the
 pane under the pointer**, so it does not keep scrolling the pane you last
 clicked. Typing still goes to the pane you clicked, not the one you are hovering
 — a pointer resting over the other half of a split cannot take your
