@@ -174,7 +174,11 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
         Some(EngineStatus {
             boot: boot.to_string(),
             assignment: 37,
-            capabilities: vec!["bots.create_room".into(), "bots.unknown".into()],
+            capabilities: vec![
+                "bots.create_room".into(),
+                "bots.queue".into(),
+                "bots.unknown".into(),
+            ],
             metrics: Some((11, 12)),
         })
     });
@@ -233,7 +237,7 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
         assert_eq!(
             status.capabilities,
             if expected {
-                vec!["bots.create_room"]
+                vec!["bots.create_room", "bots.queue"]
             } else {
                 vec![]
             }
@@ -275,6 +279,168 @@ fn create_room_rechecks_workspace_before_returning_a_receipt() {
         );
     }
     assert_eq!(f.changed.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn queue_wire_accepts_full_marks_and_escaped_waiting_pages() {
+    use koru_ai_core::bots::queue::*;
+    use koru_ai_wire::bot_routines::{Command as Request, Response};
+    let mut f = Fixture::new();
+    let workspace = f.authority.home;
+    let stamp = Stamp {
+        engine_boot: Uuid::new_v4(),
+        assign_summary_rev: 17,
+    };
+    let bot = Some(Uuid::new_v4());
+    let thread = Uuid::new_v4();
+    let mark = move |n| GroupMark {
+        bot,
+        mark: Mark::Card(CardId::Pause {
+            target: Uuid::from_u128(n),
+            thread,
+        }),
+    };
+    f.gateway.call = Arc::new(move |request| {
+        let page = match request.command {
+            Command::Read {
+                query: Query::Marks(_),
+            } => serde_json::to_value(MarksPage {
+                stamp,
+                marks: (1..=4096).map(mark).collect(),
+                next: Some(MarksCursor {
+                    stamp,
+                    after: mark(4096),
+                }),
+            }),
+            Command::Read {
+                query: Query::Waiting(_),
+            } => serde_json::to_value(Rows {
+                stamp,
+                total: Count {
+                    to_answer: 200,
+                    to_read: 0,
+                },
+                groups: vec![],
+                listed: vec![],
+                routines: vec![],
+                next: None,
+                rows: (1..=200)
+                    .map(|i| Row {
+                        first: Address {
+                            order: Order {
+                                level: Level::Normal,
+                                to_read: false,
+                                at_ms: 13,
+                                id: CardId::Question(Uuid::from_u128(i)),
+                            },
+                            bot,
+                            thread,
+                            room: false,
+                            routine: None,
+                            result_sequence: None,
+                        },
+                        title: String::from_utf8(vec![1; 128]).unwrap(),
+                        preview: String::from_utf8(vec![1; 180]).unwrap(),
+                        count: 1,
+                    })
+                    .collect(),
+            }),
+            Command::Read {
+                query: Query::WaitingCards(_),
+            } => serde_json::to_value(Cards {
+                stamp,
+                gone: false,
+                next: None,
+                cards: (1..=16)
+                    .map(|i| {
+                        let run = Uuid::from_u128(i);
+                        Card {
+                            address: Address {
+                                order: Order {
+                                    level: Level::Normal,
+                                    to_read: true,
+                                    at_ms: 13,
+                                    id: CardId::Result(run),
+                                },
+                                bot,
+                                thread,
+                                room: false,
+                                routine: Some(thread),
+                                result_sequence: Some(i as u64),
+                            },
+                            item: serde_json::json!({
+                                "occurrence":run,
+                                "routine":thread,
+                                "name":"Briefing",
+                                "card":run,
+                                "reply":run,
+                                "published_at_ms":13,
+                                "review":"pending",
+                                "preview":"界".repeat(5200),
+                                "truncated":true,
+                                "revision":1,
+                            }),
+                        }
+                    })
+                    .collect(),
+            }),
+            _ => panic!("unexpected queue command"),
+        }
+        .unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() < 1_048_576);
+        Ok(person::Reply(page))
+    });
+    let call = |command: Request| {
+        let request = serde_json::from_slice(&serde_json::to_vec(&command).unwrap()).unwrap();
+        let answer = f
+            .gateway
+            .routine_command(&Fixture::principal(), request)
+            .unwrap();
+        serde_json::from_slice::<Response>(&serde_json::to_vec(&answer).unwrap()).unwrap()
+    };
+    let Response::Marks { page } = call(Request::Marks(Marks {
+        workspace,
+        groups: vec![bot],
+        cursor: None,
+    })) else {
+        panic!()
+    };
+    assert_eq!(page.marks.len(), 4096);
+    assert_eq!(page.next.unwrap().after, mark(4096));
+    let Response::Waiting { page } = call(Request::Waiting(Waiting {
+        workspace,
+        filter: None,
+        cursor: None,
+    })) else {
+        panic!()
+    };
+    assert_eq!(page.rows.len(), 200);
+    assert_eq!(page.rows[199].preview.len(), 180);
+    assert_eq!(page.stamp, stamp);
+    let Response::WaitingCards { page } = call(Request::WaitingCards(WaitingCards {
+        workspace,
+        filter: None,
+        start: None,
+        cursor: None,
+    })) else {
+        panic!()
+    };
+    assert_eq!(page.cards.len(), 16);
+    assert_eq!(page.cards[15].item.occurrence, Uuid::from_u128(16));
+    let bytes = serde_json::to_vec(&page).unwrap().len();
+    assert!((250_000..262_144).contains(&bytes));
+}
+
+#[tokio::test]
+async fn settled_card_is_a_typed_nonretryable_thread_conflict() {
+    let response = window::readiness::Refusal::Engine(Error::AlreadySettled).response(false);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    let failure: koru_ai_wire::Failure = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(failure.code, "already_settled");
+    assert!(!failure.retryable);
 }
 
 #[test]

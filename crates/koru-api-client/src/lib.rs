@@ -34,7 +34,7 @@ use koru_ai_wire::{
 };
 
 #[cfg(feature = "ai")]
-pub use koru_ai_core::bots::CREATE_ROOM_CAPABILITY;
+pub use koru_ai_core::bots::{CREATE_ROOM_CAPABILITY, QUEUE_CAPABILITY, queue};
 #[cfg(feature = "ai")]
 pub use koru_ai_wire::{bot_routines, bot_threads};
 use koru_store_core::errors::{Code, Error, Result};

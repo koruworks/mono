@@ -14,6 +14,7 @@ pub use admission::*;
 
 pub mod lifecycle;
 pub mod policy;
+pub mod queue;
 pub use lifecycle::*;
 pub use policy::*;
 pub mod avatar;
@@ -34,7 +35,8 @@ pub mod references;
 
 /// Features that both the running engine and its gateway must understand.
 pub const CREATE_ROOM_CAPABILITY: &str = "bots.create_room";
-pub const ENGINE_CAPABILITIES: &[&str] = &[CREATE_ROOM_CAPABILITY];
+pub const QUEUE_CAPABILITY: &str = "bots.queue";
+pub const ENGINE_CAPABILITIES: &[&str] = &[CREATE_ROOM_CAPABILITY, QUEUE_CAPABILITY];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

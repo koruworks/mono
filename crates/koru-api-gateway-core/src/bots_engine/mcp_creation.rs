@@ -447,7 +447,10 @@ impl Gateway {
         if let Err(error) = (self.call)(person::Request {
             owner: scope.clone(),
             sender: format!("person:{scope}"),
-            command: person::Command::Send { envelope },
+            command: person::Command::Send {
+                envelope,
+                from_card: None,
+            },
         }) {
             tracing::warn!(
                 target: "koru::bots",

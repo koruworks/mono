@@ -198,6 +198,8 @@ pub enum Command {
         after: u64,
     },
     Send {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_card: Option<koru_ai_core::bots::queue::CardSource>,
         id: Uuid,
         bot: BotId,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

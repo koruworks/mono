@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use koru_ai_core::bots::queue::CardSource;
+use rusqlite::OptionalExtension;
+
+fn send_digest(envelope: &Envelope, source: Option<CardSource>) -> Result<[u8; 32], Error> {
+    match source {
+        Some(source) => receipts::digest("accept-from-card", &(envelope, source)),
+        None => receipts::digest("accept", envelope),
+    }
+}
 
 impl Database {
     /// Read the exact receipt before gateway revalidation of new-send effects.
@@ -8,12 +17,13 @@ impl Database {
         &self,
         person: &Person,
         envelope: &Envelope,
+        from_card: Option<CardSource>,
     ) -> Result<Option<Receipt<Accepted>>, Error> {
         authorize_bot(&self.connection, person, envelope.to)?;
         if let Some(thread) = envelope.thread {
             authorize_thread(&self.connection, person, thread)?;
         }
-        let digest = receipts::digest("accept", envelope)?;
+        let digest = send_digest(envelope, from_card)?;
         Ok(receipts::find(
             &self.connection,
             &person.receipt_subject(),
@@ -33,6 +43,16 @@ impl Database {
         envelope: &Envelope,
         now: i64,
     ) -> Result<Receipt<Accepted>, Error> {
+        self.accept_from(person, envelope, None, now)
+    }
+
+    pub(crate) fn accept_from(
+        &mut self,
+        person: &Person,
+        envelope: &Envelope,
+        from_card: Option<CardSource>,
+        now: i64,
+    ) -> Result<Receipt<Accepted>, Error> {
         if envelope.id.is_nil()
             || envelope.to.is_nil()
             || encode(envelope)?.len() > crate::limits::MAX_PAYLOAD_BYTES
@@ -40,7 +60,7 @@ impl Database {
             return Err(Error::InvalidRequest);
         }
         skills::selected(&envelope.references)?;
-        let digest = receipts::digest("accept", envelope)?;
+        let digest = send_digest(envelope, from_card)?;
         let subject = person.receipt_subject();
         let tx = self.connection.transaction()?;
         authorize_bot(&tx, person, envelope.to)?;
@@ -52,6 +72,42 @@ impl Database {
                 answer,
                 replayed: true,
             });
+        }
+        // Receipt first: a retry of a successful reply is already settled.
+        // A fresh send must still name this run's card in the Bot's main
+        // chat. enqueue rechecks the reference inside the same transaction.
+        if let Some(source) = from_card {
+            let card = envelope.in_reply_to.ok_or(Error::InvalidRequest)?;
+            let thread = envelope.thread.ok_or(Error::InvalidRequest)?;
+            let pending = tx
+                .query_row(
+                    "SELECT o.review='pending' AND b.lifecycle='active' AND t.lifecycle='active'
+                 FROM routine_occurrences o JOIN routines r ON r.id=o.routine
+                 JOIN threads t ON t.id=r.thread JOIN bots b ON b.id=r.bot
+                 JOIN messages m ON m.id=o.card
+                 JOIN threads main ON main.id=m.thread AND main.bot=b.id AND main.kind='main'
+                 WHERE o.id=?1 AND b.id=?2 AND o.card=?3 AND m.thread=?4 AND b.owner=?5
+                   AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?6
+                   AND m.kind='thread_reference' AND m.state='published' AND m.sender=b.id
+                   AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id
+                              AND p.participant=?7 AND p.kind='person')",
+                    rusqlite::params![
+                        source.occurrence.to_string(),
+                        envelope.to.to_string(),
+                        card.to_string(),
+                        thread.to_string(),
+                        person.owner,
+                        source.workspace.as_uuid().to_string(),
+                        person.sender
+                    ],
+                    |r| r.get::<_, Option<bool>>(0),
+                )
+                .optional()?
+                .ok_or(Error::NotAllowed)?;
+            if pending != Some(true) {
+                tracing::info!(target:"koru_bots::queue", occurrence=%source.occurrence, "card already settled");
+                return Err(Error::AlreadySettled);
+            }
         }
         let answer = enqueue(&tx, person, envelope, now)?;
         receipts::save(&tx, &subject, envelope.id, &digest, &answer, now)?;

@@ -22,6 +22,24 @@ fn a_legacy_status_advertises_no_new_bot_commands() {
 }
 
 #[test]
+fn an_older_engine_status_cannot_advertise_the_queue() {
+    let status = serde_json::json!({"AssignmentStatus":{
+        "engine_boot":Uuid::new_v4(),
+        "assign_summary_rev":12
+    }});
+    let Reply::AssignmentStatus {
+        capabilities,
+        assign_summary_rev,
+        ..
+    } = serde_json::from_value(status).unwrap()
+    else {
+        panic!()
+    };
+    assert!(capabilities.is_empty());
+    assert_eq!(assign_summary_rev, 12);
+}
+
+#[test]
 fn authority_requires_the_whole_secret() {
     assert!(matches_authority("abcd", "abcd"));
     assert!(!matches_authority("abcd", "abce"));

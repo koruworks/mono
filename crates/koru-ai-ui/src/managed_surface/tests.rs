@@ -349,6 +349,7 @@ pub(crate) fn surface() -> (ChatSurface, Receiver<Command>, SyncSender<Update>) 
 fn send(surface: &mut ChatSurface) -> C {
     let state = surface.managed.as_ref().unwrap();
     C::Send {
+        from_card: None,
         mentions: Vec::new(),
         id: uuid::Uuid::new_v4(),
         bot: state.snapshot.conversation.label.bot_id,

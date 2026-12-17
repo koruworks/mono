@@ -206,6 +206,7 @@ impl ChatSurface {
         self.queue_command(Command::Engine {
             thread,
             command: C::Send {
+                from_card: None,
                 mentions: Vec::new(),
                 id: uuid::Uuid::new_v4(),
                 bot,
@@ -313,6 +314,7 @@ impl ChatSurface {
                     None => Vec::new(),
                 };
                 C::Send {
+                    from_card: None,
                     mentions,
                     id: request.operation_id,
                     bot,

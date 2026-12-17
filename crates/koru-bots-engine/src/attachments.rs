@@ -103,6 +103,8 @@ pub enum Command {
         cutoff_ms: i64,
     },
     SendReceipt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_card: Option<koru_ai_core::bots::queue::CardSource>,
         envelope: crate::messages::Envelope,
     },
     /// Routing distinguishes an absent ordinary chat from an engine thread.
@@ -181,9 +183,12 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
         } => db
             .collect_attachment(&who, thread, id, cutoff_ms)
             .map(Reply::Collect),
-        Command::SendReceipt { envelope } => {
-            db.message_receipt(&who, &envelope).map(Reply::Receipt)
-        }
+        Command::SendReceipt {
+            envelope,
+            from_card,
+        } => db
+            .message_receipt(&who, &envelope, from_card)
+            .map(Reply::Receipt),
         Command::Probe { thread } => {
             let exists: bool = db.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",

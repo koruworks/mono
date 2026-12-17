@@ -191,6 +191,15 @@ impl Gateway {
                     replayed: result.replayed,
                 })
             }
+            wire::Command::Waiting(r) => Ok(wire::Response::Waiting {
+                page: self.routine_read(owner, Query::Waiting(r))?,
+            }),
+            wire::Command::WaitingCards(r) => Ok(wire::Response::WaitingCards {
+                page: self.routine_read(owner, Query::WaitingCards(r))?,
+            }),
+            wire::Command::Marks(r) => Ok(wire::Response::Marks {
+                page: self.routine_read(owner, Query::Marks(r))?,
+            }),
             wire::Command::Reviews {
                 bot,
                 before,

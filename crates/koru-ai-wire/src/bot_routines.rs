@@ -16,6 +16,9 @@ mod tests;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "BotRoutineCommand")]
 pub enum Command {
+    Waiting(koru_ai_core::bots::queue::Waiting),
+    WaitingCards(koru_ai_core::bots::queue::WaitingCards),
+    Marks(koru_ai_core::bots::queue::Marks),
     Create {
         id: Uuid,
         bot: BotId,
@@ -194,6 +197,15 @@ impl std::fmt::Debug for Snapshot {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(rename = "BotRoutineResponse")]
 pub enum Response {
+    Waiting {
+        page: koru_ai_core::bots::queue::Rows,
+    },
+    WaitingCards {
+        page: koru_ai_core::bots::queue::Cards<ReviewItem>,
+    },
+    Marks {
+        page: koru_ai_core::bots::queue::MarksPage,
+    },
     Created {
         request: Uuid,
         item: koru_ai_core::bots::BotRoutineListItem,
@@ -360,27 +372,7 @@ pub struct ReviewPage {
     pub routines: Vec<RoutineShare>,
 }
 
-/// One Routine's waiting results and questions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(rename = "BotRoutineQueueShare")]
-pub struct RoutineShare {
-    pub routine: Uuid,
-    pub name: String,
-    /// Its revision now, to pause it from the queue.
-    pub revision: u32,
-    pub enabled: bool,
-    /// Results that can be cleared.
-    pub results: u64,
-    /// Questions a run waits on: they stay until answered.
-    pub questions: u64,
-    /// When its newest waiting result reached the queue: a clear goes
-    /// through it, and leaves what came after.
-    #[serde(default)]
-    pub newest_ms: i64,
-    /// When it runs next, while it is on (2026-11-25).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_due_ms: Option<i64>,
-}
+pub use koru_ai_core::bots::queue::RoutineShare;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotRoutineReviewDetail")]

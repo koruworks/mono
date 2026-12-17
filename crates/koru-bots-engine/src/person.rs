@@ -20,6 +20,7 @@ pub struct RoomConfirmation {
     pub revision: u64,
     pub source: Uuid,
 }
+pub(crate) mod queue;
 mod read;
 mod summary;
 
@@ -152,6 +153,8 @@ pub enum Command {
         action: Change,
     },
     Send {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_card: Option<koru_ai_core::bots::queue::CardSource>,
         envelope: messages::Envelope,
     },
     Answer {
@@ -201,6 +204,9 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    Waiting(koru_ai_core::bots::queue::Waiting),
+    WaitingCards(koru_ai_core::bots::queue::WaitingCards),
+    Marks(koru_ai_core::bots::queue::Marks),
     MetricsOverview(koru_ai_core::bots::MetricsRequest),
     MetricsBotsPage(koru_ai_core::bots::MetricsPageRequest),
     MetricsRoutinesPage(koru_ai_core::bots::MetricsPageRequest),
@@ -857,9 +863,12 @@ pub fn handle(
         Command::Routine { id, action } => {
             value(crate::routines::change(db, &who, id, &action, now)?)
         }
-        Command::Read { query } => read::query(db, &who, query),
+        Command::Read { query } => read::query_at(db, &who, query, events.boot()),
         Command::Change { id, action } => value(change::apply(db, &who, id, &action, now)?),
-        Command::Send { envelope } => value(db.accept_message(&who, &envelope, now)?),
+        Command::Send {
+            envelope,
+            from_card,
+        } => value(db.accept_from(&who, &envelope, from_card, now)?),
         Command::Answer {
             id,
             question,

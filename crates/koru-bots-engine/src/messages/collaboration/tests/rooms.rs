@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+mod queue;
 use crate::authority::{Call, Mint, Secret, Worker};
 use crate::messages::assignment::Assignment;
 use crate::person::Command;
@@ -48,6 +49,7 @@ impl Fixture {
     }
     fn follow(&mut self, thread: Uuid, to: Uuid, mentions: Vec<Uuid>) -> Result<Uuid, Error> {
         let result = self.action(Command::Send {
+            from_card: None,
             envelope: Envelope {
                 id: Uuid::new_v4(),
                 thread: Some(thread),

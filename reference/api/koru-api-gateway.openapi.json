@@ -7002,6 +7002,622 @@
         ],
         "type": "object"
       },
+      "BotQueueAddress": {
+        "properties": {
+          "bot": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "order": {
+            "$ref": "#/components/schemas/BotQueueOrder"
+          },
+          "result_sequence": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "room": {
+            "type": "boolean"
+          },
+          "routine": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "thread": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order",
+          "thread",
+          "room"
+        ],
+        "type": "object"
+      },
+      "BotQueueCard": {
+        "properties": {
+          "address": {
+            "$ref": "#/components/schemas/BotQueueAddress"
+          },
+          "item": {
+            "$ref": "#/components/schemas/BotRoutineReviewItem"
+          }
+        },
+        "required": [
+          "address",
+          "item"
+        ],
+        "type": "object"
+      },
+      "BotQueueCardId": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "question": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "question"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "failed_start": {
+                "additionalProperties": false,
+                "properties": {
+                  "generation": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "turn": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "turn",
+                  "generation"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "failed_start"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "pause": {
+                "additionalProperties": false,
+                "properties": {
+                  "target": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "thread": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "target",
+                  "thread"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "pause"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "result": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "BotQueueCardSource": {
+        "additionalProperties": false,
+        "properties": {
+          "occurrence": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "occurrence"
+        ],
+        "type": "object"
+      },
+      "BotQueueCards": {
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/BotQueueCard"
+            },
+            "type": "array"
+          },
+          "gone": {
+            "type": "boolean"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotQueueCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "cards",
+          "gone"
+        ],
+        "type": "object"
+      },
+      "BotQueueCount": {
+        "properties": {
+          "to_answer": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to_read": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "to_answer",
+          "to_read"
+        ],
+        "type": "object"
+      },
+      "BotQueueCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/BotQueueOrder"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "after"
+        ],
+        "type": "object"
+      },
+      "BotQueueFilter": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "All cards that count for this Bot, including room cards.",
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Only those listed under the Bot in the workspace pass.",
+            "properties": {
+              "listed_bot": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "listed_bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The non-Routine chip within a Bot's pass.",
+            "properties": {
+              "chats": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "chats"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "room": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "room"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "routine": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "routine"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "BotQueueGroup": {
+        "properties": {
+          "bot": {
+            "description": "None is the workspace's group for pauses with no usable lead.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "cards_digest": {
+            "type": "string"
+          },
+          "count": {
+            "$ref": "#/components/schemas/BotQueueCount"
+          },
+          "replies_digest": {
+            "type": "string"
+          },
+          "through_sequence": {
+            "description": "Highest pending result card sequence in this Bot's main chat.\nThis freezes the clear boundary even across ties and clock changes.",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "cards_digest",
+          "replies_digest"
+        ],
+        "type": "object"
+      },
+      "BotQueueGroupMark": {
+        "additionalProperties": false,
+        "properties": {
+          "bot": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "mark": {
+            "$ref": "#/components/schemas/BotQueueMark"
+          }
+        },
+        "required": [
+          "mark"
+        ],
+        "type": "object"
+      },
+      "BotQueueLevel": {
+        "enum": [
+          "normal"
+        ],
+        "type": "string"
+      },
+      "BotQueueListed": {
+        "properties": {
+          "bot": {
+            "description": "Exactly one of these is present. Rooms have their own chip.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "count": {
+            "$ref": "#/components/schemas/BotQueueCount"
+          },
+          "room": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "BotQueueMark": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "card": {
+                "$ref": "#/components/schemas/BotQueueCardId"
+              }
+            },
+            "required": [
+              "card"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "reply": {
+                "additionalProperties": false,
+                "properties": {
+                  "position": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "thread": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "thread",
+                  "position"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "reply"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "BotQueueMarksCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/BotQueueGroupMark"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "after"
+        ],
+        "type": "object"
+      },
+      "BotQueueMarksPage": {
+        "properties": {
+          "marks": {
+            "items": {
+              "$ref": "#/components/schemas/BotQueueGroupMark"
+            },
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotQueueMarksCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "marks"
+        ],
+        "type": "object"
+      },
+      "BotQueueOrder": {
+        "additionalProperties": false,
+        "description": "The order of these fields is the order across all four kinds of card.",
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/BotQueueCardId"
+          },
+          "level": {
+            "$ref": "#/components/schemas/BotQueueLevel"
+          },
+          "to_read": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "level",
+          "to_read",
+          "at_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "BotQueueRoutineCount": {
+        "properties": {
+          "bot": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "share": {
+            "$ref": "#/components/schemas/BotRoutineQueueShare"
+          },
+          "through_sequence": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "share",
+          "bot",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "BotQueueRow": {
+        "properties": {
+          "count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first": {
+            "$ref": "#/components/schemas/BotQueueAddress"
+          },
+          "preview": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first",
+          "title",
+          "preview",
+          "count"
+        ],
+        "type": "object"
+      },
+      "BotQueueRows": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/BotQueueGroup"
+            },
+            "type": "array"
+          },
+          "listed": {
+            "items": {
+              "$ref": "#/components/schemas/BotQueueListed"
+            },
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotQueueCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "routines": {
+            "description": "One share per Routine represented on this page. Counts cover\nthe whole selection, including cards on other pages.",
+            "items": {
+              "$ref": "#/components/schemas/BotQueueRoutineCount"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/BotQueueRow"
+            },
+            "type": "array"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          },
+          "total": {
+            "$ref": "#/components/schemas/BotQueueCount"
+          }
+        },
+        "required": [
+          "stamp",
+          "total",
+          "groups",
+          "listed",
+          "routines",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "BotQueueStamp": {
+        "additionalProperties": false,
+        "properties": {
+          "assign_summary_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "engine_boot": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine_boot",
+          "assign_summary_rev"
+        ],
+        "type": "object"
+      },
       "BotReplyPreview": {
         "description": "A bounded read-only excerpt of an exact, completed collaboration reply.\nThe full response remains in its source conversation; this is never stored.",
         "properties": {
@@ -7921,6 +8537,150 @@
       },
       "BotRoutineCommand": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "filter": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueFilter"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "waiting"
+                ],
+                "type": "string"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "filter": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueFilter"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "waiting_cards"
+                ],
+                "type": "string"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCardId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueMarksCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "groups": {
+                "items": {
+                  "format": "uuid",
+                  "nullable": true,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "marks"
+                ],
+                "type": "string"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "groups"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {
@@ -9215,7 +9975,7 @@
           },
           "newest_ms": {
             "default": 0,
-            "description": "When its newest waiting result reached the queue: a clear goes\nthrough it, and leaves what came after.",
+            "description": "Newest result time for legacy Reviews callers. The queue's clear\nboundary uses a sequence because times may tie or run backwards.",
             "format": "int64",
             "type": "integer"
           },
@@ -9260,6 +10020,60 @@
       },
       "BotRoutineResponse": {
         "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "waiting"
+                ],
+                "type": "string"
+              },
+              "page": {
+                "$ref": "#/components/schemas/BotQueueRows"
+              }
+            },
+            "required": [
+              "kind",
+              "page"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "waiting_cards"
+                ],
+                "type": "string"
+              },
+              "page": {
+                "$ref": "#/components/schemas/BotQueueCards"
+              }
+            },
+            "required": [
+              "kind",
+              "page"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "marks"
+                ],
+                "type": "string"
+              },
+              "page": {
+                "$ref": "#/components/schemas/BotQueueMarksPage"
+              }
+            },
+            "required": [
+              "kind",
+              "page"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "first_enabled": {
@@ -11102,6 +11916,19 @@
               },
               "bot": {
                 "$ref": "#/components/schemas/BotId"
+              },
+              "from_card": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCardSource"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
               },
               "id": {
                 "format": "uuid",
@@ -15553,6 +16380,19 @@
             "properties": {
               "envelope": {
                 "$ref": "#/components/schemas/Envelope2"
+              },
+              "from_card": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCardSource"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
               },
               "kind": {
                 "enum": [
@@ -24968,6 +25808,150 @@
       },
       "Query": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "filter": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueFilter"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "waiting"
+                ],
+                "type": "string"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "filter": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueFilter"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "waiting_cards"
+                ],
+                "type": "string"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueCardId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueMarksCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "groups": {
+                "items": {
+                  "format": "uuid",
+                  "nullable": true,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "marks"
+                ],
+                "type": "string"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "groups"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {

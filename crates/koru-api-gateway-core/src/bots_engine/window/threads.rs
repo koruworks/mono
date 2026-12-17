@@ -461,6 +461,7 @@ impl Gateway {
                 }
             }
             wire::Command::Send {
+                from_card,
                 id,
                 bot,
                 mentions,
@@ -471,6 +472,7 @@ impl Gateway {
                 references,
             } => {
                 let result: Receipt<messages::Accepted> = convert(execute(Command::Send {
+                    from_card,
                     envelope: messages::Envelope {
                         id,
                         mentions: mentions.into_iter().map(|bot| bot.as_uuid()).collect(),

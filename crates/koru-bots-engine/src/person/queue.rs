@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The actor reads one immutable set of addresses. Only the requested
+//! slice is hydrated. Badges and hidden listeners use these same keys.
+use super::{Database, Error, Person, Uuid, id};
+use crate::{limits, routines::review};
+use koru_ai_core::{WorkspaceId, bots::queue::*};
+use rusqlite::{Connection, params};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+#[cfg(test)]
+mod tests;
+
+// Keep thread visibility aligned with messages::authorize_thread. A
+// between-Bots exchange belongs to its owner even before they intervene.
+// A room survives the loss of its lead, including an archived original Bot.
+const VISIBLE: &str = "WITH active AS MATERIALIZED (
+ SELECT id FROM bots WHERE owner=?1 AND lifecycle='active'
+ AND json_extract(CAST(access AS TEXT),'$.workspace')=?2
+), visible AS (
+ SELECT th.id,rf.thread IS NOT NULL AS room
+ FROM threads th LEFT JOIN bots b ON b.id=th.bot
+ LEFT JOIN room_floor rf ON rf.thread=th.id
+ WHERE th.lifecycle='active' AND COALESCE(b.owner,rf.owner)=?1
+ AND ((rf.thread IS NULL AND th.bot IN active)
+      OR (rf.owner=?1 AND rf.workspace_id=?2))
+ AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p
+      WHERE p.thread=th.id AND p.kind='person' AND p.participant=?3))
+ AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=th.id AND a.draft=1)
+)";
+
+// The pause target follows messages::room::queue_target, including the
+// recipient ordinal for a single message addressed to several Bots.
+const SET: &str = ", latest AS MATERIALIZED (
+ SELECT t.id,t.thread,t.bot,t.created_at_ms,t.generation,v.room,r.id AS routine,
+ json_extract(CAST(t.details AS TEXT),'$.setup_failure') IS NOT NULL AS failure FROM turns t
+ JOIN visible v ON v.id=t.thread JOIN active b ON b.id=t.bot
+ JOIN participants p ON p.thread=t.thread AND p.participant=t.bot AND p.kind='bot'
+ LEFT JOIN routines r ON r.thread=t.thread AND r.bot=t.bot
+ WHERE t.state='needs_you' AND t.stopped=0 AND NOT EXISTS(
+     SELECT 1 FROM turns n WHERE n.thread=t.thread AND n.bot=t.bot AND n.generation>t.generation)
+)
+SELECT 'question',q.id,t.thread,t.bot,t.room,t.routine,t.created_at_ms,t.generation
+ FROM questions q JOIN latest t ON t.id=q.turn
+ WHERE q.state='open' AND (json_extract(CAST(q.prompt AS TEXT),'$.kind')='approval'
+ OR json_extract(CAST(q.prompt AS TEXT),'$.blocking')=1)
+ AND NOT t.failure
+UNION ALL
+SELECT 'failure',t.id,t.thread,t.bot,t.room,NULL,t.created_at_ms,t.generation FROM latest t
+ WHERE t.failure
+UNION ALL
+SELECT 'pause',(SELECT i.id FROM inbox i JOIN messages m ON m.id=i.message
+ JOIN obligations o ON o.id=i.id WHERE i.thread=rf.thread AND i.priority=1
+ AND o.state IN ('owed','delivered')
+ ORDER BY m.sequence,i.recipient_ordinal,i.id LIMIT 1),
+ rf.thread,b.id,1,NULL,rf.updated_at_ms,NULL
+ FROM room_floor rf JOIN visible v ON v.id=rf.thread
+ LEFT JOIN participants p ON p.thread=rf.thread AND p.participant=rf.lead_bot AND p.kind='bot'
+ LEFT JOIN active b ON b.id=p.participant WHERE rf.paused_reason='hop_limit'
+UNION ALL
+SELECT 'result',o.id,r.thread,r.bot,0,r.id,m.accepted_at_ms,card.sequence
+ FROM routine_occurrences o JOIN routines r ON r.id=o.routine
+ JOIN visible v ON v.id=r.thread
+ JOIN messages m ON m.id=o.reply AND m.thread=r.thread AND m.sender=r.bot
+ JOIN messages card ON card.id=o.card AND card.kind='thread_reference'
+    AND card.state='published' AND card.sender=r.bot
+ JOIN threads main ON main.id=card.thread AND main.bot=r.bot AND main.kind='main'
+ WHERE o.review='pending' AND m.state='published' AND m.kind='words'";
+
+struct Scope<'a> {
+    c: &'a Connection,
+    who: &'a Person,
+    workspace: String,
+    stamp: Stamp,
+}
+
+impl<'a> Scope<'a> {
+    fn new(
+        db: &'a Database,
+        who: &'a Person,
+        boot: Uuid,
+        workspace: WorkspaceId,
+        cursor: Option<Stamp>,
+    ) -> Result<Self, Error> {
+        if workspace.as_uuid().is_nil() || cursor.is_some_and(|s| s.engine_boot != boot) {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(Self {
+            c: &db.connection,
+            who,
+            workspace: workspace.as_uuid().to_string(),
+            stamp: Stamp {
+                engine_boot: boot,
+                assign_summary_rev: db.assign_summary_rev(),
+            },
+        })
+    }
+
+    fn allowed(&self, sql: &str, key: Uuid) -> Result<(), Error> {
+        let allowed: bool = self
+            .c
+            .prepare_cached(&format!("{VISIBLE} SELECT EXISTS({sql})"))?
+            .query_row(
+                params![
+                    self.who.owner,
+                    self.workspace,
+                    self.who.sender,
+                    key.to_string()
+                ],
+                |r| r.get(0),
+            )?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::NotAllowed)
+        }
+    }
+
+    fn filter(&self, filter: Filter) -> Result<(), Error> {
+        match filter {
+            Filter::Bot(bot) | Filter::ListedBot(bot) | Filter::Chats(bot) => {
+                self.allowed("SELECT 1 FROM active WHERE id=?4", bot)
+            }
+            Filter::Room(thread) => {
+                self.allowed("SELECT 1 FROM visible WHERE room AND id=?4", thread)
+            }
+            Filter::Routine(routine) => self.allowed(
+                "SELECT 1 FROM routines r JOIN visible v ON v.id=r.thread WHERE r.id=?4",
+                routine,
+            ),
+        }
+    }
+
+    // Never report a foreign card as simply gone. Consult retained records
+    // only when the id was not found in this request's authorized set.
+    fn check_gone(&self, key: CardId) -> Result<(), Error> {
+        match key {
+            CardId::Question(q) => self.allowed(
+                "SELECT 1 FROM questions q JOIN turns t ON t.id=q.turn
+                JOIN visible v ON v.id=t.thread WHERE t.bot IN active AND q.id=?4",
+                q,
+            ),
+            CardId::FailedStart { turn, .. } => self.allowed(
+                "SELECT 1 FROM turns t JOIN visible v ON v.id=t.thread
+                WHERE t.bot IN active AND t.id=?4",
+                turn,
+            ),
+            CardId::Pause { thread, target } => {
+                self.filter(Filter::Room(thread))?;
+                if !self.c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM obligations WHERE thread=?1 AND id=?2)",
+                    params![thread.to_string(), target.to_string()],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Err(Error::NotAllowed);
+                }
+                Ok(())
+            }
+            CardId::Result(run) => self.allowed(
+                "SELECT 1 FROM routine_occurrences o JOIN routines r ON r.id=o.routine
+                JOIN visible v ON v.id=r.thread WHERE o.id=?4",
+                run,
+            ),
+        }
+    }
+
+    fn addresses(&self, filter: Option<Filter>) -> Result<Vec<Address>, Error> {
+        if let Some(filter) = filter {
+            self.filter(filter)?;
+        }
+        let mut query = self.c.prepare_cached(&format!("{VISIBLE}{SET}"))?;
+        let mut rows = query.query(params![self.who.owner, self.workspace, self.who.sender])?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next()? {
+            // A room paused without any work left does not need a card.
+            let Some(key) = row.get::<_, Option<String>>(1)? else {
+                continue;
+            };
+            let key = id(key)?;
+            let thread = id(row.get(2)?)?;
+            let bot = row.get::<_, Option<String>>(3)?.map(id).transpose()?;
+            let room: bool = row.get(4)?;
+            let routine = row.get::<_, Option<String>>(5)?.map(id).transpose()?;
+            if !match filter {
+                None => true,
+                Some(Filter::Bot(b)) => bot == Some(b),
+                Some(Filter::ListedBot(b)) => bot == Some(b) && !room,
+                Some(Filter::Chats(b)) => bot == Some(b) && routine.is_none(),
+                Some(Filter::Room(t)) => thread == t && room,
+                Some(Filter::Routine(r)) => routine == Some(r),
+            } {
+                continue;
+            }
+            let card = match row.get::<_, String>(0)?.as_str() {
+                "question" => CardId::Question(key),
+                "failure" => CardId::FailedStart {
+                    turn: key,
+                    generation: row.get(7)?,
+                },
+                "pause" => CardId::Pause {
+                    thread,
+                    target: key,
+                },
+                "result" => CardId::Result(key),
+                _ => return Err(Error::StorageUnavailable),
+            };
+            let order = Order {
+                level: Level::Normal,
+                to_read: matches!(card, CardId::Result(_)),
+                at_ms: row.get(6)?,
+                id: card,
+            };
+            items.push(Address {
+                order,
+                thread,
+                bot,
+                room,
+                routine,
+                result_sequence: if order.to_read { row.get(7)? } else { None },
+            });
+        }
+        items.sort_unstable_by_key(|a| a.order);
+        Ok(items)
+    }
+
+    fn groups(
+        &self,
+        addresses: &[Address],
+        requested: Option<&BTreeSet<Option<Uuid>>>,
+    ) -> Result<BTreeMap<Option<Uuid>, Vec<Mark>>, Error> {
+        // Include even empty groups. The last settlement must clear a
+        // previous digest, and the first reply may precede the first card.
+        let mut groups = BTreeMap::new();
+        groups.insert(None, Vec::new());
+        let mut bots = self
+            .c
+            .prepare_cached(&format!("{VISIBLE} SELECT id FROM active"))?;
+        for bot in bots.query_map(
+            params![self.who.owner, self.workspace, self.who.sender],
+            |r| r.get(0),
+        )? {
+            groups.insert(Some(id(bot?)?), Vec::new());
+        }
+        if let Some(requested) = requested {
+            if requested.iter().any(|g| !groups.contains_key(g)) {
+                return Err(Error::NotAllowed);
+            }
+            groups.retain(|g, _| requested.contains(g));
+        }
+        for address in addresses {
+            if let Some(group) = groups.get_mut(&address.bot) {
+                group.push(Mark::Card(address.order.id));
+            }
+        }
+        let mut query = self.c.prepare_cached(&format!(
+            "{VISIBLE}
+            SELECT b.id,v.id,
+              (SELECT m.sequence FROM messages m WHERE m.thread=v.id AND m.sender=b.id
+               AND m.kind='words' AND m.state='published' ORDER BY m.sequence DESC LIMIT 1)
+            FROM visible v JOIN participants p ON p.thread=v.id AND p.kind='bot'
+            JOIN active b ON b.id=p.participant"
+        ))?;
+        let mut rows = query.query(params![self.who.owner, self.workspace, self.who.sender])?;
+        while let Some(row) = rows.next()? {
+            if let Some(position) = row.get::<_, Option<u64>>(2)?
+                && let Some(group) = groups.get_mut(&Some(id(row.get(0)?)?))
+            {
+                group.push(Mark::Reply {
+                    thread: id(row.get(1)?)?,
+                    position,
+                });
+            }
+        }
+        for marks in groups.values_mut() {
+            marks.sort_unstable();
+        }
+        Ok(groups)
+    }
+}
+
+fn add(count: &mut Count, order: Order) {
+    if order.to_read {
+        count.to_read += 1;
+    } else {
+        count.to_answer += 1;
+    }
+}
+
+fn summarize(bot: Option<Uuid>, marks: Vec<Mark>, through_sequence: Option<u64>) -> Group {
+    let mut count = Count::default();
+    let mut cards = blake3::Hasher::new();
+    let mut replies = blake3::Hasher::new();
+    for mark in marks {
+        match mark {
+            Mark::Card(card) => {
+                if matches!(card, CardId::Result(_)) {
+                    count.to_read += 1;
+                } else {
+                    count.to_answer += 1;
+                }
+                // Each kind has a fixed-width encoding. The order is by
+                // identity, independent of the display order or service.
+                match card {
+                    CardId::Question(id) => {
+                        cards.update(&[0]).update(id.as_bytes());
+                    }
+                    CardId::FailedStart { turn, generation } => {
+                        cards
+                            .update(&[1])
+                            .update(turn.as_bytes())
+                            .update(&generation.to_le_bytes());
+                    }
+                    CardId::Pause { thread, target } => {
+                        cards
+                            .update(&[2])
+                            .update(thread.as_bytes())
+                            .update(target.as_bytes());
+                    }
+                    CardId::Result(id) => {
+                        cards.update(&[3]).update(id.as_bytes());
+                    }
+                }
+            }
+            Mark::Reply { thread, position } => {
+                replies
+                    .update(thread.as_bytes())
+                    .update(&position.to_le_bytes());
+            }
+        }
+    }
+    Group {
+        bot,
+        count,
+        through_sequence,
+        cards_digest: cards.finalize().to_hex().to_string(),
+        replies_digest: replies.finalize().to_hex().to_string(),
+    }
+}
+
+#[derive(Default)]
+struct RoutineTotals {
+    count: Count,
+    newest_ms: Option<i64>,
+    through_sequence: Option<u64>,
+}
+
+impl RoutineTotals {
+    fn details(&self, c: &Connection, routine: Uuid) -> Result<RoutineCount, Error> {
+        let mut query = c.prepare_cached(
+            "SELECT bot,name,revision,enabled,deleted_at_ms IS NOT NULL,
+               CASE WHEN enabled=1 THEN next_due_ms END FROM routines WHERE id=?1",
+        )?;
+        let mut rows = query.query([routine.to_string()])?;
+        let r = rows.next()?.ok_or(Error::StorageUnavailable)?;
+        Ok(RoutineCount {
+            bot: id(r.get(0)?)?,
+            share: RoutineShare {
+                routine,
+                name: r.get(1)?,
+                revision: r.get(2)?,
+                enabled: r.get(3)?,
+                results: self.count.to_read,
+                questions: self.count.to_answer,
+                newest_ms: self.newest_ms.unwrap_or(0),
+                next_due_ms: r.get(5)?,
+            },
+            deleted: r.get(4)?,
+            through_sequence: self.through_sequence,
+        })
+    }
+}
+
+fn row(c: &Connection, first: Address, count: u64) -> Result<Row, Error> {
+    let (sql, key) = match first.order.id {
+        CardId::Question(id) => (
+            "SELECT substr(COALESCE(r.name,th.title),1,128),
+             substr(COALESCE(json_extract(CAST(q.prompt AS TEXT),'$.questions[0].question'),
+                    json_extract(CAST(q.prompt AS TEXT),'$.summary'),''),1,180)
+             FROM questions q JOIN turns t ON t.id=q.turn JOIN threads th ON th.id=t.thread
+             LEFT JOIN routines r ON r.thread=th.id WHERE q.id=?1",
+            id,
+        ),
+        CardId::FailedStart { turn, .. } => (
+            "SELECT substr(th.title,1,128),'' FROM turns t
+             JOIN threads th ON th.id=t.thread WHERE t.id=?1",
+            turn,
+        ),
+        CardId::Pause { thread, .. } => (
+            "SELECT substr(title,1,128),'' FROM threads WHERE id=?1",
+            thread,
+        ),
+        CardId::Result(run) => (
+            "SELECT substr(r.name,1,128),
+             substr(COALESCE(json_extract(CAST(m.payload AS TEXT),'$.body'),''),1,180)
+             FROM routine_occurrences o JOIN routines r ON r.id=o.routine
+             JOIN messages m ON m.id=o.reply WHERE o.id=?1",
+            run,
+        ),
+    };
+    Ok(c.prepare_cached(sql)?.query_row([key.to_string()], |r| {
+        Ok(Row {
+            first,
+            count,
+            title: r.get(0)?,
+            preview: r.get(1)?,
+        })
+    })?)
+}
+
+pub(super) fn waiting(
+    db: &Database,
+    who: &Person,
+    boot: Uuid,
+    request: Waiting,
+) -> Result<Rows, Error> {
+    let started = Instant::now();
+    let scope = Scope::new(
+        db,
+        who,
+        boot,
+        request.workspace,
+        request.cursor.map(|c| c.stamp),
+    )?;
+    let addresses = scope.addresses(request.filter)?;
+    let mut total = Count::default();
+    let mut listed = Vec::<Listed>::new();
+    let mut chips = BTreeMap::new();
+    let mut routines = BTreeMap::<Uuid, RoutineTotals>::new();
+    let mut through = BTreeMap::<Option<Uuid>, u64>::new();
+    for address in &addresses {
+        let Address {
+            order,
+            bot,
+            room,
+            thread,
+            routine,
+            result_sequence,
+        } = *address;
+        add(&mut total, order);
+        let bot_chip = if room { None } else { bot };
+        let room_chip = room.then_some(thread);
+        let idx = *chips.entry((bot_chip, room_chip)).or_insert_with(|| {
+            listed.push(Listed {
+                bot: bot_chip,
+                room: room_chip,
+                count: Count::default(),
+            });
+            listed.len() - 1
+        });
+        add(&mut listed[idx].count, order);
+        if let Some(routine) = routine {
+            let totals = routines.entry(routine).or_default();
+            add(&mut totals.count, order);
+            if let Some(sequence) = result_sequence {
+                totals.newest_ms = totals.newest_ms.max(Some(order.at_ms));
+                totals.through_sequence = totals.through_sequence.max(Some(sequence));
+                let upper = through.entry(bot).or_default();
+                *upper = (*upper).max(sequence);
+            }
+        }
+    }
+    let groups = scope
+        .groups(&addresses, None)?
+        .into_iter()
+        .map(|(bot, marks)| summarize(bot, marks, through.get(&bot).copied()))
+        .collect();
+
+    let mut page = Rows {
+        stamp: scope.stamp,
+        total,
+        groups,
+        listed,
+        routines: vec![],
+        rows: vec![],
+        next: None,
+    };
+    // Collapse results before applying the cursor. A Routine whose first
+    // result was on the preceding page must not reappear.
+    let mut seen = BTreeSet::new();
+    let mut included = BTreeSet::new();
+    // Reserve space for the envelope and largest cursor. Charge the
+    // compulsory totals before accepting any rows or Routine metadata.
+    let mut bytes = super::encode(&page)?.len() + 512;
+    if bytes > limits::MAX_PAYLOAD_BYTES {
+        return Err(Error::InputTooSmall);
+    }
+    for first in addresses {
+        let count = if let (true, Some(routine)) = (first.order.to_read, first.routine) {
+            if !seen.insert(routine) {
+                continue;
+            }
+            routines[&routine].count.to_read
+        } else {
+            1
+        };
+        if request.cursor.is_some_and(|c| first.order <= c.after) {
+            continue;
+        }
+        if page.rows.len() < 200 {
+            let item = row(scope.c, first, count)?;
+            bytes += super::encode(&item)?.len() + 1;
+            if let Some(id) = first.routine
+                && included.insert(id)
+            {
+                let details = routines[&id].details(scope.c, id)?;
+                bytes += super::encode(&details)?.len() + 1;
+                if bytes <= limits::MAX_PAYLOAD_BYTES {
+                    page.routines.push(details);
+                }
+            }
+            if bytes <= limits::MAX_PAYLOAD_BYTES {
+                page.rows.push(item);
+                continue;
+            }
+        }
+        let after = page.rows.last().ok_or(Error::InputTooSmall)?.first.order;
+        page.next = Some(Cursor {
+            stamp: scope.stamp,
+            after,
+        });
+        break;
+    }
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if elapsed_ms >= 50 {
+        tracing::info!(target:"koru_bots::queue",elapsed_ms,rows=page.rows.len(), "slow waiting read");
+    }
+    Ok(page)
+}
+
+pub(super) fn cards(
+    db: &Database,
+    who: &Person,
+    boot: Uuid,
+    request: WaitingCards,
+) -> Result<Cards<review::Item>, Error> {
+    if request.start.is_some() && request.cursor.is_some() {
+        return Err(Error::InvalidRequest);
+    }
+    let scope = Scope::new(
+        db,
+        who,
+        boot,
+        request.workspace,
+        request.cursor.map(|c| c.stamp),
+    )?;
+    let addresses = scope.addresses(request.filter)?;
+    let mut page = Cards {
+        stamp: scope.stamp,
+        cards: Vec::<Card<review::Item>>::new(),
+        next: None,
+        gone: false,
+    };
+    let begin = if let Some(key) = request.start {
+        if let Some(index) = addresses.iter().position(|a| a.order.id == key) {
+            index
+        } else {
+            scope.check_gone(key)?;
+            page.gone = true;
+            tracing::info!(target:"koru_bots::queue",card=?key,"named card is gone");
+            0
+        }
+    } else {
+        request
+            .cursor
+            .map_or(0, |c| addresses.partition_point(|a| a.order <= c.after))
+    };
+    let mut bytes = super::encode(&page)?.len();
+    for (offset, &address) in addresses[begin..].iter().enumerate() {
+        if page.cards.len() == limits::MAX_REVIEW_PAGE_ENTRIES {
+            break;
+        }
+        let item = review::queue_item(scope.c, who, &address)?;
+        let card = Card { address, item };
+        let next = (begin + offset + 1 < addresses.len()).then_some(Cursor {
+            stamp: scope.stamp,
+            after: address.order,
+        });
+        bytes += super::encode(&card)?.len() + usize::from(!page.cards.is_empty());
+        // Include the cursor and allowance for the wire response wrapper.
+        if bytes + super::encode(&next)?.len() + 32 > limits::MAX_PAGE_BYTES / 2 {
+            if page.cards.is_empty() {
+                return Err(Error::InputTooSmall);
+            }
+            break;
+        }
+        page.cards.push(card);
+        page.next = next;
+    }
+    Ok(page)
+}
+
+pub(super) fn marks(
+    db: &Database,
+    who: &Person,
+    boot: Uuid,
+    request: Marks,
+) -> Result<MarksPage, Error> {
+    let scope = Scope::new(
+        db,
+        who,
+        boot,
+        request.workspace,
+        request.cursor.map(|c| c.stamp),
+    )?;
+    let requested = request.groups.into_iter().collect::<BTreeSet<_>>();
+    let groups = scope.groups(&scope.addresses(None)?, Some(&requested))?;
+    let mut marks = groups
+        .into_iter()
+        .flat_map(|(bot, marks)| marks.into_iter().map(move |mark| GroupMark { bot, mark }))
+        .filter(|m| request.cursor.is_none_or(|c| *m > c.after))
+        .take(4097)
+        .collect::<Vec<_>>();
+    let next = if marks.len() > 4096 {
+        marks.pop();
+        Some(MarksCursor {
+            stamp: scope.stamp,
+            after: marks[4095],
+        })
+    } else {
+        None
+    };
+    tracing::info!(target:"koru_bots::queue",groups=requested.len(),marks=marks.len(), "read hidden listener marks");
+    Ok(MarksPage {
+        stamp: scope.stamp,
+        marks,
+        next,
+    })
+}

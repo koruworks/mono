@@ -575,7 +575,10 @@ fn handle_message_bot(
         deadline_ms,
         reply_to: ReplyTo::Thread,
     };
-    match port.execute_person(Command::Send { envelope }) {
+    match port.execute_person(Command::Send {
+        envelope,
+        from_card: None,
+    }) {
         Ok(value) => ServiceReply::Ok { value },
         Err(error) => map_engine_error(error),
     }

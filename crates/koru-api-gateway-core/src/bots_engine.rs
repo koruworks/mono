@@ -544,11 +544,27 @@ impl Gateway {
             } => {
                 workspaces.push(read_bot(*bot)?.definition.access.workspace);
             }
+            Command::Read {
+                query: Query::Waiting(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::WaitingCards(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::Marks(r),
+            } => workspaces.push(r.workspace),
             Command::Read { query } => self.check_metrics(owner, query)?,
-            Command::Send { envelope } => {
+            Command::Send {
+                envelope,
+                from_card,
+            } => {
                 let home = read_bot(envelope.to)?.definition.access.workspace;
+                if from_card.is_some_and(|source| source.workspace != home) {
+                    return Err(Error::NotAllowed);
+                }
                 if !envelope.attachments.is_empty() {
-                    accepted_send = self.send_attachments(&scope, envelope, home, &mut pages)?;
+                    accepted_send =
+                        self.send_attachments(&scope, envelope, *from_card, home, &mut pages)?;
                 }
                 workspaces.push(home);
             }

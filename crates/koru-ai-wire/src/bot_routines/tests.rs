@@ -3,6 +3,28 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn queue_requests_and_marked_send_keep_ordinary_send_bytes() {
+    let workspace = Uuid::new_v4();
+    for request in [
+        json!({"kind":"waiting","workspace":workspace,"cursor":null,"filter":null}),
+        json!({"kind":"waiting_cards","workspace":workspace,"cursor":null,"filter":null,"start":{"question":Uuid::new_v4()}}),
+        json!({"kind":"marks","workspace":workspace,"cursor":null,"groups":[null,Uuid::new_v4()]}),
+    ] {
+        let decoded: Command = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+    }
+    let mut request = json!({"kind":"send","id":Uuid::new_v4(),"bot":Uuid::new_v4(),"thread":Uuid::new_v4(),
+        "body":"Reply","in_reply_to":Uuid::new_v4(),"attachments":[],"references":[]});
+    for marked in [false, true] {
+        if marked {
+            request["from_card"] = json!({"workspace":workspace,"occurrence":Uuid::new_v4()});
+        }
+        let decoded: crate::bot_threads::Command = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+    }
+}
+
+#[test]
 fn reviews_accepts_older_requests_and_keeps_the_selected_thread() {
     let mut request = json!({"kind":"reviews","bot":Uuid::new_v4(),"before":null});
     let old: Command = serde_json::from_value(request.clone()).unwrap();

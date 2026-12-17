@@ -795,6 +795,7 @@ fn window_reads_the_actual_first_input_freeze_time() {
         owner: scope.clone(),
         sender: format!("person:{scope}"),
         command: Command::Send {
+            from_card: None,
             envelope: koru_bots_engine::messages::Envelope {
                 mentions: Vec::new(),
                 id: Uuid::new_v4(),
