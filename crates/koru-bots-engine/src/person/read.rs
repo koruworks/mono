@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::bot_workspace;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) fn bot(c: &Connection, who: &Person, key: Uuid) -> Result<Bot, Error> {
@@ -321,7 +322,22 @@ pub(super) fn query_at(
             after,
             lifecycle,
         } => {
-            let keys=c.prepare("SELECT id FROM bots WHERE owner=?1 AND json_extract(CAST(access AS TEXT),'$.workspace')=?2 AND lifecycle=?3 AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT 65")?.query_map(params![who.owner,workspace.to_string(),lifecycle.token(),after.map(|x|x.to_string())],|r|r.get(0))?.collect::<Result<Vec<String>,_>>()?;
+            let keys = c
+                .prepare(concat!(
+                    "SELECT id FROM bots WHERE owner=?1 AND ",
+                    bot_workspace!(available "access", "?2"),
+                    " AND lifecycle=?3 AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT 65"
+                ))?
+                .query_map(
+                    params![
+                        who.owner,
+                        workspace.to_string(),
+                        lifecycle.token(),
+                        after.map(|x| x.to_string())
+                    ],
+                    |r| r.get(0),
+                )?
+                .collect::<Result<Vec<String>, _>>()?;
             let mut summaries = summary::page(c, who, workspace, &keys)?;
             page(keys, |key| {
                 let mut item = bot(c, who, key)?;

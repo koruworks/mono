@@ -2,6 +2,7 @@
 //! Durable attachment metadata. The gateway validates and publishes bytes;
 //! the engine owns the staged identity and binds it atomically to a message.
 //! No file access or provider-session cleanup belongs in this module.
+use crate::membership::bot_workspace;
 use crate::{
     Database, Error,
     messages::{self, Person},
@@ -163,9 +164,13 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
         Command::Home { thread } => {
             messages::authorize_including_drafts(&db.connection, &who, thread)?;
             let home: String = db.connection.query_row(
-                "SELECT COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)
+                concat!(
+                    "SELECT ",
+                    bot_workspace!(home_or_room),
+                    "
                  FROM threads t LEFT JOIN bots b ON b.id=t.bot
-                 LEFT JOIN room_floor rf ON rf.thread=t.id WHERE t.id=?1",
+                 LEFT JOIN room_floor rf ON rf.thread=t.id WHERE t.id=?1"
+                ),
                 [thread.to_string()],
                 |r| r.get(0),
             )?;

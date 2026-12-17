@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Batched owner-list facts. Only indexed published main words can be a preview.
 use super::*;
+use crate::membership::bot_workspace;
 use koru_ai_core::bots::{BotMainPreview, BotSummary};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
@@ -24,9 +25,10 @@ pub(super) fn page(
         LEFT JOIN messages m ON m.id=(SELECT id FROM messages
           WHERE thread=main.id AND sender=b.id AND kind='words' AND state='published'
           ORDER BY sequence DESC LIMIT 1)
-        WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2
+        WHERE b.owner=?1 AND {}
           AND b.id IN (SELECT value FROM json_each(?4))",
-        lists::ELIGIBLE
+        lists::ELIGIBLE,
+        bot_workspace!(available "b.access", "?2")
     );
     c.prepare(&sql)?
         .query_map(

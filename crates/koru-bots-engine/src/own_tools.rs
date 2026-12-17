@@ -2,6 +2,7 @@
 
 //! Engine tools use the same arrival binding as workspace tools. A provider
 //! cannot nominate another Bot or conversation in its arguments.
+use crate::membership::bot_workspace;
 use crate::{
     Database, Error,
     authority::{Call, Secret},
@@ -96,36 +97,41 @@ pub(crate) fn execute(
             let args: Arguments = serde_json::from_value(call.arguments().clone())
                 .map_err(|_| Error::InvalidRequest)?;
             if let Some(requested_workspace) = args.workspace_id {
-                let home: Option<String> = db
-                    .connection
-                    .query_row(
-                        "SELECT json_extract(CAST(access AS TEXT),'$.workspace') FROM bots WHERE id=?1 AND lifecycle='active'",
-                        [identity.bot.to_string()],
-                        |r| r.get(0),
-                    )
-                    .ok()
-                    .flatten();
-                let home = home
-                    .as_deref()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                    .ok_or(Error::NotAllowed)?;
-                if requested_workspace != home {
-                    return Err(Error::NotAllowed);
-                }
+                crate::membership::authorize_selector(
+                    &db.connection,
+                    identity.bot,
+                    requested_workspace,
+                )?;
             }
-            let mut items: Vec<Value> = db.connection.prepare(
-                "SELECT b.id,b.name, EXISTS(
+            let mut items: Vec<Value> = db
+                .connection
+                .prepare(concat!(
+                    "SELECT b.id,b.name, EXISTS(
                     SELECT 1 FROM room_floor rf JOIN participants p ON p.thread=rf.thread
                     WHERE rf.thread=?3 AND p.kind='bot' AND p.participant=b.id)
                  FROM bots a JOIN bots b ON b.owner=a.owner
                  WHERE a.id=?1 AND b.lifecycle='active' AND b.id<>a.id AND b.id>?2
-                    AND json_extract(CAST(a.access AS TEXT),'$.workspace')=json_extract(CAST(b.access AS TEXT),'$.workspace')
-                 ORDER BY b.id LIMIT 65")?
-                .query_map(rusqlite::params![identity.bot.to_string(), args.after.map(|id| id.to_string()).unwrap_or_default(),identity.thread.to_string()], |r| {
-                    let mut item=json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?});
-                    if r.get::<_,bool>(2)? { item["room_member"]=json!(true); }
-                    Ok(item)
-                })?.collect::<Result<_,_>>()?;
+                    AND ",
+                    bot_workspace!(peers),
+                    "
+                 ORDER BY b.id LIMIT 65"
+                ))?
+                .query_map(
+                    rusqlite::params![
+                        identity.bot.to_string(),
+                        args.after.map(|id| id.to_string()).unwrap_or_default(),
+                        identity.thread.to_string()
+                    ],
+                    |r| {
+                        let mut item =
+                            json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?});
+                        if r.get::<_, bool>(2)? {
+                            item["room_member"] = json!(true);
+                        }
+                        Ok(item)
+                    },
+                )?
+                .collect::<Result<_, _>>()?;
             let more = items.len() > 64;
             items.truncate(64);
             let next = if more {

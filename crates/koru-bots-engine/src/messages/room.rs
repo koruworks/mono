@@ -3,6 +3,7 @@
 //! the committed membership, inside the same transaction as the enqueue.
 use super::*;
 use crate::authority::Resolution;
+use crate::membership::bot_workspace;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -29,8 +30,12 @@ pub(super) fn authorize_member(
 ) -> Result<(), Error> {
     authorize_bot(c, person, bot)?;
     let allowed: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bots WHERE id=?1
-         AND json_extract(CAST(access AS TEXT),'$.workspace')=?2)",
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM bots WHERE id=?1
+         AND ",
+            bot_workspace!(available "access", "?2"),
+            ")"
+        ),
         params![bot.to_string(), workspace.to_string()],
         |r| r.get(0),
     )?;
@@ -251,14 +256,22 @@ pub(crate) fn change(
         });
     }
     let key = thread.to_string();
-    let (starter,home,room): (Option<String>, String,bool) = tx.query_row(
-        "SELECT t.bot, COALESCE(rf.workspace_id,json_extract(CAST(b.access AS TEXT),'$.workspace')),
+    let (starter, home, room): (Option<String>, String, bool) = tx
+        .query_row(
+            concat!(
+                "SELECT t.bot, COALESCE(rf.workspace_id,",
+                bot_workspace!(home "b.access"),
+                "),
                 rf.thread IS NOT NULL
          FROM threads t LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
          WHERE t.id=?1 AND t.kind='conversation' AND t.lifecycle='active'
-           AND COALESCE(b.owner,rf.owner)=?2",
-        params![key,person.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).optional()?.ok_or(Error::NotAllowed)?;
+           AND COALESCE(b.owner,rf.owner)=?2"
+            ),
+            params![key, person.owner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Error::NotAllowed)?;
     let workspace = id(home)?;
     match change {
         Change::AddParticipant(bot) => {

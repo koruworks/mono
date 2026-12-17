@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded window lists over maintained thread metadata, never transcript scans.
 use super::*;
+use crate::membership::bot_workspace;
 use rusqlite::{Connection, params};
 
 fn limit(limit: u16) -> Result<usize, Error> {
@@ -71,15 +72,28 @@ pub(super) fn rooms(
     count: u16,
 ) -> Result<Value, Error> {
     let count = limit(count)?;
-    let keys=c.prepare(
-        "SELECT t.id FROM room_floor rf JOIN threads t ON t.id=rf.thread
+    let keys = c
+        .prepare(concat!(
+            "SELECT t.id FROM room_floor rf JOIN threads t ON t.id=rf.thread
          LEFT JOIN bots b ON b.id=t.bot JOIN participants p ON p.thread=t.id
-         WHERE COALESCE(b.owner,rf.owner)=?1 AND COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)=?2
+         WHERE COALESCE(b.owner,rf.owner)=?1 AND ",
+            bot_workspace!(available_or_room "?2"),
+            "
            AND rf.owner=?1 AND rf.workspace_id=?2 AND t.lifecycle<>'trashed'
            AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4)
-         ORDER BY t.id LIMIT ?5")?
-        .query_map(params![who.owner,workspace.to_string(),who.sender,after.map(|id|id.to_string()),count+1],|r|r.get(0))?
-        .collect::<Result<Vec<_>,_>>()?;
+         ORDER BY t.id LIMIT ?5"
+        ))?
+        .query_map(
+            params![
+                who.owner,
+                workspace.to_string(),
+                who.sender,
+                after.map(|id| id.to_string()),
+                count + 1
+            ],
+            |r| r.get(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
     let (items, more) = threads(c, who, keys, count)?;
     let next = items.last().filter(|_| more).map(|item| item.id);
     value(serde_json::json!({"items":items,"next":next}))
@@ -92,12 +106,12 @@ pub(super) fn trashed(
     count: u16,
 ) -> Result<Value, Error> {
     let count = limit(count)?;
-    let keys = c.prepare("SELECT t.id FROM threads t LEFT JOIN bots b ON b.id=t.bot
+    let keys = c.prepare(concat!("SELECT t.id FROM threads t LEFT JOIN bots b ON b.id=t.bot
          LEFT JOIN room_floor rf ON rf.thread=t.id JOIN participants p ON p.thread=t.id
-         WHERE COALESCE(b.owner,rf.owner)=?1 AND COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)=?2
+         WHERE COALESCE(b.owner,rf.owner)=?1 AND ", bot_workspace!(available_or_room "?2"), "
          AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
          AND (t.lifecycle='trashed' OR (rf.thread IS NULL AND b.lifecycle='trashed'))
-         AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT ?5")?
+         AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT ?5"))?
         .query_map(params![who.owner, workspace.to_string(), who.sender, after.map(|id|id.to_string()), count+1], |r| r.get(0))?
         .collect::<Result<Vec<String>,_>>()?;
     let (items, more) = threads(c, who, keys, count)?;
@@ -110,7 +124,7 @@ pub(super) fn trashed(
 }
 /// Shared by the paged in-tab targets and the unpaged roster count. Neither
 /// raw operation attention nor a nonblocking question invents Needs you.
-pub(super) const ELIGIBLE: &str = "WITH eligible AS (
+pub(super) const ELIGIBLE: &str = concat!("WITH eligible AS (
  SELECT DISTINCT b.id AS bot,t.id AS thread,
  EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot=b.id AND x.state='needs_you'
    AND json_extract(CAST(x.details AS TEXT),'$.setup_failure') IS NULL
@@ -123,10 +137,10 @@ pub(super) const ELIGIBLE: &str = "WITH eligible AS (
    AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=x.thread AND newer.bot=x.bot AND newer.generation>x.generation))) AS working
  FROM threads t JOIN participants pb ON pb.thread=t.id AND pb.kind='bot'
  JOIN bots b ON b.id=pb.participant WHERE b.owner=?1
- AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2
+ AND ", bot_workspace!(available "b.access", "?2"), "
  AND b.lifecycle='active' AND t.lifecycle='active'
  AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
- AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?3)))";
+ AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?3)))");
 
 #[cfg(test)]
 pub(super) fn activity(c: &Connection, who: &Person, workspace: Uuid) -> Result<Value, Error> {
@@ -145,13 +159,13 @@ pub(super) fn activity_page(
          SELECT NULL,t.id,0,0,substr(t.title,1,160) FROM threads t
          LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
          WHERE rf.thread IS NOT NULL AND t.lifecycle='active'
-           AND COALESCE(b.owner,rf.owner)=?1 AND COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)=?2
+           AND COALESCE(b.owner,rf.owner)=?1 AND {}
            AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?3)
            AND NOT EXISTS(SELECT 1 FROM eligible e WHERE e.thread=t.id AND e.working))
          SELECT bot,thread,needs_you,failed_start,room_title FROM activity
          WHERE ?5 IS NULL OR COALESCE(bot,'')>COALESCE(?4,'')
             OR (bot IS ?4 AND thread>?5)
-         ORDER BY bot,thread LIMIT 201"
+         ORDER BY bot,thread LIMIT 201", bot_workspace!(available_or_room "?2")
     );
     let mut statement = c.prepare(&sql)?;
     let mut rows = statement

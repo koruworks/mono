@@ -18,6 +18,7 @@ pub mod folders;
 pub mod handoff;
 pub mod launcher;
 mod limits;
+mod membership;
 pub mod messages;
 mod metrics;
 pub mod observations;

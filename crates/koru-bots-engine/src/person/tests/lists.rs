@@ -161,6 +161,43 @@ fn tab_list_keeps_between_bot_requests_reachable_without_person_membership() {
 }
 
 #[test]
+fn workspace_membership_limits_roster_summaries_activity_and_trash() {
+    let mut f = Fixture::new();
+    let home = f.bot.definition.access.workspace.as_uuid();
+    let trash = conversation(&mut f, 5).id;
+    f.db.connection
+        .execute(
+            "UPDATE threads SET lifecycle='trashed' WHERE id=?1",
+            [trash.to_string()],
+        )
+        .unwrap();
+    f.send(f.bot.main_thread);
+    let c = &f.db.connection;
+    for (workspace, expected) in [(home, 1), (Uuid::new_v4(), 0)] {
+        let bots = read::query(
+            &f.db,
+            &f.who,
+            Query::Bots {
+                workspace,
+                after: None,
+                lifecycle: Lifecycle::Active,
+            },
+        )
+        .unwrap();
+        let summaries =
+            crate::person::summary::page(c, &f.who, workspace, &[f.bot.id.to_string()]).unwrap();
+        assert_eq!(summaries.len(), expected);
+        for page in [
+            bots,
+            lists::activity(c, &f.who, workspace).unwrap(),
+            lists::trashed(c, &f.who, workspace, None, 10).unwrap(),
+        ] {
+            assert_eq!(page["items"].as_array().unwrap().len(), expected);
+        }
+    }
+}
+
+#[test]
 fn activity_is_owner_scoped_includes_paused_queue_and_ignores_old_attention() {
     let mut f = Fixture::new();
     let home = f.bot.definition.access.workspace.as_uuid();

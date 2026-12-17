@@ -2,6 +2,7 @@
 //! The actor reads one immutable set of addresses. Only the requested
 //! slice is hydrated. Badges and hidden listeners use these same keys.
 use super::{Database, Error, Person, Uuid, id};
+use crate::membership::bot_workspace;
 use crate::{limits, routines::review};
 use koru_ai_core::{WorkspaceId, bots::queue::*};
 use rusqlite::{Connection, params};
@@ -16,9 +17,12 @@ mod tests;
 // Keep thread visibility aligned with messages::authorize_thread. A
 // between-Bots exchange belongs to its owner even before they intervene.
 // A room survives the loss of its lead, including an archived original Bot.
-pub(super) const VISIBLE: &str = "WITH active AS MATERIALIZED (
+pub(super) const VISIBLE: &str = concat!(
+    "WITH active AS MATERIALIZED (
  SELECT id FROM bots WHERE owner=?1 AND lifecycle='active'
- AND json_extract(CAST(access AS TEXT),'$.workspace')=?2
+ AND ",
+    bot_workspace!(available "access", "?2"),
+    "
 ), visible AS (
  SELECT th.id,rf.thread IS NOT NULL AS room
  FROM threads th LEFT JOIN bots b ON b.id=th.bot
@@ -29,7 +33,8 @@ pub(super) const VISIBLE: &str = "WITH active AS MATERIALIZED (
  AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p
       WHERE p.thread=th.id AND p.kind='person' AND p.participant=?3))
  AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=th.id AND a.draft=1)
-)";
+)"
+);
 
 // The pause target follows messages::room::queue_target, including the
 // recipient ordinal for a single message addressed to several Bots.

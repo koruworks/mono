@@ -3,6 +3,7 @@
 //! inside the caller's engine transaction and perform no external work.
 use super::*;
 use crate::authority::Resolution;
+use crate::membership::bot_workspace;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -54,7 +55,7 @@ pub(crate) fn person_message(c: &Connection, thread: Uuid) -> Result<(), Error> 
 }
 
 pub(crate) fn permitted(c: &Connection, from: Uuid, to: Uuid) -> Result<(), Error> {
-    let allowed: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM bots a JOIN bots b ON b.owner=a.owner WHERE a.id=?1 AND b.id=?2 AND a.lifecycle='active' AND b.lifecycle='active' AND json_extract(CAST(a.access AS TEXT),'$.workspace')=json_extract(CAST(b.access AS TEXT),'$.workspace'))",
+    let allowed: bool = c.query_row(concat!("SELECT EXISTS(SELECT 1 FROM bots a JOIN bots b ON b.owner=a.owner WHERE a.id=?1 AND b.id=?2 AND a.lifecycle='active' AND b.lifecycle='active' AND ", bot_workspace!(peers), ")"),
         params![from.to_string(),to.to_string()], |r| r.get(0))?;
     if allowed {
         Ok(())

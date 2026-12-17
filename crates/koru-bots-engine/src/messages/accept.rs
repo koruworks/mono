@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::bot_workspace;
 use koru_ai_core::bots::queue::CardSource;
 use rusqlite::OptionalExtension;
 
@@ -88,16 +89,16 @@ impl Database {
             let thread = envelope.thread.ok_or(Error::InvalidRequest)?;
             let pending = tx
                 .query_row(
-                    "SELECT o.review='pending' AND b.lifecycle='active' AND t.lifecycle='active'
+                    concat!("SELECT o.review='pending' AND b.lifecycle='active' AND t.lifecycle='active'
                  FROM routine_occurrences o JOIN routines r ON r.id=o.routine
                  JOIN threads t ON t.id=r.thread JOIN bots b ON b.id=r.bot
                  JOIN messages m ON m.id=o.card
                  JOIN threads main ON main.id=m.thread AND main.bot=b.id AND main.kind='main'
                  WHERE o.id=?1 AND b.id=?2 AND o.card=?3 AND m.thread=?4 AND b.owner=?5
-                   AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?6
+                   AND ", bot_workspace!(available "b.access", "?6"), "
                    AND m.kind='thread_reference' AND m.state='published' AND m.sender=b.id
                    AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id
-                              AND p.participant=?7 AND p.kind='person')",
+                              AND p.participant=?7 AND p.kind='person')"),
                     rusqlite::params![
                         source.occurrence.to_string(),
                         envelope.to.to_string(),
