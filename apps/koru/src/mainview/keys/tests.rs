@@ -79,7 +79,10 @@ fn the_container_chords_resolve() {
         Some(Chord::FocusChromeBack)
     );
     assert_eq!(resolve(&ch("t"), Some("t"), PRIMARY), Some(Chord::NewTab));
-    assert_eq!(resolve(&ch("n"), Some("n"), PRIMARY), Some(Chord::New));
+    assert_eq!(
+        resolve(&ch("n"), Some("n"), PRIMARY),
+        Some(Chord::NewWindow)
+    );
     assert_eq!(
         resolve(&ch("a"), Some("a"), PRIMARY_SHIFT),
         Some(Chord::AssignToBot)
@@ -228,12 +231,12 @@ fn ctrl_shift_t_reopens_the_closed_tab() {
 }
 
 /// **The one exception**, and it is the browser's shape: `Ctrl+W` closes a tab,
-/// so `Ctrl+Shift+W` closes every tab. Nothing below the container binds it.
+/// so `Ctrl+Shift+W` closes the other tabs. Nothing below the container binds it.
 #[test]
-fn ctrl_shift_w_closes_every_tab() {
+fn ctrl_shift_w_closes_the_other_tabs() {
     assert_eq!(
         resolve(&ch("w"), Some("w"), PRIMARY_SHIFT),
-        Some(Chord::CloseAllTabs)
+        Some(Chord::CloseOtherTabs)
     );
     // **Not N.** `Ctrl+Shift+N` is the document's Narrow view mode, and this
     // function runs before the active tab sees anything — so claiming it here
@@ -334,7 +337,7 @@ fn delete_with_any_supported_modifiers_is_not_a_container_chord() {
 fn the_shifted_letters_still_resolve() {
     assert_eq!(
         resolve(&ch("w"), Some("w"), PRIMARY_SHIFT),
-        Some(Chord::CloseAllTabs)
+        Some(Chord::CloseOtherTabs)
     );
     assert_eq!(
         resolve(&ch("o"), Some("o"), PRIMARY_SHIFT),

@@ -316,6 +316,10 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         default_agent: Some("codex".into()),
         // The order is written only once moved.
         agent_order: vec!["codex".into(), "claude".into()],
+        // The launcher's choices are written only once made.
+        launcher_destination_workspace: Some("w-1".into()),
+        default_task_lists: [("w-1".to_owned(), "l-1".to_owned())].into(),
+        default_agent_terminal: Some("claude".into()),
         // Per-backend text rendering overrides are written only when non-default.
         text_rendering_backends: {
             let mut backends = crate::TextRenderingBackends::default();
@@ -671,6 +675,54 @@ fn the_default_agent_round_trips_and_auto_writes_no_key() {
         apply_desktop(odd, &mut read);
         assert_eq!(read.default_agent, None);
     }
+}
+
+/// **The launcher's three choices** write no key until made, come back as
+/// written beside keys this build does not know, and read an odd value as not
+/// chosen without losing the good ones next to it.
+#[test]
+fn the_launchers_choices_round_trip_and_read_tolerantly() {
+    let none = render_desktop(&GlobalSettings::default(), &DesktopFile::default());
+    let value: serde_json::Value = serde_json::from_slice(&none).unwrap();
+    for key in [
+        "launcher_destination_workspace",
+        "default_task_lists",
+        "default_agent_terminal",
+    ] {
+        assert!(value.get(key).is_none(), "{key}");
+    }
+
+    let mut read = GlobalSettings::default();
+    let file = apply_desktop(
+        br#"{
+            "launcher_destination_workspace": "w-1",
+            "default_task_lists": {"w-1": "l-1", "w-2": 7, "w 3": "l-3"},
+            "default_agent_terminal": "codex",
+            "from_a_later_koru": {"kept": true}
+        }"#,
+        &mut read,
+    );
+    assert_eq!(read.launcher_destination_workspace.as_deref(), Some("w-1"));
+    assert_eq!(
+        read.default_task_lists,
+        [("w-1".to_owned(), "l-1".to_owned())].into()
+    );
+    assert_eq!(read.default_agent_terminal.as_deref(), Some("codex"));
+    assert_eq!(read.default_agent, None, "the chat's agent is its own");
+
+    let written = render_desktop(&read, &file);
+    let mut again = GlobalSettings::default();
+    assert_eq!(apply_desktop(&written, &mut again).carried, file.carried);
+    assert_eq!(again, read);
+    let value: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(value["from_a_later_koru"]["kept"], true);
+
+    let mut odd = GlobalSettings::default();
+    apply_desktop(
+        br#"{"launcher_destination_workspace": 7, "default_task_lists": [], "default_agent_terminal": "Codex CLI"}"#,
+        &mut odd,
+    );
+    assert_eq!(odd, GlobalSettings::default());
 }
 
 #[test]

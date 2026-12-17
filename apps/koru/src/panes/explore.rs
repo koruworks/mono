@@ -938,7 +938,7 @@ pub struct ExploreView {
     code_worktree_ended_counts: HashMap<String, usize>,
     /// Collapsed worktree summary per row: `(any_needs_you, running_provider_ids, ended_count)`.
     code_worktree_collapsed_badges: HashMap<NodeId, (bool, Vec<String>, usize)>,
-    /// Informational rows under a project (e.g. *Koru Code needs Git 2.36 or later*).
+    /// Informational rows under a project (e.g. *Projects need Git 2.36 or later*).
     code_info_rows: HashSet<NodeId>,
     rows: Vec<Row>,
     scroll: f32,
@@ -1788,7 +1788,7 @@ impl ExploreView {
     /// Every session this window has heard of, running and not. What a run
     /// view's pass reads `handover` off, so the surface is told where a
     /// takeover stands by the session's own catalog rather than by guessing —
-    /// and what the `+` menu filters into live shells and agents.
+    /// and what the session menu filters into live shells and agents.
     pub fn agent_sessions(&self) -> &[SessionSummary] {
         &self.agent_sessions
     }
@@ -2771,14 +2771,17 @@ impl ExploreView {
             .agent_projects
             .iter()
             .find(|p| NodeId::from_uuid(p.id.as_uuid()) == node)?;
-        if project.root_directory.is_none() {
-            return None;
-        }
+        (project.root_directory.is_some() && self.agent_project_has_git(project.id))
+            .then_some(project.id)
+    }
+
+    /// Whether the project's folder is in a Git repository, as far as it has
+    /// been read.
+    pub fn agent_project_has_git(&self, id: ProjectId) -> bool {
         matches!(
-            self.code_worktrees.get(&project.id),
+            self.code_worktrees.get(&id),
             Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
         )
-        .then_some(project.id)
     }
 
     /// Whether this row names a session (as against a project group).
@@ -5526,7 +5529,7 @@ impl ExploreView {
             NavigatorMode::Documents => icons::FILES,
             NavigatorMode::Files => icons::FOLDER,
             NavigatorMode::Tasks => icons::CHECK_SQUARE_OFFSET,
-            NavigatorMode::Code => icons::CODE,
+            NavigatorMode::Code => icons::CUBE,
             // Named by the surface, so the mode row and the column cannot
             // disagree about which picture means *artifacts*.
             NavigatorMode::Artifacts => koru_artifacts_ui::MODE_ICON,
@@ -8390,7 +8393,7 @@ impl ExploreView {
             // it. A column that only explains why it is empty leaves you to
             // find the answer somewhere else. **No button for Agents**: its
             // sentence already names the way out, and a second launcher beside
-            // the `+` menu would be a second place to keep the profile list
+            // the session menu would be a second place to keep the profile list
             // correct.
             //
             // **Measured here and remembered**, because the hint's height
@@ -8912,10 +8915,7 @@ impl ExploreView {
             } else if let Some(project_id) = self.agent_project_at(row.node) {
                 let glyph = if self.code_github_projects.contains(&project_id) {
                     icons::GITHUB
-                } else if matches!(
-                    self.code_worktrees.get(&project_id),
-                    Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
-                ) {
+                } else if self.agent_project_has_git(project_id) {
                     icons::GIT_BRANCH
                 } else {
                     icons::FOLDER

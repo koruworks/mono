@@ -839,6 +839,11 @@ impl BotView {
         ))
     }
 
+    /// Whose conversation this is, once that is known.
+    pub(crate) fn known_bot(&self) -> Option<BotId> {
+        self.bot
+    }
+
     /// Whether this tab is still finding out whose its conversation is.
     pub(crate) fn opening(&self) -> Option<Opening> {
         (self.bot.is_none() && self.create.is_none()).then_some(self.opening)

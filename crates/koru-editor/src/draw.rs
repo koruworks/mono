@@ -382,7 +382,7 @@ pub fn draw_document(
         }
         // The page-settings `…`, in the title's own lane. On hover like the
         // grip: a mark sitting permanently beside the name reads as part of it.
-        if row.is_title && (on_row || hover == Some(Hover::TitleMenu)) {
+        if row.is_title && !row.chips_below && (on_row || hover == Some(Hover::TitleMenu)) {
             let (slot, _) = rowlayout::gutter_affordances(row, oy);
             let hovered = hover == Some(Hover::TitleMenu);
             if hovered {
@@ -869,6 +869,7 @@ pub(crate) fn reminder_flow_anchor(
             });
     let x = crate::chips::chip_boxes(row, engine, tags, lists)
         .last()
+        .filter(|_| !row.chips_below)
         .map_or(row.text_x() + offset + advance + GAP, |chip| {
             chip.rect.x + chip.rect.w + GAP
         })

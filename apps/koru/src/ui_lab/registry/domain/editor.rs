@@ -403,6 +403,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Priority"),
                         literal("Color"),
                         literal("List"),
+                        literal("Unset"),
                     ],
                 )],
             ),
