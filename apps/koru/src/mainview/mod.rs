@@ -599,9 +599,6 @@ pub(crate) enum ToastPayload {
     /// A trusted device deleted a Profile; reveal the remaining Profiles so
     /// the person can choose where to go next.
     OpenProfiles,
-    /// Cloud sync paused by the Free 100-note limit: open *Koru Cloud* so the
-    /// person can inspect workspaces or upgrade.
-    OpenCloud,
     /// A feedback report both attempts failed to deliver. Its action reopens
     /// the form, which the restored draft has already refilled, so the person
     /// can look at what they wrote before pressing Send again.
@@ -4255,9 +4252,6 @@ impl MainView {
                 // store, so there is no folder branch left to take here.
                 self.new_document = None;
                 self.ask_pane(koru_workspace_host::PaneRequest::CreateDocument(title));
-                if self.account_state.cloud_note_limit_paused {
-                    self.show_cloud_note_limit_notice();
-                }
                 return true;
             }
             NewDocumentAction::CreateWorkspace(name) => {
@@ -8218,21 +8212,6 @@ impl MainView {
         let enabled = self.enabled_items(&m);
         m.step(&enabled, 1);
         self.menu = Some(m);
-        true
-    }
-
-    /// Tell the user that Cloud sync is paused under the Free 100-note limit
-    /// and new notes won't be synced, with a button to open *Koru Cloud*.
-    fn show_cloud_note_limit_notice(&mut self) -> bool {
-        let lang = crate::format::lang();
-        self.toast = Some((
-            koru_ui::Toast::new(
-                koru_i18n::t(lang, koru_i18n::Key::CloudUploadNoteLimit).to_owned(),
-                Some(koru_i18n::t(lang, koru_i18n::Key::CloudTabSection)),
-                Instant::now(),
-            ),
-            ToastPayload::OpenCloud,
-        ));
         true
     }
 
@@ -15408,9 +15387,6 @@ impl View for MainView {
             // synchronously before taking another request (including Agent's).
             self.queued_drafts.pop_front();
             self.promoting = Some(origin);
-            if self.account_state.cloud_note_limit_paused {
-                self.show_cloud_note_limit_notice();
-            }
             return Some(match child_of {
                 Some(parent) => PaneRequest::CreateDocumentIn {
                     parent,
@@ -16638,14 +16614,10 @@ impl View for MainView {
         if self.account_state == state {
             return false;
         }
-        let was_note_limit_paused = self.account_state.cloud_note_limit_paused;
         let account_changed = self.account_state.active_scope != state.active_scope
             || self.account_state.active_account_id != state.active_account_id;
         self.account_state = state.clone();
         self.sync_welcome_lists();
-        let note_limit_notice = state.cloud_note_limit_paused
-            && !was_note_limit_paused
-            && self.show_cloud_note_limit_notice();
         if account_changed
             || matches!(
                 state.stage,
@@ -16691,11 +16663,7 @@ impl View for MainView {
                 owner_scope: self.account_scope,
                 command: koru_agent_wire::AccountCommand::ReconcileProfileLifecycles,
             });
-        changed
-            | explore_changed
-            | reconciled
-            | note_limit_notice
-            | self.drain_manage_profiles_request()
+        changed | explore_changed | reconciled | self.drain_manage_profiles_request()
     }
 
     fn account_result(

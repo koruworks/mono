@@ -1626,9 +1626,8 @@ pub struct AccountState {
     /// from an older Agent's state, which reads as not known.
     #[serde(default)]
     pub session_checked_at_millis: Option<i64>,
-    /// True while Cloud sync is paused because a Free account exceeds its
-    /// active note limit across workspaces (new notes will not sync until
-    /// under the limit or upgraded).
+    /// Always false: notes have no count limit on any plan. Kept so an older
+    /// app reading a newer Agent's state still decodes it.
     #[serde(default)]
     pub cloud_note_limit_paused: bool,
 }
