@@ -194,6 +194,7 @@ impl Fixture {
             binding,
             boundary: Uuid::new_v4(),
             prepared: Prepared {
+                tags: Vec::new(),
                 directed: None,
                 kind: NativeEffectKind::CreateDocument,
                 workspace,

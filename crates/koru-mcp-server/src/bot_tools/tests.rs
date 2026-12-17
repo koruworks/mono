@@ -511,15 +511,21 @@ fn waiting_cards_are_read_only_and_exclusive_to_global_bots() {
     let ordinary: BTreeSet<_> = regular.iter().map(|t| t.name.as_str()).collect();
     let all: BTreeSet<_> = global.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(ordinary.len(), 43);
-    assert_eq!(all.len(), 47);
+    assert_eq!(all.len(), 53);
     assert!(ordinary.is_subset(&all));
     assert_eq!(
         all.difference(&ordinary).copied().collect::<Vec<_>>(),
         [
             "add_image",
+            "compare_document_versions",
             "create_bot",
+            "create_image_upload",
+            "ensure_file_note",
+            "list_document_versions",
             "list_waiting_cards",
-            "restore_document_version"
+            "replace_image",
+            "restore_document_version",
+            "save_document_version"
         ]
     );
     let cards = global

@@ -61,7 +61,7 @@ fn authorize(
     let created = match prepared.document {
         None => false,
         Some(document) => connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM operations WHERE scope=?1 AND bot=?2 AND state='applied' AND json_extract(CAST(intent AS TEXT),'$.store.kind')='create_document' AND json_extract(CAST(intent AS TEXT),'$.store.workspace')=?3 AND json_extract(CAST(intent AS TEXT),'$.store.document')=?4)",
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE scope=?1 AND bot=?2 AND state='applied' AND json_extract(CAST(intent AS TEXT),'$.store.kind')='create_document' AND json_extract(CAST(intent AS TEXT),'$.prepared.directed.edit.file_note') IS NULL AND json_extract(CAST(intent AS TEXT),'$.store.workspace')=?3 AND json_extract(CAST(intent AS TEXT),'$.store.document')=?4)",
             params![identity.scope,identity.bot.to_string(),prepared.workspace.to_storage(),document.to_storage()], |row| row.get::<_,bool>(0),
         )?,
     };
@@ -96,18 +96,35 @@ fn tool_matches(call: &Descriptor, prepared: &Prepared) -> Result<(), Error> {
             prepared.kind,
             prepared.directed.map(|d| d.edit)
         ),
-        ("create_document", NativeEffectKind::CreateDocument, None)
-            | ("edit_document", NativeEffectKind::EditDocument, None)
-            | (
-                "restore_document_version",
-                NativeEffectKind::EditDocument,
-                Some(PageEdit::Restore)
-            )
-            | (
-                "add_image",
-                NativeEffectKind::EditDocument,
-                Some(PageEdit::AddImage)
-            )
+        (
+            "create_document",
+            NativeEffectKind::CreateDocument,
+            None | Some(PageEdit::FullPage)
+        ) | (
+            "edit_document",
+            NativeEffectKind::EditDocument,
+            None | Some(PageEdit::FullPage)
+        ) | (
+            "restore_document_version",
+            NativeEffectKind::EditDocument,
+            Some(PageEdit::Restore)
+        ) | (
+            "add_image",
+            NativeEffectKind::EditDocument,
+            Some(PageEdit::AddImage)
+        ) | (
+            "replace_image",
+            NativeEffectKind::EditDocument,
+            Some(PageEdit::ReplaceImage)
+        ) | (
+            "save_document_version",
+            NativeEffectKind::EditDocument,
+            Some(PageEdit::SaveVersion)
+        ) | (
+            "ensure_file_note",
+            NativeEffectKind::CreateDocument,
+            Some(PageEdit::FileNote(_))
+        )
     ) {
         Ok(())
     } else {
@@ -164,7 +181,10 @@ impl Database {
                     scope: format!("bots:{}:{}", key.bot, key.thread),
                     request_key: Uuid::new_v4(),
                     workspace: prepared.workspace,
-                    document: prepared.document.unwrap_or_else(DocumentId::new),
+                    document: match prepared.directed.map(|d| d.edit) {
+                        Some(edit @ PageEdit::FileNote(_)) => DocumentId::from_uuid(key.mark(edit)),
+                        _ => prepared.document.unwrap_or_else(DocumentId::new),
+                    },
                     kind: prepared.kind,
                     request_fingerprint: prepared.fingerprint,
                 };

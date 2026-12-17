@@ -280,6 +280,7 @@ fn save_page(job: &mut Job, secret: &crate::authority::Secret) -> Uuid {
         .unwrap();
     let boundary = Uuid::new_v4();
     let prepared = operations::Prepared {
+        tags: Vec::new(),
         directed: None,
         kind: NativeEffectKind::CreateDocument,
         workspace: job.f.bot.definition.access.workspace,

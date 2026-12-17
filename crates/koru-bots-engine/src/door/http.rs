@@ -253,6 +253,9 @@ fn rpc(door: &Door, bytes: &[u8]) -> Result<Option<Value>, Error> {
                         "content":[{"type":"text","text":value["workspace_limit"]}],"structuredContent":value,"isError":true
                     })
                 }
+                Ok(value) if value["status"] == "refused" && value["code"] == "tag_not_found" => {
+                    serde_json::json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":true})
+                }
                 Ok(value) => {
                     serde_json::json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                 }
@@ -271,10 +274,20 @@ fn rpc(door: &Door, bytes: &[u8]) -> Result<Option<Value>, Error> {
                     } else if error == Error::NotAllowed
                         && matches!(
                             params["name"].as_str(),
-                            Some("create_bot" | "restore_document_version" | "add_image")
+                            Some(
+                                "create_bot"
+                                    | "restore_document_version"
+                                    | "add_image"
+                                    | "replace_image"
+                                    | "save_document_version"
+                                    | "ensure_file_note"
+                                    | "create_image_upload"
+                                    | "list_document_versions"
+                                    | "compare_document_versions"
+                            )
                         )
                     {
-                        Some("This write requires a global Bot, a profile-wide task and current access to the target.".to_owned())
+                        Some("This tool requires a global Bot, a profile-wide task and current access to the target.".to_owned())
                     } else {
                         schedule_reason(error, &params)
                     };

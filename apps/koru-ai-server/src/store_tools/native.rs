@@ -11,7 +11,7 @@ use koru_store_core::{
     CreationOriginLookup, NativeEffectBinding, NativeEffectKind, ProvenSeededCreation,
 };
 use koru_store_server::{Announcements, WorkerStore};
-pub use profile::{apply_page_edit, page_present, prove_page_edit};
+pub use profile::{PageProof, apply_page_edit, page_present, prove_page_edit};
 
 /// Supplied only by trusted Run classification and current AI owner evidence.
 /// These values are not accepted from tool arguments or an HTTP principal.
@@ -50,6 +50,22 @@ pub fn native_store_backend(
     Arc::new(LocalBackend::with_embedded(Arc::new(NativeStore {
         client,
         authority,
+        required_tags: Vec::new(),
+        task_writes: None,
+    })))
+}
+
+/// Only the trusted page executor supplies the resolved tags. A live
+/// recheck at the fence keeps a deleted tag out of the page.
+pub fn native_page_store_backend(
+    client: StoreWorkerClient,
+    authority: NativeStoreAuthority,
+    required_tags: Vec<uuid::Uuid>,
+) -> Arc<LocalBackend> {
+    Arc::new(LocalBackend::with_embedded(Arc::new(NativeStore {
+        client,
+        authority,
+        required_tags,
         task_writes: None,
     })))
 }
@@ -67,6 +83,7 @@ pub fn native_task_store_backend(
     Arc::new(LocalBackend::with_embedded(Arc::new(NativeStore {
         client,
         authority,
+        required_tags: Vec::new(),
         task_writes: Some(page_edits),
     })))
 }
@@ -81,6 +98,7 @@ pub fn native_document_title(
     NativeStore {
         client,
         authority,
+        required_tags: Vec::new(),
         task_writes: None,
     }
     .read(workspace, move |store| {
@@ -101,6 +119,7 @@ struct NativeStore {
     client: StoreWorkerClient,
     authority: NativeStoreAuthority,
     task_writes: Option<NativePageEditScope>,
+    required_tags: Vec<uuid::Uuid>,
 }
 fn denied() -> ToolError {
     ToolError {
@@ -123,6 +142,35 @@ fn native_update_error(error: NativeUpdateError) -> NativeWriteError {
     }
 }
 impl NativeStoreAuthority {
+    /// The private upload owner checked the live turn before entering here.
+    /// Recheck owner and placement at the same Store hop that stores the bytes.
+    pub fn put_image(
+        &self,
+        client: StoreWorkerClient,
+        bytes: Vec<u8>,
+        mime: &str,
+        filename: Option<&str>,
+    ) -> Result<Blob, ToolError> {
+        let authority = self.clone();
+        let mime = mime.to_owned();
+        let filename = filename.map(str::to_owned);
+        client
+            .with_store(move |store| {
+                authority.check(store, authority.workspace)?;
+                store
+                    .put_blob(
+                        authority.workspace,
+                        &bytes,
+                        &mime,
+                        filename.as_deref(),
+                        Timestamp::now(),
+                        None,
+                    )
+                    .map_err(ToolError::from)
+            })
+            .map_err(worker_error)?
+    }
+
     /// The read check every native operation passes, made now against
     /// current Store state. Also the pinned read's (M6), which must apply the
     /// reader's own authority and no other.
@@ -199,6 +247,7 @@ impl NativeStore {
         + 'static,
     ) -> Result<T, NativeWriteError> {
         let authority = self.authority.clone();
+        let tags = self.required_tags.clone();
         self.client
             .with_store_announcing(move |store, announcements| {
                 store
@@ -207,6 +256,9 @@ impl NativeStore {
                 authority
                     .check(store, binding.workspace)
                     .map_err(NativeWriteError::Refused)?;
+                if !tags.is_empty() {
+                    profile::check_tags(store, binding.workspace, &tags)?;
+                }
                 operation(store, announcements)
             })
             .map_err(|error| NativeWriteError::Unconfirmed(worker_error(error)))?
@@ -357,6 +409,9 @@ impl EmbeddedStore for NativeStore {
         request: EmbeddedSeedDocument,
         identity: NativeStoreIdentity,
     ) -> Result<ProvenSeededCreation, NativeWriteError> {
+        if request.parent.is_some() && self.authority.directed.is_none() {
+            return Err(NativeWriteError::Refused(denied()));
+        }
         let fingerprint = *blake3::Hash::from_hex(&request.request_hash)
             .map_err(|_| NativeWriteError::Refused(invalid("invalid native fingerprint")))?
             .as_bytes();
@@ -368,8 +423,10 @@ impl EmbeddedStore for NativeStore {
         )?;
         let workspace = request.workspace;
         self.effect(binding.clone(), move |store, announcements| {
-            if request.parent.is_some()
-                || request.index.is_some()
+            if let Some(parent) = request.parent {
+                live_entry(store, workspace, parent, true)?;
+            }
+            if request.index.is_some()
                 || request.kind != "page"
                 || request.idempotency_key != identity.request_key
             {
@@ -378,9 +435,10 @@ impl EmbeddedStore for NativeStore {
             // Once the Store seed/publication begins, any returned error may
             // follow durable bytes. Its original-origin proof resolves retries.
             let created = store
-                .create_native_document(
+                .create_native_document_at(
                     &binding,
                     &request.title,
+                    request.parent,
                     request.initial_update,
                     request.attribution.as_deref(),
                     Timestamp::now(),
@@ -595,14 +653,54 @@ impl EmbeddedStore for NativeStore {
     }
     fn history(
         &self,
-        _: WorkspaceId,
-        _: DocumentId,
-        _: HistoryQuery,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        query: HistoryQuery,
     ) -> Result<HistoryPage, ToolError> {
-        Err(unsupported())
+        if self.authority.directed.is_none() {
+            return Err(unsupported());
+        }
+        let before = match (query.before_at, query.before_id) {
+            (Some(at), Some(id)) => Some((Timestamp::from_millis(at), id)),
+            (None, None) => None,
+            _ => return Err(invalid("history cursor is incomplete")),
+        };
+        let limit = query.limit.unwrap_or(50).clamp(1, 200);
+        self.read(workspace, move |store| {
+            live_entry(store, workspace, document, true)?;
+            let entries = store
+                .history_entries(workspace, document, before, limit)
+                .map_err(ToolError::from)?;
+            let stale = store
+                .history_staleness(workspace, document)
+                .map_err(ToolError::from)?;
+            let next = entries
+                .last()
+                .filter(|_| entries.len() == limit)
+                .map(|last| (last.recorded_at.millis(), last.id));
+            Ok(HistoryPage {
+                entries: entries.into_iter().map(wire_history_entry).collect(),
+                next_before_at: next.map(|v| v.0),
+                next_before_id: next.map(|v| v.1),
+                stale,
+            })
+        })
     }
-    fn history_snapshot(&self, _: WorkspaceId, _: HistoryEntryId) -> Result<Vec<u8>, ToolError> {
-        Err(unsupported())
+    fn history_snapshot(
+        &self,
+        workspace: WorkspaceId,
+        id: HistoryEntryId,
+    ) -> Result<Vec<u8>, ToolError> {
+        if self.authority.directed.is_none() {
+            return Err(unsupported());
+        }
+        self.read(workspace, move |store| {
+            let version = store
+                .history_version(workspace, id)
+                .map_err(ToolError::from)?;
+            live_entry(store, workspace, version.document, true)?;
+            Ok(version.snapshot)
+        })
     }
     fn status(&self) -> Result<Status, ToolError> {
         Err(unsupported())

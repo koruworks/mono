@@ -252,7 +252,7 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
     let (resolver, secret, _, _) = fixture();
     for global in [true, false] {
         resolver.3.set(global);
-        let count = if global { 47 } else { 43 };
+        let count = if global { 53 } else { 43 };
         let combined = catalog(&resolver, &secret)
             .unwrap()
             .as_array()
@@ -292,7 +292,17 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         }
         assert!(listed.iter().any(|t| t["name"] == "publish_artifact"));
 
-        for name in ["create_bot", "add_image", "restore_document_version"] {
+        for name in [
+            "create_bot",
+            "add_image",
+            "restore_document_version",
+            "replace_image",
+            "save_document_version",
+            "create_image_upload",
+            "list_document_versions",
+            "compare_document_versions",
+            "ensure_file_note",
+        ] {
             assert_eq!(listed.iter().any(|t| t["name"] == name), global);
             if !global {
                 let raw = serde_json::json!({"name":name,"arguments":{}}).to_string();
@@ -303,7 +313,13 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
             let write = matches!(
                 tool["name"].as_str(),
                 Some(
-                    "create_document" | "edit_document" | "restore_document_version" | "add_image"
+                    "create_document"
+                        | "edit_document"
+                        | "restore_document_version"
+                        | "add_image"
+                        | "replace_image"
+                        | "save_document_version"
+                        | "ensure_file_note"
                 )
             );
             let schema = &tool["inputSchema"];
@@ -314,16 +330,33 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
                     .is_some_and(|r| r.iter().any(|v| v == "operation_id")),
                 write
             );
+            if matches!(
+                tool["name"].as_str(),
+                Some("create_document" | "edit_document")
+            ) {
+                let schema_text = schema.to_string();
+                for name in ["add_tag", "remove_tag"] {
+                    assert_eq!(
+                        schema_text.contains(name),
+                        global,
+                        "{} {name}",
+                        tool["name"]
+                    );
+                }
+                assert!(tool["description"].as_str().unwrap().contains("tag"));
+                if tool["name"] == "create_document" {
+                    assert_eq!(
+                        schema["properties"].get("parent_document_id").is_some(),
+                        global
+                    );
+                    assert!(schema["properties"].get("idempotency_key").is_none());
+                }
+            }
             if tool["name"] == "add_image" {
                 assert!(schema["properties"].get("node_id").is_none());
             }
         }
-        for disallowed in [
-            "ensure_file_note",
-            "save_document_version",
-            "claim_document",
-            "nonexistent_tool",
-        ] {
+        for disallowed in ["extract_to_document", "claim_document", "nonexistent_tool"] {
             let raw = serde_json::json!({"name": disallowed, "arguments": {}}).to_string();
             assert_eq!(
                 door.call(raw.as_bytes()).err(),
@@ -543,6 +576,7 @@ fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals()
     let boundary = Boundary {
         state: std::sync::Weak::new(),
         uploads: koru_mcp_server::ImageUploads::new(),
+        upload_server: Default::default(),
         attachments: None,
         engine: Engine {
             endpoint: koru_ipc::Endpoint::for_service_channel_root(

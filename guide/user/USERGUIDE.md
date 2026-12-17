@@ -7602,6 +7602,18 @@ to answer. It can also look up another active Bot’s Memory page, seen
 lists, Routines and conversations in that profile. These reads do not
 give it permission to change that Bot’s settings or Routines.
 
+For work across a profile, a Bot can also put pictures on a page, save
+and compare versions, restore a version and find or create a file’s note.
+The Bot’s page editor and version tools work on pages. They can’t edit
+a file’s note, and finding an existing note gives the Bot no extra access.
+It can use existing tags when creating or editing a page. If it names a
+missing tag, the whole change stops. Make the tag in that workspace or
+ask the Bot to use one that already exists.
+
+An existing note or a picture that already matches stays out of the
+Bot’s results. If a change was interrupted and Koru can’t confirm it,
+check the page and its versions before asking for another change.
+
 When a Bot passes along work limited to one workspace, the next Bot
 keeps that limit. If a workspace is no longer available, check the
 conversation for the reason the request couldn’t run.

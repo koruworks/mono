@@ -36,6 +36,10 @@ pub struct Key {
 pub enum PageEdit {
     Restore,
     AddImage,
+    ReplaceImage,
+    SaveVersion,
+    FileNote(DocumentId),
+    FullPage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +63,10 @@ impl Key {
         h.update(match edit {
             PageEdit::Restore => b"restore",
             PageEdit::AddImage => b"image",
+            PageEdit::ReplaceImage => b"replace",
+            PageEdit::SaveVersion => b"manual",
+            PageEdit::FileNote(_) => b"file-note",
+            PageEdit::FullPage => b"full-page",
         });
         let mut id = [0u8; 16];
         id.copy_from_slice(&h.finalize().as_bytes()[..16]);
@@ -75,6 +83,10 @@ impl Key {
 pub struct Prepared {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directed: Option<DirectedEdit>,
+    /// Resolved in operation order. Identity remains the original argument
+    /// fingerprint, so a rename can never reinterpret a retained request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Uuid>,
     pub kind: NativeEffectKind,
     pub workspace: WorkspaceId,
     pub document: Option<DocumentId>,
@@ -87,10 +99,18 @@ impl Prepared {
         if self.workspace.as_uuid().is_nil() || self.title.len() > 256 {
             return Err(Error::InvalidRequest);
         }
+        if !self.tags.is_empty()
+            && (!matches!(self.directed.map(|d| d.edit), Some(PageEdit::FullPage))
+                || self.tags.iter().any(Uuid::is_nil))
+        {
+            return Err(Error::InvalidRequest);
+        }
         match self.kind {
             NativeEffectKind::CreateDocument
-                if self.directed.is_none()
-                    && self.document.is_none()
+                if self.directed.is_none_or(|d| {
+                    d.edit == PageEdit::FullPage
+                        || matches!(d.edit,PageEdit::FileNote(file) if !file.as_uuid().is_nil())
+                }) && self.document.is_none()
                     && self.expected_revision.is_none() =>
             {
                 Ok(())
@@ -98,6 +118,19 @@ impl Prepared {
             NativeEffectKind::EditDocument
                 if self.document.is_some_and(|id| !id.as_uuid().is_nil()) =>
             {
+                if let Some(d) = self.directed {
+                    match d.edit {
+                        PageEdit::SaveVersion => {
+                            return if self.expected_revision.is_none() {
+                                Ok(())
+                            } else {
+                                Err(Error::InvalidRequest)
+                            };
+                        }
+                        PageEdit::FileNote(_) => return Err(Error::InvalidRequest),
+                        _ => {}
+                    }
+                }
                 let revision = self
                     .expected_revision
                     .as_ref()

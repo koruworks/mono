@@ -159,6 +159,73 @@ impl Session {
             .flat_map(|m| m.content.references)
             .collect()
     }
+    /// Exercise both executors under exactly the same authenticated turn.
+    pub fn memory(
+        &mut self,
+        secret: &Secret,
+        binding: Uuid,
+        call: &crate::authority::Call,
+        profile: Option<&ProfileWorkspaces>,
+    ) -> Result<crate::worker::Reply, Error> {
+        crate::own_tools::memory(
+            &mut self.db,
+            secret,
+            binding,
+            call.descriptor(),
+            Some(crate::worker::MemoryRead {
+                arguments: call.arguments().clone(),
+                profile: profile.cloned(),
+            }),
+        )
+    }
+
+    pub fn own(
+        &mut self,
+        secret: &Secret,
+        binding: Uuid,
+        call: &crate::authority::Call,
+    ) -> Result<Value, Error> {
+        crate::own_tools::execute_scoped(
+            &mut self.db,
+            secret,
+            binding,
+            call,
+            5,
+            Some(&self.profile),
+        )
+    }
+    pub fn set_test_reach(&mut self, reach: Option<Reach>) {
+        if reach.is_none() {
+            self.make_local();
+        }
+        let mut details: Value = decode(
+            &self
+                .db
+                .connection
+                .query_row("SELECT details FROM turns WHERE state='running'", [], |r| {
+                    r.get::<_, Vec<u8>>(0)
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        match reach {
+            Some(value) => details["reach"] = serde_json::json!(value),
+            None => {
+                details.as_object_mut().unwrap().remove("reach");
+                details.as_object_mut().unwrap().remove("workspace");
+            }
+        }
+        self.db
+            .connection
+            .execute(
+                "UPDATE turns SET details=?1 WHERE state='running'",
+                [encode(&details).unwrap()],
+            )
+            .unwrap();
+    }
+    pub fn restrict_page_edits(&mut self) {
+        self.db.connection.execute("UPDATE bots SET access=CAST(json_set(CAST(access AS TEXT),'$.access','default') AS BLOB)",[]).unwrap();
+    }
     pub fn make_local(&mut self) {
         self.db
             .connection

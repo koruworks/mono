@@ -4,8 +4,9 @@
 mod native;
 pub mod pinned;
 pub use native::{
-    NativePageEditScope, NativeStoreAuthority, apply_page_edit, native_document_title,
-    native_store_backend, native_task_store_backend, page_present, prove_page_edit,
+    NativePageEditScope, NativeStoreAuthority, PageProof, apply_page_edit, native_document_title,
+    native_page_store_backend, native_store_backend, native_task_store_backend, page_present,
+    prove_page_edit,
 };
 
 use std::sync::Arc;

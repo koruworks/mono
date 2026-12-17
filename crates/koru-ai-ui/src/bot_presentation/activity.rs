@@ -170,9 +170,14 @@ fn operation(tool: &str) -> Option<Key> {
         "list_documents" => Key::AiActivityListPages,
         "read_document" => Key::AiActivityReadPage,
         "create_document" => Key::AiActivityCreatePage,
-        "edit_document" | "update_document" | "add_image" | "restore_document_version" => {
-            Key::AiActivityEditPage
-        }
+        "list_document_versions" | "compare_document_versions" => Key::AiStepReading,
+        "create_image_upload" | "ensure_file_note" => Key::AiStepUsingKoru,
+        "save_document_version" => Key::AiStepEditing,
+        "edit_document"
+        | "update_document"
+        | "add_image"
+        | "replace_image"
+        | "restore_document_version" => Key::AiActivityEditPage,
         "create_bot" => Key::BotsCreating,
         "list_routines" => Key::AiActivityListRoutines,
         "create_routine" => Key::AiActivityCreateRoutine,

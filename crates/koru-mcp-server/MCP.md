@@ -437,8 +437,8 @@ group (maintainers, 2026-11-02).
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,201 | 801 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
 | every external toolset on (39 tools) | the whole `tools/list` reply, envelope included | 42,401 | 10,601 | 45,565 |
-| native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,931 | 7,483 | 32,000 |
-| native global Bot catalog (47 tools) | `core` (548), `docs` (7,245), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (587) | 31,899 | 7,975 | 32,000 |
+| native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,453), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,914 | 7,479 | 32,000 |
+| native global Bot catalog (53 tools) | `core` (548), `docs` (10,755), `files` (1,877), `tasks` (6,899), `chat` (1,219), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 37,215 | 9,304 | 38,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -458,8 +458,9 @@ The legacy external Bot task tools and their `bots.read`, `bots.run` and
 serves both surfaces from one specification:
 - **Native Bots** receive 43 tools (`core`, `docs`, `files`, `tasks`, `chat`,
   `routines`, `memory`, `bots`) over the private `bots_workspace` IPC boundary.
-  A global Bot receives 47, including restore from `versions`. Mini-apps
-  remain unavailable to both.
+  A global Bot receives 53, including all four `versions` tools. The current
+  task limits what it can run. Mini-apps and `extract_to_document` remain
+  unavailable to both.
 - **External MCP** runs inside the supervised `koru-agent --worker mcp` process
   (with `koru-mcp` acting as a thin stdio relay) and routes the 8 external
   Person Bot tools (`list_bots`, `create_bot`, `read_bot_memory`,
@@ -2255,17 +2256,33 @@ it may read the person's active Bots across workspaces in the same profile.
 
 ### Global Bot writes
 
-On a task with profile reach, a native Bot can restore a page version,
-insert a completed image upload and create a workspace Bot. The caller's
-current access and the target workspace's placement are checked at use.
-An ordinary Bot or a limited task cannot perform these writes.
+A native Bot needs a task with profile reach for these additional tools
+and for the full page editor. Each call checks current access and the target
+workspace's placement. Ordinary and limited tasks retain the narrower
+page editor.
 
-- `restore_document_version` and `add_image` require a fresh UUID v4 in
-  `operation_id`, as do native `create_document` and `edit_document`.
-  Supply the current `base_revision`. A restore takes the page's own
-  `entry_id`. An image takes an authenticated completed `upload_id` and
-  returns a derived `node_id`. Native Bots cannot choose the block id.
-  Issuing a new upload is not yet available in the native Bot catalog.
+- Native `create_document`, `edit_document`, `add_image`, `replace_image`,
+  `restore_document_version`, `save_document_version` and `ensure_file_note`
+  require a UUID v4 `operation_id`. Include the current `base_revision` for
+  edits, image changes and restores. Saving a manual version and ensuring
+  a file note use current state and take no revision.
+- A wide `create_document` may specify `parent_document_id`. Its
+  `initial_operations` may also use `add_tag` and `remove_tag` on a seeded
+  node. These two initial operations are specific to this Bot editor.
+  Both page tools resolve all tags in the target workspace before recording
+  a request. A missing tag returns `tag_not_found` with `details.tag` and
+  leaves the operation id free. Make the tag separately before retrying.
+  Ordinary and limited tasks cannot use tag operations.
+- `create_image_upload` issues a temporary grant for this Bot, conversation
+  and workspace. Follow the upload's PUT instructions before passing its
+  `upload_id` to a page operation. An insertion returns a derived `node_id`.
+  Replacing an image needs an existing block and returns `already_so: true`
+  for an exact match.
+- Use `list_document_versions` and `compare_document_versions` to inspect
+  history. A manual save appends a unique mark to the label and returns
+  `entry_id`. A restore takes an entry from that same page.
+- `ensure_file_note` returns `note_id` and `created`. An existing note or
+  a matching image produces no new page output.
 - A retry in the same conversation must use exactly the original arguments
   and id. A pending attempt is never repeated. A confirmed result is retained.
   `present: false` means the page or image is gone. `presence: "could_not_check"`

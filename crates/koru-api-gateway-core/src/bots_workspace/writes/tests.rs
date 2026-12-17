@@ -31,6 +31,7 @@ fn fixture() -> (Caller, Record) {
             operation: Uuid::new_v4(),
         },
         prepared: operations::Prepared {
+            tags: Vec::new(),
             directed: None,
             kind: NativeEffectKind::CreateDocument,
             workspace,
@@ -204,6 +205,7 @@ fn execute_dispatches_once_and_reports_exact_evidence() {
         },
         |admitted| {
             Ok(NativeWriteEvidence {
+                marker: None,
                 changed: true,
                 document_kind: "page".into(),
                 kind: NativeWriteKind::Created,
@@ -249,6 +251,7 @@ fn create_document_follows_the_task_and_rechecks_at_the_store() {
     let boundary = Boundary {
         state: std::sync::Weak::new(),
         uploads: koru_mcp_server::ImageUploads::new(),
+        upload_server: Default::default(),
         engine: Engine {
             endpoint: koru_ipc::Endpoint::for_service_channel_root(
                 "bots-write-unused",

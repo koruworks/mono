@@ -2,6 +2,9 @@
 //! Every delivery, including a retry, enters a real Door. Only the
 //! process transport is replaced. The two owners and their stores are real.
 use super::*;
+mod matrix;
+mod other;
+mod tags;
 use koru_bots_engine::{
     door::{Door, Port},
     messages::Publish,
@@ -30,6 +33,7 @@ struct Local {
     stop: Mutex<Stop>,
     calls: Mutex<Vec<Uuid>>,
     held: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    home: WorkspaceId,
     other: ProfileId,
     page: DocumentId,
     ws: WorkspaceId,
@@ -52,12 +56,30 @@ impl Resolver for Local {
     }
     fn resolve_bot_memory(
         &self,
-        _: &Secret,
-        _: Uuid,
-        _: &Call,
-        _: Option<&ProfileWorkspaces>,
+        secret: &Secret,
+        binding: Uuid,
+        call: &Call,
+        profile: Option<&ProfileWorkspaces>,
     ) -> Result<MemoryBinding, Error> {
-        unreachable!()
+        match self
+            .session
+            .lock()
+            .unwrap()
+            .memory(secret, binding, call, profile)?
+        {
+            worker::Reply::BotMemory {
+                resolution,
+                target_home,
+                memory_page,
+                seen_lists,
+            } => Ok(MemoryBinding {
+                resolution,
+                target_home,
+                page: memory_page,
+                lists: seen_lists,
+            }),
+            _ => panic!(),
+        }
     }
 }
 
@@ -275,6 +297,24 @@ impl Port for Local {
     fn execute(&self, secret: &Secret, binding: Binding, call: &Call) -> Result<Value, Error> {
         let stop = std::mem::take(&mut *self.stop.lock().unwrap());
         let request = workspace::Request::new(secret.clone(), binding.id, call)?;
+        match self
+            .boundary
+            .execute_with(request, self, |request| self.effect(call, request, stop))
+        {
+            workspace::Reply::Result(value) => Ok(value),
+            workspace::Reply::Refused(error) => Err(error),
+            _ => panic!(),
+        }
+    }
+}
+
+impl Local {
+    fn effect(&self, call: &Call, request: workspace::Request, stop: Stop) -> Result<Value, Error> {
+        if call.tool() == "create_image_upload" {
+            return self.boundary.upload_with(request, self, |_, _| {
+                Ok(("http://127.0.0.1:1".into(), Arc::new(Images)))
+            });
+        }
         if call.tool() == "create_bot" {
             let defaults = crate::bots_engine::mcp_creation::tests::directed_defaults();
             let revoke = RevokeOnDefaults {
@@ -384,6 +424,9 @@ struct Case {
 }
 impl Case {
     fn new(restore: bool) -> Self {
+        Self::target(restore, false)
+    }
+    fn target(restore: bool, at_home: bool) -> Self {
         use base64::Engine as _;
         let memory = MemoryStore::open("profile-page-edits").unwrap();
         let now = Timestamp::now();
@@ -399,10 +442,13 @@ impl Case {
                     .unwrap()
                     .id;
                 let home = s.create_workspace(profile, "Home", now).unwrap().id;
-                let ws = s
-                    .create_workspace(profile, "Other workspace", now)
-                    .unwrap()
-                    .id;
+                let ws = if at_home {
+                    home
+                } else {
+                    s.create_workspace(profile, "Other workspace", now)
+                        .unwrap()
+                        .id
+                };
                 let (page, _) = s
                     .create_document(ws, "Page", "page", None, None, now)
                     .unwrap();
@@ -448,7 +494,11 @@ impl Case {
             ProfileWorkspaces {
                 workspace: home.as_uuid(),
                 profile: profile.as_uuid(),
-                homes: vec![home.as_uuid(), ws.as_uuid()],
+                homes: if at_home {
+                    vec![home.as_uuid()]
+                } else {
+                    vec![home.as_uuid(), ws.as_uuid()]
+                },
             },
         );
         let (secret, turn) = session.launch();
@@ -462,8 +512,9 @@ impl Case {
         let boundary = Boundary {
             attachments: None,
             state: std::sync::Weak::new(),
-            chats: None,
+            chats: Some(Arc::new(matrix::Chats(profile))),
             uploads: koru_mcp_server::ImageUploads::new(),
+            upload_server: Default::default(),
             engine: Engine {
                 endpoint: koru_ipc::Endpoint::for_service_channel_root(
                     "profile-unused",
@@ -511,6 +562,7 @@ impl Case {
             stop: Mutex::new(Stop::None),
             calls: Mutex::new(vec![]),
             other,
+            home,
             page,
             ws,
         });
@@ -548,6 +600,41 @@ impl Case {
         .unwrap()
     }
     fn count(&self) -> usize {
+        match self.request["name"].as_str().unwrap() {
+            "replace_image" | "save_document_version" => {
+                let replace = self.request["name"] == "replace_image";
+                return self
+                    .memory
+                    .with_store(|s| {
+                        s.history_entries(self.local.ws, self.local.page, None, 64)
+                            .unwrap()
+                            .iter()
+                            .filter(|e| {
+                                if replace {
+                                    e.reason == HistoryReason::McpAfter
+                                } else {
+                                    e.reason == HistoryReason::Manual
+                                }
+                            })
+                            .count()
+                    })
+                    .unwrap()
+                    - usize::from(replace);
+            }
+            "ensure_file_note" => {
+                return self
+                    .memory
+                    .with_store(|s| {
+                        s.documents(self.local.ws)
+                            .unwrap()
+                            .iter()
+                            .filter(|entry| entry.kind == "note")
+                            .count()
+                    })
+                    .unwrap();
+            }
+            _ => {}
+        }
         if self.restore {
             self.memory
                 .with_store(|s| {
@@ -650,7 +737,7 @@ impl Case {
     }
     fn publish(&self, count: usize) {
         let mut s = self.local.session.lock().unwrap();
-        assert_eq!(s.artifacts(), 1);
+        assert_eq!(s.artifacts(), usize::from(count > 0));
         assert_eq!(
             s.notes()
                 .iter()
@@ -761,9 +848,15 @@ fn four_stops_retry_via_new_calls_and_new_sessions() {
 #[test]
 fn one_lease_even_when_a_slow_first_call_returns_after_a_retry() {
     use std::sync::mpsc::channel;
-    for restore in [true, false] {
+    for tool in [
+        "add_image",
+        "restore_document_version",
+        "save_document_version",
+        "replace_image",
+        "ensure_file_note",
+    ] {
         for restart in [true, false] {
-            let mut c = Case::new(restore);
+            let mut c = Case::named(tool);
             let (started, ready) = channel();
             let (release, wait) = channel();
             *c.local.held.lock().unwrap() = Some((started, wait));

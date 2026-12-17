@@ -17,6 +17,7 @@ use serde_json::Value;
 use uuid::Uuid;
 mod creation;
 mod recovery;
+mod upload;
 mod writes;
 
 #[derive(Clone)]
@@ -138,6 +139,7 @@ impl ChatReader for koru_ai_server::ChatToolAdapter {
 
 pub struct Boundary {
     uploads: koru_mcp_server::ImageUploads,
+    upload_server: std::sync::Mutex<Option<upload::Listener>>,
     // Startup can precede AI readiness. Resolve settings and the live
     // client at use without extending the lifetime of the gateway.
     state: std::sync::Weak<GatewayState>,
@@ -160,6 +162,7 @@ impl GatewayState {
         });
         Boundary {
             uploads: koru_mcp_server::ImageUploads::new(),
+            upload_server: Default::default(),
             state: std::sync::Arc::downgrade(self),
             attachments: self.bots_engine.get().cloned(),
             engine,
@@ -306,34 +309,46 @@ impl Boundary {
             .input_files(&grant)
     }
     pub fn execute(&self, request: workspace::Request) -> workspace::Reply {
-        if request.tool == "create_bot" {
-            return self
-                .create_bot(request)
+        self.execute_with(request, &self.engine, |request| {
+            match request.tool.as_str() {
+                "create_image_upload" => self.create_upload(request),
+                "create_bot" => self.create_bot(request),
+                _ => self.write(request),
+            }
+        })
+    }
+
+    /// Engine resolution and the private page-control channel have a
+    /// transport boundary. Keep routing the same for embedded hosts.
+    fn execute_with(
+        &self,
+        request: workspace::Request,
+        resolver: &dyn Resolver,
+        recorded: impl FnOnce(workspace::Request) -> Result<Value, Error>,
+    ) -> workspace::Reply {
+        if matches!(request.tool.as_str(), "create_image_upload" | "create_bot")
+            || koru_mcp_server::native::requires_operation_id(&request.tool)
+        {
+            return recorded(request)
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
         }
         if request.tool == "publish_artifact" {
             return self
-                .publish_artifact(request)
-                .map(workspace::Reply::Result)
-                .unwrap_or_else(workspace::Reply::Refused);
-        }
-        if koru_mcp_server::native::requires_operation_id(&request.tool) {
-            return self
-                .write(request)
+                .publish_artifact(request, resolver)
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
         }
         if koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.contains(&request.tool.as_str()) {
             return self
-                .task_write(request)
+                .task_write(request, resolver)
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
         }
         if request.tool == "read_bot_memory" {
             let checked = request
                 .call()
-                .and_then(|call| self.engine.resolve(&request.secret, request.binding, &call))
+                .and_then(|call| resolver.resolve(&request.secret, request.binding, &call))
                 .and_then(read_authority)
                 .and_then(ReadAuthority::memory)
                 .and_then(|id| {
@@ -361,7 +376,7 @@ impl Boundary {
                 Err(e) => return workspace::Reply::Refused(e),
             };
             return execute_read_bot_memory(
-                &self.engine,
+                resolver,
                 request,
                 profile.as_ref(),
                 |identity, page| {
@@ -389,17 +404,19 @@ impl Boundary {
             .map(workspace::Reply::Result)
             .unwrap_or_else(workspace::Reply::Refused);
         }
-        execute(&self.engine, request, |identity, call| {
+        execute(resolver, request, |identity, call| {
             self.read(identity, call)
         })
         .map(workspace::Reply::Result)
         .unwrap_or_else(workspace::Reply::Refused)
     }
-    fn publish_artifact(&self, request: workspace::Request) -> Result<Value, Error> {
+    fn publish_artifact(
+        &self,
+        request: workspace::Request,
+        resolver: &dyn Resolver,
+    ) -> Result<Value, Error> {
         let call = request.call()?;
-        let resolved = self
-            .engine
-            .resolve(&request.secret, request.binding, &call)?;
+        let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
         self.store_authority(read_authority(resolved.clone())?)?;
         self.attachments
             .as_ref()
@@ -407,14 +424,16 @@ impl Boundary {
             .publish_artifact(request.secret, resolved, &call)
     }
 
-    fn task_write(&self, request: workspace::Request) -> Result<Value, Error> {
+    fn task_write(
+        &self,
+        request: workspace::Request,
+        resolver: &dyn Resolver,
+    ) -> Result<Value, Error> {
         let call = request.call()?;
         if !koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.contains(&call.tool()) {
             return Err(Error::NotAllowed);
         }
-        let resolved = self
-            .engine
-            .resolve(&request.secret, request.binding, &call)?;
+        let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
         let (identity, mut page_edits) = task_write_authority(resolved)?;
         let identity = identity.target(&call)?;
         let workspace = identity.workspace;
@@ -687,9 +706,13 @@ fn execute(
 ) -> Result<Value, Error> {
     let call = request.call()?;
     let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
-    if !koru_mcp_server::native::NATIVE_READ_TOOLS.contains(&call.tool()) {
-        // Native mutations are installed with the lease/fence composition;
-        // unsupported writes, versions, views and mini apps are refused.
+    let version = matches!(
+        call.tool(),
+        "list_document_versions" | "compare_document_versions"
+    );
+    if !(koru_mcp_server::native::NATIVE_READ_TOOLS.contains(&call.tool())
+        || (version && resolved.task.is_some_and(Task::wide)))
+    {
         return Err(Error::NotAllowed);
     }
     let identity = read_authority(resolved)?;
