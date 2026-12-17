@@ -1469,6 +1469,67 @@ fn the_first_switch_on_also_starts_the_agent_at_sign_in() {
     assert_eq!(patch.start_on_login, None);
 }
 
+/// **In Koru the window's shell saves it.** Koru's page holds no Global link,
+/// so a press is handed over whole and the saved value comes back from the
+/// shell; a press that only moved the control would be a switch that looks on
+/// and is not.
+#[test]
+fn a_host_with_the_global_link_is_asked_to_save_and_says_what_is_saved() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = crate::SettingsSurface::with_links(
+        Sections::koru(),
+        crate::SettingsLinks::inert(false, false),
+    );
+    surface.set_viewport(1000.0, 700.0);
+    surface.set_voice_facts(crate::tests::voice_facts());
+    surface.set_renderer(crate::tests::renderer_row());
+    surface.set_other_apps(Some(crate::OtherApps {
+        start_on_login: true,
+        shortcut: Some("Ctrl+Shift+D".into()),
+    }));
+    surface.show_page(PageId::Voice);
+    let _ = surface.take_requests();
+
+    assert!(flip(&mut surface, DICTATE));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SaveGlobal(Box::new(koru_settings::GlobalPatch {
+            global_dictation_enabled: Some(true),
+            start_on_login: Some(true),
+            ..koru_settings::GlobalPatch::default()
+        }))]
+    );
+    assert!(switch_on(&mut surface, DICTATE));
+
+    surface.perform(crate::Action::GlobalDictationShortcut(
+        koru_settings::DictationShortcut::try_new("Ctrl+Alt+M").unwrap(),
+    ));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SaveGlobal(Box::new(koru_settings::GlobalPatch {
+            global_dictation_shortcut: Some(
+                koru_settings::DictationShortcut::try_new("Ctrl+Alt+M").unwrap()
+            ),
+            ..koru_settings::GlobalPatch::default()
+        }))]
+    );
+
+    // What the shell's link holds is what the page shows, and nothing else
+    // of the section is taken with it.
+    let saved = GlobalSettings {
+        global_dictation_enabled: Some(false),
+        start_on_login: true,
+        bots_session_capacity: Some(9),
+        ..GlobalSettings::default()
+    };
+    assert!(surface.adopt_host_switches(&saved));
+    assert!(!surface.adopt_host_switches(&saved));
+    surface.show_page(PageId::Voice);
+    assert!(!switch_on(&mut surface, DICTATE));
+    assert!(surface.global.start_on_login);
+    assert_eq!(surface.global.bots_session_capacity, None);
+}
+
 /// **A chord another program holds is said, with the one in use**, and only
 /// once the Agent has answered: a chord just chosen is not taken merely
 /// because it is not registered yet.

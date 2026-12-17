@@ -144,7 +144,7 @@ One list, deduplicated; each batch's section below has the lines.
 - **Hard-coded English or fixed formats a person reads**:
   `koru-appearance-ui` and `koru-search-ui` (neither links `koru-i18n`);
   `koru-ai-ui`'s status lines, confirmations, provider setup, usage report
-  and service messages; `koru-voice-ui`'s key names; `koru-socials-ui`'s
+  and service messages; `koru-socials-ui`'s
   badge letters, `format!`-built labels and separators; `koru-runs-ui`'s
   joined phrases and a `Debug` name; `koru-editor`'s command menu, color,
   priority and attribute tables, name prompt and emoji groups;
@@ -262,38 +262,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 338 |
+| records | 337 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 187 |
-| records: domain crates | 114 |
+| records: application compositions | 186 |
+| records: domain crates | 113 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 57 |
+| kind: domain composition | 56 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2489 |
+| symbols | 2479 |
 | symbols with typed recipes | 22 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
 | disposition: story exists | 21 |
-| disposition: no story yet | 195 |
+| disposition: no story yet | 194 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 442 |
-| symbol story: nonvisual | 1728 |
+| symbol story: no story yet | 439 |
+| symbol story: nonvisual | 1721 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2437 |
+| A2UI: not supported | 2427 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +302,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 289 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 289 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 196 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 212 | 37 | 6 | 1 |
+| Windows | 21 | 269 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 288 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 288 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 195 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 211 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -496,7 +496,7 @@ cannot collide with another crate's):
   `H-DRAG-REORDER`*.
 - `koru-socials-ui`: `C-SOCIALS-SURFACE`*, `C-SOCIALS-NAVIGATOR`* (the
   "Socials navigator composition" COMPONENTS.md describes).
-- `koru-voice-ui`: `C-VOICE-SURFACE`*, `C-VOICE-HUD`*.
+- `koru-voice-ui`: `C-VOICE-HUD`*.
 - `koru-workspaces-ui`: none; the crate is a controller that draws nothing
   (COMPONENTS.md says so), and its drawing is the app's Manage tab, recorded
   by batch 3 as `C-MANAGE-WORKSPACES`.
@@ -551,8 +551,8 @@ INVENTORY.md warns that a public export is not a promise of side-effect-free
 construction. Read from each constructor:
 
 - **Pure** — `KoruBranchChip`, the status chip and mark, the tab strip, the
-  page emoji and all the chrome geometry; `Watching`; `VoiceSurface` and
-  `VoiceHud` (a host-built view model, no device); `EmojiColorPanel` (the
+  page emoji and all the chrome geometry; `Watching`;
+  `VoiceHud` (a host-built state, no device); `EmojiColorPanel` (the
   editor's in-memory emoji search and a color row); `CanvasSurface` (its own
   `TextEngine`, cloned from the process font prototype; no disk or network
   anywhere in the crate) and its camera; `ChatStatus`; `SearchModal` (a rect
@@ -715,9 +715,7 @@ Recorded for the owners; nothing in a crate was changed.
   detail words, "Copy" in the reply menu (`quote_pills.rs:57`), "Sources: "
   (`sources.rs:47`), the usage report (`usage.rs` 107–193), two service
   messages shown through `failure_text`'s fallback (`reader.rs` 769, 948) and
-  the stored "New chat" title sentinel (`lib.rs:232`). `koru-voice-ui` spells
-  key and modifier names ("Space", "Ctrl+Shift") itself rather than through
-  `koru-keys`. `koru-socials-ui` draws literal network badge letters on raw
+  the stored "New chat" title sentinel (`lib.rs:232`). `koru-socials-ui` draws literal network badge letters on raw
   RGB colors (`navigation.rs` 455–457), builds a third-party product name into
   two labels with `format!` (`paint.rs` 208, 1353), and joins translated
   labels with fixed separators in about ten places; `koru-runs-ui` joins two
@@ -1629,8 +1627,8 @@ the lifted `C-MEDIA-VIEWER`), `C-FORMAT-BUBBLE`*, `C-DOCUMENT-MENUS`*,
 `run.rs`, `service.rs`, `update.rs` searched with their window and dialog
 code read, `tray.rs` by declarations, `voice_window.rs` in full, the rest
 classified from declarations): `C-AGENT-SEARCH-WINDOW`* (hosts
-`C-SEARCH-SURFACE` under a local drag rail), `C-AGENT-VOICE-WINDOWS`*
-(hosts `C-VOICE-SURFACE` and `C-VOICE-HUD`), `C-AGENT-TOAST-WINDOW`*
+`C-SEARCH-SURFACE` under a local drag rail), `C-AGENT-VOICE-WINDOW`*
+(hosts `C-VOICE-HUD`), `C-AGENT-TOAST-WINDOW`*
 (hosts `C-TOAST`), `C-AGENT-TRAY`*
 (`NativeOwned` on all three desktops: tray-icon on Windows and macOS,
 ksni on Linux). Both crates' `lib.rs` are baselined; the workspace app
@@ -2105,7 +2103,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-DOCUMENT-MENUS` | unavailable | native partial | Android: absent (its document screen has no block or page menu); iOS: the block context menu (indent, outdent, delete) in C-IOS-DOCUMENT-VIEW |
 | `C-FIND-REPLACE` | unavailable | unavailable | CATCHUP *Global search*: no search on a phone at all |
 | `C-AGENT-SEARCH-WINDOW` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
-| `C-AGENT-VOICE-WINDOWS` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
+| `C-AGENT-VOICE-WINDOW` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
 | `C-AGENT-TOAST-WINDOW` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
 | `C-AGENT-TRAY` | not applicable | not applicable | CATCHUP *Deliberately desktop*: the tray, the global shortcut and multiple windows are decided never |
 | `H-APP-LEAF` | native partial | native partial | the document screen a document opens in: C-ANDROID-DOCUMENT-VIEWER, C-IOS-DOCUMENT-VIEW |
@@ -2299,7 +2297,6 @@ compositions' helper takes the platforms as every other helper does.
 | `H-LANE-LAYOUT` | unavailable | unavailable | the phones show one screen at a time (`NavHost`, `NavigationStack`); no tabs, panes or sidebar in their source |
 | `H-WINDOW-REGIONS` | unavailable | unavailable | no window chrome in either phone's source; PLATFORMS.md still owes the native applicability decision (KoruCaption row), which would make this not applicable |
 | `H-DRAG-REORDER` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
-| `C-VOICE-SURFACE` | unavailable | unavailable | CATCHUP *Voice input*: wanted; neither phone has capture |
 | `C-VOICE-HUD` | unavailable | unavailable | CATCHUP *Voice input*: wanted; neither phone has capture |
 | `C-WEB-SURFACE` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full): both phones hand a URL to the browser |
 | `H-WINDOW-RUNNERS` | unavailable | unavailable | the phones link no Koru drawing crate (`koru-mobile-*` use none of koru-draw, koru-ui, vello, parley or winit); no counterpart in their UI source |

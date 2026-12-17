@@ -8152,10 +8152,8 @@ version = "0.0.3"
 dependencies = [
  "koru-draw",
  "koru-i18n",
- "koru-settings",
  "parley",
  "vello",
- "winit",
 ]
 
 [[package]]

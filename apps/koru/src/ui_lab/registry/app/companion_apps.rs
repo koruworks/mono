@@ -167,13 +167,13 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_ONLY,
         &[painter("koru_agent::app::Agent")],
     ),
-    // Construction: pure views over the dictation coordinator's phase; the
-    // windows are the Agent's
+    // Construction: a pure view over the dictation coordinator's phase; the
+    // window is the Agent's
     record(
-        "C-AGENT-VOICE-WINDOWS",
+        "C-AGENT-VOICE-WINDOW",
         "VoiceWindowHost",
-        Key::UiLabAgentVoiceWindowsName,
-        Key::UiLabAgentVoiceWindowsPurpose,
+        Key::UiLabAgentVoiceWindowName,
+        Key::UiLabAgentVoiceWindowPurpose,
         Family::Compositions,
         Kind::AppLocal,
         None,

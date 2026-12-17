@@ -140,10 +140,19 @@ fn opening_the_launcher_again_puts_the_toast_away_and_keeps_others_back() {
 
 #[test]
 fn voice_comes_before_a_toast() {
+    let listening = crate::dictation_coordinator::Snapshot {
+        phase: crate::dictation_coordinator::Phase::Listening,
+        display: Some(crate::global_input::TargetDisplay {
+            work_area: (0, 0, 1920, 1080),
+            dpi: 96,
+        }),
+        ..Default::default()
+    };
+
     let mut desk = Desk::new(true);
     let id = desk.capture("Buy oat milk", false);
-    desk.agent.global_dictation_snapshot.phase = crate::dictation_coordinator::Phase::Listening;
-    desk.agent.open_voice_surface();
+    desk.agent
+        .wake(AgentEvent::GlobalDictationChanged(listening));
     assert!(desk.agent.voice_window.visible());
     desk.saved(id);
     assert_eq!(desk.toast(), None);
@@ -151,8 +160,8 @@ fn voice_comes_before_a_toast() {
     let mut desk = Desk::new(true);
     let id = desk.capture("Buy oat milk", false);
     desk.saved(id);
-    desk.agent.global_dictation_snapshot.phase = crate::dictation_coordinator::Phase::Listening;
-    desk.agent.open_voice_surface();
+    desk.agent
+        .wake(AgentEvent::GlobalDictationChanged(listening));
     assert!(!desk.agent.shows_a_toast());
     desk.after(Duration::ZERO);
     assert_eq!(desk.toast(), None, "it does not come back after Voice");

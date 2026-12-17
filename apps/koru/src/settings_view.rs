@@ -346,6 +346,12 @@ impl SettingsView {
         self.surface.set_bots_capacity(value)
     }
 
+    /// What the window's Global link holds for the switches this page hands
+    /// it to save.
+    pub fn adopt_host_switches(&mut self, section: &koru_settings::GlobalSettings) -> bool {
+        self.surface.adopt_host_switches(section)
+    }
+
     /// *Link previews* as the window holds it. Answers whether the switch
     /// moved.
     pub fn set_link_previews(&mut self, on: bool) -> bool {

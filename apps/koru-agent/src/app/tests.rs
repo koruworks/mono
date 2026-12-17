@@ -198,20 +198,6 @@ fn notification_test_copy_is_bounded_before_the_worker() {
 }
 
 #[test]
-fn first_enable_only_adds_startup_when_the_host_can_own_it() {
-    let ordinary = voice_enable_patch(true, true);
-    assert_eq!(ordinary.global_dictation_enabled, Some(true));
-    assert_eq!(ordinary.start_on_login, Some(true));
-
-    let rooted = voice_enable_patch(true, false);
-    assert_eq!(rooted.global_dictation_enabled, Some(true));
-    assert_eq!(rooted.start_on_login, None);
-
-    let reenabling = voice_enable_patch(false, true);
-    assert_eq!(reenabling.start_on_login, None);
-}
-
-#[test]
 fn a_full_activation_fifo_is_not_acknowledged_and_the_same_wire_payload_can_retry() {
     let ingress = crate::reminders::ReminderActivationIngress::for_test();
     for suffix in 0..64 {
@@ -913,181 +899,37 @@ fn agent_search_paints_before_it_is_shown() {
     assert!(agent().paint_before_showing());
 }
 
+/// **The tray's *Start dictation* leaves a dictation under way alone.** The
+/// pill is showing it and holds its stop; a second ask neither prepares
+/// another target nor sends anyone to Settings.
 #[test]
-fn voice_and_search_recreate_the_single_window_and_last_intent_wins() {
+fn start_dictation_while_one_is_under_way_changes_nothing() {
     let mut agent = agent();
-    agent.open_overlay();
-    assert!(agent.overlay.is_some());
-    agent.open_voice_surface();
-    assert!(agent.overlay.is_none());
-    assert!(
-        !agent.wants_window(),
-        "old Search HWND gets one settle turn"
-    );
-    agent.maintain(Instant::now());
-    assert!(!agent.wants_window());
-    agent.maintain(Instant::now());
-    assert!(agent.voice_window.has_surface());
-
-    agent.open_overlay();
-    agent.open_voice_surface();
-    agent.open_overlay();
-    agent.maintain(Instant::now());
-    agent.maintain(Instant::now());
-    assert!(agent.overlay.is_some());
-    assert!(!agent.voice_window.has_surface());
-}
-
-#[test]
-fn closing_during_voice_transition_cancels_only_transient_window_state() {
-    let mut agent = agent();
-    agent.open_overlay();
-    agent.open_voice_surface();
-    assert!(agent.window_transition.is_some());
-    agent.voice_write = Some(VoiceWrite {
-        intent: VoiceIntent::Startup(false),
-        receipt: agent
-            .settings
-            .save_confirmed(koru_settings::GlobalPatch::default()),
-    });
-    agent.voice_shortcut_prepare = Some((7, "Ctrl+Alt+Space".into()));
-    agent.voice_start = Some(VoiceStartStage::Closing);
-    agent.close_requested();
-    assert!(agent.window_transition.is_none());
-    assert!(!agent.voice_window.has_surface());
-    assert!(agent.voice_start.is_none());
-    assert!(
-        agent.voice_write.is_some(),
-        "confirmed settings receipt survives close"
-    );
-    assert_eq!(
-        agent.voice_shortcut_prepare,
-        Some((7, "Ctrl+Alt+Space".into())),
-        "prepared hotkey transaction survives close"
-    );
-
-    agent
-        .voice_window
-        .open_surface(koru_voice_ui::VoiceSurface::new(
-            koru_i18n::Lang::En,
-            agent.voice_model(),
-        ));
-    agent.voice_start = Some(VoiceStartStage::Starting);
-    agent.window_transition = Some(WindowTransition::ReadyVoice);
-    agent.handle_voice_action(koru_voice_ui::Action::Close);
-    assert!(!agent.voice_window.has_surface());
-    assert!(agent.voice_start.is_none());
-    assert!(agent.window_transition.is_none());
-    assert!(agent.voice_write.is_some());
-    assert_eq!(
-        agent.voice_shortcut_prepare.as_ref().map(|value| value.0),
-        Some(7)
-    );
-}
-
-#[test]
-fn voice_close_discards_only_the_hint_and_cancel_remains_live_during_a_write() {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Call {
-        Discard,
-        Cancel(crate::global_input::CancelReason),
-    }
-    struct Sink(Arc<Mutex<Vec<Call>>>);
-    impl GlobalDictationSink for Sink {
-        fn configure(&self, _policy: crate::dictation_coordinator::Policy) {}
-        fn prepare_target(&self) {}
-        fn start_prepared(&self) {}
-        fn finish(&self) {}
-        fn discard_prepared(&self) {
-            self.0.lock().unwrap().push(Call::Discard);
-        }
-        fn cancel(&self, reason: crate::global_input::CancelReason) {
-            self.0.lock().unwrap().push(Call::Cancel(reason));
-        }
-        fn press(
-            &self,
-            _local: Option<crate::event::LocalDictationOwner>,
-            _key: crate::global_input::VirtualKey,
-        ) {
-        }
-        fn local_state(
-            &self,
-            _owner: crate::event::LocalDictationOwner,
-            _route: u64,
-            _state: crate::dictation_coordinator::LocalState,
-        ) {
-        }
-        fn shell_gone(&self, _connection: ConnectionId) {}
-    }
-
-    let mut agent = agent();
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    agent.global_dictation = Some(Box::new(Sink(Arc::clone(&calls))));
-    agent.voice_write = Some(VoiceWrite {
-        intent: VoiceIntent::Startup(false),
-        receipt: agent
-            .settings
-            .save_confirmed(koru_settings::GlobalPatch::default()),
-    });
-    agent.voice_shortcut_prepare = Some((17, "Ctrl+Alt+Space".into()));
-    agent
-        .voice_window
-        .open_surface(koru_voice_ui::VoiceSurface::new(
-            koru_i18n::Lang::En,
-            agent.voice_model(),
-        ));
-    agent.handle_voice_action(koru_voice_ui::Action::Close);
-    assert_eq!(&*calls.lock().unwrap(), &[Call::Discard]);
-    assert!(agent.voice_write.is_some());
-    assert_eq!(
-        agent.voice_shortcut_prepare.as_ref().map(|value| value.0),
-        Some(17)
-    );
-
-    agent
-        .voice_window
-        .open_surface(koru_voice_ui::VoiceSurface::new(
-            koru_i18n::Lang::En,
-            agent.voice_model(),
-        ));
-    agent.handle_voice_action(koru_voice_ui::Action::Cancel);
-    assert_eq!(
-        &*calls.lock().unwrap(),
-        &[
-            Call::Discard,
-            Call::Cancel(crate::global_input::CancelReason::Explicit)
-        ]
-    );
-    assert!(
-        agent.voice_write.is_some(),
-        "Cancel does not cancel settings"
-    );
-
-    agent.close_requested();
-    assert_eq!(
-        calls.lock().unwrap().last(),
-        Some(&Call::Discard),
-        "native close uses the same hint-discard contract"
-    );
-    assert!(agent.voice_write.is_some());
-    assert_eq!(
-        agent.voice_shortcut_prepare.as_ref().map(|value| value.0),
-        Some(17)
-    );
-}
-
-#[test]
-fn opening_voice_while_active_skips_a_new_target_preparation() {
-    let mut agent = agent();
+    agent.voice.row = crate::tray::VoiceRow::Installed;
     agent.global_dictation_snapshot.phase = crate::dictation_coordinator::Phase::Listening;
-    agent.open_voice_surface();
-    assert!(agent.voice_window.has_surface());
-    assert!(!agent.voice_open_waiting);
-    assert_eq!(agent.voice_model().phase, koru_voice_ui::Phase::Listening);
+    assert_eq!(agent.handle_installed_voice_tray(), Some(false));
+    assert!(!agent.tray_voice_start);
+    assert!(!agent.voice_settings_owed);
+    assert!(agent.voice_attempt.is_none());
 }
 
+/// **With dictation into other apps switched off, *Start dictation* shows
+/// where the switch is**: Settings' Voice page, in the next Koru window when
+/// none is open.
 #[test]
-fn voice_failure_presentation_follows_the_attempt_origin() {
+fn start_dictation_with_other_apps_off_opens_voice_settings() {
+    let mut agent = agent();
+    agent.voice.row = crate::tray::VoiceRow::Installed;
+    assert_eq!(agent.handle_installed_voice_tray(), Some(false));
+    assert!(agent.voice_settings_owed);
+    assert!(!agent.tray_voice_start);
+    assert!(!agent.voice_window.visible());
+}
+
+/// **Why an attempt ended is said in the pill**, briefly, whichever way it
+/// was begun. The Agent has no other window to say it in.
+#[test]
+fn a_refused_attempt_is_said_in_the_pill() {
     let refusal = crate::dictation_coordinator::Snapshot {
         refusal: Some(crate::dictation_coordinator::Refusal::Voice(
             koru_dictation::ErrorCode::WorkerUnavailable,
@@ -1103,16 +945,25 @@ fn voice_failure_presentation_follows_the_attempt_origin() {
     hotkey.voice_attempt = Some(VoiceAttemptOrigin::Hotkey);
     assert!(hotkey.wake(AgentEvent::GlobalDictationChanged(refusal)));
     assert!(hotkey.voice_window.has_hud());
-    assert!(!hotkey.voice_window.has_surface());
     assert!(hotkey.voice_window.maintenance_deadline().is_some());
+    assert!(hotkey.voice_attempt.is_none());
 
-    let mut surface = agent();
-    surface.voice_attempt = Some(VoiceAttemptOrigin::Surface);
-    surface.voice_start = Some(VoiceStartStage::Starting);
-    assert!(surface.wake(AgentEvent::GlobalDictationChanged(refusal)));
-    assert!(surface.voice_window.has_surface());
-    assert!(!surface.voice_window.has_hud());
-    assert_eq!(surface.voice_window.maintenance_deadline(), None);
+    let mut tray = agent();
+    tray.voice_attempt = Some(VoiceAttemptOrigin::Tray);
+    tray.tray_voice_start = true;
+    assert!(tray.wake(AgentEvent::GlobalDictationChanged(refusal)));
+    assert!(tray.voice_window.has_hud());
+    assert!(tray.voice_window.maintenance_deadline().is_some());
+    assert!(!tray.tray_voice_start);
+    assert!(tray.voice_attempt.is_none());
+
+    let mut started = agent();
+    started.voice_attempt = Some(VoiceAttemptOrigin::Tray);
+    started.voice_starting = true;
+    assert!(started.wake(AgentEvent::GlobalDictationChanged(refusal)));
+    assert!(started.voice_window.has_hud());
+    assert!(!started.voice_starting);
+    assert!(started.voice_attempt.is_none());
 }
 
 #[test]
@@ -1120,7 +971,6 @@ fn hud_consumes_every_click_and_only_the_exact_first_stop_click_finishes() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Call {
         Finish,
-        Cancel,
     }
     struct Sink(Arc<Mutex<Vec<Call>>>);
     impl GlobalDictationSink for Sink {
@@ -1128,9 +978,6 @@ fn hud_consumes_every_click_and_only_the_exact_first_stop_click_finishes() {
         fn prepare_target(&self) {}
         fn start_prepared(&self) {}
         fn discard_prepared(&self) {}
-        fn cancel(&self, _reason: crate::global_input::CancelReason) {
-            self.0.lock().unwrap().push(Call::Cancel);
-        }
         fn finish(&self) {
             self.0.lock().unwrap().push(Call::Finish);
         }
@@ -1201,135 +1048,6 @@ fn live_voice_hud_wins_over_a_search_request_without_interrupting_capture() {
 }
 
 #[test]
-fn voice_window_prepares_before_open_and_starts_only_after_two_close_turns() {
-    #[derive(Clone)]
-    struct Sink(Arc<Mutex<Vec<&'static str>>>);
-    impl GlobalDictationSink for Sink {
-        fn configure(&self, _policy: crate::dictation_coordinator::Policy) {}
-        fn prepare_target(&self) {
-            self.0.lock().unwrap().push("prepare");
-        }
-        fn start_prepared(&self) {
-            self.0.lock().unwrap().push("start");
-        }
-        fn finish(&self) {}
-        fn discard_prepared(&self) {
-            self.0.lock().unwrap().push("discard");
-        }
-        fn cancel(&self, _reason: crate::global_input::CancelReason) {}
-        fn press(
-            &self,
-            _local: Option<crate::event::LocalDictationOwner>,
-            _key: crate::global_input::VirtualKey,
-        ) {
-        }
-        fn local_state(
-            &self,
-            _owner: crate::event::LocalDictationOwner,
-            _route: u64,
-            _state: crate::dictation_coordinator::LocalState,
-        ) {
-        }
-        fn shell_gone(&self, _connection: ConnectionId) {}
-    }
-
-    let mut agent = agent();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    agent.global_dictation = Some(Box::new(Sink(Arc::clone(&seen))));
-    agent.open_voice_surface_fresh();
-    assert_eq!(&*seen.lock().unwrap(), &["discard", "prepare"]);
-    assert!(!agent.voice_window.has_surface());
-    assert!(agent.voice_open_waiting);
-
-    agent.wake(AgentEvent::GlobalDictationChanged(
-        crate::dictation_coordinator::Snapshot {
-            prepared: true,
-            ..Default::default()
-        },
-    ));
-    assert!(agent.voice_window.has_surface());
-    agent.handle_voice_action(koru_voice_ui::Action::Start);
-    assert!(!agent.voice_window.has_surface());
-    agent.maintain(Instant::now());
-    assert_eq!(&*seen.lock().unwrap(), &["discard", "prepare"]);
-    agent.maintain(Instant::now());
-    assert_eq!(&*seen.lock().unwrap(), &["discard", "prepare", "start"]);
-
-    agent.wake(AgentEvent::GlobalDictationChanged(
-        crate::dictation_coordinator::Snapshot {
-            refusal: Some(crate::dictation_coordinator::Refusal::Voice(
-                koru_dictation::ErrorCode::WorkerUnavailable,
-            )),
-            ..Default::default()
-        },
-    ));
-    assert_eq!(
-        agent.voice_problem,
-        Some(koru_voice_ui::Problem::WorkerUnavailable)
-    );
-    assert!(
-        agent.voice_open_waiting,
-        "failure reacquires a fresh hint before reopening"
-    );
-    agent.wake(AgentEvent::GlobalDictationChanged(
-        crate::dictation_coordinator::Snapshot {
-            prepared: true,
-            ..Default::default()
-        },
-    ));
-    assert_eq!(
-        agent.voice_window.surface().unwrap().model().problem,
-        Some(koru_voice_ui::Problem::WorkerUnavailable),
-        "the close/reprepare barrier preserves the actionable failure"
-    );
-}
-
-#[test]
-fn first_enable_can_remain_pending_without_creating_a_window() {
-    let mut agent = agent();
-    assert!(!agent.voice_window.has_surface());
-    agent.start_voice_write(VoiceIntent::Enable);
-    assert!(!agent.voice_window.has_surface());
-    assert!(agent.voice_write.is_some());
-    assert_eq!(
-        agent.voice_model().pending,
-        Some(koru_voice_ui::Pending::Enable)
-    );
-    assert_eq!(
-        agent.settings.authoritative().global_dictation_enabled,
-        None,
-        "pending is not reported as durable before its confirmed receipt"
-    );
-}
-
-#[test]
-fn requested_shortcut_survives_the_os_prepare_until_receipt_settles() {
-    let mut agent = agent();
-    agent.dictation_shortcut = crate::tray::Shortcut::Chord("Ctrl+Shift+D".into());
-    agent.voice_write = Some(VoiceWrite {
-        intent: VoiceIntent::Shortcut("Ctrl+Alt+Space".into(), 9),
-        receipt: agent
-            .settings
-            .save_confirmed(koru_settings::GlobalPatch::default()),
-    });
-    let model = agent.voice_model();
-    assert_eq!(model.shortcut.as_deref(), Some("Ctrl+Shift+D"));
-    assert_eq!(model.requested_shortcut.as_deref(), Some("Ctrl+Alt+Space"));
-    assert_eq!(model.pending, Some(koru_voice_ui::Pending::Shortcut));
-}
-
-#[test]
-fn shortcut_settlement_keeps_effective_and_pending_truth_until_the_pump_answers() {
-    let mut agent = agent();
-    agent.dictation_shortcut = crate::tray::Shortcut::Chord("Ctrl+Alt+Space".into());
-    agent.hotkey_settling = Some((9, "Ctrl+Alt+Space".into()));
-    let model = agent.voice_model();
-    assert_eq!(model.shortcut.as_deref(), Some("Ctrl+Alt+Space"));
-    assert_eq!(model.requested_shortcut.as_deref(), Some("Ctrl+Alt+Space"));
-    assert_eq!(model.pending, Some(koru_voice_ui::Pending::Shortcut));
-}
-
-#[test]
 fn stale_hotkey_events_cannot_replace_newer_registration_truth() {
     let mut agent = agent();
     agent.dictation_shortcut = crate::tray::Shortcut::Chord("Ctrl+Shift+D".into());
@@ -1361,29 +1079,6 @@ fn stale_hotkey_events_cannot_replace_newer_registration_truth() {
     assert_eq!(
         agent.dictation_shortcut,
         crate::tray::Shortcut::Chord("Ctrl+Shift+C".into())
-    );
-}
-
-#[test]
-fn voice_keyboard_navigation_invalidates_without_dispatching_an_action() {
-    let mut agent = agent();
-    let mut model = agent.voice_model();
-    model.saved = koru_voice_ui::Saved::Enabled;
-    model.effective_enabled = true;
-    model.start_on_login = true;
-    agent
-        .voice_window
-        .open_surface(koru_voice_ui::VoiceSurface::new(koru_i18n::Lang::En, model));
-    let mut engine = TextEngine::new();
-    assert!(agent.key(
-        &mut engine,
-        &Key::Named(NamedKey::Tab),
-        None,
-        ModifiersState::empty(),
-    ));
-    assert!(
-        agent.voice_write.is_none(),
-        "Tab only changes presentation focus"
     );
 }
 
@@ -3164,7 +2859,6 @@ fn a_dictation_hotkey_press_routes_only_to_the_coordinator_sink() {
         fn start_prepared(&self) {}
         fn finish(&self) {}
         fn discard_prepared(&self) {}
-        fn cancel(&self, _reason: crate::global_input::CancelReason) {}
         fn press(
             &self,
             _local: Option<crate::event::LocalDictationOwner>,
@@ -3238,7 +2932,6 @@ fn tray_start_and_open_voice_settings_remain_distinct_when_enabled_and_idle() {
         fn start_prepared(&self) {}
         fn finish(&self) {}
         fn discard_prepared(&self) {}
-        fn cancel(&self, _reason: crate::global_input::CancelReason) {}
         fn press(
             &self,
             _local: Option<crate::event::LocalDictationOwner>,
@@ -3269,11 +2962,10 @@ fn tray_start_and_open_voice_settings_remain_distinct_when_enabled_and_idle() {
     assert_eq!(start_agent.handle_installed_voice_tray(), Some(false));
     assert_eq!(*prepared.lock().unwrap(), 1);
     assert!(
-        !start_agent.voice_window.has_surface(),
+        !start_agent.voice_settings_owed,
         "Start does not open settings"
     );
     assert!(start_agent.tray_voice_start);
-    assert!(start_agent.voice_model().shortcut.is_none());
 
     let mut settings_agent = agent();
     settings_agent
@@ -3286,7 +2978,7 @@ fn tray_start_and_open_voice_settings_remain_distinct_when_enabled_and_idle() {
     // Settings are a page of Koru's, so the Agent's own surface does not
     // change: with no window, the page is owed to the next one.
     assert!(!settings_agent.wake(AgentEvent::Tray(TrayAsk::VoiceSettings)));
-    assert!(!settings_agent.voice_window.has_surface());
+    assert!(!settings_agent.voice_window.visible());
     assert!(settings_agent.voice_settings_owed);
     assert!(!settings_agent.tray_voice_start);
 }

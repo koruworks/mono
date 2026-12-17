@@ -62,29 +62,8 @@ struct DeferredOpen {
     deadline: Instant,
 }
 
-#[derive(Clone)]
-enum VoiceIntent {
-    Enable,
-    Disable,
-    Startup(bool),
-    Shortcut(String, u64),
-}
-
-struct VoiceWrite {
-    intent: VoiceIntent,
-    receipt: koru_api_client::ConfirmedWrite<koru_settings::GlobalSettings>,
-}
-
-#[derive(Clone, Copy)]
-enum VoiceStartStage {
-    Closing,
-    Prepare,
-    Starting,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VoiceAttemptOrigin {
-    Surface,
     Tray,
     Hotkey,
 }
@@ -93,8 +72,6 @@ enum VoiceAttemptOrigin {
 enum WindowTransition {
     ClosingSearch,
     ReadySearch,
-    ClosingVoice,
-    ReadyVoice,
 }
 
 struct PendingReminderSnooze {
@@ -193,7 +170,6 @@ trait GlobalDictationSink: Send {
     fn prepare_target(&self);
     fn start_prepared(&self);
     fn discard_prepared(&self);
-    fn cancel(&self, reason: crate::global_input::CancelReason);
     fn finish(&self);
     fn press(
         &self,
@@ -221,9 +197,6 @@ impl GlobalDictationSink for crate::dictation_coordinator::Handle {
     }
     fn discard_prepared(&self) {
         crate::dictation_coordinator::Handle::discard_prepared(self);
-    }
-    fn cancel(&self, reason: crate::global_input::CancelReason) {
-        crate::dictation_coordinator::Handle::cancel(self, reason);
     }
     fn finish(&self) {
         crate::dictation_coordinator::Handle::finish(self);
@@ -604,16 +577,12 @@ pub struct Agent {
     voice_window: crate::voice_window::VoiceWindowHost,
     /// What confirms a captured task once the overlay is gone.
     toast_window: crate::toast_window::ToastWindowHost,
-    voice_write: Option<VoiceWrite>,
-    voice_retry: Option<VoiceIntent>,
-    voice_forced_off: bool,
-    voice_problem: Option<koru_voice_ui::Problem>,
-    voice_start: Option<VoiceStartStage>,
-    voice_open_waiting: bool,
+    /// The tray's *Start dictation* has asked the coordinator to start, and
+    /// it has not yet said whether it is listening.
+    voice_starting: bool,
     voice_attempt: Option<VoiceAttemptOrigin>,
     window_transition: Option<WindowTransition>,
     tray_voice_start: bool,
-    voice_shortcut_prepare: Option<(u64, String)>,
     overlay: Option<koru_search_ui::LauncherSurface>,
     search_geometry: SearchGeometry,
     deferred_open: Option<DeferredOpen>,
@@ -928,17 +897,6 @@ fn system_theme_result(
         .filter(|dark| *dark != current_dark)
 }
 
-fn voice_enable_patch(
-    first_enable: bool,
-    start_on_login_available: bool,
-) -> koru_settings::GlobalPatch {
-    koru_settings::GlobalPatch {
-        global_dictation_enabled: Some(true),
-        start_on_login: (first_enable && start_on_login_available).then_some(true),
-        ..Default::default()
-    }
-}
-
 impl Agent {
     pub fn new(paths: Paths, device_id: String, instance_id: String) -> Self {
         let launching = launcher::Launching::new(&paths);
@@ -1031,16 +989,10 @@ impl Agent {
             consent_refresh_generation: 0,
             voice_window: crate::voice_window::VoiceWindowHost::default(),
             toast_window: crate::toast_window::ToastWindowHost::default(),
-            voice_write: None,
-            voice_retry: None,
-            voice_forced_off: false,
-            voice_problem: None,
-            voice_start: None,
-            voice_open_waiting: false,
+            voice_starting: false,
             voice_attempt: None,
             window_transition: None,
             tray_voice_start: false,
-            voice_shortcut_prepare: None,
             overlay: None,
             search_geometry,
             deferred_open: None,
@@ -2066,19 +2018,13 @@ impl Agent {
         let section = self.settings.authoritative();
         if let Some(coordinator) = &self.global_dictation {
             coordinator.configure(crate::dictation_coordinator::Policy {
-                enabled: section.global_dictation_enabled.unwrap_or(false)
-                    && !self.voice_forced_off,
+                enabled: section.global_dictation_enabled.unwrap_or(false),
                 preferences: koru_dictation::Preferences::from_section(section),
                 consent: self.global_consent.clone(),
             });
         }
-        let voice_owns_shortcut = self.voice_shortcut_prepare.is_some()
-            || self
-                .voice_write
-                .as_ref()
-                .is_some_and(|write| matches!(write.intent, VoiceIntent::Shortcut(_, _)))
-            || self.hotkey_settling.is_some();
-        if voice_owns_shortcut {
+        // A chord that is being taken or put back is left to finish.
+        if self.hotkey_settling.is_some() {
             return;
         }
         let wanted = section.global_dictation_shortcut.as_str();
@@ -2120,136 +2066,25 @@ impl Agent {
         true
     }
 
-    fn voice_model(&self) -> koru_voice_ui::ViewModel {
-        let section = self.settings.authoritative();
-        let saved = match section.global_dictation_enabled {
-            None => koru_voice_ui::Saved::NeverEnabled,
-            Some(false) => koru_voice_ui::Saved::Disabled,
-            Some(true) => koru_voice_ui::Saved::Enabled,
-        };
-        let pending = self
-            .voice_write
-            .as_ref()
-            .map(|write| match write.intent {
-                VoiceIntent::Enable => koru_voice_ui::Pending::Enable,
-                VoiceIntent::Disable => koru_voice_ui::Pending::Disable,
-                VoiceIntent::Startup(_) => koru_voice_ui::Pending::Startup,
-                VoiceIntent::Shortcut(_, _) => koru_voice_ui::Pending::Shortcut,
-            })
-            .or_else(|| {
-                self.hotkey_settling
-                    .as_ref()
-                    .map(|_| koru_voice_ui::Pending::Shortcut)
-            });
-        let phase = match self.global_dictation_snapshot.phase {
-            crate::dictation_coordinator::Phase::Idle if self.voice_start.is_some() => {
-                koru_voice_ui::Phase::Preparing
-            }
-            crate::dictation_coordinator::Phase::Idle => koru_voice_ui::Phase::Idle,
-            crate::dictation_coordinator::Phase::Listening => koru_voice_ui::Phase::Listening,
-            crate::dictation_coordinator::Phase::Finalising => koru_voice_ui::Phase::Finalising,
-        };
-        let shortcut = match &self.dictation_shortcut {
-            crate::tray::Shortcut::Chord(value) => Some(value.clone()),
-            crate::tray::Shortcut::Unknown | crate::tray::Shortcut::Absent => None,
-        };
-        koru_voice_ui::ViewModel {
-            saved,
-            effective_enabled: section.global_dictation_enabled.unwrap_or(false)
-                && !self.voice_forced_off,
-            start_on_login: section.start_on_login,
-            start_on_login_available: self.paths.owns_the_machine(),
-            shortcut,
-            requested_shortcut: self
-                .voice_shortcut_prepare
-                .as_ref()
-                .map(|(_, value)| value.clone())
-                .or_else(|| {
-                    self.voice_write
-                        .as_ref()
-                        .and_then(|write| match &write.intent {
-                            VoiceIntent::Shortcut(value, _) => Some(value.clone()),
-                            _ => None,
-                        })
-                })
-                .or_else(|| {
-                    self.hotkey_settling
-                        .as_ref()
-                        .map(|(_, value)| value.clone())
-                }),
-            pending,
-            phase,
-            problem: self.voice_problem,
-        }
-    }
-
-    fn refresh_voice_surface(&mut self) -> bool {
-        let model = self.voice_model();
-        self.voice_window.set_surface_model(model)
-    }
-
-    fn problem_for_global_refusal(
-        refusal: Option<crate::dictation_coordinator::Refusal>,
-    ) -> koru_voice_ui::Problem {
-        use crate::dictation_coordinator::Refusal;
-        use crate::global_input::Refusal as Target;
-        match refusal {
-            Some(Refusal::Target(Target::ProtectedTarget)) => {
-                koru_voice_ui::Problem::ProtectedTarget
-            }
-            Some(Refusal::Target(Target::TargetChanged | Target::TargetDestroyed)) => {
-                koru_voice_ui::Problem::TargetChanged
-            }
-            Some(Refusal::Target(_)) => koru_voice_ui::Problem::TargetUnavailable,
-            Some(Refusal::Voice(koru_dictation::ErrorCode::ConsentRequired)) => {
-                koru_voice_ui::Problem::ConsentRequired
-            }
-            Some(Refusal::Voice(
-                koru_dictation::ErrorCode::ModelMissing
-                | koru_dictation::ErrorCode::ModelLoadFailed,
-            )) => koru_voice_ui::Problem::ModelUnavailable,
-            Some(Refusal::Voice(koru_dictation::ErrorCode::WorkerUnavailable)) => {
-                koru_voice_ui::Problem::WorkerUnavailable
-            }
-            Some(Refusal::Voice(_)) | Some(Refusal::Disabled | Refusal::DirectPartial) | None => {
-                koru_voice_ui::Problem::Refused
-            }
-        }
-    }
-
-    fn open_voice_surface(&mut self) {
-        if self.voice_window.has_surface() {
-            self.refresh_voice_surface();
-            return;
-        }
-        if self.overlay.is_some() || self.window_transition.is_some() {
-            self.close_overlay();
-            self.voice_window.close_surface();
-            self.window_transition = Some(WindowTransition::ClosingVoice);
-            return;
-        }
-        self.prepare_voice_surface();
-    }
-
-    fn open_voice_surface_fresh(&mut self) {
-        self.voice_problem = None;
-        self.open_voice_surface();
-    }
-
+    /// The tray's *Start dictation*, once Voice is set up.
+    ///
+    /// **A dictation under way is left alone**: the pill shows it and holds
+    /// its stop. With dictation into other apps switched off there is nothing
+    /// to start, so the row shows where the switch is.
     fn handle_installed_voice_tray(&mut self) -> Option<bool> {
         if !matches!(self.voice.row, crate::tray::VoiceRow::Installed) {
             return None;
         }
+        // Consent given in a Koru window since this Agent last looked.
+        self.refresh_global_consent_off_thread();
         if self.global_dictation_snapshot.phase != crate::dictation_coordinator::Phase::Idle {
-            self.open_voice_surface_fresh();
-            return Some(true);
+            return Some(false);
         }
         if self
             .settings
             .authoritative()
             .global_dictation_enabled
             .unwrap_or(false)
-            && !self.voice_forced_off
         {
             self.voice_attempt = Some(VoiceAttemptOrigin::Tray);
             self.tray_voice_start = true;
@@ -2258,33 +2093,7 @@ impl Agent {
             }
             return Some(false);
         }
-        self.open_voice_surface_fresh();
-        Some(true)
-    }
-
-    fn prepare_voice_surface(&mut self) {
-        self.refresh_global_consent_off_thread();
-        if self.global_dictation_snapshot.phase != crate::dictation_coordinator::Phase::Idle {
-            self.voice_open_waiting = false;
-            self.open_voice_surface_now();
-            return;
-        }
-        self.voice_open_waiting = true;
-        if let Some(coordinator) = &self.global_dictation {
-            coordinator.discard_prepared();
-            coordinator.prepare_target();
-            return;
-        }
-        self.voice_open_waiting = false;
-        self.voice_problem = Some(koru_voice_ui::Problem::TargetUnavailable);
-        self.open_voice_surface_now();
-    }
-
-    fn open_voice_surface_now(&mut self) {
-        let lang =
-            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
-        self.voice_window
-            .open_surface(koru_voice_ui::VoiceSurface::new(lang, self.voice_model()));
+        Some(self.open_voice_settings())
     }
 
     fn refresh_global_consent_off_thread(&mut self) {
@@ -2308,197 +2117,6 @@ impl Agent {
                     consent,
                 });
             });
-    }
-
-    fn start_voice_write(&mut self, intent: VoiceIntent) {
-        if self.voice_write.is_some() {
-            return;
-        }
-        let section = self.settings.authoritative();
-        let patch = match &intent {
-            VoiceIntent::Enable => voice_enable_patch(
-                section.global_dictation_enabled.is_none(),
-                self.paths.owns_the_machine(),
-            ),
-            VoiceIntent::Disable => {
-                self.voice_forced_off = true;
-                koru_settings::GlobalPatch {
-                    global_dictation_enabled: Some(false),
-                    ..Default::default()
-                }
-            }
-            VoiceIntent::Startup(enabled) => koru_settings::GlobalPatch {
-                start_on_login: Some(*enabled),
-                ..Default::default()
-            },
-            VoiceIntent::Shortcut(value, _) => koru_settings::GlobalPatch {
-                global_dictation_shortcut: koru_settings::DictationShortcut::try_new(value.clone())
-                    .ok(),
-                ..Default::default()
-            },
-        };
-        if matches!(intent, VoiceIntent::Enable) {
-            self.voice_forced_off = false;
-        }
-        self.voice_problem = None;
-        self.voice_retry = None;
-        self.voice_write = Some(VoiceWrite {
-            intent,
-            receipt: self.settings.save_confirmed(patch),
-        });
-        self.apply_global_dictation_settings();
-        self.refresh_voice_surface();
-    }
-
-    fn poll_voice_write(&mut self) -> bool {
-        let Some(mut write) = self.voice_write.take() else {
-            return false;
-        };
-        let Some(outcome) = write.receipt.poll() else {
-            self.voice_write = Some(write);
-            return false;
-        };
-        use koru_api_client::ConfirmedOutcome;
-        match outcome {
-            ConfirmedOutcome::Accepted(authoritative) => {
-                self.settings.install_confirmed(authoritative);
-                match &write.intent {
-                    VoiceIntent::Enable => self.voice_forced_off = false,
-                    VoiceIntent::Disable => {
-                        self.voice_forced_off =
-                            self.settings.authoritative().global_dictation_enabled != Some(false);
-                    }
-                    VoiceIntent::Shortcut(value, generation) => {
-                        if let Some(control) = &self.hotkey_control {
-                            if control.commit_dictation(*generation) {
-                                self.hotkey_settling = Some((*generation, value.clone()));
-                            }
-                        }
-                    }
-                    VoiceIntent::Startup(_) => {}
-                }
-                self.voice_problem = None;
-            }
-            ConfirmedOutcome::Stale => {
-                self.rollback_voice_intent(&write.intent);
-            }
-            ConfirmedOutcome::TimedOut => {
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::TimedOut
-                });
-            }
-            ConfirmedOutcome::Disconnected => {
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::Disconnected
-                });
-            }
-            ConfirmedOutcome::Reconciled { authoritative, .. }
-            | ConfirmedOutcome::ContractMismatch { authoritative } => {
-                self.settings.install_confirmed(authoritative);
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::SettingRefused
-                });
-            }
-            ConfirmedOutcome::Refused { .. } => {
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::SettingRefused
-                });
-            }
-        }
-        self.apply_global_dictation_settings();
-        self.refresh_voice_surface()
-    }
-
-    fn rollback_voice_intent(&mut self, intent: &VoiceIntent) {
-        if let VoiceIntent::Shortcut(value, generation) = intent
-            && let Some(control) = &self.hotkey_control
-        {
-            if control.rollback_dictation(*generation) {
-                self.hotkey_settling = Some((*generation, value.clone()));
-            }
-        }
-    }
-
-    fn handle_voice_action(&mut self, action: koru_voice_ui::Action) {
-        match action {
-            koru_voice_ui::Action::Enable => self.start_voice_write(VoiceIntent::Enable),
-            koru_voice_ui::Action::Disable => self.start_voice_write(VoiceIntent::Disable),
-            koru_voice_ui::Action::SetStartOnLogin(value) => {
-                self.start_voice_write(VoiceIntent::Startup(value))
-            }
-            koru_voice_ui::Action::SetShortcut(value) => {
-                if koru_settings::DictationShortcut::try_new(value.clone()).is_err() {
-                    self.voice_problem = Some(koru_voice_ui::Problem::SettingRefused);
-                    return;
-                }
-                self.hotkey_generation = self.hotkey_generation.wrapping_add(1);
-                let generation = self.hotkey_generation;
-                if self
-                    .hotkey_control
-                    .as_ref()
-                    .is_some_and(|control| control.prepare_dictation(generation, &value))
-                {
-                    self.voice_shortcut_prepare = Some((generation, value));
-                } else {
-                    self.voice_problem = Some(koru_voice_ui::Problem::ShortcutTaken);
-                }
-            }
-            koru_voice_ui::Action::Start => {
-                self.voice_window.close_surface();
-                self.voice_open_waiting = false;
-                self.window_transition = None;
-                self.voice_attempt = Some(VoiceAttemptOrigin::Surface);
-                self.voice_start = Some(VoiceStartStage::Closing);
-            }
-            koru_voice_ui::Action::Cancel => {
-                if let Some(coordinator) = &self.global_dictation {
-                    coordinator.cancel(crate::global_input::CancelReason::Explicit);
-                }
-            }
-            koru_voice_ui::Action::Retry => {
-                self.refresh_global_consent_off_thread();
-                if let Some(intent) = self.voice_retry.clone() {
-                    self.start_voice_write(intent);
-                } else {
-                    self.voice_problem = None;
-                    self.voice_window.close_surface();
-                    self.voice_open_waiting = false;
-                    self.window_transition = Some(WindowTransition::ClosingVoice);
-                }
-            }
-            koru_voice_ui::Action::Close => {
-                self.voice_window.close_surface();
-                self.voice_open_waiting = false;
-                self.voice_start = None;
-                self.window_transition = None;
-                self.voice_attempt = None;
-                if let Some(coordinator) = &self.global_dictation {
-                    coordinator.discard_prepared();
-                }
-            }
-            koru_voice_ui::Action::PickShortcut => {}
-        }
-        self.refresh_voice_surface();
     }
 
     fn connection(&self, id: ConnectionId) -> Option<&Connection> {
@@ -7178,14 +6796,8 @@ impl WindowApp for Agent {
             self.dismiss_toast();
             return;
         }
-        if self.voice_window.close_all()
-            || matches!(
-                self.window_transition,
-                Some(WindowTransition::ClosingVoice | WindowTransition::ReadyVoice)
-            )
-        {
-            self.voice_start = None;
-            self.voice_open_waiting = false;
+        if self.voice_window.close_all() {
+            self.voice_starting = false;
             self.window_transition = None;
             self.voice_attempt = None;
             if let Some(coordinator) = &self.global_dictation {
@@ -7230,15 +6842,7 @@ impl WindowApp for Agent {
     }
 
     fn cursor_icon(&self, x: f32, y: f32) -> winit::window::CursorIcon {
-        if self
-            .voice_window
-            .surface()
-            .is_some_and(koru_voice_ui::VoiceSurface::hovering_action)
-        {
-            // Koru press targets keep the desktop arrow; their drawn hover
-            // and pressed states communicate actionability (ADR-215).
-            winit::window::CursorIcon::Default
-        } else if self.is_caption(x, y) {
+        if self.is_caption(x, y) {
             winit::window::CursorIcon::Move
         } else {
             winit::window::CursorIcon::Default
@@ -7489,44 +7093,26 @@ impl WindowApp for Agent {
                         snapshot.phase, snapshot.refusal, snapshot.outcome
                     ));
                 }
-                let origin = self.voice_attempt;
                 let mut hud_changed = self.voice_window.sync_hud(snapshot, false, Instant::now());
-                if self.voice_open_waiting && snapshot.prepared {
-                    self.voice_open_waiting = false;
-                    self.open_voice_surface_now();
-                } else if self.voice_open_waiting && snapshot.refusal.is_some() {
-                    self.voice_open_waiting = false;
-                    self.voice_problem = Some(Self::problem_for_global_refusal(snapshot.refusal));
-                    self.open_voice_surface_now();
-                }
-                if matches!(self.voice_start, Some(VoiceStartStage::Starting)) {
+                if self.voice_starting {
                     if snapshot.phase == crate::dictation_coordinator::Phase::Listening {
-                        self.voice_start = None;
+                        self.voice_starting = false;
                     } else if snapshot.refusal.is_some() {
-                        self.voice_start = None;
-                        self.voice_problem =
-                            Some(Self::problem_for_global_refusal(snapshot.refusal));
-                        if origin == Some(VoiceAttemptOrigin::Surface) {
-                            self.open_voice_surface();
-                        } else {
-                            hud_changed |=
-                                self.voice_window.sync_hud(snapshot, true, Instant::now());
-                        }
+                        self.voice_starting = false;
+                        hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
                         self.voice_attempt = None;
                     }
                 }
                 if self.tray_voice_start {
                     if snapshot.prepared {
                         self.tray_voice_start = false;
-                        self.voice_start = Some(VoiceStartStage::Starting);
+                        self.voice_starting = true;
                         if let Some(coordinator) = &self.global_dictation {
                             coordinator.start_prepared();
                         }
                     } else if snapshot.refusal.is_some() {
                         self.tray_voice_start = false;
                         self.voice_attempt = None;
-                        self.voice_problem =
-                            Some(Self::problem_for_global_refusal(snapshot.refusal));
                         hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
                     }
                 }
@@ -7537,51 +7123,31 @@ impl WindowApp for Agent {
                         || (previous.phase == crate::dictation_coordinator::Phase::Idle
                             && snapshot.phase == crate::dictation_coordinator::Phase::Idle
                             && !snapshot.prepared
-                            && self.voice_start.is_none()
+                            && !self.voice_starting
                             && !self.tray_voice_start));
                 if explicit_attempt_ended {
+                    // Why it ended is said in the pill, briefly.
                     self.voice_attempt = None;
-                    self.voice_problem = Some(Self::problem_for_global_refusal(snapshot.refusal));
-                    if origin == Some(VoiceAttemptOrigin::Surface) {
-                        self.open_voice_surface();
-                    } else {
-                        hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
-                    }
+                    hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
                 } else if self.voice_attempt.is_some()
                     && previous.phase != crate::dictation_coordinator::Phase::Idle
                     && snapshot.phase == crate::dictation_coordinator::Phase::Idle
                 {
                     self.voice_attempt = None;
                 }
-                if self.voice_window.has_surface() && snapshot.refusal.is_some() {
-                    self.voice_problem = Some(Self::problem_for_global_refusal(snapshot.refusal));
-                }
-                hud_changed | self.refresh_voice_surface()
+                hud_changed
             }
+            // **Dictation into other apps is switched in Settings**, in a Koru
+            // window. This is where the Agent hears of it: the switch, the
+            // chord wanted, and a consent given since it last looked.
             AgentEvent::SettingsChanged => {
                 let settings_changed = self.settings.poll().is_some();
-                let changed = self.poll_voice_write();
-                if settings_changed || changed {
+                if settings_changed {
                     self.apply_appearance();
                 }
                 self.refresh_global_consent_off_thread();
-                if self.settings.authoritative().global_dictation_enabled == Some(false)
-                    && self.voice_forced_off
-                    && !self
-                        .voice_write
-                        .as_ref()
-                        .is_some_and(|write| matches!(write.intent, VoiceIntent::Disable))
-                {
-                    self.voice_forced_off = false;
-                    if matches!(self.voice_retry, Some(VoiceIntent::Disable)) {
-                        self.voice_retry = None;
-                        if self.voice_problem == Some(koru_voice_ui::Problem::UnsavedRuntime) {
-                            self.voice_problem = None;
-                        }
-                    }
-                }
                 self.apply_global_dictation_settings();
-                settings_changed | changed | self.refresh_voice_surface()
+                settings_changed
             }
             AgentEvent::GlobalConsentRefreshed {
                 generation,
@@ -7592,7 +7158,7 @@ impl WindowApp for Agent {
                 }
                 self.global_consent = consent;
                 self.apply_global_dictation_settings();
-                self.refresh_voice_surface()
+                false
             }
             AgentEvent::Tray(TrayAsk::Search) => {
                 self.open_overlay();
@@ -7642,20 +7208,7 @@ impl WindowApp for Agent {
                 active,
                 prepared,
             } => {
-                if self.voice_shortcut_prepare.as_ref() == Some(&(generation, requested.clone())) {
-                    self.voice_shortcut_prepare = None;
-                    self.dictation_shortcut = match active.clone() {
-                        Some(label) => crate::tray::Shortcut::Chord(label),
-                        None => crate::tray::Shortcut::Absent,
-                    };
-                    if prepared {
-                        self.start_voice_write(VoiceIntent::Shortcut(requested, generation));
-                    } else {
-                        self.voice_problem = Some(koru_voice_ui::Problem::ShortcutTaken);
-                        self.refresh_voice_surface();
-                    }
-                    return true;
-                } else if self
+                if self
                     .hotkey_preparing
                     .as_ref()
                     .is_some_and(|(seen, value)| *seen == generation && value == &requested)
@@ -8297,15 +7850,7 @@ impl WindowApp for Agent {
             .and_then(|surface| surface.maintenance_deadline());
         [
             overlay,
-            self.voice_write
-                .as_ref()
-                .and_then(|write| write.receipt.deadline()),
-            (self.window_transition.is_some()
-                || matches!(
-                    self.voice_start,
-                    Some(VoiceStartStage::Closing | VoiceStartStage::Prepare)
-                ))
-            .then(Instant::now),
+            self.window_transition.is_some().then(Instant::now),
             self.router.next_deadline(),
             self.launching.prompts.next_deadline(),
             self.deferred_open.as_ref().map(|open| open.deadline),
@@ -8343,8 +7888,7 @@ impl WindowApp for Agent {
         if self.account_work_at.is_some_and(|at| now >= at) {
             self.begin_account_work();
         }
-        let mut changed = self.poll_voice_write();
-        changed |= self.voice_window.maintain(now);
+        let mut changed = self.voice_window.maintain(now);
         changed |= self
             .overlay
             .as_mut()
@@ -8358,30 +7902,6 @@ impl WindowApp for Agent {
                     self.window_transition = Some(WindowTransition::ReadySearch);
                 }
                 WindowTransition::ReadySearch => self.open_overlay(),
-                WindowTransition::ClosingVoice => {
-                    self.window_transition = Some(WindowTransition::ReadyVoice);
-                }
-                WindowTransition::ReadyVoice => self.prepare_voice_surface(),
-            }
-            changed = true;
-        }
-        if let Some(stage) = self.voice_start.take() {
-            match stage {
-                VoiceStartStage::Closing => {
-                    self.voice_start = Some(VoiceStartStage::Prepare);
-                }
-                VoiceStartStage::Prepare => {
-                    if let Some(coordinator) = &self.global_dictation {
-                        coordinator.start_prepared();
-                        self.voice_start = Some(VoiceStartStage::Starting);
-                    } else {
-                        self.voice_problem = Some(koru_voice_ui::Problem::TargetUnavailable);
-                        self.open_voice_surface();
-                    }
-                }
-                VoiceStartStage::Starting => {
-                    self.voice_start = Some(VoiceStartStage::Starting);
-                }
             }
             changed = true;
         }
@@ -8470,28 +7990,12 @@ impl WindowApp for Agent {
     }
 
     fn mouse_up(&mut self) -> bool {
-        if self.voice_window.has_surface() {
-            let action = self
-                .voice_window
-                .surface_mut()
-                .and_then(koru_voice_ui::VoiceSurface::mouse_up);
-            if let Some(action) = action {
-                self.handle_voice_action(action);
-            }
-            return true;
-        }
         let changed = self.overlay.as_mut().is_some_and(|s| s.mouse_up());
         let opened = self.finish_overlay_target("mouse_up");
         changed | opened
     }
 
     fn pointer_moved(&mut self, x: f32, y: f32) -> bool {
-        if self.voice_window.has_surface() {
-            return self
-                .voice_window
-                .surface_mut()
-                .is_some_and(|surface| surface.pointer_moved(x, y));
-        }
         if self.shows_a_toast() {
             return self.toast_window.pointer_moved(x, y);
         }
@@ -8501,9 +8005,6 @@ impl WindowApp for Agent {
     }
 
     fn pointer_left(&mut self) -> bool {
-        if let Some(surface) = self.voice_window.surface_mut() {
-            return surface.pointer_left();
-        }
         if self.shows_a_toast() {
             return self.toast_window.pointer_moved(-1.0, -1.0);
         }
@@ -8511,9 +8012,6 @@ impl WindowApp for Agent {
     }
 
     fn click(&mut self, engine: &mut TextEngine, x: f32, y: f32, ctrl: bool) -> bool {
-        if let Some(surface) = self.voice_window.surface_mut() {
-            return surface.mouse_down(x, y);
-        }
         if self.shows_a_toast() {
             let pressed = self.toast_window.click(engine, x, y);
             return self.toast_pressed(pressed);
@@ -8557,24 +8055,6 @@ impl WindowApp for Agent {
         mods: ModifiersState,
         repeat: bool,
     ) -> bool {
-        if !repeat
-            && self
-                .voice_window
-                .surface()
-                .is_some_and(koru_voice_ui::VoiceSurface::picking)
-        {
-            let outcome = self
-                .voice_window
-                .surface_mut()
-                .expect("the picker surface was present above")
-                .shortcut_key(physical, mods);
-            if let Some(action) = outcome.action {
-                self.handle_voice_action(action);
-            }
-            if outcome.changed {
-                return true;
-            }
-        }
         let chord = koru_keys::registry::get(koru_keys::ShortcutId::Dictate).chord;
         if !chord.matches(key, text, mods) {
             return false;
@@ -8596,13 +8076,6 @@ impl WindowApp for Agent {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
-        if let Some(surface) = self.voice_window.surface_mut() {
-            let outcome = surface.key(key, mods);
-            if let Some(action) = outcome.action {
-                self.handle_voice_action(action);
-            }
-            return outcome.changed;
-        }
         let interrupted = if self.dictation.is_live() {
             let why = if matches!(key, Key::Named(NamedKey::Escape)) {
                 koru_dictation::Interruption::Escape

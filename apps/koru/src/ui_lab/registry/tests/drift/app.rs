@@ -2074,7 +2074,7 @@ pub(super) const ROOTS: &[Root] = &[
                 "update",
                 Module::Excluded("io: updates, with their system dialogs"),
             ),
-            ("voice_window", Module::Records(&["C-AGENT-VOICE-WINDOWS"])),
+            ("voice_window", Module::Records(&["C-AGENT-VOICE-WINDOW"])),
             (
                 "windows_identity",
                 Module::Excluded("io: sparse-package registration"),

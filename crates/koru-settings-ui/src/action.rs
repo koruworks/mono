@@ -256,6 +256,12 @@ pub(crate) enum Action {
 pub enum Request {
     /// Host-owned Global link: None restores the automatic device limit.
     SetBotsCapacity(Option<u32>),
+    /// Host-owned Global link: save these fields. Raised only by a surface
+    /// that holds no Global link of its own, for the switches it draws from
+    /// that section and no other request names: *Start on login*, dictation
+    /// into other apps and its chord. The host answers with
+    /// [`adopt_host_switches`](crate::SettingsSurface::adopt_host_switches).
+    SaveGlobal(Box<koru_settings::GlobalPatch>),
     /// Change the whole-window display scale through the host's zoom path.
     ZoomIn,
     ZoomOut,

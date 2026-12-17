@@ -369,31 +369,38 @@ explains the handful of behaviours that are not what you would guess.
 
 ## Global Koru Voice on Windows
 
-Open notification area > Voice > Start dictation. While dictation into other
-apps is not enabled, this opens the Koru Voice window. Before first enable,
-the window explains that Koru types into the focused application, refuses
-password/protected fields, and keeps Koru Agent available after sign-in. First
-Enable also enables silent Agent launch; untick Start Koru Agent when I sign in
-later if preferred. It never enables visible Workspace startup.
+Koru can type what you say into another app. It is switched on in Koru, in
+**Settings > Voice**, under **Other apps**. The card is there on Windows while
+the Koru Agent is running.
 
-The shown shortcut is the chord Windows actually registered. Choose it and
-press Ctrl+Shift, Ctrl+Alt, Ctrl+Win, or Shift+Win with A-Z, 0-9, Space, `[`,
-`]`, `\\`, or `/` to replace it. Koru uses the physical key, so Ctrl+Alt
-works even when the keyboard layout treats that modifier pair as AltGr. If Windows refuses the chord, Voice
-says it is already used and leaves the previous shortcut active. If every
-fallback is occupied, Start in the window and Start dictation in the tray still work.
-Koru Voice closes before returning focus to the selected field; an unproved,
-protected, vanished, or changed target is refused with a recovery action. Close
-only hides Voice—it does not disable dictation or cancel a setting being saved.
+**Dictate into other apps** is the switch. Koru types into the app you were
+using, and refuses password and protected fields. The first time you switch it
+on, Koru also starts silently when you sign in to Windows, so the shortcut
+still answers after a restart; the line under the switch says so beforehand.
+That is the same setting as **Start Koru when you log in** in **Settings >
+System**, and you can switch it off there. It never opens a Koru window at
+sign-in.
+
+**Shortcut** is the chord that works in every app. Choose one from the list:
+`Ctrl+Shift+D`, `Ctrl+Alt+D`, `Ctrl+Shift+M`, `Ctrl+Alt+M`, `Ctrl+Win+D`,
+`Shift+Win+D`, `Ctrl+Alt+Space` or `Ctrl+Shift+Space`. Koru uses the physical
+key, so `Ctrl+Alt` works even when the keyboard layout treats that pair as
+AltGr. If another app already uses the chord you chose, the line under
+**Shortcut** says so and names the chord Koru is still using.
+
+Notification area > Voice > **Start dictation** starts one into the app you
+were using. While dictation into other apps is switched off, it opens
+**Settings > Voice** instead, where the switch is. While a dictation is under
+way it does nothing: the pill is already showing it.
 
 While Koru is listening, a small status pill appears above the bottom center of
 the monitor containing the selected field. It says Listening and shows a coarse
 meter; Finishing replaces it after capture stops. The pill never takes focus,
 even when it appears, updates, or disappears. Click its square stop control to
-finish and keep the words. A shortcut/tray refusal or failure appears briefly;
-an attempt from the Koru Voice window reopens that window with the full action
-you can take. Opening Koru Voice settings hides the pill. When no status is
-shown it performs no background animation or rendering.
+finish and keep the words. A refusal or a failure appears in the pill briefly:
+a password or protected field, a target that changed or went away, the
+microphone or the speech model not being available. When no status is shown it
+performs no background animation or rendering.
 
 There is one view: the **document editor**. A document holds prose, and it holds
 **task lists** — `/List - Tasks` makes one, and inside it every line is a task
@@ -2764,16 +2771,16 @@ Voice is set up, the entry says:
   by itself after a few minutes without dictation.
 - **Shortcut:** the global Dictation chord on Windows. The Agent tries
   `Ctrl+Shift+D`, then `Ctrl+Alt+D`, then `Ctrl+Shift+M`, and shows the one it
-  actually reserved. Global insertion stays off until you accept the Koru Voice
-  notice and its enable write is acknowledged; the existing in-Koru
+  actually reserved. Typing into other apps stays off until you switch on
+  **Dictate into other apps** in **Settings > Voice**; the existing in-Koru
   `Ctrl+Shift+D` and `/dictate` behavior is unchanged.
 - **What went wrong last time, when something did** — *Koru is not allowed to
   use the microphone…* names where the switch is. Nothing is said when nothing
   has gone wrong.
 
-Then **Start dictation**, which brings a window forward and warms the program
-that listens, so the first hold is instant, and **Voice settings…**, which
-opens the same Settings page.
+Then **Start dictation**, which dictates into the app you were using, or opens
+**Settings > Voice** while dictation into other apps is switched off, and
+**Voice settings…**, which opens that Settings page.
 
 Last, **Microphone ▸**: which microphone is being listened to and every one this
 computer can see. Its own title carries the answer — *Microphone: Yeti Nano* —

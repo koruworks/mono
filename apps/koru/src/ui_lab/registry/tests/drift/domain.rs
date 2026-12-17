@@ -2125,7 +2125,7 @@ pub(super) const CRATES: &[Crate] = &[
     Crate {
         owner: "koru-voice-ui",
         lib: "crates/koru-voice-ui/src/lib.rs",
-        root: &["C-VOICE-SURFACE"],
+        root: &[],
         modules: &[("hud", Module::Records(&["C-VOICE-HUD"]))],
     },
     Crate {

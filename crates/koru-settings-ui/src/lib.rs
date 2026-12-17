@@ -736,6 +736,23 @@ impl SettingsSurface {
         changed
     }
 
+    /// The switches this surface draws from the Global section and a host
+    /// with its own Global link saves ([`Request::SaveGlobal`]): *Start on
+    /// login*, dictation into other apps and its chord, as the host's link
+    /// holds them. Only those three: the rest of the section reaches such a
+    /// host's page by other setters, and taking the whole of it here would put
+    /// a value the page has just moved back for a moment. Answers whether
+    /// anything moved.
+    pub fn adopt_host_switches(&mut self, section: &GlobalSettings) -> bool {
+        let moved = self.global.start_on_login != section.start_on_login
+            || self.global.global_dictation_enabled != section.global_dictation_enabled
+            || self.global.global_dictation_shortcut != section.global_dictation_shortcut;
+        self.global.start_on_login = section.start_on_login;
+        self.global.global_dictation_enabled = section.global_dictation_enabled;
+        self.global.global_dictation_shortcut = section.global_dictation_shortcut.clone();
+        moved
+    }
+
     /// Take an authoritative Global section the **host's** link produced, for a
     /// host that already holds one. Answers whether anything this surface shows
     /// moved.
@@ -3033,7 +3050,12 @@ impl SettingsSurface {
             }
             Action::GlobalDictationShortcut(chord) => {
                 if chord != self.global.global_dictation_shortcut {
-                    self.shortcut_awaited = true;
+                    // The Agent says nothing about a chord it already holds.
+                    self.shortcut_awaited = self
+                        .other_apps
+                        .as_ref()
+                        .and_then(|apps| apps.shortcut.as_deref())
+                        != Some(chord.as_str());
                     self.patch_global(GlobalPatch {
                         global_dictation_shortcut: Some(chord),
                         ..GlobalPatch::default()
@@ -3204,9 +3226,18 @@ impl SettingsSurface {
     /// out so the control answers the press immediately; the authority's reply
     /// then replaces it, which is what makes a refusal reconcile rather than
     /// compound.
+    ///
+    /// **A host that holds the Global link saves it.** Two writers of one
+    /// section in one process would race, so a surface without the link hands
+    /// the patch over; without this a press would move the control and save
+    /// nothing.
     fn patch_global(&mut self, patch: GlobalPatch) {
         patch.clone().apply(&mut self.global);
-        self.links.save_global(patch);
+        if self.links.holds_global() {
+            self.links.save_global(patch);
+        } else {
+            self.requests.push(Request::SaveGlobal(Box::new(patch)));
+        }
         self.notice = None;
     }
 

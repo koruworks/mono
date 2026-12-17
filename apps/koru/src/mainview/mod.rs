@@ -11581,6 +11581,14 @@ impl MainView {
                 );
                 self.sync_agent_providers();
             }
+            // The page's own switches on the Global section, saved through
+            // the one link this window holds on it. What the link then holds
+            // goes back to every open page.
+            Request::SaveGlobal(patch) => {
+                self.delegate_folder
+                    .save(*patch, |patch, section| patch.clone().apply(section));
+                self.sync_agent_providers();
+            }
             // The Settings page carries these out itself, on its own thread
             // to the Store (`settings_view::reader_link`); none reaches here
             // from it, and nothing else raises them.
