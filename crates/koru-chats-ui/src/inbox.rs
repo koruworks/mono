@@ -208,6 +208,138 @@ impl ChatRow<'_> {
     }
 }
 
+/// One conversation in either directory. The host supplies the same row
+/// identity for paint, keyboard and accessibility, and may add a menu
+/// target. An older service provides only a title (no speculative state).
+pub struct ThreadRow<'a> {
+    pub key: Key,
+    pub lang: koru_i18n::Lang,
+    pub title: &'a str,
+    pub source: Option<&'a str>,
+    pub activity: Option<&'a koru_ai_core::bots::threads::Row>,
+    pub time: &'a str,
+    pub selected: bool,
+    pub unread: bool,
+}
+
+impl ThreadRow<'_> {
+    pub fn element(self, avatar: Option<El>, menu: Option<El>) -> El {
+        use koru_ai_core::bots::threads::State;
+        use koru_i18n::{Key as Words, fill, t, time::LocaleFormat};
+        let l = self.lang;
+        let r = self.activity;
+        let (status, ink) = match r.map(|r| r.state) {
+            Some(State::NeedsYou) => (t(l, Words::AssignmentNeedsYou), Ink::Accent),
+            Some(State::Working) => (t(l, Words::AssignmentWorking), Ink::Success),
+            Some(State::Quiet) if self.unread => (t(l, Words::ChatsStatusUnread), Ink::Accent),
+            _ => ("", Ink::Secondary),
+        };
+        let mut glyph = icons::CHAT_CIRCLE;
+        let mut parts: Vec<String> = vec![];
+        if let Some(who) = self.source {
+            parts.push(who.into());
+        }
+        if let Some(r) = r {
+            if r.room {
+                glyph = icons::CHATS_CIRCLE;
+                parts.push(t(l, Words::QueueRoom).into());
+            } else if let Some(origin) = &r.origin {
+                glyph = if origin.entity_kind == "task" {
+                    icons::CHECK_SQUARE
+                } else {
+                    icons::FILE
+                };
+                parts.push(
+                    r.page_name
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&origin.title_snapshot)
+                        .to_owned(),
+                );
+            } else if r.kind == "routine" {
+                glyph = icons::CLOCK;
+                parts.push(t(l, Words::BotsRoutine).into());
+            } else if self.source.is_some() && r.kind == "main" {
+                parts.push(t(l, Words::ThreadMain).into());
+            }
+            if r.result_count != 0 {
+                let count = LocaleFormat::for_system(Some(l.tag()), None)
+                    .whole_number_input(r.result_count.min(u32::MAX as u64) as u32);
+                parts.push(fill(
+                    t(
+                        l,
+                        if r.result_count == 1 {
+                            Words::ThreadResult
+                        } else {
+                            Words::ThreadResults
+                        },
+                    ),
+                    &[&count],
+                ));
+            }
+        }
+        if !status.is_empty() {
+            parts.insert(0, status.to_owned());
+        }
+        let detail = parts.join(" · ");
+        let label = [self.title, &detail, self.time]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut labels = col("Thread labels").fill().gap(Space::S0_5).child(
+            text(self.title)
+                .named("Thread title")
+                .role(roles::UI)
+                .weight(FontWeight::SemiBold)
+                .truncate(),
+        );
+        if !detail.is_empty() {
+            labels = labels.child(
+                text(detail)
+                    .named("Thread activity")
+                    .role(roles::META)
+                    .ink(ink)
+                    .truncate(),
+            );
+        }
+        let mut cells = vec![
+            avatar.unwrap_or_else(|| icon(glyph, IconSize::M).decorative().ink(ink)),
+            labels,
+        ];
+        if !self.time.is_empty() {
+            cells.push(
+                text(self.time)
+                    .named("Latest message")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .max_w(Metric::new("THREAD_TIME_MAX", 94.))
+                    .truncate(),
+            );
+        }
+        cells.extend(menu);
+        if l.is_rtl() {
+            cells.reverse();
+        }
+        row("Thread row")
+            .id(self.key)
+            .min_h(Metric::new("THREAD_ROW_MIN", 44.))
+            .pad_x(Space::S1)
+            .pad_y(Space::S1)
+            .gap(Space::S1)
+            .items_center()
+            .radius(Radius::M)
+            .states(&STATES)
+            .selected(self.selected)
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+            .semantics(Role::ListItem)
+            .name_text(label)
+            .children(cells)
+    }
+}
 pub fn name_chip(key: Key, avatar: El, name: &str, label: String, open: bool, rtl: bool) -> El {
     let mut parts = vec![
         avatar,

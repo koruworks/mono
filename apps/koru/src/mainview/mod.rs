@@ -85,6 +85,7 @@ mod canvas_runs;
 pub(crate) mod chat_requests;
 mod chat_status;
 pub(crate) mod chats_window;
+pub(crate) use chat_status::thread_unread;
 mod chrome_debug;
 mod chrome_focus;
 mod closed_tabs;

@@ -53,6 +53,7 @@ enum Forward {
     Request(ChatRequest),
     Chat(RosterBot, ChatId),
     Room(ChatId),
+    Trash(RosterBot, ChatId, String),
     Create,
     Routine(RosterBot),
     Abandon(BotRequestId, String),
@@ -85,6 +86,11 @@ impl MainView {
             Forward::Request(request) => self.handle_chat_request(request),
             Forward::Chat(row, id) => self.open_bot_conversation(row, id),
             Forward::Room(id) => self.open_assignment_pane(id),
+            Forward::Trash(row, chat, title) => {
+                let bot = row.id;
+                self.open_bot_conversation(row, chat)
+                    && self.ask_named_trash(bot, self.tabs().active_tab().id, chat, Some(&title))
+            }
             Forward::Create => self.open_new_bot_dialog(),
             Forward::Routine(row) => {
                 let id = row.id;
@@ -357,9 +363,27 @@ impl Chats {
         {
             return self.open_room(chat);
         }
-        self.visits
+        // Keep an opened assignment's source even if a filtered row on
+        // page two is absent from the new visit's first page.
+        use crate::bots::view::assignment::Header;
+        let workspace = row.home.as_uuid();
+        let header = if self.active.is_none() {
+            self.queue
+                .as_ref()
+                .and_then(|q| q.directory_row(chat.as_uuid()))
+                .and_then(|r| Header::from_thread(r, workspace))
+        } else {
+            self.active_bot()
+                .and_then(|v| v.thread_list().activity.get(&chat))
+                .and_then(|r| Header::from_thread(r, workspace))
+        };
+        let visit = self
+            .visits
             .entry(chat)
             .or_insert_with(|| Visit::Bot(Box::new(BotView::opened_on(&row, chat, None))));
+        if let Visit::Bot(view) = visit {
+            view.set_assignment_header(header);
+        }
         self.select_chat(chat)
     }
     fn select_chat(&mut self, chat: ChatId) -> bool {
@@ -544,6 +568,68 @@ impl Chats {
         }
     }
 
+    fn thread_requests(&mut self) -> bool {
+        use roster::threads::Request;
+        let Some(Visit::Bot(view)) = self.active.and_then(|chat| self.visits.get_mut(&chat)) else {
+            return false;
+        };
+        let (mut changed, request) = self.roster.sync_threads(view);
+        use crate::bots::view::assignment;
+        let chat = view.chat_id();
+        if !view.ranked_threads() || self.roster.writes_blocked() {
+            changed |= view.set_assignment_header(None);
+        } else if let Some(activity) = view.thread_list().activity.get(&chat) {
+            let header = self
+                .scope
+                .and_then(|s| assignment::Header::from_thread(activity, s.workspace.as_uuid()));
+            changed |= view.set_assignment_header(header);
+        }
+        if let Some(assignment::Request::Open(source)) = view.take_assignment_request()
+            && self
+                .scope
+                .is_some_and(|s| s.workspace.as_uuid() == source.workspace.as_uuid())
+        {
+            return self.handle_chat_request(ChatRequest::Page(
+                koru_editor::trigger::DocumentTarget {
+                    document: source.document,
+                    node: Some(source.node),
+                },
+            ));
+        }
+        let title = if let Some(Request::Trash(chat)) = request.as_ref() {
+            view.thread_list().title_of(*chat)
+        } else {
+            None
+        };
+        let row = request
+            .as_ref()
+            .and_then(|_| view.bot())
+            .and_then(|id| self.roster.row(id))
+            .cloned();
+        if self.section == Some(Section::Threads) && view.ranked_threads() {
+            self.set_section(Some(Section::Routines));
+            self.layout();
+            changed = true;
+        }
+        changed
+            | match request {
+                Some(Request::Open(chat)) => row.is_some_and(|row| self.open(row, chat)),
+                Some(Request::Tab(chat)) => {
+                    row.is_some_and(|row| self.forward(Forward::Chat(row, chat)))
+                }
+                Some(Request::Trash(chat)) => row
+                    .zip(title)
+                    .is_some_and(|(row, title)| self.forward(Forward::Trash(row, chat, title))),
+                Some(Request::Origin(target)) => {
+                    self.handle_chat_request(ChatRequest::Page(target))
+                }
+                Some(Request::Room(chat)) => {
+                    self.open_room(chat) || self.forward(Forward::Room(chat))
+                }
+                None => false,
+            }
+    }
+
     fn requests(&mut self) -> bool {
         if self.voice.consent.is_some() {
             return false;
@@ -609,6 +695,9 @@ impl Chats {
             return self.page(page.document.as_uuid());
         }
         if self.menu_requests() {
+            return true;
+        }
+        if self.thread_requests() {
             return true;
         }
         if self.active_bot().is_some_and(BotView::take_chat_context) {

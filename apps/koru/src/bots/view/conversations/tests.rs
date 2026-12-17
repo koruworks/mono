@@ -27,7 +27,11 @@ fn chat(id: ChatId, title: &str, at: i64) -> Chat {
     }
 }
 
-fn page(bot: BotId, rows: &[(ChatId, BotChatPurpose)], more: bool) -> BotChatPage {
+pub(in crate::bots) fn page(
+    bot: BotId,
+    rows: &[(ChatId, BotChatPurpose)],
+    more: bool,
+) -> BotChatPage {
     BotChatPage {
         view: None,
         chats: rows

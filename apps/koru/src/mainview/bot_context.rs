@@ -64,7 +64,11 @@ impl MainView {
         matches!(&tab.view, TabView::Bot(view) if view.context_subject(tab.id).is_some())
     }
     pub(super) fn context_sections(&self) -> Vec<Section> {
-        if self.has_bot_context() {
+        if self.has_bot_context()
+            && matches!(&self.tabs().active_tab().view,TabView::Bot(view) if view.ranked_threads())
+        {
+            vec![Section::Routines, Section::Artifacts]
+        } else if self.has_bot_context() {
             vec![Section::Threads, Section::Routines, Section::Artifacts]
         } else if self.snapshot_target_agrees() {
             Section::visible()
@@ -110,11 +114,17 @@ impl MainView {
             return false;
         }
         if !self.context.is_open() {
-            self.context_view.select(Section::Threads);
+            let first = self.context_sections()[0];
+            self.context_view.select(first);
         }
         self.toggle_context()
     }
     pub(super) fn sync_bot_context(&mut self) -> bool {
+        if self.context_view.section() == Section::Threads
+            && matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.ranked_threads())
+        {
+            self.context_view.select(Section::Routines);
+        }
         let data = self.active_context_library();
         if data.is_some() {
             if !matches!(

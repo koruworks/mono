@@ -176,7 +176,16 @@ impl MainView {
         let TabView::Bot(view) = &self.tabs().active_tab().view else {
             return false;
         };
-        let header = self.assignment_observer.header_view(view);
+        let mut header = self.assignment_observer.header_view(view);
+        if let Some(h) = header.as_mut()
+            && let Some(source) = &h.source
+            && let Some(name) = self
+                .entity_titles
+                .get(&source.document.to_storage())
+                .filter(|name| !name.trim().is_empty())
+        {
+            h.title = view.assignment_title(name);
+        }
         let TabView::Bot(view) = self.active_view() else {
             return false;
         };

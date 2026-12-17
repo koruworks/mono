@@ -220,6 +220,7 @@ pub(crate) const ALL: &[&dyn Widget] = &[
     &actions::ImportanceStory,
     &actions::DateStory,
     &actions::SmallChatStory,
+    &actions::ThreadRowStory,
     &actions::IconButtonStory,
     &actions::ButtonGroupStory,
     &actions::SplitButtonStory,

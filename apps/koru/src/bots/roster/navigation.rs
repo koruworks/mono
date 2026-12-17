@@ -35,6 +35,9 @@ impl BotsRoster {
             .map(|(bot, _)| bot);
         let changed = self.navigation.current != chat || self.selected != bot;
         self.navigation.current = chat;
+        if self.selected != bot {
+            self.threads = Default::default();
+        }
         self.selected = bot;
         if changed {
             self.keep_focus();
@@ -61,7 +64,7 @@ impl BotsRoster {
         let Some(key) = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y)) else {
             return false;
         };
-        if self.room_menu(key, (x, y)) {
+        if self.thread_menu(key) || self.room_menu(key, (x, y)) {
             return true;
         }
         let bot = self

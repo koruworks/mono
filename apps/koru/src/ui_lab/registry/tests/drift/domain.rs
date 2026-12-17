@@ -1941,7 +1941,10 @@ pub(super) const CRATES: &[Crate] = &[
                     "io: the gateway client the list's reader threads share, with its rediscovery and backoff",
                 ),
             ),
-            ("inbox", Module::Records(&["C-CHAT-INBOX"])),
+            (
+                "inbox",
+                Module::Records(&["C-CHAT-INBOX", "C-CHAT-THREAD-ROW"]),
+            ),
             ("input", Module::Records(&["C-CHATS-LIST"])),
             (
                 "reader",

@@ -4,6 +4,7 @@
 //! carries the scope, boot, revision and navigation epoch. A write instead
 //! belongs to an exact card opening and may outlive it.
 mod actions;
+mod directory;
 mod elements;
 mod history;
 pub(crate) mod small;
@@ -15,7 +16,7 @@ mod worker;
 use crate::bots_hub::{Interest, Listener, Problem, Scope, Snapshot};
 use koru_ai_core::{
     ChatId,
-    bots::{BotId, queue::*},
+    bots::{BotId, queue::*, threads},
 };
 use koru_ai_wire::{bot_routines as routine, bot_threads as thread};
 use koru_draw::{
@@ -231,6 +232,9 @@ pub(crate) enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Tab(Option<threads::Tab>),
+    Conversation(Uuid),
+    MoreThreads,
     ViewHistory,
     Return,
     History(history::Move),
@@ -281,6 +285,7 @@ enum Menu {
 }
 
 pub(crate) struct QueueView {
+    directory: Option<directory::Directory>,
     history: Option<history::History>,
     owner: Uuid,
     zone: koru_time_zone::SystemZone,
@@ -353,6 +358,7 @@ impl QueueView {
     ) -> Self {
         let session = sessions.get(scope);
         Self {
+            directory: None,
             history: None,
             owner: Uuid::new_v4(),
             zone,
@@ -452,6 +458,9 @@ impl QueueView {
             self.listener = None;
             self.deadline = None;
             if scope.is_none() {
+                if self.directory.take().is_some() {
+                    self.inputs.clear();
+                }
                 self.history = None;
                 self.snapshot = None;
                 self.current = None;
@@ -459,7 +468,12 @@ impl QueueView {
                 self.reset_controls();
             }
         } else if self.listener.is_none() {
-            self.listener = Listener::listen(self.scope, Interest::List);
+            let interest = if self.root.is_none() && self.attached.is_none() {
+                Interest::Directory
+            } else {
+                Interest::List
+            };
+            self.listener = Listener::listen(self.scope, interest);
             self.deadline = Some(Instant::now());
         }
         changed
@@ -550,6 +564,7 @@ impl QueueView {
             Fault::Problem(problem) => {
                 self.problem = Some(problem);
                 if matches!(problem, Problem::Denied | Problem::Update) {
+                    self.directory = None;
                     self.history = None;
                     self.current = None;
                     self.inputs.clear();
@@ -601,6 +616,9 @@ impl QueueView {
                 self.epoch += 1;
                 self.fail(Fault::Problem(problem));
             } else {
+                if self.directory.is_some() {
+                    self.rebase_directory();
+                }
                 if !self.supports_history() {
                     self.history = None;
                 }
@@ -631,7 +649,9 @@ impl QueueView {
         if self.dirty
             && !self.reading
             && self.problem.is_none()
-            && let Some(job) = if let Some(history) = &self.history {
+            && let Some(job) = if self.directory.is_some() {
+                self.directory_job()
+            } else if let Some(history) = &self.history {
                 self.stamp().map(|stamp| {
                     Job::History(history.ask(self.scope, self.epoch, stamp, &self.zone))
                 })
@@ -659,6 +679,21 @@ impl QueueView {
 
     fn receive(&mut self, reply: Reply) {
         match reply {
+            Reply::Threads(scope, epoch, stamp, result) => {
+                self.reading = false;
+                if scope != self.scope
+                    || self.epoch != epoch
+                    || self.stamp() != Some(stamp)
+                    || self.directory.is_none()
+                {
+                    return;
+                }
+                match result.and_then(|page| self.directory_received(page)) {
+                    Ok(()) => {}
+                    Err(Fault::Refused) => self.fail(Fault::Problem(Problem::Offline)),
+                    Err(error) => self.fail(error),
+                }
+            }
             Reply::History(scope, epoch, stamp, result) => {
                 self.reading = false;
                 if scope != self.scope || self.epoch != epoch || self.stamp() != Some(stamp) {

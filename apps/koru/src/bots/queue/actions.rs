@@ -137,6 +137,10 @@ impl QueueView {
     }
 
     pub(super) fn input_changed(&mut self, index: usize) {
+        if self.directory.is_some() {
+            self.search_directory();
+            return;
+        }
         let mut draft = self.draft();
         draft
             .values
@@ -559,6 +563,9 @@ impl QueueView {
             return false;
         }
         match action {
+            Action::Tab(tab) => return self.change_tab(tab),
+            Action::Conversation(id) => return self.open_directory_row(id),
+            Action::MoreThreads => return self.more_threads(),
             Action::Return => self.target = Some(Target::Return),
             Action::ViewHistory => return self.view_history(),
             Action::Importance

@@ -477,12 +477,14 @@ fn progress(stamp: Stamp, previous: Option<Cursor>, next: Option<Cursor>) -> boo
 }
 
 pub(super) enum Job {
+    Threads(Scope, u64, Stamp, threads::Threads),
     Read(Read),
     History(history::Ask),
     Write(Scope, Pending),
     Copy(Scope, CardId, String),
 }
 pub(super) enum Reply {
+    Threads(Scope, u64, Stamp, Result<threads::Page>),
     History(Scope, u64, Stamp, Result<history::Data>),
     List(Scope, u64, Stamp, Result<Answer>),
     Receipt(Scope, Pending, Result<()>),
@@ -516,6 +518,19 @@ impl Worker {
                         });
                         let api = service.as_ref().map_err(|error| *error);
                         let reply = match job {
+                            Job::Threads(scope, epoch, stamp, ask) => Reply::Threads(
+                                scope,
+                                epoch,
+                                stamp,
+                                api.and_then(|s| {
+                                    let t::Response::Threads { page } =
+                                        s.thread(&t::Command::Threads(ask))?
+                                    else {
+                                        return Err(Fault::Refused);
+                                    };
+                                    Ok(page)
+                                }),
+                            ),
                             Job::History(ask) => Reply::History(
                                 ask.scope,
                                 ask.epoch,
@@ -537,6 +552,7 @@ impl Worker {
                         if matches!(
                             &reply,
                             Reply::History(_, _, _, Ok(_))
+                                | Reply::Threads(_, _, _, Ok(_))
                                 | Reply::List(_, _, _, Ok(_))
                                 | Reply::Receipt(_, _, Ok(()))
                         ) {

@@ -60,6 +60,7 @@ pub(crate) struct Page {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Data {
+    pub ranked: bool,
     pub tab: u64,
     pub instance: u64,
     pub revision: u64,
@@ -101,6 +102,7 @@ impl BotView {
             return None;
         }
         Some(Data {
+            ranked: self.ranked_threads(),
             tab,
             instance: self.context_instance,
             revision: bot.revision,
@@ -409,12 +411,11 @@ impl Surface {
         let Some(data) = &self.data else {
             return Vec::new();
         };
-        let mut keys = vec![
-            CHAT_MENU,
-            THREADS_SECTION,
-            ROUTINES_SECTION,
-            ARTIFACTS_SECTION,
-        ];
+        let mut keys = vec![CHAT_MENU];
+        if !data.ranked {
+            keys.push(THREADS_SECTION);
+        }
+        keys.extend([ROUTINES_SECTION, ARTIFACTS_SECTION]);
         if data.section == Section::Threads {
             keys.extend(
                 data.threads
@@ -452,7 +453,7 @@ impl Surface {
         if key == CHAT_MENU {
             return Some(Action::ChatMenu);
         }
-        if key == THREADS_SECTION {
+        if key == THREADS_SECTION && !data.ranked {
             return Some(Action::Section(Section::Threads));
         }
         if key == ARTIFACTS_SECTION {
@@ -774,19 +775,44 @@ impl Surface {
         } else {
             self.artifacts_content(engine, data)
         };
-        let labels = [
-            t(data.lang, Words::BotThreads).to_owned(),
-            t(data.lang, Words::BotsRoutines).to_owned(),
-            t(data.lang, Words::ArtifactsTitle).to_owned(),
-        ];
-        let section_keys = [THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION];
+        if data.ranked {
+            self.sections(
+                engine,
+                data,
+                content,
+                [ROUTINES_SECTION, ARTIFACTS_SECTION],
+                [Words::BotsRoutines, Words::ArtifactsTitle],
+            )
+        } else {
+            self.sections(
+                engine,
+                data,
+                content,
+                [THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION],
+                [
+                    Words::BotThreads,
+                    Words::BotsRoutines,
+                    Words::ArtifactsTitle,
+                ],
+            )
+        }
+    }
+    fn sections<const N: usize>(
+        &self,
+        engine: &mut TextEngine,
+        data: &Data,
+        content: El,
+        section_keys: [Key; N],
+        words: [Words; N],
+    ) -> (El, Frame) {
+        let labels = words.map(|key| t(data.lang, key).to_owned());
         // Keep the full accessible names even where a translated label is
         // wider than its share of the track.
         let width = self.area.w - 2. * Space::S3.px(koru_draw::theme::Profile::Desktop);
         let natural =
             koru_ui::segmented::Segmented::width(engine, &labels.each_ref().map(String::as_str));
         let visible = if natural > width {
-            let label_width = (width - 2. * koru_ui::segmented::Segmented::INSET) / 3.
+            let label_width = (width - 2. * koru_ui::segmented::Segmented::INSET) / N as f32
                 - 2. * koru_ui::segmented::Segmented::PAD_X;
             labels.each_ref().map(|label| {
                 engine
@@ -798,8 +824,8 @@ impl Surface {
         };
         let selected = match data.section {
             Section::Threads => 0,
-            Section::Routines => 1,
-            _ => 2,
+            Section::Routines => N - 2,
+            _ => N - 1,
         };
         let selector = leaf(
             "Bot context sections",

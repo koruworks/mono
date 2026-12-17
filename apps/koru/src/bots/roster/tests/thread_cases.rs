@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::bots::roster::threads as lane;
+use crate::bots::{BotView, view::conversations::tests::page};
+use koru_ai_core::{
+    ChatId,
+    bots::{
+        BotChatPage, BotChatPurpose,
+        queue::Stamp,
+        references::ReferenceOrigin,
+        threads::{self as ranked, State},
+    },
+};
+use uuid::Uuid;
+use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
+
+fn access(r: &mut BotsRoster, rev: u64, progress: u64) -> Stamp {
+    let snapshot = std::sync::Arc::get_mut(r.snapshot.as_mut().unwrap()).unwrap();
+    let rows = snapshot.waiting.as_mut().unwrap();
+    rows.stamp.assign_summary_rev = rev;
+    let stamp = rows.stamp;
+    snapshot.progress = Some(ranked::Page {
+        stamp,
+        total: progress,
+        in_progress: progress,
+        selection: Uuid::nil(),
+        items: vec![],
+        next: None,
+    });
+    stamp
+}
+
+fn controls(r: &BotsRoster, name: &str) -> Vec<Key> {
+    r.thread_keys()
+        .into_iter()
+        .filter(|k| k.part == name)
+        .collect()
+}
+fn control(r: &BotsRoster, name: &str) -> Key {
+    assert_eq!(controls(r, name).len(), 1, "{name}");
+    controls(r, name)[0]
+}
+fn activate(r: &mut BotsRoster, name: &str) {
+    let key = control(r, name);
+    assert!(r.press_key(key), "{name}");
+}
+
+fn ranked_page(b: &Bot, stamp: Stamp, ids: &[ChatId], assigned: ChatId) -> BotChatPage {
+    let mut result = page(
+        b.id,
+        &ids.iter()
+            .map(|&id| {
+                (
+                    id,
+                    if id == b.main_chat {
+                        BotChatPurpose::Main
+                    } else {
+                        BotChatPurpose::Additional
+                    },
+                )
+            })
+            .collect::<Vec<_>>(),
+        false,
+    );
+    result.view = Some(ranked::RankedPage {
+        stamp,
+        selection: Uuid::from_u128(20),
+        total: ids.len() as u64,
+        next: None,
+    });
+    for (n, c) in result.chats.iter_mut().enumerate() {
+        let id = c.chat.id;
+        let linked = id == assigned;
+        if linked {
+            c.chat.title = "Weekly research".into();
+        }
+        c.activity = Some(ranked::Row {
+            thread: id.as_uuid(),
+            bot: Some(b.id.as_uuid()),
+            room: false,
+            kind: if id == b.main_chat { "main" } else { "chat" }.into(),
+            state: if id != b.main_chat && stamp.assign_summary_rev == 1 {
+                State::NeedsYou
+            } else {
+                State::Quiet
+            },
+            activity_ms: 10000 - n as i64,
+            result_count: 0,
+            title: c.chat.title.clone(),
+            newest_reply: None,
+            origin: linked.then(|| ReferenceOrigin {
+                entity_kind: "document".into(),
+                workspace_id: b.home_workspace.as_uuid(),
+                document_id: Some(Uuid::from_u128(42)),
+                node_id: Some(Uuid::from_u128(43)),
+                title_snapshot: "Older title".into(),
+            }),
+            page_name: linked.then(|| "Current page title".into()),
+        });
+    }
+    result
+}
+
+impl BotsRoster {
+    pub(crate) fn thread_fixture(&mut self, view: &mut BotView, b: &Bot, assigned: ChatId) {
+        self.set_lang(Lang::En);
+        self.set_shown(true);
+        self.set_current_conversation(Some((b.id, b.main_chat)));
+        view.know_bot_for_test(b.clone());
+        let stamp = access(self, 1, 2);
+        self.sync_threads(view);
+        view.listed_for_test(ranked_page(b, stamp, &[b.main_chat, assigned], assigned));
+        self.sync_threads(view);
+    }
+}
+
+fn host(b: &Bot, other: &Bot) -> (BotsRoster, BotView) {
+    let mut r = BotsRoster::default();
+    r.inbox_fixture(
+        b.home_workspace,
+        vec![],
+        vec![],
+        vec![b.clone(), other.clone()],
+        0,
+    );
+    r.set_lang(Lang::En);
+    r.set_shown(true);
+    r.set_current_conversation(Some((b.id, b.main_chat)));
+    let mut view = BotView::opened(r.row(b.id).unwrap());
+    view.know_bot_for_test(b.clone());
+    (r, view)
+}
+
+#[test]
+fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let assignment = ChatId::new();
+    let ids = [
+        b.main_chat,
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+        assignment,
+    ];
+    let mut pair = [host(&b, &other), host(&b, &other)];
+    for (r, v) in &mut pair {
+        let stamp = access(r, 1, 3);
+        r.sync_threads(v);
+        v.listed_for_test(ranked_page(&b, stamp, &ids, assignment));
+        r.sync_threads(v);
+        let old = controls(r, lane::ROW);
+        assert_eq!(old.len(), 4);
+        assert_eq!(r.progress_label().as_deref(), Some("3 in progress"));
+        let frame = frame_of(r);
+        assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+        assert!(
+            matches!(frame.node(control(r,"thread-all")).unwrap().label.as_ref(),Some(Name::Text(label)) if label=="All 5 threads")
+        );
+        activate(r, "thread-all");
+        assert_eq!(r.focus(), Some(control(r, lane::SEARCH)));
+        let mut engine = TextEngine::new();
+        assert!(r.search_key(
+            &mut engine,
+            &Input::Character("research".into()),
+            Some("research"),
+            ModifiersState::empty()
+        ));
+        assert!(!r.press_key(old[0]));
+        r.sync_threads(v);
+        let Some(Command::ListChats {
+            seq,
+            view: Some(ask),
+            ..
+        }) = v.thread_list().read()
+        else {
+            panic!("missing ranked read")
+        };
+        assert_eq!(ask.search, "research");
+        activate(r, "thread-assigned");
+        r.sync_threads(v);
+        assert!(v.thread_list().read().is_none(), "only one in-flight read");
+        v.thread_list()
+            .answer(seq, b.id, Ok(ranked_page(&b, stamp, &ids, assignment)));
+        let Some(Command::ListChats {
+            seq,
+            view: Some(ask),
+            ..
+        }) = v.thread_list().read()
+        else {
+            panic!("missing filter")
+        };
+        assert_eq!(ask.filter, ranked::Filter::Assigned);
+        assert_eq!(ask.search, "research");
+        v.thread_list().answer(
+            seq,
+            b.id,
+            Ok(ranked_page(&b, stamp, &[assignment], assignment)),
+        );
+        assert!(
+            !v.thread_list().main_missing(),
+            "filtered absence isn't Trash"
+        );
+        r.sync_threads(v);
+        let row = control(r, lane::ROW);
+        let frame = frame_of(r);
+        assert!(
+            matches!(frame.node(row).unwrap().label.as_ref(),Some(Name::Text(label)) if label.contains("Current page title") && label.contains(t(Lang::En,Words::AssignmentNeedsYou)))
+        );
+        assert!(r.thread_menu(row));
+        assert!(r.focus().is_some_and(|k| k.part == "thread-here"));
+        activate(r, "thread-origin");
+        let (_, target) = r.sync_threads(v);
+        assert!(
+            matches!(target,Some(lane::Request::Origin(target)) if target.document.as_uuid()==Uuid::from_u128(42) && target.node.unwrap().as_uuid()==Uuid::from_u128(43))
+        );
+        assert_eq!(r.focus(), Some(row));
+        assert!(r.thread_menu(row));
+        activate(r, "thread-tab");
+        assert_eq!(r.sync_threads(v).1, Some(lane::Request::Tab(assignment)));
+        assert!(r.thread_menu(row));
+        activate(r, "thread-rename");
+        assert!(
+            r.thread_value(control(r, lane::RENAME))
+                .is_some_and(|s| s == "Weekly research")
+        );
+        assert!(r.key(Press::Escape));
+        assert_eq!(r.focus(), Some(row));
+        assert!(r.thread_menu(row));
+    }
+    for (r, v) in &mut pair {
+        let stale = control(r, "thread-trash");
+        let next = access(r, 2, 0);
+        r.sync_threads(v);
+        assert!(!r.press_key(stale));
+        assert!(r.progress_label().is_none());
+        v.listed_for_test(ranked_page(&b, next, &[assignment], assignment));
+        r.sync_threads(v);
+        let row = control(r, lane::ROW);
+        let frame = frame_of(r);
+        assert!(
+            matches!(frame.node(row).unwrap().label.as_ref(),Some(Name::Text(label)) if !label.contains(t(Lang::En,Words::AssignmentNeedsYou)))
+        );
+        assert!(r.press_key(row));
+        assert_eq!(r.sync_threads(v).1, Some(lane::Request::Open(assignment)));
+        assert!(r.key(Press::Escape));
+        assert_eq!(r.focus(), Some(row_key(b.id)));
+        r.set_current_conversation(Some((other.id, other.main_chat)));
+        assert!(r.thread_keys().is_empty());
+        assert!(!r.press_key(row));
+    }
+}
+
+#[test]
+fn old_service_gets_legacy_order_without_the_search_filters_or_state() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut r, mut v) = host(&b, &other);
+    r.sync_threads(&mut v);
+    let Some(Command::ListChats {
+        seq,
+        view: None,
+        cursor: None,
+        ..
+    }) = v.thread_list().read()
+    else {
+        panic!("legacy shape")
+    };
+    let data = page(
+        b.id,
+        &[
+            (b.main_chat, BotChatPurpose::Main),
+            (ChatId::new(), BotChatPurpose::Additional),
+        ],
+        true,
+    );
+    v.thread_list().answer(seq, b.id, Ok(data));
+    r.sync_threads(&mut v);
+    activate(&mut r, "thread-all");
+    let frame = frame_of(&r);
+    assert!(controls(&r, lane::SEARCH).is_empty() && controls(&r, "thread-assigned").is_empty());
+    let first = controls(&r, lane::ROW)[0];
+    assert!(
+        matches!(frame.node(first).unwrap().label.as_ref(),Some(Name::Text(label)) if label.contains("Conversation 0"))
+    );
+    assert!(r.press_key(first));
+    assert_eq!(
+        r.sync_threads(&mut v).1,
+        Some(lane::Request::Open(b.main_chat))
+    );
+    assert!(frame.node(control(&r, "thread-more")).is_some());
+    assert!(r.search_key(
+        &mut TextEngine::new(),
+        &Input::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty()
+    ));
+}

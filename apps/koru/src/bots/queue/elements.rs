@@ -240,6 +240,10 @@ impl Page<'_> {
     // other arbitrary user text retain wrapping rows.
     fn action(&mut self, a: Action, label: String) -> (El, f32) {
         let style = match a {
+            Action::Tab(tab) if self.view.directory.as_ref().map(|d| d.tab) == tab => {
+                ActionStyle::Primary
+            }
+            Action::Tab(_) => ActionStyle::Ghost,
             Action::Start
             | Action::Continue
             | Action::RetryStart
@@ -315,7 +319,11 @@ impl Page<'_> {
         let a = Action::Input(i);
         let focused = self.view.focus == Some(a);
         leaf(
-            "Card answer",
+            if self.view.directory.is_some() {
+                "Thread search"
+            } else {
+                "Card answer"
+            },
             TextInputLeaf {
                 input: self.view.inputs[i].clone(),
                 style: InputStyle::form(focused),
@@ -1111,10 +1119,37 @@ impl Page<'_> {
             page = page.child(heading);
         }
         let label = format!("{} · {}", t(l, AssignmentNeedsYou), number(l, total(count)));
-        let tab = title(label.clone())
-            .id(Id::surface("waiting", "heading"))
-            .semantics(Role::Heading)
-            .name_text(label);
+        let tab = if let Some(progress) = self.view.progress().filter(|_| self.view.seek.is_none())
+        {
+            let tabs = self.actions(
+                "Thread tabs",
+                vec![
+                    (Action::Tab(None), label),
+                    (
+                        Action::Tab(Some(threads::Tab::InProgress)),
+                        format!(
+                            "{} · {}",
+                            t(l, ThreadProgress),
+                            number(l, progress.in_progress)
+                        ),
+                    ),
+                    (Action::Tab(Some(threads::Tab::All)), t(l, QueueAll).into()),
+                ],
+            );
+            if self.view.directory.is_some() || total(count) == 0 {
+                return page.child(tabs);
+            }
+            return page.child(tabs).child(note(format!(
+                "{} · {}",
+                fill(t(l, QueueAnswer), &[&number(l, count.to_answer)]),
+                fill(t(l, QueueRead), &[&number(l, count.to_read)])
+            )));
+        } else {
+            title(label.clone())
+                .id(Id::surface("waiting", "heading"))
+                .semantics(Role::Heading)
+                .name_text(label)
+        };
         if total(count) == 0 {
             return page.child(tab);
         }
@@ -1128,6 +1163,91 @@ impl Page<'_> {
         } else {
             page.child(col("Waiting counts").gap(Space::S1).child(tab).child(split))
         }
+    }
+    fn threads(&mut self, d: &directory::Directory) -> El {
+        let l = self.lang;
+        let v = self.view;
+        let count = v.snapshot.as_ref().and_then(|s| s.waiting.as_ref()).map_or(
+            Count {
+                to_answer: 0,
+                to_read: 0,
+            },
+            |r| r.total,
+        );
+        let mut body = col("Workspace threads")
+            .gap(Space::S2)
+            .child(self.list_header(count, false))
+            .child(self.field(0, t(l, ThreadSearch)));
+        if let Some(page) = &d.page {
+            if page.items.is_empty() {
+                body = body.child(note(t(
+                    l,
+                    if d.tab == threads::Tab::InProgress
+                        && v.inputs[0].borrow().raw_text().trim().is_empty()
+                    {
+                        ThreadIdle
+                    } else {
+                        ThreadNone
+                    },
+                )));
+            }
+            for item in &page.items {
+                let bot = v
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.bots.iter().find(|b| Some(b.id.as_uuid()) == item.bot));
+                let face = if item.room {
+                    self.room_faces(item.thread, 36)
+                        .map(|faces| leaf("Room faces", faces).decorative())
+                } else {
+                    bot.map(|b| {
+                        leaf(
+                            "Thread Bot",
+                            FaceLeaf::still(b.avatar(), &b.config.name, FACE),
+                        )
+                        .decorative()
+                    })
+                };
+                let title =
+                    if item.title.trim().is_empty() || item.title == koru_ai_core::NEW_CHAT_TITLE {
+                        t(
+                            l,
+                            if item.kind == "main" {
+                                ThreadMain
+                            } else {
+                                ChatsNew
+                            },
+                        )
+                    } else {
+                        &item.title
+                    };
+                let time = if item.activity_ms > 0 {
+                    date(l, &v.zone, item.activity_ms)
+                } else {
+                    String::new()
+                };
+                body = body.child(
+                    koru_chats_ui::inbox::ThreadRow {
+                        key: self.id(Action::Conversation(item.thread)),
+                        lang: l,
+                        title,
+                        source: bot.map(|b| b.config.name.as_str()),
+                        time: &time,
+                        activity: Some(item),
+                        selected: false,
+                        unread: crate::mainview::thread_unread(item, false),
+                    }
+                    .element(face, None),
+                );
+            }
+            if page.next.is_some() && !v.reading && !v.dirty {
+                body = body.child(self.button(Action::MoreThreads, t(l, BotsMoreConversations)));
+            }
+        }
+        if v.problem.is_none() && (d.page.is_none() || v.reading) {
+            body = body.child(note(t(l, BotsLoading)));
+        }
+        body
     }
     fn tree(&mut self) -> El {
         let v = self.view;
@@ -1151,6 +1271,9 @@ impl Page<'_> {
             if problem != Problem::Offline {
                 return page;
             }
+        }
+        if let Some(d) = &v.directory {
+            return page.child(self.threads(d));
         }
         if let Some(history) = &v.history {
             return page.child(self.history(history));

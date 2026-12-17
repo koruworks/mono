@@ -20,6 +20,9 @@ impl QueueView {
         let mut r = Revision::new();
         r.uuid(self.owner)
             .str(&format!("{}/{action:?}", self.opening));
+        if matches!(action, Action::Conversation(_) | Action::MoreThreads) {
+            r.u64(self.epoch);
+        }
         Id::model(r.finish().into(), "waiting-control")
     }
     fn instance(&self, key: Id) -> u64 {
@@ -46,6 +49,9 @@ impl QueueView {
     }
     pub(crate) fn field_value(&self, id: u64) -> Option<String> {
         let index = self.field_index(id)?;
+        if self.directory.is_some() {
+            return Some(self.inputs.get(index)?.borrow().value());
+        }
         let item = &self.current.as_ref()?.card.item;
         let secret = matches!(item.question.as_ref().map(|q|&q.prompt),Some(thread::Prompt::Questions{questions,..}) if questions.get(index)?.secret);
         Some(if secret {
@@ -213,7 +219,10 @@ impl View for QueueView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
-        if let Some((i, _)) = self.focused_field() {
+        if let Some(Action::Input(i)) = self.focus
+            && i < self.inputs.len()
+            && (self.directory.is_some() || self.focused_field().is_some())
+        {
             let handled = self.inputs[i]
                 .borrow_mut()
                 .key(&mut self.engine, key, text, mods);
@@ -250,6 +259,9 @@ impl View for QueueView {
                 self.step(mods.shift_key() || matches!(key, Input::Named(NamedKey::ArrowUp)))
             }
             Input::Named(NamedKey::Escape) if self.menu.is_some() => self.activate(Action::Cancel),
+            Input::Named(NamedKey::Escape) if self.directory.is_some() => {
+                self.activate(Action::Tab(None))
+            }
             Input::Named(NamedKey::Escape) if self.current.is_some() || self.filter.is_some() => {
                 self.activate(Action::Back)
             }
@@ -364,7 +376,12 @@ impl View for QueueView {
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         };
         self.scroll = (self.scroll - dy).max(0.);
-        if !self.reading && !self.dirty && self.current.is_none() && self.menu.is_none() {
+        if self.directory.is_none()
+            && !self.reading
+            && !self.dirty
+            && self.current.is_none()
+            && self.menu.is_none()
+        {
             if self.more
                 && dy < 0.
                 && self

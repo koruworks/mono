@@ -23,6 +23,10 @@ pub(crate) const SHOW: Key = Key::surface(SURFACE, "show-all-chats");
 pub(crate) const INFO: Key = Key::surface(SURFACE, "hidden-chats");
 pub(crate) const PARTS: [Key; 8] = [ALL, BOTS, ROOMS, SEARCH, UNREAD, FIELD, SHOW, INFO];
 pub(crate) const ROOM_PART: &str = "room-chat";
+pub(super) fn thread_number(l: koru_i18n::Lang, n: u64) -> String {
+    koru_i18n::time::LocaleFormat::for_system(Some(l.tag()), None)
+        .whole_number_input(n.min(u32::MAX as u64) as u32)
+}
 pub(crate) fn room_key(id: Uuid) -> Key {
     Key::model(id.as_u128(), ROOM_PART)
 }
@@ -59,6 +63,27 @@ struct Selection<'a> {
 }
 
 impl BotsRoster {
+    pub(super) fn progress_label(&self) -> Option<String> {
+        let n = self.snapshot.as_ref()?.progress.as_ref()?.in_progress;
+        (n != 0).then(|| {
+            koru_i18n::fill(
+                t(self.lang, Words::ThreadProgressCount),
+                &[&thread_number(self.lang, n)],
+            )
+        })
+    }
+    pub(crate) fn queue_label(&self) -> String {
+        let mut label = format!(
+            "{} · {}",
+            t(self.lang, Words::QueueAllThreads),
+            thread_number(self.lang, self.waiting_count().unwrap_or_default())
+        );
+        if let Some(line) = self.progress_label() {
+            label.push_str(" · ");
+            label.push_str(&line);
+        }
+        label
+    }
     pub(crate) fn rooms(&self) -> &[RoomThread] {
         self.snapshot.as_ref().map_or(&[], |s| s.rooms.as_slice())
     }
@@ -124,7 +149,7 @@ impl BotsRoster {
         else {
             return false;
         };
-        if self.room_menu(key, (r.x, r.y + r.h)) {
+        if self.thread_menu(key) || self.room_menu(key, (r.x, r.y + r.h)) {
             return true;
         }
         if matches!(key.part, ROW_PART | "bot-more") {
@@ -197,6 +222,10 @@ impl BotsRoster {
         f.searching() || f.unread || f.kind != Kind::All
     }
     pub(super) fn chat_stops(&self, stops: &mut Vec<Key>) {
+        if self.lane_expanded() {
+            stops.extend(self.thread_keys());
+            return;
+        }
         if self.snapshot.is_some() && !self.inbox.rail.get() {
             stops.extend([ALL, BOTS, ROOMS, SEARCH, UNREAD]);
             if self.inbox.input.is_some() {
@@ -206,7 +235,12 @@ impl BotsRoster {
         for item in self.selection().items {
             match item {
                 Item::Bot(b) if self.inbox.rail.get() => stops.push(row_key(b.id)),
-                Item::Bot(b) => stops.extend([row_key(b.id), more_key(b.id)]),
+                Item::Bot(b) => {
+                    stops.extend([row_key(b.id), more_key(b.id)]);
+                    if Some(b.id) == self.selected {
+                        stops.extend(self.thread_keys());
+                    }
+                }
                 Item::Room(r) => stops.push(room_key(r.thread)),
             }
         }
@@ -226,6 +260,12 @@ impl BotsRoster {
 
     pub(super) fn press_chat(&mut self, key: Key) -> bool {
         if self.snapshot.is_none() {
+            return false;
+        }
+        if key.part.starts_with("thread-") {
+            return self.press_thread(key);
+        }
+        if self.lane_expanded() {
             return false;
         }
         if key.part == ROOM_PART {
@@ -278,6 +318,9 @@ impl BotsRoster {
         if self.snapshot.is_none() || self.focus.is_none() || self.inbox.rail.get() {
             return false;
         }
+        if let Some(answer) = self.thread_key(engine, key, text, mods) {
+            return answer;
+        }
         if self.inbox.input.is_some() && matches!(key, Input::Named(NamedKey::Escape)) {
             return self.press_chat(SEARCH);
         }
@@ -325,7 +368,13 @@ impl BotsRoster {
             .unwrap_or_default()
     }
 
-    fn filter_control(&self, key: Key, words: Words, selected: bool, glyph: Option<char>) -> El {
+    pub(super) fn filter_control(
+        &self,
+        key: Key,
+        words: Words,
+        selected: bool,
+        glyph: Option<char>,
+    ) -> El {
         let label = t(self.lang, words);
         let mut e = row("Chat filter")
             .id(key)
@@ -515,14 +564,23 @@ impl BotsRoster {
 
     pub(super) fn chat_rows(&self) -> Vec<El> {
         let visible = self.selection();
-        let mut rows: Vec<_> = visible
-            .items
-            .iter()
-            .map(|item| match item {
-                Item::Bot(b) => self.bot_row(b),
-                Item::Room(r) => self.room_row(r, false),
-            })
-            .collect();
+        let mut rows = Vec::new();
+        for item in &visible.items {
+            match item {
+                Item::Bot(b) => {
+                    rows.push(self.bot_row(b));
+                    if self.selected == Some(b.id) && self.lane_shown() {
+                        rows.push(
+                            col("Open Bot threads")
+                                .pad_x(Space::S2)
+                                .gap(Space::S0_5)
+                                .children(self.thread_rows()),
+                        );
+                    }
+                }
+                Item::Room(r) => rows.push(self.room_row(r, false)),
+            }
+        }
         if self.inbox.filters.unread {
             let count = koru_i18n::time::LocaleFormat::for_system(Some(self.lang.tag()), None)
                 .whole_number_input(visible.hidden.min(u32::MAX as usize) as u32);
@@ -561,7 +619,12 @@ impl BotsRoster {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.snapshot.is_some().hash(&mut h);
+        self.snapshot
+            .as_ref()
+            .and_then(|s| s.progress.as_ref().map(|p| p.in_progress))
+            .hash(&mut h);
         self.inbox.filters.hash(&mut h);
+        self.thread_revision().hash(&mut h);
         for bot in &self.bots {
             self.navigation.unread.contains(&bot.id).hash(&mut h);
         }

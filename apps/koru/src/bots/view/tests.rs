@@ -67,7 +67,18 @@ fn assignment_header_keyboard_pointer_accessibility_and_narrow_bounds_share_one_
                 assert!(f.view.conversation_area(frame).y >= rect.y + rect.h - 0.5);
             });
         }
+        // The name chip now precedes the repair actions. Keep keyboard
+        // access to both the picker and repair in visual order.
         assert!(f.view.focus_header());
+        assert_eq!(f.view.focus, Some(list::CONVERSATIONS_BUTTON));
+        assert_eq!(
+            f.view.region_key(
+                &named(winit::keyboard::NamedKey::Tab),
+                None,
+                ModifiersState::empty()
+            ),
+            Some(true)
+        );
         assert_eq!(f.view.focus, Some(repair));
         assert_eq!(
             f.view.region_key(

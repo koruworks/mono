@@ -193,7 +193,7 @@ fn every_widget_story_is_drawn_pressed_and_published_from_one_geometry() {
 }
 
 #[test]
-fn importance_and_sparse_calendar_samples_use_shared_controls_in_both_themes() {
+fn thread_rows_importance_and_sparse_calendar_use_shared_controls_in_both_themes() {
     let _theme = crate::tests::lock_theme();
     use koru_draw::theme::themes;
     struct Restore(&'static themes::Theme);
@@ -206,6 +206,17 @@ fn importance_and_sparse_calendar_samples_use_shared_controls_in_both_themes() {
     english(|| {
         for theme in [&themes::LIGHT_THEME, &themes::DARK_THEME] {
             themes::set_active(theme);
+            let (mut lab, mut engine) = staged(registry::THREAD_ROW_STORY);
+            let parts = &lab.laid.as_ref().unwrap().parts;
+            assert_eq!(parts.len(), 6);
+            assert!(parts[1].name.contains("Needs you"));
+            assert!(parts[5].name.contains("2 results"));
+            assert_sound(&lab, "Narrow thread rows");
+            assert!(click_part(&mut lab, &mut engine, "Working"));
+            assert!(result(&lab).contains("Working"));
+            assert!(lab.story.as_mut().unwrap().step(Control::Size, true));
+            draw(&mut lab, &mut engine, SIZE);
+            assert_sound(&lab, "Wide thread rows");
             let (mut lab, mut engine) = staged(registry::IMPORTANCE_STORY);
             let parts = &lab.laid.as_ref().unwrap().parts;
             assert!(parts[0].name.contains("First in your queue."));

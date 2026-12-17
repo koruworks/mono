@@ -241,7 +241,12 @@ impl Reader for Gateway {
         })
     }
 
-    fn summary(&mut self, scope: Scope, clock: Clock) -> Result<Snapshot, Problem> {
+    fn summary(
+        &mut self,
+        scope: Scope,
+        clock: Clock,
+        directory: bool,
+    ) -> Result<Snapshot, Problem> {
         self.with(|client| {
             let workspace = scope.workspace;
             let bots = link::roster(client, workspace)?;
@@ -289,7 +294,28 @@ impl Reader for Gateway {
             } else {
                 None
             };
+            let progress = if directory {
+                use koru_ai_core::bots::threads::{Tab, Threads};
+                use koru_api_client::bot_threads::{Command, Response};
+                let Response::Threads { page } = client
+                    .ai()
+                    .bot_thread(&Command::Threads(Threads {
+                        workspace,
+                        include_global: false,
+                        tab: Tab::InProgress,
+                        search: String::new(),
+                        cursor: None,
+                    }))
+                    .map_err(|e| Problem::from(link::Failure::Refused(e.code)))?
+                else {
+                    return Err(Problem::Offline);
+                };
+                Some(page)
+            } else {
+                None
+            };
             Ok(Snapshot {
+                progress,
                 features: clock.features,
                 bots,
                 activity,

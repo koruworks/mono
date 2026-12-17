@@ -243,6 +243,16 @@ impl MainView {
         tab: u64,
         chat: koru_ai_ui::ChatId,
     ) -> bool {
+        self.ask_named_trash(bot, tab, chat, None)
+    }
+
+    pub(super) fn ask_named_trash(
+        &mut self,
+        bot: BotId,
+        tab: u64,
+        chat: koru_ai_ui::ChatId,
+        listed_title: Option<&str>,
+    ) -> bool {
         let Some(view) = self.asking_bot_tab(tab, bot) else {
             return self.say_asking_tab_gone();
         };
@@ -255,7 +265,11 @@ impl MainView {
         let Some(view) = self.asking_bot_tab(tab, bot) else {
             return self.say_asking_tab_gone();
         };
-        let Some((title, body, verb)) = view.conversation_trash_words(chat, work) else {
+        let words = match listed_title {
+            Some(title) => view.named_trash_words(chat, work, Some(title)),
+            None => view.conversation_trash_words(chat, work),
+        };
+        let Some((title, body, verb)) = words else {
             return false;
         };
         let lead = view.stops_words(work, true);

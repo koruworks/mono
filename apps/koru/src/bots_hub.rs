@@ -75,6 +75,9 @@ struct Clock {
 }
 
 pub(crate) struct Snapshot {
+    /// The service returns the count with the first In progress page.
+    /// Only requested while a directory needs that count.
+    pub progress: Option<koru_ai_core::bots::threads::Page>,
     pub features: Features,
     pub bots: Vec<Bot>,
     pub activity: BotActivityPage,
@@ -102,6 +105,7 @@ pub(crate) struct Update {
 pub(crate) enum Interest {
     Clock,
     List,
+    Directory,
 }
 
 type Id = u64;
@@ -197,7 +201,8 @@ enum Command {
 
 trait Reader {
     fn signal(&mut self) -> Result<Clock, Problem>;
-    fn summary(&mut self, scope: Scope, clock: Clock) -> Result<Snapshot, Problem>;
+    fn summary(&mut self, scope: Scope, clock: Clock, directory: bool)
+    -> Result<Snapshot, Problem>;
     fn marks(&mut self, ask: queue::Marks) -> Result<queue::MarksPage, Problem>;
 }
 
@@ -215,7 +220,7 @@ impl Visit {
     fn listening(&self) -> bool {
         self.listeners
             .values()
-            .any(|(interest, _)| *interest == Interest::List)
+            .any(|(interest, _)| *interest != Interest::Clock)
     }
 
     fn publish(&self, id: Id, wake: bool) {
@@ -230,7 +235,7 @@ impl Visit {
         *slot = Some(Update {
             features: self.clock.map(|c| c.features).unwrap_or_default(),
             revision: self.clock.and_then(|clock| clock.stamp),
-            snapshot: if *interest == Interest::List {
+            snapshot: if *interest != Interest::Clock {
                 self.snapshot.clone()
             } else {
                 None
@@ -270,10 +275,18 @@ impl Visit {
         }
         if changed && self.listening() {
             let start = Instant::now();
-            let snapshot = match reader.summary(scope, clock) {
+            let directory = clock.supports_threads
+                && clock.supports_queue
+                && self
+                    .listeners
+                    .values()
+                    .any(|(i, _)| *i == Interest::Directory);
+            let snapshot = match reader.summary(scope, clock, directory) {
                 Ok(snapshot)
                     if snapshot.waiting.as_ref().map(|page| page.stamp)
-                        == clock.stamp.filter(|_| clock.supports_queue) =>
+                        == clock.stamp.filter(|_| clock.supports_queue)
+                        && snapshot.progress.as_ref().map(|p| p.stamp)
+                            == clock.stamp.filter(|_| directory) =>
                 {
                     snapshot
                 }
@@ -336,7 +349,16 @@ impl BotsHub {
                 if visit.clock.is_some() || visit.problem.is_some() {
                     visit.publish(id, false);
                 }
-                if interest == Interest::List && visit.snapshot.is_none() {
+                if (interest != Interest::Clock && visit.snapshot.is_none())
+                    || (interest == Interest::Directory
+                        && visit
+                            .clock
+                            .is_some_and(|c| c.supports_threads && c.supports_queue)
+                        && visit
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|s| s.progress.is_none()))
+                {
                     visit.dirty = true;
                 }
                 hub_debug!(

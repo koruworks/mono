@@ -7179,10 +7179,36 @@ category. Each window starts with this filter off. In a Room, only a new
 Bot reply counts as unread. Reading a conversation leaves its cards waiting
 in **All threads**.
 
-Select a Bot to open its main chat. Select the name above the conversation
-for **Threads**, **Routines** and **Artifacts**. A Room opens in the side
-pane. Its faces stay in the same order when the lead changes.
-Right-click a chat row or use **…** in the pane to **Find in chat**.
+Select a Bot to open its main chat. Its other conversations appear below
+the name. You see up to three, starting with any that need you, then work in
+progress, then recent messages. Opening another Bot folds the first list.
+Select the name above the conversation for **Routines** and **Artifacts**.
+A Room opens in the side pane. Its faces stay in the same order when the
+lead changes. Right-click a chat row or use **…** in the pane to **Find in chat**.
+
+#### Find a thread
+
+Use **+** to start another conversation. Choose **All 14 threads** (the
+number varies) to see the whole list for one Bot. Type part of a title,
+then choose **All**, **Assigned** or **Routines**. A shared Room appears
+under each participating Bot. Press Escape to go back.
+
+Select a thread to open it here. Its **…** menu also lets you open a Bot
+conversation in a tab, rename it or move an additional conversation to
+Trash. In the separate Chats window, opening in a tab brings the main
+window forward. For an assignment, choose **Open origin** or select the
+page name beside the Bot’s name to return to the line you assigned.
+
+The **All threads** row above the Bots shows how many threads are in
+progress while work is running. Open it to find conversations across
+Bots. **Needs you** holds waiting cards. **In progress** shows threads
+where work is running. **All** includes finished threads. Search by title
+on either thread list. A Room appears once here. A new message moves a
+thread up. Opening it or changing its name leaves it in place.
+
+With an older service you can still open the Bot’s conversations in
+their usual order and use **Threads** in the side pane. The workspace
+queue shows only **Needs you**.
 
 #### Keep Chats in its own window
 

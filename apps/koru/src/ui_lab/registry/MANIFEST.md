@@ -61,6 +61,7 @@ column offers, and the option sets the symbol takes. Its Windows cell is
 | `C-AI-IMPORTANCE/levels` | Routine importance | `koru_ai_ui::importance::option` as a form or compact menu |
 | `C-DATE-GRID/available` | Date grid | `koru_ui::date_grid::Calendar::elements` with two separated months |
 | `C-AI-SMALL-CHAT/chat` | Small chat | `koru_ai_ui::small_chat::KoruSmallChat::paint` with desktop or page controls and an optional approval |
+| `C-CHAT-THREAD-ROW/rows` | Thread row | `koru_chats_ui::inbox::ThreadRow::element` with six states, narrow and wide |
 
 The text input's story drives three of `InputStyle`'s four constructors;
 `bare` draws no box and waits for a story of its own, as do `invalid` and the
@@ -253,7 +254,7 @@ batch's counts.
 | domain crate lib.rs public modules | 131 |
 | domain crate modules excluded | 102 |
 | app crates baselined | 5 |
-| app source files | 412 |
+| app source files | 414 |
 | app files baselined | 24 |
 | app modules classified | 320 |
 | app modules excluded | 177 |
@@ -265,38 +266,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 341 |
+| records | 342 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 190 |
-| records: domain crates | 117 |
+| records: application compositions | 191 |
+| records: domain crates | 118 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 60 |
+| kind: domain composition | 61 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2520 |
-| symbols with typed recipes | 25 |
+| symbols | 2522 |
+| symbols with typed recipes | 26 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
-| disposition: story exists | 24 |
+| disposition: story exists | 25 |
 | disposition: no story yet | 195 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
-| symbol story: available | 24 |
+| symbol story: available | 25 |
 | symbol story: no story yet | 453 |
-| symbol story: nonvisual | 1745 |
+| symbol story: nonvisual | 1746 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2468 |
+| A2UI: not supported | 2470 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -305,11 +306,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 24 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 292 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 292 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 199 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 215 | 37 | 6 | 1 |
+| Windows | 25 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 293 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 293 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 200 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 216 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -455,7 +456,7 @@ being private.
 | `koru-appearance-ui` | 1 | 0 | 0 | 1 | 13 | `EmojiColorPanel` | 1 no story yet |
 | `koru-artifacts-ui` | 12 | 9 | 3 | 2 | 40 | — | 2 no story yet |
 | `koru-canvas-ui` | 11 | 10 | 1 | 3 | 31 | — | 1 no story yet, 1 nonvisual, 1 boundary |
-| `koru-chats-ui` | 11 | 10 | 4 | 3 | 43 | — | 2 no story yet, 1 nonvisual |
+| `koru-chats-ui` | 11 | 10 | 4 | 4 | 45 | — | 1 story, 2 no story yet, 1 nonvisual |
 | `koru-runs-ui` | 11 | 10 | 3 | 2 | 47 | — | 1 no story yet, 1 nonvisual |
 | `koru-search-ui` | 12 | 11 | 6 | 3 | 54 | `SearchModal` | 2 no story yet, 1 nonvisual |
 | `koru-settings-ui` | 9 | 8 | 2 | 1 | 40 | — | 1 no story yet |
@@ -484,7 +485,7 @@ cannot collide with another crate's):
 - `koru-canvas-ui`: `C-CANVAS-SURFACE`*, `H-CANVAS-CAMERA`*,
   `C-CANVAS-OBJECTS`* (a boundary: the cards, images, workflow nodes and
   arrows the surface draws as its own content).
-- `koru-chats-ui`: `C-CHATS-LIST`*, `C-CHAT-INBOX`*, `H-CHAT-STATUS`*.
+- `koru-chats-ui`: `C-CHATS-LIST`*, `C-CHAT-INBOX`*, `C-CHAT-THREAD-ROW`*, `H-CHAT-STATUS`*.
 - `koru-runs-ui`: `C-RUNS-SURFACE`*, `H-RUN-SUMMARY`*.
 - `koru-search-ui`: `C-SEARCH-MODAL` (COMPONENTS.md's ID, family
   `C-OVERLAY`), `C-SEARCH-SURFACE`*, `H-ENTITY-SEARCH`*.
@@ -2221,6 +2222,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-AI-WAITING-ROW` | unavailable | unavailable | the shared desktop queue has no mobile adapter |
 | `C-AI-IMPORTANCE` | unavailable | unavailable | Routine queue order has no mobile adapter |
 | `C-AI-SMALL-CHAT` | unavailable | unavailable | The desktop bubble and page overlay have no mobile host |
+| `C-CHAT-THREAD-ROW` | unavailable | unavailable | The Bot and workspace thread lists have no mobile host |
 | `C-AI-COMPOSER-DOCUMENT` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER-PLUS-MENU` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-ATTACHMENT-STRIP` | unavailable | unavailable | no AI chat in either phone's UI source |

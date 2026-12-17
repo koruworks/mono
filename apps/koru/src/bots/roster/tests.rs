@@ -6,6 +6,7 @@ use super::*;
 use crate::bots::link::Listing;
 use crate::bots::tests::bot;
 use koru_draw::el::{Name, SemNode};
+mod thread_cases;
 
 fn area() -> Rect {
     Rect::new(
@@ -53,6 +54,7 @@ fn shared_roster_shows_restart_dims_cached_rows_and_retires_denied_snapshots() {
     };
     roster.set_scope(Some(scope));
     let snapshot = std::sync::Arc::new(crate::bots_hub::Snapshot {
+        progress: None,
         room_replies: vec![],
         rooms: vec![],
         features: Default::default(),
@@ -2484,6 +2486,7 @@ fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
         workspace: home,
     }));
     let snapshot = crate::bots_hub::Snapshot {
+        progress: None,
         room_replies: vec![],
         rooms: vec![],
         features: Default::default(),
@@ -2549,6 +2552,7 @@ impl BotsRoster {
         }));
         self.receive_snapshot(Update {
             snapshot: Some(std::sync::Arc::new(crate::bots_hub::Snapshot {
+                progress: None,
                 features: Default::default(),
                 room_replies,
                 rooms,

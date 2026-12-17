@@ -41,6 +41,153 @@ use koru_i18n::Lang;
 
 // Both samples call the production element builders and derive hits from
 // their measured frames. They never start the Bot service.
+pub(super) struct ThreadRowStory;
+impl ThreadRowStory {
+    const PARTS: [&'static str; 6] = [
+        "Main", "Waiting", "Working", "Assigned", "Unread", "Results",
+    ];
+    fn layout(
+        story: &WidgetStory,
+        engine: &mut TextEngine,
+        area: Rect,
+        pointed: Pointed,
+    ) -> (El, Frame) {
+        use koru_ai_core::bots::{
+            references::ReferenceOrigin,
+            threads::{Row, State as Activity},
+        };
+        let l = koru_i18n::current();
+        let wide = story.choice(Control::Size) != 0;
+        let mut list = el::col("Thread states").gap(theme::Space::S1);
+        for i in 0..Self::PARTS.len() {
+            let data = Row {
+                thread: uuid::Uuid::from_u128(i as u128 + 1),
+                bot: None,
+                room: false,
+                kind: match i {
+                    0 => "main",
+                    5 => "routine",
+                    _ => "chat",
+                }
+                .into(),
+                title: match i {
+                    0 => text(Key::ThreadMain),
+                    3 => story.text(Control::Label),
+                    5 => text(Key::BotsRoutine),
+                    _ => text(Key::BotsConversations),
+                }
+                .to_owned(),
+                state: match i {
+                    1 => Activity::NeedsYou,
+                    2 => Activity::Working,
+                    _ => Activity::Quiet,
+                },
+                origin: (i == 3 || i == 4).then(|| ReferenceOrigin {
+                    workspace_id: uuid::Uuid::nil(),
+                    entity_kind: if i == 3 { "document" } else { "task" }.into(),
+                    document_id: None,
+                    node_id: None,
+                    title_snapshot: text(Key::AssignTimeline).to_owned(),
+                }),
+                page_name: None,
+                result_count: if i == 5 { 2 } else { 0 },
+                activity_ms: 1,
+                newest_reply: None,
+            };
+            list = list.child(
+                koru_chats_ui::inbox::ThreadRow {
+                    key: sample_id(i),
+                    lang: l,
+                    title: &data.title,
+                    source: wide.then(|| text(Key::BotsTitle)),
+                    activity: Some(&data),
+                    time: text(Key::TimeNow),
+                    selected: story.held.chosen.unwrap_or(3) == i,
+                    unread: i == 4,
+                }
+                .element(None, None),
+            );
+        }
+        let frame = list.layout(
+            engine,
+            &mut Default::default(),
+            area,
+            FrameCx::root().with_interaction(el::Interaction {
+                hot: pointed.hovered.map(sample_id),
+                focused: pointed.focused.map(sample_id),
+                pressed: None,
+            }),
+        );
+        (list, frame)
+    }
+}
+impl Widget for ThreadRowStory {
+    fn id(&self) -> &'static str {
+        registry::THREAD_ROW_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        if c != Control::Size {
+            return None;
+        }
+        SmallChatStory.options(c)
+    }
+    fn sample(&self, c: Control) -> Option<Key> {
+        (c == Control::Label).then_some(Key::BotsNewConversation)
+    }
+    fn size(&self, story: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        (
+            room.min(if story.choice(Control::Size) == 0 {
+                248.
+            } else {
+                480.
+            }),
+            344.,
+        )
+    }
+    fn parts(&self, story: &WidgetStory, engine: &mut TextEngine, rect: Rect) -> Vec<Part> {
+        let (_, f) = Self::layout(story, engine, rect, Pointed::default());
+        Self::PARTS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, part)| {
+                let n = f.node(sample_id(i))?;
+                let el::Name::Text(name) = n.label.as_ref()? else {
+                    return None;
+                };
+                Some(
+                    Part::button(part, n.rect, name)
+                        .role(PartRole::Radio(story.held.chosen.unwrap_or(3) == i)),
+                )
+            })
+            .collect()
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let (tree, frame) = Self::layout(story, canvas.engine, rect, pointed);
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        if part >= Self::PARTS.len() {
+            return false;
+        }
+        story.held.chosen = Some(part);
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        Some(
+            text(
+                [
+                    Key::ThreadMain,
+                    Key::AssignmentNeedsYou,
+                    Key::AssignmentWorking,
+                    Key::AssignTimeline,
+                    Key::ChatsStatusUnread,
+                    Key::BotsRoutine,
+                ][story.held.chosen.unwrap_or(3)],
+            )
+            .into(),
+        )
+    }
+}
 pub(super) struct ImportanceStory;
 pub(super) struct DateStory;
 

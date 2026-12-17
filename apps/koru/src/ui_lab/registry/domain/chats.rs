@@ -90,6 +90,31 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_chats_ui::inbox::ChatCommand::label"),
         ],
     ),
+    storied(
+        record(
+            "C-CHAT-THREAD-ROW",
+            "KoruThreadRow",
+            Key::UiLabThreadRowName,
+            Key::UiLabThreadRowPurpose,
+            Family::Compositions,
+            Kind::DomainComposition,
+            None,
+            &[],
+            source(
+                OWNER,
+                "koru_chats_ui::inbox",
+                "crates/koru-chats-ui/src/inbox.rs",
+            ),
+            DESKTOP_NOT_ON_PHONES,
+            &[support("koru_chats_ui::inbox::ThreadRow")],
+        ),
+        &[staged(
+            "koru_chats_ui::inbox::ThreadRow::element",
+            &[Control::Size, Control::Label],
+            &[],
+            THREAD_ROW_STORY,
+        )],
+    ),
     // Construction: pure
     record(
         "H-CHAT-STATUS",

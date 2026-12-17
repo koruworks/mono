@@ -122,6 +122,7 @@ pub(crate) enum Command {
     /// **One page of a Bot's conversations** (S8): `ListBotChats`, main
     /// first then newest, Trash left out; `cursor` is the previous page's.
     ListChats {
+        view: Option<koru_ai_core::bots::threads::View>,
         seq: u64,
         bot: BotId,
         cursor: Option<BotChatCursor>,
@@ -1099,6 +1100,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                 }
             }
             Command::ListChats {
+                view,
                 seq,
                 bot,
                 cursor,
@@ -1112,7 +1114,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         connected
                             .ai()
                             .bots(&BotCommand::ListBotChats {
-                                view: None,
+                                view,
                                 bot_id: bot,
                                 cursor,
                                 limit,

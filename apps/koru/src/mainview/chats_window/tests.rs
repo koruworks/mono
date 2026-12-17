@@ -74,6 +74,43 @@ fn render(view: &mut Chats, w: &Workspace) {
 }
 
 #[test]
+fn peer_thread_list_opens_here_or_passes_the_exact_conversation_to_main() {
+    let _theme = crate::tests::lock_theme();
+    let (mut main, w, mut view, row) = launch();
+    let mut bot = crate::bots::tests::bot(row.id, row.home, &row.name, false);
+    let assigned = ChatId::new();
+    bot.main_chat = row.main_chat;
+    assert!(view.open(row.clone(), row.main_chat));
+    let Visit::Bot(active) = view.visits.get_mut(&row.main_chat).unwrap() else {
+        panic!()
+    };
+    view.roster.thread_fixture(active, &bot, assigned);
+    view.set_section(Some(Section::Threads));
+    assert_eq!(view.section, Some(Section::Routines));
+    view.set_section(None);
+    view.layout();
+    render(&mut view, &w);
+    let key = |v: &Chats, name: &str| {
+        v.roster
+            .thread_keys()
+            .into_iter()
+            .filter(|key| key.part == name)
+            .last()
+            .unwrap()
+    };
+    let press = |v: &mut Chats, name: &str| assert!(v.roster.press_key(key(v, name)));
+    press(&mut view, "thread-menu");
+    press(&mut view, "thread-tab");
+    assert!(view.requests());
+    assert_eq!(view.active, Some(row.main_chat));
+    assert!(main.receive_chat_window(view.take_container_request().unwrap()));
+    assert_eq!(main.tabs().active_tab().view.chat_id(), Some(assigned));
+    press(&mut view, "thread-open");
+    assert!(view.requests());
+    assert_eq!(view.active, Some(assigned));
+}
+
+#[test]
 fn same_thread_two_composers_then_main_disappears_and_returns() {
     let _theme = crate::tests::lock_theme();
     let (mut main, mut w, mut view, row) = launch();

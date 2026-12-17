@@ -163,6 +163,19 @@ fn see_reply(thread: ChatId, position: u64) -> bool {
     })
 }
 
+/// The first sight of an older conversation is a baseline, not a view of
+/// its contents. Observe once on page delivery. Paint and future reads
+/// can then compare against the process mark without mutating it.
+pub(crate) fn thread_unread(row: &koru_ai_core::bots::threads::Row, observe: bool) -> bool {
+    let chat = ChatId::from_uuid(row.thread);
+    let position = row.newest_reply.map_or(0, |p| p.position);
+    if observe {
+        reply_unread(chat, position, false)
+    } else {
+        with(|book| book.replies.unread(chat, position))
+    }
+}
+
 /// A chat that was deleted keeps no mark.
 pub(super) fn forget(chat: ChatId) {
     change_book(|book| ((), book.forget(chat)));

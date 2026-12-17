@@ -76,6 +76,7 @@ use crate::bots_hub::{Interest, Listener, Problem, Scope, Update};
 pub(crate) mod inbox;
 mod navigation;
 mod summary;
+pub(crate) mod threads;
 pub(crate) use navigation::more_key;
 
 /// The surface every key below that names no Bot belongs to.
@@ -309,6 +310,7 @@ impl Press {
 
 #[derive(Default)]
 pub(crate) struct BotsRoster {
+    threads: threads::Lane,
     navigation: navigation::Navigation,
     inbox: inbox::Inbox,
     scope: Option<Scope>,
@@ -584,6 +586,7 @@ impl BotsRoster {
         self.workspace = workspace;
         self.navigation_workspace_changed();
         self.inbox = Default::default();
+        self.threads = Default::default();
         self.bots.clear();
         self.load = Load::Cold;
         self.selected = None;
@@ -756,7 +759,7 @@ impl BotsRoster {
         };
         let now = std::time::Instant::now();
         if self.listener.is_none() {
-            self.listener = Listener::listen(scope, Interest::List);
+            self.listener = Listener::listen(scope, Interest::Directory);
             if self.listener.is_none() {
                 self.load = Load::Unavailable;
                 self.problem = Some(Problem::Offline);
@@ -1632,6 +1635,9 @@ impl BotsRoster {
     /// Exactly the controls drawn now, so the keyboard never lands on one
     /// that is not there.
     pub(crate) fn keyboard_stops(&self) -> Vec<Key> {
+        if self.lane_expanded() {
+            return self.thread_keys();
+        }
         // Each Bot row, then its running and Needs-you sub-rows under it,
         // as `bot_row` draws them: the pointer and an assistive technology
         // press those too.
@@ -1734,6 +1740,9 @@ impl BotsRoster {
     /// the focused control does, through the same functions the pointer and
     /// an assistive technology use.
     pub(crate) fn key(&mut self, press: Press) -> bool {
+        if press == Press::Escape && self.escape_thread() {
+            return true;
+        }
         if press == Press::Escape && self.inbox.input.is_some() {
             return self.press_chat(inbox::SEARCH);
         }
@@ -1770,6 +1779,9 @@ impl BotsRoster {
     /// **Enter on a control**: a Bot row opens its tab; the Unfinished and
     /// Archived controls go to their own press functions.
     pub(crate) fn press_key(&mut self, key: Key) -> bool {
+        if self.lane_expanded() && !key.part.starts_with("thread-") {
+            return false;
+        }
         if self.press_chat(key) {
             return true;
         }
@@ -1825,6 +1837,17 @@ impl BotsRoster {
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
+        if let Some(key) = hit.filter(|k| k.part.starts_with("thread-")) {
+            if let Some(rect) = self.with_input_frame(area, top, |_, f| f.node(key).map(|n| n.rect))
+                && self.press_thread(key)
+            {
+                self.thread_click(key, rect, x, y);
+            }
+            return true;
+        }
+        if self.lane_expanded() {
+            return true;
+        }
         if let Some(key) = hit
             && self.press_chat(key)
         {
@@ -1915,7 +1938,10 @@ impl BotsRoster {
             .or_else(|| {
                 self.with_input_frame(area, top, |_, f| f.hit_at(x, y))
                     .filter(|k| {
-                        inbox::PARTS.contains(k) || k.part == inbox::ROOM_PART || *k == ALL_THREADS
+                        inbox::PARTS.contains(k)
+                            || k.part == inbox::ROOM_PART
+                            || *k == ALL_THREADS
+                            || k.part.starts_with("thread-")
                     })
             });
         let hover = if archived.is_some() {
@@ -2208,7 +2234,14 @@ impl BotsRoster {
             .whole_number_input(count.min(u32::MAX as u64) as u32);
         let mut children = vec![];
         if !rail {
-            children.push(text(label).role(roles::UI).fill().truncate());
+            let mut lines = col("Thread counts")
+                .gap(Space::S0_5)
+                .fill()
+                .child(text(label).role(roles::UI).truncate());
+            if let Some(words) = self.progress_label() {
+                lines = lines.child(text(words).role(roles::META).ink(Ink::Secondary).truncate());
+            }
+            children.push(lines);
         }
         children.push(text(badge.clone()).role(roles::UI).ink(Ink::Accent));
         if self.lang.is_rtl() {
@@ -2227,7 +2260,7 @@ impl BotsRoster {
                 .action(Action::Click)
                 .action(Action::Focus)
                 .semantics(Role::Button)
-                .name_text(format!("{label} · {badge}"))
+                .name_text(self.queue_label())
                 .children(children),
         )
     }
@@ -2256,6 +2289,19 @@ impl BotsRoster {
             .gap(Space::S1);
         if let Some(notice) = self.notice() {
             root = root.child(Self::sentence("Bots notice", NOTICE, t(self.lang, notice)));
+        }
+        if self.lane_expanded() {
+            return root.child(
+                scroll_y("Bot threads")
+                    .id(LIST)
+                    .fill()
+                    .offset(self.scroll)
+                    .scrollbar()
+                    .gap(Space::S1)
+                    .semantics(Role::List)
+                    .name(Words::BotThreads)
+                    .children(self.thread_rows()),
+            );
         }
         root = root
             .children(self.chat_filters())

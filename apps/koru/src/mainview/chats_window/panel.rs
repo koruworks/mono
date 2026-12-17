@@ -5,6 +5,12 @@ use super::*;
 
 impl Chats {
     pub(super) fn set_section(&mut self, section: Option<Section>) {
+        let section = match section {
+            Some(Section::Threads) if self.active_bot().is_some_and(|v| v.ranked_threads()) => {
+                Some(Section::Routines)
+            }
+            _ => section,
+        };
         self.section = section;
         self.panel = library::Surface::default();
         if let Some(view) = self.active_bot() {

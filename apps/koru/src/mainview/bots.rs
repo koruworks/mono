@@ -1202,6 +1202,36 @@ impl MainView {
             _ => None,
         };
         moved |= self.explore.bots_mut().set_current_conversation(current);
+        if let Some((bot, _)) = current {
+            use super::chat_requests::{ChatHost, ChatRequest};
+            use crate::bots::roster::threads::Request;
+            let tab = self.panes.focused_mut().active_mut();
+            let tab_id = tab.id;
+            if let TabView::Bot(view) = &mut tab.view {
+                let (changed, request) = self.explore.bots_mut().sync_threads(view);
+                moved |= changed;
+                moved |= match request {
+                    Some(Request::Room(id)) => self.open_assignment_pane(id),
+                    // Both an authorized thread row and a Routine link
+                    // resolve the Bot and bind its owned surface here. A
+                    // parked assignment composer must travel with its tab.
+                    Some(Request::Open(id)) if !self.assignment_slot.has_draft(id) => {
+                        self.open_routine_conversation(bot, id)
+                    }
+                    Some(Request::Open(id) | Request::Tab(id)) => self
+                        .explore
+                        .bots()
+                        .row(bot)
+                        .cloned()
+                        .is_some_and(|b| self.open_bot_conversation(b, id)),
+                    Some(Request::Origin(target)) => {
+                        self.handle_chat_request(ChatRequest::Page(target))
+                    }
+                    Some(Request::Trash(id)) => self.ask_trash_bot_conversation(bot, tab_id, id),
+                    None => false,
+                };
+            }
+        }
         moved || placed || recorded
     }
 }

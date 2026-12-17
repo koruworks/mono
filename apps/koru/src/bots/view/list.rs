@@ -62,11 +62,8 @@ pub(crate) fn conversation_key(chat: ChatId) -> Key {
 }
 
 impl BotView {
-    pub(super) fn chat_name_header(&self) -> El {
-        use koru_draw::{
-            el::{leaf, spacer},
-            theme::Metric,
-        };
+    pub(super) fn name_chip(&self) -> El {
+        use koru_draw::{el::leaf, theme::Metric};
         let facts = self.facts.as_ref().expect("settled Bot");
         let face = leaf(
             "Bot face",
@@ -78,14 +75,18 @@ impl BotView {
         )
         .decorative();
         let label = koru_i18n::fill(t(self.lang, Words::BotsConversationsA11y), &[&facts.name]);
-        let chip = koru_chats_ui::inbox::name_chip(
+        koru_chats_ui::inbox::name_chip(
             CONVERSATIONS_BUTTON,
             face,
             &facts.name,
             label,
             self.chat_context_visible || self.list_covers(),
             self.lang.is_rtl(),
-        );
+        )
+    }
+    pub(super) fn chat_name_header(&self) -> El {
+        use koru_draw::el::spacer;
+        let chip = self.name_chip();
         row("Chat header")
             .id(super::HEADER)
             .pad_y(Space::S1)
@@ -491,7 +492,7 @@ impl BotView {
     }
 
     /// *Show more*: the next page.
-    pub(super) fn more_conversations(&mut self) -> bool {
+    pub(crate) fn more_conversations(&mut self) -> bool {
         let Some(command) = self.conversations.more() else {
             return false;
         };
@@ -722,6 +723,17 @@ impl BotView {
     /// or from its first message: the list reads again to show it.
     pub(crate) fn conversation_list_moved(&mut self) {
         self.conversations.owe_read();
+    }
+
+    pub(crate) fn thread_list(&mut self) -> &mut super::conversations::Conversations {
+        &mut self.conversations
+    }
+
+    pub(crate) fn ranked_threads(&self) -> bool {
+        self.conversations.ranked()
+    }
+    pub(crate) fn thread_instance(&self) -> u64 {
+        self.context_instance
     }
 
     // ------------------------------------------------- renaming a row

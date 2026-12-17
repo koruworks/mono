@@ -81,6 +81,9 @@ struct Session {
 }
 
 impl Slot {
+    pub(crate) fn has_draft(&self, thread: ChatId) -> bool {
+        self.drafts.contains_key(&thread)
+    }
     pub(crate) fn take_draft(&mut self, thread: ChatId) -> Option<Box<ChatSurface>> {
         self.drafts.remove(&thread)
     }

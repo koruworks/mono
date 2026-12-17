@@ -156,10 +156,23 @@ impl Reader for Service {
         self.problem.map_or(Ok(self.clock), Err)
     }
 
-    fn summary(&mut self, scope: Scope, clock: Clock) -> Result<Snapshot, Problem> {
+    fn summary(
+        &mut self,
+        scope: Scope,
+        clock: Clock,
+        directory: bool,
+    ) -> Result<Snapshot, Problem> {
         self.summaries.push(scope);
         self.marks.sort_unstable();
         Ok(Snapshot {
+            progress: directory.then(|| koru_ai_core::bots::threads::Page {
+                stamp: self.stamp(),
+                selection: Uuid::nil(),
+                total: 0,
+                in_progress: 0,
+                items: vec![],
+                next: None,
+            }),
             room_replies: vec![],
             rooms: vec![],
             features: Default::default(),
@@ -305,6 +318,37 @@ impl Fixture {
     }
 }
 
+#[test]
+fn progress_page_is_shared_only_while_an_open_directory_asks_for_it() {
+    let mut f = Fixture::new(0);
+    let clock = f.join(f.scope, Interest::Clock);
+    f.step();
+    assert!(clock.take().unwrap().snapshot.is_none());
+    assert!(f.service.summaries.is_empty());
+    let pill = f.list();
+    f.step();
+    assert!(pill.take().unwrap().snapshot.unwrap().progress.is_none());
+    let a = f.join(f.scope, Interest::Directory);
+    let b = f.join(f.scope, Interest::Directory);
+    f.step();
+    let first = a.take().unwrap().snapshot.unwrap();
+    assert!(Arc::ptr_eq(&first, &b.take().unwrap().snapshot.unwrap()));
+    assert_eq!(first.progress.as_ref().unwrap().stamp, f.service.stamp());
+    let reads = f.service.summaries.len();
+    f.step();
+    f.step();
+    assert_eq!(f.service.summaries.len(), reads);
+    drop((a, b));
+    f.changed();
+    assert!(pill.take().unwrap().snapshot.unwrap().progress.is_none());
+    drop(pill);
+    f.changed();
+    assert_eq!(f.service.summaries.len(), reads + 1);
+    f.service.clock.supports_threads = false;
+    let old = f.join(f.scope, Interest::Directory);
+    f.changed();
+    assert!(old.take().unwrap().snapshot.unwrap().progress.is_none());
+}
 fn woke(listener: &Listener) -> bool {
     let wake = listener.take().is_some_and(|u| u.wake);
     assert!(listener.take().is_none());

@@ -35,6 +35,82 @@ fn unread_is_local_to_this_list_and_applies_after_scope_and_search() {
 }
 
 #[test]
+fn thread_labels_survive_truncation_and_announce_the_most_important_state_first() {
+    use koru_ai_core::bots::{
+        references::ReferenceOrigin,
+        threads::{Row, State},
+    };
+    use koru_draw::{
+        el::{FrameCx, Name},
+        geometry::Rect,
+        text::TextEngine,
+    };
+    use koru_i18n::{Key as Words, t};
+    use uuid::Uuid;
+    let mut engine = TextEngine::new();
+    let mut cache = Default::default();
+    let key = Key::model(17, "thread");
+    let title = "Long name · مهم · 価値 ".repeat(8);
+    for lang in koru_i18n::Lang::ALL {
+        for (state, status, can_read) in [
+            (State::NeedsYou, Words::AssignmentNeedsYou, true),
+            (State::Working, Words::AssignmentWorking, true),
+            (State::Quiet, Words::ChatsStatusUnread, false),
+        ] {
+            let data = Row {
+                thread: Uuid::nil(),
+                bot: None,
+                room: false,
+                title: title.clone(),
+                state,
+                origin: Some(ReferenceOrigin {
+                    workspace_id: Uuid::nil(),
+                    entity_kind: "document".into(),
+                    document_id: None,
+                    node_id: None,
+                    title_snapshot: "Snapshot".into(),
+                }),
+                kind: "chat".into(),
+                page_name: can_read.then(|| "Renamed".into()),
+                result_count: 0,
+                activity_ms: 101,
+                newest_reply: None,
+            };
+            let row = ThreadRow {
+                key,
+                lang,
+                title: &title,
+                activity: Some(&data),
+                source: Some("Scout"),
+                time: "12:34",
+                unread: true,
+                selected: true,
+            }
+            .element(None, None);
+            let frame = row.layout(
+                &mut engine,
+                &mut cache,
+                Rect::new(0., 0., 204., 56.),
+                FrameCx::root(),
+            );
+            assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+            let node = frame.node(key).unwrap();
+            let Some(Name::Text(label)) = node.label.as_ref() else {
+                panic!("missing accessible name")
+            };
+            assert_eq!(
+                label,
+                &format!(
+                    "{title} · {} · Scout · {} · 12:34",
+                    t(lang, status),
+                    if can_read { "Renamed" } else { "Snapshot" }
+                )
+            );
+        }
+    }
+}
+
+#[test]
 fn chat_commands_follow_the_host_in_every_language() {
     assert_eq!(ChatCommand::menu(false), &[ChatCommand::Find]);
     assert_eq!(
