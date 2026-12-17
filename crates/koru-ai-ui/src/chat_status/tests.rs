@@ -126,3 +126,29 @@ fn native_completion_refreshes_the_host_once_even_when_the_running_poll_was_miss
         );
     }
 }
+
+#[test]
+fn two_windows_see_the_same_reply_without_replacing_either_composer() {
+    let (mut main, _, _) = surface();
+    let owned = main.owned.clone().unwrap();
+    let thread = owned.chat;
+    let mut opened = managed::tests::opened();
+    opened.snapshot = main.managed.as_ref().unwrap().snapshot.clone();
+    let mut chats = ChatSurface::new_owned_at(None);
+    chats.bind_owned(owned);
+    chats.managed_opened(opened);
+    main.composer.set_text("Main draft");
+    chats.composer.set_text("Chats draft");
+
+    let id = Uuid::new_v4();
+    let mut reply = managed::tests::message(1, id);
+    reply.published_reply = true;
+    for window in [&mut main, &mut chats] {
+        let update = completed(window, reply.clone());
+        window.managed_refreshed(update);
+        assert_eq!(window.visible_reply_position(thread), Some(1));
+        assert_eq!(window.newest_seen_message().unwrap().as_uuid(), id);
+    }
+    assert_eq!(main.composer.text(), "Main draft");
+    assert_eq!(chats.composer.text(), "Chats draft");
+}

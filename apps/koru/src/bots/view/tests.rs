@@ -5,6 +5,12 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use super::*;
 use crate::bots::tests::bot;
 
+impl BotView {
+    pub(crate) fn conversation_started(&self) -> bool {
+        self.started_chat
+    }
+}
+
 #[test]
 fn assignment_header_keyboard_pointer_accessibility_and_narrow_bounds_share_one_layout() {
     use super::assignment::{BUTTONS, Header, NOTICE, Request};

@@ -84,6 +84,7 @@ mod canvas_chain;
 mod canvas_runs;
 pub(crate) mod chat_requests;
 mod chat_status;
+pub(crate) mod chats_window;
 mod chrome_debug;
 mod chrome_focus;
 mod closed_tabs;
@@ -5307,6 +5308,9 @@ impl MainView {
                     .bots()
                     .row(*bot)
                     .is_some_and(|b| self.explore.bots().visible_bot(b)),
+                (None, MenuAction::ChatsWindow) => {
+                    self.current_workspace().is_some() && crate::bots::shown()
+                }
                 (_, MenuAction::BotMetrics) => true,
                 (None, MenuAction::BotTeamPause(_)) => self
                     .explore
@@ -13661,6 +13665,21 @@ impl View for MainView {
             }
             return true;
         }
+        if self
+            .explore
+            .navigator_mode_rects(self.rail_area())
+            .iter()
+            .any(|(mode, r)| {
+                *mode == crate::panes::explore::NavigatorMode::Bots && r.contains(x, y)
+            })
+        {
+            return self.open_subject_menu_hung(
+                MenuSubject::BotRoster { bot: None },
+                vec![MenuAction::ChatsWindow],
+                (x, y),
+                MenuAnchor::Cursor,
+            );
+        }
         let hit = self.hit_at(x, y);
         match hit {
             // A right-click on a tab (its close box is part of it) opens a menu
@@ -17249,6 +17268,9 @@ impl View for MainView {
 
     /// Another window, and what it opens on.
     fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
+        if let Some(open) = self.launched.chats.take() {
+            return Some(Box::new(open));
+        }
         Some(Box::new(self.take_new_window()?))
     }
 

@@ -21,6 +21,8 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
         assert_eq!(
             items,
             [
+                ChatsWindow,
+                Divider,
                 BotMetrics,
                 BotRooms,
                 Divider,
@@ -30,10 +32,10 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
                 BotTeamPause(Key::BotsTeamPauseAll)
             ]
         );
-        assert_eq!(items[3].checked(), Some(on));
-        assert_eq!(items[3].label(), BotArchived(!on).label());
+        assert_eq!(items[5].checked(), Some(on));
+        assert_eq!(items[5].label(), BotArchived(!on).label());
         assert!(!OpenTrash.destructive());
-        assert_eq!(items[6].icon(), Some(koru_draw::icons::PAUSE));
+        assert_eq!(items[8].icon(), Some(koru_draw::icons::PAUSE));
         let mut menu = ContextMenu::aligned(
             &mut engine,
             MenuSubject::BotRoster { bot: None },
@@ -44,8 +46,8 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
         let panel = menu.panel((1000.0, 800.0));
         assert!(panel.w >= 208.0);
         widths.push(panel.w);
-        for index in [0, 1, 3, 4, 6, 0] {
-            menu.step(&[true; 7], 1);
+        for index in [0, 2, 3, 5, 6, 8, 0] {
+            menu.step(&[true; 9], 1);
             assert_eq!(menu.hover, Some(index));
         }
     }

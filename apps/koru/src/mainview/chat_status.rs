@@ -272,20 +272,7 @@ impl MainView {
         // Room's metadata clock and generic arrival flags also include
         // renames, self-authored messages and requests. Never use those
         // as a reply, or initialize history repeatedly on animation ticks.
-        let (replies, observe) = self.explore.bots_mut().room_replies();
-        let unread_rooms = with(|book| {
-            if observe {
-                for &(id, position) in replies {
-                    if book.replies.observe(id, position) {
-                        book.reply_line = None;
-                    }
-                }
-            }
-            replies
-                .iter()
-                .filter_map(|&(id, position)| book.replies.unread(id, position).then_some(id))
-                .collect()
-        });
+        let unread_rooms = rooms(self.explore.bots_mut());
         if open.values().any(|facts| facts.moved) {
             self.explore.bots_mut().owe_activity();
         }
@@ -465,3 +452,57 @@ impl MainView {
 
 #[cfg(test)]
 mod tests;
+
+fn rooms(roster: &mut crate::bots::BotsRoster) -> HashSet<ChatId> {
+    let (replies, observe) = roster.room_replies();
+    with(|book| {
+        if observe {
+            for &(id, position) in replies {
+                if book.replies.observe(id, position) {
+                    book.reply_line = None;
+                }
+            }
+        }
+        replies
+            .iter()
+            .filter_map(|&(id, position)| book.replies.unread(id, position).then_some(id))
+            .collect()
+    })
+}
+
+/// Both windows use the same read positions. Being selected while opening
+/// a chat is not evidence that any of its reply has become visible.
+pub(super) fn for_peer(
+    roster: &mut crate::bots::BotsRoster,
+    open: Option<ChatId>,
+    visible: Option<&crate::ai_chat_view::AiChatView>,
+) -> bool {
+    let mut changed = false;
+    if let Some(chat) = open
+        && let Some(position) = visible.and_then(|v| v.visible_reply_position(chat))
+    {
+        changed |= see_reply(chat, position);
+    }
+    let unread_rooms = rooms(roster);
+    changed |= roster.set_room_status(open, unread_rooms);
+    let unread = change_book(|book| {
+        let mut moved = false;
+        let mut unread = HashSet::new();
+        for (id, chat, at) in roster.main_message_metadata() {
+            if book.mark(chat).is_none() || visible.is_some_and(|v| v.shown_chat_id() == Some(chat))
+            {
+                moved |= book.seen(
+                    chat,
+                    at,
+                    visible
+                        .filter(|v| v.shown_chat_id() == Some(chat))
+                        .and_then(|v| v.newest_seen_message()),
+                );
+            } else if book.mark(chat).is_some_and(|m| m.at_ms < at) {
+                unread.insert(id);
+            }
+        }
+        (unread, moved)
+    });
+    changed | roster.set_unread(unread)
+}

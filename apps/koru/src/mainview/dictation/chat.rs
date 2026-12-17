@@ -122,34 +122,7 @@ impl MainView {
         let Some(surface) = self.chat_surface_mut(ChatDictation::Tab(tab)) else {
             return false;
         };
-        let handled = {
-            let mut compose = ComposeInto::Held(surface.dictation_composer());
-            match action {
-                DictationAction::Begin { .. } => compose.begin(),
-                DictationAction::Update { text, .. } => {
-                    compose.update(text.as_str());
-                    true
-                }
-                DictationAction::Commit { text, .. } => {
-                    compose.commit(text.as_str());
-                    true
-                }
-                DictationAction::Cancel { .. } => {
-                    compose.cancel();
-                    true
-                }
-            }
-        };
-        match action {
-            DictationAction::Commit { .. } => {
-                surface.finish_armed_dictation_send();
-            }
-            DictationAction::Cancel { .. } => {
-                surface.clear_dictation_send();
-            }
-            _ => {}
-        }
-        handled
+        compose_chat(surface, action)
     }
 
     /// Arm sending the active chat composer's message once its stopping
@@ -366,3 +339,34 @@ impl MainView {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn compose_chat(surface: &mut ChatSurface, action: &DictationAction) -> bool {
+    let handled = {
+        let mut compose = ComposeInto::Held(surface.dictation_composer());
+        match action {
+            DictationAction::Begin { .. } => compose.begin(),
+            DictationAction::Update { text, .. } => {
+                compose.update(text.as_str());
+                true
+            }
+            DictationAction::Commit { text, .. } => {
+                compose.commit(text.as_str());
+                true
+            }
+            DictationAction::Cancel { .. } => {
+                compose.cancel();
+                true
+            }
+        }
+    };
+    match action {
+        DictationAction::Commit { .. } => {
+            surface.finish_armed_dictation_send();
+        }
+        DictationAction::Cancel { .. } => {
+            surface.clear_dictation_send();
+        }
+        _ => {}
+    }
+    handled
+}

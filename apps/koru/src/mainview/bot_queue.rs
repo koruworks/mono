@@ -20,7 +20,7 @@ pub(super) struct QueueHost {
 }
 
 impl QueueHost {
-    fn poll(&mut self, scope: Option<Scope>, interest: Interest) -> bool {
+    pub(super) fn poll(&mut self, scope: Option<Scope>, interest: Interest) -> bool {
         let mut changed = false;
         if self.listener.as_ref().map(|l| l.scope) != scope || self.interest != Some(interest) {
             self.listener = scope.and_then(|s| Listener::listen(s, interest));
@@ -42,7 +42,7 @@ impl QueueHost {
         }
         changed
     }
-    fn pill(&self, id: uuid::Uuid) -> QueuePill {
+    pub(super) fn pill(&self, id: uuid::Uuid) -> QueuePill {
         let Some(rows) = self.snapshot.as_ref().and_then(|s| s.waiting.as_ref()) else {
             return QueuePill::default();
         };

@@ -944,6 +944,8 @@ pub struct Settings {
     pub pos: Option<(i32, i32)>,
     /// Where the floating support icon was last left, physical pixels.
     pub floating_pos: Option<(i32, i32)>,
+    /// Logical sizes of named peer windows. No primary window geometry.
+    pub peer_sizes: std::collections::BTreeMap<String, (f32, f32)>,
     /// Profile-local bubble positions, in physical pixels.
     pub floating_places: std::collections::BTreeMap<FloatingWindow, (i32, i32)>,
     /// Inner (client) size in logical pixels.
@@ -1589,6 +1591,7 @@ impl Default for Settings {
         Self {
             pos: None,
             floating_pos: None,
+            peer_sizes: Default::default(),
             floating_places: Default::default(),
             workspace: None,
             size: DEFAULT_WINDOW_SIZE,
@@ -2466,6 +2469,19 @@ impl Settings {
             };
             let value = value.trim();
             match key.trim() {
+                "peer_size" => {
+                    let mut fields = value.split(',');
+                    if let (Some(name), Some(w), Some(h), None) =
+                        (fields.next(), fields.next(), fields.next(), fields.next())
+                        && !name.is_empty()
+                        && name.len() <= 40
+                        && name.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
+                        && let (Ok(w), Ok(h)) = (w.parse(), h.parse())
+                        && usable_window_size(w, h, (240., 180.))
+                    {
+                        s.peer_sizes.insert(name.into(), (w, h));
+                    }
+                }
                 "x" => x = value.parse::<i32>().ok(),
                 "y" => y = value.parse::<i32>().ok(),
                 // Guard against a zero or absurd size from a bad write.
@@ -2811,6 +2827,9 @@ impl Settings {
             self.ai_w,
             self.context_w,
         ));
+        for (name, (w, h)) in &self.peer_sizes {
+            out.push_str(&format!("peer_size={name},{w:.0},{h:.0}\n"));
+        }
         if let Some(height) = self.routine_card_h {
             out.push_str(&format!("routine_card_h={height}\n"));
         }
@@ -3089,6 +3108,17 @@ mod tests {
         assert_eq!(bound.pos, Some((120, 80)));
         assert_eq!(bound.size, (1000.0, 700.0));
         assert!(bound.maximized);
+    }
+
+    #[test]
+    fn named_peer_size_round_trips_independently_and_rejects_collapsed_windows() {
+        let settings = Settings::from_text(
+            "peer_size=chat,1140,608\npeer_size=chat,160,28\npeer_size=peer,NaN,420\npeer_size=bad,1100,500,0\n",
+        );
+        let restored = Settings::from_text(&settings.profile_body());
+        assert_eq!(restored.peer_sizes.len(), 1);
+        assert_eq!(restored.peer_sizes["chat"], (1140., 608.));
+        assert_eq!(restored.size, Settings::default().size);
     }
 
     #[test]

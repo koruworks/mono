@@ -395,6 +395,7 @@ pub enum MenuAction {
     BotMetrics,
     BotArchived(bool),
     BotRooms,
+    ChatsWindow,
     /// Open the Trash tab from a navigator header menu (e.g. Bots `…`).
     OpenTrash,
     /// **Move a Bot to Trash** (S14): asks first; its conversations go with
@@ -1342,6 +1343,12 @@ impl MenuAction {
             MenuAction::BotTeamPause(words) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
             }
+            MenuAction::ChatsWindow => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::ChatsOpenWindow,
+                ));
+            }
             MenuAction::BotRooms => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1791,7 +1798,7 @@ impl MenuAction {
             }
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
             MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
-            MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
+            MenuAction::BotRooms | MenuAction::ChatsWindow => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
             MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
             MenuAction::OpenTrash => Some(koru_draw::icons::TRASH),
@@ -1985,6 +1992,7 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::BotSettings
                 | Self::BotMetrics
                 | Self::BotRooms
+                | Self::ChatsWindow
                 | Self::BotArchived(_)
                 | Self::OpenTrash
                 | Self::BotTeamPause(_)
@@ -2188,6 +2196,8 @@ impl koru_ui::MenuItem for MenuAction {
 pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> Vec<MenuAction> {
     use MenuAction::*;
     let mut items = vec![
+        ChatsWindow,
+        Divider,
         BotMetrics,
         BotRooms,
         Divider,

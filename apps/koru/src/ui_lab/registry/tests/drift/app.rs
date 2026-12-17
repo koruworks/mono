@@ -332,6 +332,26 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/chat_status.rs"),
     ),
     (
+        "apps/koru/src/mainview/chats_window.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/accessibility.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/accessibility.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/interaction.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/interaction.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/panel.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/panel.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/voice.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/voice.rs"),
+    ),
+    (
         "apps/koru/src/mainview/chrome_debug.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/chrome_debug.rs"),
     ),
@@ -2364,6 +2384,7 @@ pub(super) const ROOTS: &[Root] = &[
                     "data: the chats' status book behind the tab strip's status marks",
                 ),
             ),
+            ("chats_window", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "chrome_debug",
                 Module::Excluded("io: chrome diagnostics to stderr"),

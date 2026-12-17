@@ -1215,39 +1215,7 @@ impl MainView {
                         .panes
                         .view_rect_for(self.content(), self.panes.focused_path())
                         .unwrap_or_else(|| self.content());
-                    let children = page
-                        .controls()
-                        .into_iter()
-                        .map(|(id, label, mut rect, button)| {
-                            rect.x += area.x;
-                            rect.y += area.y;
-                            if let Some(value) = page.field_value(id) {
-                                return SemanticNode::new(
-                                    cx.instance("bot-queue", id, ControlPart::ROOT),
-                                    Role::TextInput,
-                                )
-                                .with_bounds(rect)
-                                .with_label(label)
-                                .with_value(value)
-                                .with_actions([
-                                    Action::Focus,
-                                    Action::Click,
-                                    Action::SetValue,
-                                ]);
-                            }
-                            let control = SemanticNode::new(
-                                cx.instance("bot-queue", id, ControlPart::ROOT),
-                                if button { Role::Button } else { Role::Label },
-                            )
-                            .with_bounds(rect)
-                            .with_label(label);
-                            if button {
-                                control.with_actions(vec![Action::Focus, Action::Click])
-                            } else {
-                                control
-                            }
-                        })
-                        .collect();
+                    let children = queue_nodes(cx, page, area);
                     node = node.with_children(children);
                 } else if let TabView::BotMetrics(page) = &self.tabs().active_tab().view {
                     let area = self
@@ -1426,7 +1394,42 @@ fn bot_control_node(
 /// [`bot_control_node`]'s occurrence.
 /// The occurrence a Bot tab's control is published under: a selected
 /// page's by its document, everything else by the tab's surface.
-fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
+pub(super) fn queue_nodes(
+    cx: &Shell,
+    page: &crate::bots::queue::QueueView,
+    area: Rect,
+) -> Vec<SemanticNode> {
+    page.controls()
+        .into_iter()
+        .map(|(id, label, mut rect, button)| {
+            rect.x += area.x;
+            rect.y += area.y;
+            if let Some(value) = page.field_value(id) {
+                return SemanticNode::new(
+                    cx.instance("bot-queue", id, ControlPart::ROOT),
+                    Role::TextInput,
+                )
+                .with_bounds(rect)
+                .with_label(label)
+                .with_value(value)
+                .with_actions([Action::Focus, Action::Click, Action::SetValue]);
+            }
+            let control = SemanticNode::new(
+                cx.instance("bot-queue", id, ControlPart::ROOT),
+                if button { Role::Button } else { Role::Label },
+            )
+            .with_bounds(rect)
+            .with_label(label);
+            if button {
+                control.with_actions(vec![Action::Focus, Action::Click])
+            } else {
+                control
+            }
+        })
+        .collect()
+}
+
+pub(super) fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
     use koru_draw::el::Object;
     use koru_workspace_host::accessibility::ControlPart;
     let part = ControlPart::new(key.part);
@@ -1436,7 +1439,7 @@ fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
     }
 }
 
-fn bot_key(target: Occurrence) -> Option<koru_draw::el::Key> {
+pub(super) fn bot_key(target: Occurrence) -> Option<koru_draw::el::Key> {
     use koru_workspace_host::accessibility::ObjectKey;
     let part = target.part.name();
     match target.object {

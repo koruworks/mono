@@ -20,6 +20,19 @@ use koru_workspace_host::PaneRequest;
 #[cfg(test)]
 mod tests;
 
+pub(super) fn computer_picker(kind: koru_ai_ui::ComputerPickerKind) -> PaneRequest {
+    let key = match kind {
+        koru_ai_ui::ComputerPickerKind::File | koru_ai_ui::ComputerPickerKind::WorkspaceFile => {
+            koru_i18n::Key::AiComputerFileChoiceTitle
+        }
+        koru_ai_ui::ComputerPickerKind::Folder => koru_i18n::Key::AiComposerComputerFolder,
+    };
+    PaneRequest::ChooseAiComputer {
+        title: koru_i18n::t(crate::format::lang(), key).to_owned(),
+        folder: kind == koru_ai_ui::ComputerPickerKind::Folder,
+    }
+}
+
 pub(crate) enum ChatRequest {
     Link {
         link: koru_link::KoruLink,
@@ -311,17 +324,7 @@ impl MainView {
             return;
         };
         self.ai_computer_ask = Some((source, kind));
-        let key = match kind {
-            koru_ai_ui::ComputerPickerKind::File
-            | koru_ai_ui::ComputerPickerKind::WorkspaceFile => {
-                koru_i18n::Key::AiComputerFileChoiceTitle
-            }
-            koru_ai_ui::ComputerPickerKind::Folder => koru_i18n::Key::AiComposerComputerFolder,
-        };
-        self.ask_pane(PaneRequest::ChooseAiComputer {
-            title: koru_i18n::t(crate::format::lang(), key).to_owned(),
-            folder: kind == koru_ai_ui::ComputerPickerKind::Folder,
-        });
+        self.ask_pane(computer_picker(kind));
     }
 
     pub(super) fn ask_pending_ai_import(&mut self) {

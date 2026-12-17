@@ -1218,7 +1218,9 @@ impl BotView {
     /// draft and staged attachments, which live only in memory — is kept,
     /// whoever did the Trash: a Restore's read binds it again and starts
     /// its client ([`Self::know`]).
-    pub(super) fn release_conversation(&mut self) {
+    /// The peer window also parks a conversation when leaving it. Its next
+    /// shown pass must activate the reader again, even if the Bot never moved.
+    pub(crate) fn release_conversation(&mut self) {
         if let Some(conversation) = &mut self.conversation {
             conversation.deactivate();
         }

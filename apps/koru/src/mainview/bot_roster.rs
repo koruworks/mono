@@ -19,6 +19,9 @@ impl MainView {
         bot: Option<BotId>,
         action: MenuAction,
     ) -> bool {
+        if bot.is_none() && action == MenuAction::ChatsWindow {
+            return self.ask_chats_window();
+        }
         if self.explore.bots().writes_blocked() {
             return false;
         }

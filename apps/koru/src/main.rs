@@ -667,6 +667,11 @@ impl Host for Manager {
         ws: &WorkspaceDoc,
         opens_on: Box<dyn std::any::Any>,
     ) -> Option<ManagerView> {
+        if opens_on.is::<mainview::chats_window::Open>() {
+            return Some(ManagerView::Chats(Box::new(
+                mainview::chats_window::Chats::new(*opens_on.downcast().ok()?),
+            )));
+        }
         let opens_on = opens_on.downcast().ok()?;
         let mut view = self.duplicate(ws);
         if let ManagerView::Container(main) = &mut view {

@@ -8597,8 +8597,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
         });
         let window_size = if global_search {
             (620.0, search_window_height(&self.search_geometry))
-        } else if let Some((size, _)) = preferred {
-            size
+        } else if let Some((size, min)) = preferred {
+            if let Some(name) = view.window_family() {
+                let size = self
+                    .runtime
+                    .settings
+                    .peer_sizes
+                    .get(name)
+                    .copied()
+                    .filter(|&(w, h)| crate::settings::usable_window_size(w, h, min))
+                    .unwrap_or(size);
+                fit_window_size_to_monitor(size, min, primary_logical)
+            } else {
+                size
+            }
         } else {
             fit_window_size_to_monitor(self.runtime.settings.size, min_window_size, primary_logical)
         };
@@ -16987,6 +16999,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // remembered — so its pin is the one that comes back on the next
             // launch, and a document window's pin is not.
             self.runtime.settings.pinned = pane.pinned;
+        } else {
+            // A peer can outlive the main window. Its own state includes
+            // shared read positions, never the main tab strip or geometry.
+            for pane in self
+                .panes
+                .values()
+                .filter(|p| p.view.window_family().is_some())
+            {
+                pane.view.capture(&mut self.runtime.settings);
+            }
         }
         self.capture_preferences();
     }
@@ -17062,9 +17084,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// machine can be shut down from, and "I put it in the tray last night" must
     /// not be how a day's work is lost.
     fn hide_to_tray(&mut self) -> bool {
+        self.stow(None)
+    }
+
+    /// Ctrl-close on the primary leaves an open peer on screen. An
+    /// application-wide hide still orders out the entire application.
+    fn hide_window_to_tray(&mut self, id: WindowId) -> bool {
+        let alone = stow_primary_only(
+            self.primary == Some(id),
+            self.panes
+                .values()
+                .map(|p| (p.view.window_family(), WindowKind::of(p))),
+        );
+        self.stow(alone.then_some(id))
+    }
+
+    fn stow(&mut self, only: Option<WindowId>) -> bool {
         // A handled refusal keeps the window visible. Returning false here
         // would ask callers to fall back to destroying it.
-        if !self.prepare_private_creation_close(None) {
+        if !self.prepare_private_creation_close(only) {
             return true;
         }
         // **The Agent says whether it has an icon**, rather than this build
@@ -17087,8 +17125,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // — what a Dock click performs — restores the *app*, and the windows it
         // finds are still ordered out, so Koru comes forward with its menu bar
         // and nothing else on screen. Exactly what the bug report showed.
-        if !cfg!(target_os = "macos") {
-            for pane in self.panes.values_mut() {
+        if only.is_some() || !cfg!(target_os = "macos") {
+            for (id, pane) in &mut self.panes {
+                if only.is_some_and(|window| window != *id) {
+                    continue;
+                }
                 pane.window.set_visible(false);
                 pane.stowed = true;
                 pane.retained = None;
@@ -17103,7 +17144,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             }
         }
         self.patch_scratch.clear();
-        hide_application(true);
+        if only.is_none() {
+            hide_application(true);
+        }
         // Not hidden *yet*: `hide:` is asynchronous.
         self.seen_hidden = false;
         self.in_tray = true;
@@ -17684,6 +17727,38 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for opens_on in asked {
             self.open_new_tab_window(event_loop, opens_on);
         }
+        // The peer has its own composer. A request carries only an owned
+        // action, never that composer or its draft. Drain outside the borrow
+        // of the source pane, since the last container may have closed.
+        let mut requests = Vec::new();
+        for pane in self.panes.values_mut() {
+            while let Some(request) = pane.view.take_container_request() {
+                requests.push(request);
+            }
+        }
+        for request in requests {
+            let ordinary = |v: &H::V| {
+                v.is_container()
+                    && !v.is_auxiliary()
+                    && !v.is_global_search()
+                    && !v.is_feedback_window()
+                    && !v.is_support_window()
+            };
+            let id = self
+                .primary
+                .filter(|id| self.panes.get(id).is_some_and(|p| ordinary(&p.view)))
+                .or_else(|| {
+                    self.panes
+                        .iter()
+                        .find_map(|(&id, p)| ordinary(&p.view).then_some(id))
+                })
+                .unwrap_or_else(|| self.open_main_window(event_loop));
+            if let Some(pane) = self.panes.get_mut(&id)
+                && pane.view.serve_container_request(request)
+            {
+                self.foreground_pane(id);
+            }
+        }
     }
 
     /// Another window of this process, in front. It is never the primary one:
@@ -17699,8 +17774,21 @@ Nothing was written. The store starts on demand, so this usually means it could 
         else {
             return;
         };
+        if let Some(name) = view.window_family()
+            && let Some((&id, _)) = self
+                .panes
+                .iter()
+                .find(|(_, p)| p.view.window_family() == Some(name))
+        {
+            self.foreground_pane(id);
+            return;
+        }
         let title = self.app_window_title();
+        let named = view.window_family().is_some();
         self.show_own_window(event_loop, view, &title);
+        if named {
+            self.sync_pane_context();
+        }
     }
 
     /// Tell every window whether it could be docked: into the main window, or
@@ -18730,7 +18818,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 return self.panes.contains_key(&id);
             }
             WindowRequest::HideToTray => {
-                if !self.hide_to_tray() {
+                if !self.hide_window_to_tray(id) {
                     self.initiate_close(event_loop, id);
                 }
                 return self.panes.contains_key(&id);
@@ -21020,6 +21108,22 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     if let Some(pane) = self.panes.get_mut(&id) {
                         self.context
                             .resize_surface(&mut pane.surface, size.width, size.height);
+                        if let Some(name) = pane.view.window_family()
+                            && !pane.window.is_maximized()
+                            && pane.window.is_minimized() != Some(true)
+                        {
+                            let logical = size.to_logical::<f32>(pane.window.scale_factor());
+                            if crate::settings::usable_window_size(
+                                logical.width,
+                                logical.height,
+                                pane_min_logical_size(&pane.view),
+                            ) {
+                                self.runtime
+                                    .settings
+                                    .peer_sizes
+                                    .insert(name.into(), (logical.width, logical.height));
+                            }
+                        }
                     }
                     if let Some(pane) = self
                         .panes
@@ -21929,7 +22033,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                                 WindowRequest::HideToTray => {
                                     // Falls back to a normal close when there
                                     // is no tray to go to — see `hide_to_tray`.
-                                    if !self.hide_to_tray() {
+                                    if !self.hide_window_to_tray(id) {
                                         self.initiate_close(event_loop, id);
                                     }
                                     return;
@@ -23374,6 +23478,16 @@ struct WindowKind {
     stowed: bool,
 }
 
+fn stow_primary_only(
+    primary: bool,
+    mut others: impl Iterator<Item = (Option<&'static str>, WindowKind)>,
+) -> bool {
+    primary
+        && others.any(|(family, kind)| {
+            family.is_some() && !kind.stowed && !kind.auxiliary && !kind.search
+        })
+}
+
 impl WindowKind {
     fn of<V: View>(pane: &Pane<V>) -> Self {
         Self {
@@ -23617,6 +23731,19 @@ mod tests {
         };
         let last = |closing, others: &[WindowKind]| last_one_shown(closing, others.iter().copied());
 
+        let peer = |kind| (Some("chat"), kind);
+        assert!(stow_primary_only(true, [peer(window(false))].into_iter()));
+        assert!(!stow_primary_only(false, [peer(window(false))].into_iter()));
+        assert!(!stow_primary_only(
+            true,
+            [
+                (None, window(false)),
+                peer(window(true)),
+                peer(search),
+                peer(float)
+            ]
+            .into_iter()
+        ));
         assert!(last(window(false), &[window(true)]));
         assert!(last(window(false), &[window(true), search, float]));
         assert!(

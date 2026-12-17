@@ -7184,6 +7184,24 @@ for **Threads**, **Routines** and **Artifacts**. A Room opens in the side
 pane. Its faces stay in the same order when the lead changes.
 Right-click a chat row or use **…** in the pane to **Find in chat**.
 
+#### Keep Chats in its own window
+
+Right-click **Bots** on the sidebar rail or open the **Chats** menu.
+Choose **Open in its own window**. Choose it again to bring the same
+window forward. Resize it once and Koru remembers its size independently
+of the main window.
+
+You can close the main window and continue in Chats. On a desktop with a
+notification area, Ctrl-click the main window’s close button to hide it
+while Chats stays open. Use **Open in main window** on a chat’s menu to
+bring the main window back. Opening a document or settings from Chats
+also brings the main window forward.
+
+Both windows show the same sent messages. Each keeps its own unsent
+words. Switching workspaces changes the list and clears the search and
+filters. Return to the original workspace and select the conversation
+to resume your draft while the window is open.
+
 #### Review what needs you
 
 Choose **All threads** at the top of Chats. The number beside **Needs you**

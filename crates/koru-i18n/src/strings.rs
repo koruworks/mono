@@ -1907,6 +1907,7 @@ pub enum Key {
     UiLabChatInboxPurpose,
     InboxRead,
     InboxNoMatch,
+    ChatsOpenWindow,
     InboxOpenMain,
     BotsLoading,
     /// The AI service is not answering. **Not an empty roster**: what is on screen stays, and this says why it may be old.
@@ -6447,7 +6448,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4773] = [
+    pub const ALL: [Key; 4774] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7818,6 +7819,7 @@ impl Key {
         Key::UiLabChatInboxPurpose,
         Key::InboxRead,
         Key::InboxNoMatch,
+        Key::ChatsOpenWindow,
         Key::InboxOpenMain,
         Key::BotsLoading,
         Key::BotsUnavailable,
@@ -21079,6 +21081,17 @@ pub const ROWS: &[Row] = &[
         ar: "لا توجد دردشات مطابقة",
         zh_hans: "没有匹配的聊天",
         ja: "一致するチャットはありません",
+    },
+    Row {
+        key: Key::ChatsOpenWindow,
+        en: "Open in its own window",
+        es: "Abrir en su propia ventana",
+        pt_br: "Abrir em uma janela própria",
+        de: "In eigenem Fenster öffnen",
+        fr: "Ouvrir dans sa propre fenêtre",
+        ar: "فتح في نافذة مستقلة",
+        zh_hans: "在独立窗口中打开",
+        ja: "独立したウィンドウで開く",
     },
     Row {
         key: Key::InboxOpenMain,

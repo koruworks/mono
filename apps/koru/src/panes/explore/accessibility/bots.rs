@@ -109,7 +109,7 @@ pub(crate) fn roster_tree(roster: &BotsRoster) -> Vec<SemanticNode> {
 
 /// The roster's nodes: the line over it, when there is one, and the list or
 /// the empty sentence.
-pub(super) fn semantics(roster: &BotsRoster, cx: &Context, top: f32) -> Vec<SemanticNode> {
+pub(crate) fn semantics(roster: &BotsRoster, cx: &Context, top: f32) -> Vec<SemanticNode> {
     roster.with_input_frame(cx.area, top, |_, frame| {
         // **Where it shows, inside the list's viewport**: a row scrolled
         // out of view was published at the place it would be, over the
@@ -561,7 +561,7 @@ fn shown_part(rect: Rect, clip: Option<Rect>) -> Rect {
 /// *Open role page*, an Unfinished row's Retry or
 /// Abandon, the Archived toggle, an archived row or its Unarchive — each the
 /// occurrence [`semantics`] publishes for it.
-pub(super) fn focus_occurrence(roster: &BotsRoster, cx: &Context) -> Option<Occurrence> {
+pub(crate) fn focus_occurrence(roster: &BotsRoster, cx: &Context) -> Option<Occurrence> {
     let key = roster.focus()?;
     let model = |part| match key.object {
         koru_draw::el::Object::Model(id) => Some(Occurrence::model(
@@ -611,7 +611,7 @@ pub(super) fn focus_occurrence(roster: &BotsRoster, cx: &Context) -> Option<Occu
 }
 
 /// Everything the published tree is built from.
-pub(super) fn revise(roster: &BotsRoster, rev: &mut Revision) {
+pub(crate) fn revise(roster: &BotsRoster, rev: &mut Revision) {
     rev.byte(roster.load() as u8).u64(roster.inbox_revision());
     rev.bool(roster.waiting_count().is_some())
         .u64(roster.waiting_count().unwrap_or_default());
@@ -675,7 +675,7 @@ pub(super) fn revise(roster: &BotsRoster, rev: &mut Revision) {
 
 /// **Do what a client asked, through the gesture it names.** `None` when the
 /// target is not one of this list's Bots.
-pub(super) fn action(
+pub(crate) fn action(
     roster: &mut BotsRoster,
     area: Rect,
     target: Occurrence,

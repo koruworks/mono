@@ -1133,6 +1133,23 @@ pub trait View {
         false
     }
 
+    /// A named, ordinary peer window. Opening it again focuses the same
+    /// instance. Its unmaximized size is remembered separately from the
+    /// primary window. Leave unnamed to allow multiple independent copies.
+    fn window_family(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// A request a peer window cannot serve itself. The shell supplies a
+    /// visible container, reopening the primary if necessary. Only the
+    /// application interprets the payload and validates its source scope.
+    fn take_container_request(&mut self) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+    fn serve_container_request(&mut self, _request: Box<dyn std::any::Any>) -> bool {
+        false
+    }
+
     /// A new remembered choice for what closing a popped-out window does, if the
     /// user asked to remember one this run. The shell writes it to `Settings`.
     /// Default `None`.
