@@ -5,6 +5,7 @@
 //! editor on that page, including when the page has no open editor.
 use super::*;
 use crate::bots::view::assignment::{Header, Request};
+use crate::mainview::chat_requests::{ChatHost, ChatRequest};
 use crate::mainview::tab::TabView;
 use koru_ai_core::bots::references::{LinkState, ReferenceTarget};
 use koru_i18n::Key as Words;
@@ -187,13 +188,12 @@ impl MainView {
             return false;
         };
         match view.take_assignment_request() {
-            Some(Request::Open(source)) => self.open_document_target(
-                koru_editor::trigger::DocumentTarget {
+            Some(Request::Open(source)) => {
+                self.handle_chat_request(ChatRequest::Page(koru_editor::trigger::DocumentTarget {
                     document: source.document,
                     node: Some(source.node),
-                },
-                koru_editor::OpenWhere::NewTab,
-            ),
+                }))
+            }
             Some(Request::Repair(mut source)) => {
                 let observer = &mut self.assignment_observer;
                 if observer.header_thread != Some(source.thread)

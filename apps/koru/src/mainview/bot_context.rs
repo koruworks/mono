@@ -2,7 +2,11 @@
 
 //! The active tab supplies Library data. No document/history target is used
 //! as Bot authority, and no second reader or editor lives in this host.
-use super::{MainView, tab::TabView};
+use super::{
+    MainView,
+    chat_requests::{ChatHost, ChatRequest},
+    tab::TabView,
+};
 
 #[cfg(test)]
 mod tests;
@@ -328,7 +332,7 @@ impl MainView {
             return true;
         }
         if let Action::Routine(crate::bots::view::context_routines::Action::Metrics(id)) = &action {
-            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(*id));
+            return self.handle_chat_request(ChatRequest::Metrics(*id));
         }
         let dismiss = matches!(action, Action::Open(_) | Action::Thread(_));
         let changed = match self.active_view() {
@@ -349,30 +353,7 @@ impl MainView {
         if let Some((seed, bot)) = timing {
             self.begin_routine_timing(bot, tab, seed);
         }
-        // *Instructions* open as a note, in a tab of their own.
-        let note = match self.active_view() {
-            TabView::Bot(view) => view.take_routine_note_request().zip(view.bot()),
-            _ => None,
-        };
-        if let Some(((schedule, name), bot)) = note {
-            self.open_routine_note(
-                bot,
-                crate::bots::routine_note::NoteSource::Instructions(schedule),
-                &name,
-            );
-        }
-        // A seen list opens the same way (2026-11-25).
-        let seen = match self.active_view() {
-            TabView::Bot(view) => view.take_seen_list_request().zip(view.bot()),
-            _ => None,
-        };
-        if let Some((list, bot)) = seen {
-            self.open_routine_note(
-                bot,
-                crate::bots::routine_note::NoteSource::Seen(list.clone()),
-                &list,
-            );
-        }
+        self.open_routine_notes();
         // *Delete* asks first, in the window's one confirm.
         let delete = match self.active_view() {
             TabView::Bot(view) => view.take_routine_delete_request().zip(view.bot()),

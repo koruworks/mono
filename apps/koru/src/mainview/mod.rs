@@ -22,6 +22,7 @@
 //! | [`tabslide`] | how far a reordered tab still has to travel |
 //! | [`tab`] | `Tab` and `TabView` — what a tab holds |
 //! | [`keys`] | the chords the container claims before the view sees them |
+//! | [`chat_requests`] | the requests a chat hands to its window |
 //!
 //! ## It implements `View` and not `Editing`, deliberately
 //!
@@ -80,6 +81,7 @@ mod bots;
 mod canvas;
 mod canvas_chain;
 mod canvas_runs;
+pub(crate) mod chat_requests;
 mod chat_status;
 mod chrome_debug;
 mod chrome_focus;
@@ -162,7 +164,7 @@ use std::time::{Duration, Instant};
 
 use std::collections::{HashMap, HashSet};
 
-use koru_ai_provider::{CredentialStore, OsCredentialStore, SecretString};
+use chat_requests::ChatHost;
 use koru_ai_ui::ChatSurface;
 use koru_app_shell::panel::Panel;
 use koru_app_shell::tabslide::TabSlides;
@@ -20707,21 +20709,7 @@ impl MainView {
     /// where to — the Bots on the roster, then the recent chats — at the
     /// pointer. Nothing is sent: the chosen conversation opens with the
     /// message in its bar, for a note and a send.
-    fn open_pending_forward(&mut self) -> bool {
-        let mut request = self.ai_chat.take_forward_request();
-        if request.is_none() {
-            self.each_tab_mut(|tab| {
-                if request.is_none()
-                    && let Some(view) = tab.view.chat_view_mut()
-                {
-                    request = view.take_forward_request();
-                }
-                false
-            });
-        }
-        let Some(markdown) = request else {
-            return false;
-        };
+    fn open_forward_menu(&mut self, markdown: String) -> bool {
         let mut names = Vec::new();
         let mut items = Vec::new();
         if crate::bots::shown() {
@@ -20799,27 +20787,6 @@ impl MainView {
         delivered
     }
 
-    /// **A terminal a Bot opened in a folder** (2026-11-30), or a terminal
-    /// link a Bot wrote that the person clicked: from the pane's chat or
-    /// any chat tab, a Bot's conversation included.
-    fn open_pending_terminal(&mut self) -> bool {
-        let mut request = self.ai_chat.take_open_terminal_request();
-        if request.is_none() {
-            self.each_tab_mut(|tab| {
-                if request.is_none()
-                    && let Some(view) = tab.view.chat_view_mut()
-                {
-                    request = view.take_open_terminal_request();
-                }
-                false
-            });
-        }
-        let Some(request) = request else {
-            return false;
-        };
-        self.open_terminal_in(&request.directory, &request.program)
-    }
-
     /// **Open `program` in `directory`**, beside what is on screen: a shell
     /// or an agent's CLI from the window's own profiles — never anything
     /// else — in a folder that exists. The program's key as the Bots
@@ -20858,28 +20825,6 @@ impl MainView {
 
     /// A document chip in the AI chat opens a fresh tab, preserving the chat.
     /// Alt+click asks the same place chooser used by document references.
-    fn open_pending_ai_document(&mut self) -> bool {
-        let place = self.ai_chat.take_place_document_request().or_else(|| {
-            self.tabs_mut()
-                .active_view()
-                .chat_view_mut()
-                .and_then(|view| view.take_place_document_request())
-        });
-        if let Some(link) = place {
-            return self.open_ai_document_link(link, true);
-        }
-        let link = self.ai_chat.take_open_document_request().or_else(|| {
-            self.tabs_mut()
-                .active_view()
-                .chat_view_mut()
-                .and_then(|view| view.take_open_document_request())
-        });
-        let Some(link) = link else {
-            return false;
-        };
-        self.open_ai_document_link(link, false)
-    }
-
     fn open_ai_document_link(&mut self, link: koru_link::KoruLink, choose_place: bool) -> bool {
         if let koru_link::KoruLink::Bot { bot, .. } = &link {
             let Some(row) = self
@@ -20909,23 +20854,6 @@ impl MainView {
         }
     }
 
-    /// A sent file opens over this window whether the click came from the AI
-    /// column or an AI chat tab. Preparation is a worker's; this records the
-    /// loading preview now so the click has an immediate visible answer.
-    fn open_pending_ai_attachment(&mut self) -> bool {
-        let request = self.ai_chat.take_attachment_open_request().or_else(|| {
-            self.tabs_mut()
-                .active_view()
-                .chat_view_mut()
-                .and_then(|view| view.take_attachment_open_request())
-        });
-        let Some(request) = request else {
-            return false;
-        };
-        self.file_preview = Some(file_preview::FilePreview::open(request));
-        true
-    }
-
     fn file_preview_press(&mut self, x: f32, y: f32) -> bool {
         let stays_open = self
             .file_preview
@@ -20944,176 +20872,6 @@ impl MainView {
             preview.key(key, self.viewport);
         }
         true
-    }
-
-    /// **A changed file's path was pressed in a chat** (D62) — in the pane
-    /// or in the active chat tab — for a file that is not opened directly:
-    /// show it in Explorer or Finder through the shell's one seam, the same
-    /// `PaneRequest::RevealPath` Runs' *Open location* sends.
-    /// *Save as…* was chosen in a chat's picture viewer — the Koru AI
-    /// column's or the active chat tab's: the shell raises the dialog and
-    /// writes the file as it was sent.
-    fn save_pictures_from_chat(&mut self) {
-        let pane = self
-            .ai_chat
-            .take_picture_save()
-            .map(|(name, bytes)| (name, std::sync::Arc::from(&bytes[..])));
-        let tab = self
-            .tabs_mut()
-            .active_view()
-            .chat_view_mut()
-            .and_then(|view| view.take_picture_save());
-        for (name, bytes) in pane.into_iter().chain(tab) {
-            self.ask_pane(koru_workspace_host::PaneRequest::SavePicture { name, bytes });
-        }
-    }
-
-    fn reveal_paths_from_chat(&mut self) {
-        let pane = self.ai_chat.take_reveal_path_request();
-        let tab = self
-            .tabs_mut()
-            .active_view()
-            .chat_view_mut()
-            .and_then(|view| view.take_reveal_path_request());
-        for path in pane.into_iter().chain(tab) {
-            self.ask_pane(koru_workspace_host::PaneRequest::RevealPath(path));
-        }
-    }
-
-    /// The **+** at the end of a chat picker's agent rail was pressed — in
-    /// the pane or in the active chat tab: open Settings on Coding → Agent
-    /// providers, the same page *Agents › Manage…* opens.
-    fn open_agent_settings_from_chat(&mut self) -> bool {
-        let pane = self.ai_chat.take_agent_settings_request();
-        let tab = self
-            .tabs_mut()
-            .active_view()
-            .chat_view_mut()
-            .is_some_and(|view| view.take_agent_settings_request());
-        (pane || tab) && self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
-    }
-
-    /// Consume the one secret-bearing handoff immediately into the provider's
-    /// zeroizing vault type. No gateway request, log, or persisted UI setting
-    /// ever carries the key.
-    ///
-    /// An agent chat asked for its working folder: hand the native picker to
-    /// the shell and remember who asked, so the answer returns to the same
-    /// surface. Either the pane's surface or the active AI chat tab may ask.
-    /// The `AiChat` arm only: a chat a container embeds works in a folder
-    /// that container's owner sets, so it never asks here.
-    fn ask_pending_ai_chat_folder(&mut self) {
-        let (request, source) = if let Some(request) = self.ai_chat.take_working_folder_request() {
-            (Some(request), AiChatFolderSource::Pane)
-        } else if let TabView::AiChat(view) = self.tabs_mut().active_view() {
-            (
-                view.take_working_folder_request(),
-                AiChatFolderSource::AiChatTab,
-            )
-        } else {
-            (None, AiChatFolderSource::Pane)
-        };
-        let Some(request) = request else {
-            self.ask_pending_bot_folder();
-            return;
-        };
-        self.ai_chat_folder_ask = Some((source, request.chat));
-        self.bot_create_folder_ask = None;
-        self.ask_pane(koru_workspace_host::PaneRequest::ChooseAiChatFolder {
-            title: koru_i18n::t(crate::format::lang(), koru_i18n::Key::AiAgentChooseFolder)
-                .to_owned(),
-            start: request.start,
-        });
-    }
-
-    /// Route This computer to the same native picker for either chat host.
-    fn ask_pending_ai_computer(&mut self) {
-        let (request, source) = if let Some(request) = self.ai_chat.take_computer_picker_request() {
-            (Some(request), AiChatFolderSource::Pane)
-        } else if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
-            (
-                view.take_computer_picker_request(),
-                AiChatFolderSource::AiChatTab,
-            )
-        } else {
-            (None, AiChatFolderSource::Pane)
-        };
-        let Some(kind) = request else {
-            return;
-        };
-        self.ai_computer_ask = Some((source, kind));
-        let key = match kind {
-            koru_ai_ui::ComputerPickerKind::File
-            | koru_ai_ui::ComputerPickerKind::WorkspaceFile => {
-                koru_i18n::Key::AiComputerFileChoiceTitle
-            }
-            koru_ai_ui::ComputerPickerKind::Folder => koru_i18n::Key::AiComposerComputerFolder,
-        };
-        self.ask_pane(koru_workspace_host::PaneRequest::ChooseAiComputer {
-            title: koru_i18n::t(crate::format::lang(), key).to_owned(),
-            folder: kind == koru_ai_ui::ComputerPickerKind::Folder,
-        });
-    }
-
-    fn ask_pending_ai_import(&mut self) {
-        let (request, source) = if let Some(request) = self.ai_chat.take_workspace_import_request()
-        {
-            (Some(request), AiChatFolderSource::Pane)
-        } else if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
-            (
-                view.take_workspace_import_request(),
-                AiChatFolderSource::AiChatTab,
-            )
-        } else {
-            (None, AiChatFolderSource::Pane)
-        };
-        let Some(request) = request else {
-            return;
-        };
-        self.ai_import_asks
-            .insert(request.op, (source, request.chat));
-        self.ask_pane(koru_workspace_host::PaneRequest::ImportAiWorkspaceFile {
-            op: request.op,
-            workspace: koru_core::WorkspaceId::from_uuid(request.workspace.as_uuid()),
-            path: request.path,
-        });
-    }
-
-    /// The handoff can come from either the right-hand pane's shared surface or
-    /// from an active Koru AI tab; both use the same vault entry.
-    fn save_pending_ai_credential(&mut self) -> bool {
-        enum Source {
-            Pane,
-            AiChatTab,
-        }
-        let (request, source) = if let Some(request) = self.ai_chat.take_openai_credential_request()
-        {
-            (Some(request), Source::Pane)
-        } else if let TabView::AiChat(view) = self.tabs_mut().active_view() {
-            (view.take_openai_credential_request(), Source::AiChatTab)
-        } else {
-            (None, Source::Pane)
-        };
-        let Some(request) = request else {
-            return false;
-        };
-        let account = format!("koru-{}", koru_channel::segment());
-        let result = match request.into_secret() {
-            Some(secret) => SecretString::new(secret)
-                .and_then(|secret| OsCredentialStore.save_openai(&account, secret)),
-            None => OsCredentialStore.remove_openai(&account),
-        }
-        .map_err(|error| error.public_message);
-        match source {
-            Source::Pane => self.ai_chat.openai_credential_saved(result),
-            Source::AiChatTab => {
-                if let TabView::AiChat(view) = self.tabs_mut().active_view() {
-                    view.openai_credential_saved(result)
-                } else {
-                    false
-                }
-            }
-        }
     }
 }
 

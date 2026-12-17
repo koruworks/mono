@@ -264,6 +264,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/canvas_runs.rs"),
     ),
     (
+        "apps/koru/src/mainview/chat_requests.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chat_requests.rs"),
+    ),
+    (
         "apps/koru/src/mainview/chat_status.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/chat_status.rs"),
     ),
@@ -2271,6 +2275,12 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "canvas_runs",
                 Module::Excluded("orchestration: the canvas tab's agent runs; draws nothing"),
+            ),
+            (
+                "chat_requests",
+                Module::Excluded(
+                    "orchestration: hands chat requests to their host and draws nothing",
+                ),
             ),
             (
                 "chat_status",
