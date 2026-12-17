@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! One process reader for the Bots roster, queue and assignment clock.
+//! Only the worker owns the gateway, snapshots and hidden-listener books.
+//! Each window has a private one-slot mailbox. Dropping it ends that visit:
+//! a late reply can never become the first answer of a later visit.
+
+// The switch controls individual reads independently of the tracing filter.
+macro_rules! hub_debug {
+    ($($fields:tt)*) => {
+        if $crate::bots_hub::debug_enabled() {
+            tracing::info!(target: "koru::bots_hub", $($fields)*);
+        }
+    };
+}
+
+fn debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| koru_env::switch(koru_env::name::KORU_BOTS_DEBUG))
+}
+
+mod marks;
+#[cfg(test)]
+mod tests;
+mod worker;
+
+use crate::bots::link::Listing;
+use koru_ai_core::{
+    WorkspaceId,
+    bots::{
+        Bot, BotActivityPage, BotCreation,
+        queue::{self, Stamp},
+    },
+};
+use marks::Book;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct Scope {
+    /// Agent account generation. A switch ends the previous owner's visits.
+    pub owner: u64,
+    pub profile: Uuid,
+    pub workspace: WorkspaceId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Problem {
+    Offline,
+    Denied,
+    Older,
+    Update,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Clock {
+    stamp: Option<Stamp>,
+    supports_queue: bool,
+}
+
+pub(crate) struct Snapshot {
+    pub bots: Vec<Bot>,
+    pub activity: BotActivityPage,
+    pub creations: Listing<BotCreation>,
+    /// An old gateway can still list ordinary Bots, but cannot say that
+    /// there is no waiting work.
+    pub waiting: Option<queue::Rows>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Update {
+    pub revision: Option<Stamp>,
+    pub snapshot: Option<Arc<Snapshot>>,
+    pub problem: Option<Problem>,
+    pub wake: bool,
+}
+
+/// A pill needs the shared clock, never a list read of its own.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Interest {
+    Clock,
+    List,
+}
+
+type Id = u64;
+type Mail = Arc<Mutex<Option<Update>>>;
+
+pub(crate) struct Listener {
+    id: Id,
+    pub scope: Scope,
+    tx: mpsc::Sender<Command>,
+    mail: Mail,
+}
+
+impl Listener {
+    pub(crate) fn listen(scope: Scope, interest: Interest) -> Option<Self> {
+        if cfg!(test) {
+            return None;
+        }
+        static HUB: OnceLock<Option<mpsc::Sender<Command>>> = OnceLock::new();
+        let tx = HUB.get_or_init(worker::start).as_ref()?;
+        Self::join(tx.clone(), scope, interest)
+    }
+
+    fn join(tx: mpsc::Sender<Command>, scope: Scope, interest: Interest) -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mail = Mail::default();
+        tx.send(Command::Join(scope, id, interest, mail.clone()))
+            .ok()?;
+        Some(Self {
+            id,
+            scope,
+            tx,
+            mail,
+        })
+    }
+
+    pub(crate) fn take(&self) -> Option<Update> {
+        self.mail.try_lock().ok()?.take()
+    }
+
+    /// A confirmed local command can require a new roster even before the
+    /// next revision arrives. The worker folds simultaneous requests together.
+    pub(crate) fn refresh(&self) {
+        let _ = self.tx.send(Command::Refresh(self.scope, self.id));
+    }
+
+    /// Capture exactly the groups the person saw. Never infer the baseline
+    /// from a later answer on the reader. Used by the floating hosts.
+    #[allow(dead_code)]
+    pub(crate) fn hide(&self, groups: Groups, shown: &queue::Rows) {
+        let observed = marks::digests(&shown.groups, |bot| groups.includes(bot));
+        let _ = self
+            .tx
+            .send(Command::Hide(self.scope, self.id, groups, observed));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn show(&self) {
+        let _ = self.tx.send(Command::Show(self.scope, self.id));
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Command::Leave(self.scope, self.id));
+    }
+}
+
+/// The shared listener follows newly created groups too. It excludes
+/// precisely the items with independent listeners, never the no-lead group.
+#[allow(dead_code)]
+pub(crate) enum Groups {
+    One(Option<Uuid>),
+    SharedExcept(Vec<Uuid>),
+}
+
+impl Groups {
+    fn includes(&self, bot: Option<Uuid>) -> bool {
+        match self {
+            Self::One(wanted) => *wanted == bot,
+            Self::SharedExcept(own) => bot.is_none_or(|id| !own.contains(&id)),
+        }
+    }
+}
+
+enum Command {
+    Join(Scope, Id, Interest, Mail),
+    Refresh(Scope, Id),
+    Hide(Scope, Id, Groups, marks::Digests),
+    Show(Scope, Id),
+    Leave(Scope, Id),
+}
+
+trait Reader {
+    fn signal(&mut self) -> Result<Clock, Problem>;
+    fn summary(&mut self, scope: Scope, clock: Clock) -> Result<Snapshot, Problem>;
+    fn marks(&mut self, ask: queue::Marks) -> Result<queue::MarksPage, Problem>;
+}
+
+#[derive(Default)]
+struct Visit {
+    listeners: HashMap<Id, (Interest, Mail)>,
+    clock: Option<Clock>,
+    snapshot: Option<Arc<Snapshot>>,
+    problem: Option<Problem>,
+    dirty: bool,
+    book: Book,
+}
+
+impl Visit {
+    fn listening(&self) -> bool {
+        self.listeners
+            .values()
+            .any(|(interest, _)| *interest == Interest::List)
+    }
+
+    fn publish(&self, id: Id, wake: bool) {
+        let Some((interest, mail)) = self.listeners.get(&id) else {
+            return;
+        };
+        if Arc::strong_count(mail) == 1 {
+            hub_debug!(id, "discarded late answer for a retired visit");
+            return;
+        }
+        let mut slot = mail.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(Update {
+            revision: self.clock.and_then(|clock| clock.stamp),
+            snapshot: if *interest == Interest::List {
+                self.snapshot.clone()
+            } else {
+                None
+            },
+            problem: self.problem,
+            // Coalesce frames without losing a wake that has not been taken.
+            wake: wake || slot.as_ref().is_some_and(|prior| prior.wake),
+        });
+    }
+
+    fn deliver(&self, woken: &[Id]) {
+        for &id in self.listeners.keys() {
+            self.publish(id, woken.contains(&id));
+        }
+    }
+
+    fn fail(&mut self, problem: Problem) {
+        let changed = self.problem != Some(problem);
+        self.problem = Some(problem);
+        self.dirty = true;
+        if matches!(problem, Problem::Denied | Problem::Update) {
+            self.snapshot = None;
+            self.clock = None;
+            let woken = self.book.release();
+            if changed || !woken.is_empty() {
+                self.deliver(&woken);
+            }
+        } else if changed {
+            self.deliver(&[]);
+        }
+    }
+
+    fn read(&mut self, scope: Scope, clock: Clock, reader: &mut impl Reader) {
+        let changed = self.clock != Some(clock) || self.dirty;
+        if !changed && !self.book.pending() {
+            return;
+        }
+        if changed && self.listening() {
+            let start = Instant::now();
+            let snapshot = match reader.summary(scope, clock) {
+                Ok(snapshot)
+                    if snapshot.waiting.as_ref().map(|page| page.stamp)
+                        == clock.stamp.filter(|_| clock.supports_queue) =>
+                {
+                    snapshot
+                }
+                Ok(_) => {
+                    hub_debug!(?scope, expected = ?clock.stamp, "discarded mismatched Waiting page");
+                    // The engine advanced between the signal and Waiting.
+                    self.fail(Problem::Offline);
+                    return;
+                }
+                Err(problem) => {
+                    self.fail(problem);
+                    return;
+                }
+            };
+            hub_debug!(?scope, revision = ?clock.stamp,
+                listeners = self.listeners.len(), bots = snapshot.bots.len(),
+                elapsed_us = start.elapsed().as_micros() as u64, "read Bots snapshot");
+            self.snapshot = Some(Arc::new(snapshot));
+        }
+        self.clock = Some(clock);
+        self.problem = (!clock.supports_queue).then_some(Problem::Older);
+        self.dirty = false;
+        let woken = match self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.waiting.as_ref())
+        {
+            Some(page) => match self.book.refresh(scope.workspace, page, reader) {
+                Ok(woken) => woken,
+                Err(problem @ (Problem::Denied | Problem::Update)) => {
+                    self.fail(problem);
+                    return;
+                }
+                Err(_) => {
+                    // The next tick probes the clock before beginning again.
+                    self.book.failed()
+                }
+            },
+            None => self.book.release(),
+        };
+        if changed || !woken.is_empty() {
+            self.deliver(&woken);
+        }
+    }
+}
+
+#[derive(Default)]
+struct BotsHub {
+    visits: HashMap<Scope, Visit>,
+}
+
+impl BotsHub {
+    /// True only when a read is due now. A later window joining a ready
+    /// snapshot receives the very same Arc without asking for another read.
+    fn command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Join(scope, id, interest, mail) => {
+                let visit = self.visits.entry(scope).or_default();
+                visit.listeners.insert(id, (interest, mail));
+                if visit.clock.is_some() || visit.problem.is_some() {
+                    visit.publish(id, false);
+                }
+                if interest == Interest::List && visit.snapshot.is_none() {
+                    visit.dirty = true;
+                }
+                hub_debug!(
+                    ?scope,
+                    id,
+                    listeners = visit.listeners.len(),
+                    "listener joined"
+                );
+                visit.clock.is_none() || visit.dirty
+            }
+            Command::Leave(scope, id) => {
+                if let Some(visit) = self.visits.get_mut(&scope) {
+                    visit.listeners.remove(&id);
+                    visit.book.show(id);
+                    if !visit.listening() {
+                        visit.snapshot = None;
+                    }
+                    hub_debug!(
+                        ?scope,
+                        id,
+                        listeners = visit.listeners.len(),
+                        "listener left"
+                    );
+                    if visit.listeners.is_empty() {
+                        self.visits.remove(&scope);
+                    }
+                }
+                false
+            }
+            Command::Refresh(scope, id) => {
+                if let Some(visit) = self.visits.get_mut(&scope)
+                    && visit.listeners.contains_key(&id)
+                {
+                    visit.dirty = true;
+                    return true;
+                }
+                false
+            }
+            Command::Hide(scope, id, groups, observed) => {
+                if let Some(visit) = self.visits.get_mut(&scope)
+                    && visit.listeners.contains_key(&id)
+                {
+                    visit.book.hide(id, groups, observed);
+                    return true;
+                }
+                false
+            }
+            Command::Show(scope, id) => {
+                if let Some(visit) = self.visits.get_mut(&scope) {
+                    visit.book.show(id);
+                }
+                false
+            }
+        }
+    }
+
+    fn tick(&mut self, reader: &mut impl Reader) {
+        if self.visits.is_empty() {
+            return;
+        }
+        let signal = reader.signal();
+        hub_debug!(?signal, visits = self.visits.len(), "read assignment clock");
+        for (&scope, visit) in &mut self.visits {
+            match signal {
+                Ok(clock) => visit.read(scope, clock, reader),
+                Err(problem) => visit.fail(problem),
+            }
+        }
+    }
+}

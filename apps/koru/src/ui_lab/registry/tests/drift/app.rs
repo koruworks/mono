@@ -46,6 +46,18 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/bots/view/assignment.rs"),
     ),
     (
+        "apps/koru/src/bots_hub.rs",
+        include_str!("../../../../../../../apps/koru/src/bots_hub.rs"),
+    ),
+    (
+        "apps/koru/src/bots_hub/marks.rs",
+        include_str!("../../../../../../../apps/koru/src/bots_hub/marks.rs"),
+    ),
+    (
+        "apps/koru/src/bots_hub/worker.rs",
+        include_str!("../../../../../../../apps/koru/src/bots_hub/worker.rs"),
+    ),
+    (
         "apps/koru/src/build_stamp.rs",
         include_str!("../../../../../../../apps/koru/src/build_stamp.rs"),
     ),
@@ -1799,6 +1811,12 @@ pub(super) const ROOTS: &[Root] = &[
             // The Bot tab hosts the managed conversation and the assignment
             // origin bar. Roster and context panes still await dedicated records.
             ("bots", Module::Records(&["H-APP-TAB-HOSTS"])),
+            (
+                "bots_hub",
+                Module::Excluded(
+                    "orchestration: one process reader for Bot summaries and marks, draws nothing",
+                ),
+            ),
             (
                 "build_stamp",
                 Module::Excluded("data: the build's branch, which the caption's branch chip draws"),

@@ -47,7 +47,7 @@
 //! **Only while it is shown.** The host says when that changes
 //! ([`set_shown`](BotsRoster::set_shown)); a hidden roster sends nothing,
 //! folds nothing and lays nothing out. Being hidden marks it stale, so the
-//! next showing asks once — nothing polls on a timer.
+//! next showing joins the current snapshot. Only BotsHub probes the engine.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -71,6 +71,7 @@ use vello::Scene;
 use vello::kurbo::Affine;
 
 use super::link::{Answer, BotsLink, Command, Failure, Reread};
+use crate::bots_hub::{Interest, Listener, Problem, Scope, Update};
 
 mod navigation;
 mod summary;
@@ -213,8 +214,7 @@ pub(crate) enum Load {
     Unavailable,
     /// **Koru AI answered, refusing this window access to Bots** past the
     /// while a starting Koru takes to vouch for it ([`super::link::Vouching`]).
-    /// What was on screen stays; the sentence says why, not that Koru AI is
-    /// silent.
+    /// The shared reader also retires the inaccessible snapshot.
     Denied,
     UpdateRequired,
 }
@@ -308,6 +308,12 @@ impl Press {
 #[derive(Default)]
 pub(crate) struct BotsRoster {
     navigation: navigation::Navigation,
+    scope: Option<Scope>,
+    listener: Option<Listener>,
+    suspended: bool,
+    collect_at: Option<std::time::Instant>,
+    problem: Option<Problem>,
+    snapshot: Option<std::sync::Arc<crate::bots_hub::Snapshot>>,
     lang: Lang,
     load: Load,
     /// In the person's local order, applied to every new listing.
@@ -567,6 +573,9 @@ impl BotsRoster {
         if self.workspace == workspace {
             return false;
         }
+        self.disconnect();
+        self.snapshot = None;
+        self.problem = None;
         self.workspace = workspace;
         self.navigation_workspace_changed();
         self.bots.clear();
@@ -629,6 +638,7 @@ impl BotsRoster {
         }
         self.shown = shown;
         if !shown {
+            self.disconnect();
             self.cancel_drag();
             self.fresh = false;
             self.in_flight = false;
@@ -648,13 +658,133 @@ impl BotsRoster {
         true
     }
 
+    pub(crate) fn set_scope(&mut self, scope: Option<Scope>) -> bool {
+        if self.scope == scope {
+            return false;
+        }
+        // A changed account or profile invalidates even the same workspace id.
+        // The first binding may already have this workspace's local rows.
+        if self.scope.is_some() {
+            self.set_workspace(None);
+        }
+        self.scope = scope;
+        self.set_workspace(scope.map(|scope| scope.workspace));
+        true
+    }
+
+    pub(crate) fn suspend(&mut self, suspended: bool) {
+        if self.suspended != suspended {
+            self.suspended = suspended;
+            if suspended {
+                self.disconnect();
+            }
+        }
+    }
+
+    fn disconnect(&mut self) {
+        self.listener = None;
+        self.collect_at = None;
+    }
+
+    pub(crate) fn writes_blocked(&self) -> bool {
+        matches!(
+            self.problem,
+            Some(Problem::Offline | Problem::Denied | Problem::Update)
+        )
+    }
+
+    fn receive_snapshot(&mut self, update: Update) {
+        self.problem = update.problem;
+        match update.problem {
+            Some(problem @ (Problem::Denied | Problem::Update)) => {
+                // Leave no stale rows, menus, activity or unfinished work.
+                let workspace = self.workspace;
+                let listener = self.listener.take();
+                self.set_workspace(None);
+                self.set_workspace(workspace);
+                self.listener = listener;
+                self.problem = Some(problem);
+                self.load = if problem == Problem::Denied {
+                    Load::Denied
+                } else {
+                    Load::UpdateRequired
+                };
+                self.fresh = true;
+                return;
+            }
+            Some(Problem::Offline) => {
+                self.load = Load::Unavailable;
+                self.activity_read_at = None;
+                self.navigation.menu = None;
+                self.wants_team_pause = false;
+            }
+            _ => {}
+        }
+        if let Some(snapshot) = update.snapshot
+            && !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|old| std::sync::Arc::ptr_eq(old, &snapshot))
+        {
+            self.seq = self.seq.wrapping_add(1);
+            self.take(Ok(snapshot.bots.clone()));
+            self.take_creations(self.seq, Ok(snapshot.creations.clone()));
+            if let Some(workspace) = self.workspace {
+                self.take_activity(self.activity_seq, workspace, Ok(snapshot.activity.clone()));
+            }
+            self.snapshot = Some(snapshot);
+            self.activity_owed = false;
+            self.activity_next = None;
+            if self.problem == Some(Problem::Offline) {
+                self.load = Load::Unavailable;
+                self.activity_read_at = None;
+            }
+        }
+        self.keep_focus();
+    }
+
+    fn maintain_shared(&mut self) -> bool {
+        let Some(scope) = self.scope else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if self.listener.is_none() {
+            self.listener = Listener::listen(scope, Interest::List);
+            if self.listener.is_none() {
+                self.load = Load::Unavailable;
+                self.problem = Some(Problem::Offline);
+                return false;
+            }
+            self.fresh = true;
+            if self.load == Load::Cold {
+                self.load = Load::Loading;
+            }
+        } else if !self.fresh || self.activity_owed {
+            if let Some(listener) = &self.listener {
+                listener.refresh();
+            }
+            self.fresh = true;
+            self.activity_owed = false;
+        }
+        let update = self.listener.as_ref().and_then(Listener::take);
+        let changed = update.is_some();
+        if let Some(update) = update {
+            self.receive_snapshot(update);
+        }
+        if self.collect_at.is_none_or(|at| at <= now) {
+            let wait = if self.load == Load::Loading { 50 } else { 1000 };
+            self.collect_at = Some(now + std::time::Duration::from_millis(wait));
+        }
+        changed
+    }
+
     /// The pass the window runs on its wake path. A hidden roster returns
     /// at once: no request, no answer folded. `true` when a repaint is owed.
     pub(crate) fn maintain(&mut self) -> bool {
-        if !self.shown {
+        if !self.shown || self.suspended {
             return false;
         }
-        // A moving creation's clock came due: list again.
+        // A moving creation’s clock came due: list again.
         if self
             .creations_next
             .is_some_and(|at| at <= std::time::Instant::now())
@@ -679,11 +809,21 @@ impl BotsRoster {
             self.activity_next = None;
             self.activity_owed = true;
         }
-        let asked = !self.fresh && self.refresh();
-        let archived = self.archived_open && !self.archived_fresh && self.ask_archived();
+        // The direct command pair is the existing injected roster fixture.
+        // Production joins the process reader for all three live listings.
+        let shared = self.listener.is_some() || !cfg!(test);
+        let asked = if shared {
+            self.maintain_shared()
+        } else {
+            !self.fresh && self.refresh()
+        };
+        let archived = !self.writes_blocked()
+            && self.archived_open
+            && !self.archived_fresh
+            && self.ask_archived();
         let answered = self.poll();
-        let activity = self.ask_activity();
-        let team = self.ask_team();
+        let activity = !shared && self.ask_activity();
+        let team = !self.writes_blocked() && self.ask_team();
         asked || answered || activity || archived || team
     }
 
@@ -731,6 +871,9 @@ impl BotsRoster {
     /// question and answers with [`Self::pause_team_confirmed`]. Resuming is
     /// sent at once. `false` while the control is disabled or not drawn.
     pub(crate) fn press_team(&mut self) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         if self.team.press_asks() {
             self.wants_team_pause = true;
             return true;
@@ -749,6 +892,9 @@ impl BotsRoster {
     }
 
     fn send_team_change(&mut self, paused: bool) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         let Some(change) = self.team.begin(paused) else {
             return false;
         };
@@ -819,7 +965,8 @@ impl BotsRoster {
     /// Not while another operation of the Bot is open (`open_operation`):
     /// the owner would refuse it, and that operation is the tab's to follow.
     pub(crate) fn can_unarchive(&self, bot: BotId) -> bool {
-        self.archive_source(bot).is_some()
+        !self.writes_blocked()
+            && self.archive_source(bot).is_some()
             && self
                 .archived
                 .iter()
@@ -929,6 +1076,9 @@ impl BotsRoster {
     /// the Archived filter listed. Nothing is shown as unarchived until the
     /// owner says so. `false` when nothing was sent.
     pub(crate) fn unarchive(&mut self, bot: BotId) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         if !self.can_unarchive(bot) {
             return false;
         }
@@ -1235,28 +1385,7 @@ impl BotsRoster {
                     if seq != self.seq || Some(workspace) != self.workspace {
                         continue;
                     }
-                    self.creations_in_flight = false;
-                    // **What was abandoned here was said once**: a listing
-                    // asked after it lists the workspace without it, and the
-                    // note goes with it.
-                    if seq != self.abandoned_at {
-                        self.abandoned = None;
-                    }
-                    // A failed read keeps what was listed.
-                    if let Ok(listed) = result {
-                        self.creations_more = listed.more;
-                        self.creations = listed
-                            .items
-                            .into_iter()
-                            .filter(|creation| {
-                                matches!(
-                                    creation.stage,
-                                    BotCreationStage::Pending | BotCreationStage::Incomplete
-                                )
-                            })
-                            .collect();
-                    }
-                    self.schedule_creations();
+                    self.take_creations(seq, result);
                     changed = true;
                 }
                 _ => {}
@@ -1266,6 +1395,35 @@ impl BotsRoster {
             self.keep_focus();
         }
         changed
+    }
+
+    fn take_creations(
+        &mut self,
+        seq: u64,
+        result: Result<super::link::Listing<BotCreation>, Failure>,
+    ) {
+        self.creations_in_flight = false;
+        // **What was abandoned here was said once**: a listing
+        // asked after it lists the workspace without it, and the
+        // note goes with it.
+        if seq != self.abandoned_at {
+            self.abandoned = None;
+        }
+        // A failed read keeps what was listed.
+        if let Ok(listed) = result {
+            self.creations_more = listed.more;
+            self.creations = listed
+                .items
+                .into_iter()
+                .filter(|creation| {
+                    matches!(
+                        creation.stage,
+                        BotCreationStage::Pending | BotCreationStage::Incomplete
+                    )
+                })
+                .collect();
+        }
+        self.schedule_creations();
     }
 
     /// **The keyboard stays in the roster** when what it was on leaves — a
@@ -1398,7 +1556,9 @@ impl BotsRoster {
     /// When the shown roster next wants a bounded activity re-read while a Bot
     /// is reported `Running` (`None` whenever hidden or nothing runs).
     pub(crate) fn activity_deadline(&self) -> Option<std::time::Instant> {
-        self.shown.then_some(self.activity_next).flatten()
+        (self.shown && !self.suspended)
+            .then_some(self.collect_at.or(self.activity_next))
+            .flatten()
     }
 
     /// Whether an answer is owed — the one reason the window keeps a wake
@@ -1752,6 +1912,11 @@ impl BotsRoster {
     /// The line over the list, when there is one to say — what the roster
     /// draws and what it publishes, from this one place.
     pub(crate) fn notice(&self) -> Option<Words> {
+        match self.problem {
+            Some(Problem::Older) => return Some(Words::BotsQueueRestart),
+            Some(Problem::Offline) => return Some(Words::BotsQueueOffline),
+            _ => {}
+        }
         match self.load {
             Load::Loading => Some(Words::BotsLoading),
             Load::Unavailable => Some(Words::BotsUnavailable),
@@ -1823,7 +1988,12 @@ impl BotsRoster {
                 )
                 .decorative(),
             )
-            .child(summary::labels(bot, selected, self.lang));
+            .child(summary::labels(
+                bot,
+                selected,
+                self.lang,
+                self.writes_blocked(),
+            ));
         if bot.paused {
             primary = primary.child(
                 text(t(self.lang, Words::BotsPaused))
@@ -1904,6 +2074,7 @@ impl BotsRoster {
             .child(
                 koru_draw::el::boxed("Bot rail add")
                     .id(CREATE)
+                    .disabled(self.writes_blocked())
                     .w(super::faces::RAIL_TILE)
                     .h(super::faces::RAIL_TILE)
                     .items_center()
@@ -2036,6 +2207,7 @@ impl BotsRoster {
             .action(Action::Click)
             .semantics(Role::Button)
             .name_text(label)
+            .disabled(self.writes_blocked())
             .child(
                 text(t(self.lang, words))
                     .named("Bots action label")
@@ -2256,6 +2428,9 @@ impl BotsRoster {
     /// **Create a bot** was asked for: the empty state's button, or an
     /// assistive technology's click on it.
     pub(crate) fn ask_create(&mut self) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         self.wants_create = true;
         true
     }
@@ -2278,6 +2453,9 @@ impl BotsRoster {
     /// **Send a creation command by its request alone**: Retry, or an
     /// Abandon the person confirmed. `false` when nothing was sent.
     fn act_on_creation(&mut self, request: BotRequestId, command: BotCommand) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         let (Some(creation), Some(link)) = (
             self.creations.iter().find(|c| c.request_id == request),
             &self.link,
@@ -2629,6 +2807,7 @@ impl BotsRoster {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.lang as u8).hash(&mut h);
         (self.load as u8).hash(&mut h);
+        self.notice().map(|key| key as usize).hash(&mut h);
         self.selected.map(|id| id.as_uuid()).hash(&mut h);
         self.activity_truncated.hash(&mut h);
         self.reduced_motion.hash(&mut h);

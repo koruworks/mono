@@ -236,15 +236,10 @@ pub(super) fn resolve(
 }
 
 pub(super) trait StatusApi {
-    fn revision(&self) -> Result<Revision, Failure>;
     fn summaries(&self, batch: &[Uuid]) -> Result<Vec<ReferenceSummary>, Failure>;
 }
 
 impl StatusApi for Client {
-    fn revision(&self) -> Result<Revision, Failure> {
-        self.assignment_status()?.ok_or(Failure::Offline)
-    }
-
     fn summaries(&self, batch: &[Uuid]) -> Result<Vec<ReferenceSummary>, Failure> {
         let targets = batch
             .iter()
@@ -264,8 +259,12 @@ impl StatusApi for Client {
 }
 
 impl StatusJob {
-    pub(super) fn run(self, api: &impl StatusApi) -> StatusReply {
-        let revision = match api.revision() {
+    pub(super) fn run_at(
+        self,
+        api: &impl StatusApi,
+        revision: Result<Revision, Failure>,
+    ) -> StatusReply {
+        let revision = match revision {
             Ok(revision) => revision,
             Err(error) => return (self.stamp, Err(error), Some(Vec::new())),
         };
@@ -285,7 +284,7 @@ impl StatusJob {
 pub(super) struct Work {
     pub client: Client,
     pub read: Option<(Key, InFlight, Replica)>,
-    pub status: Option<StatusJob>,
+    pub status: Option<(StatusJob, Revision)>,
 }
 
 pub(super) struct Reply {
@@ -329,8 +328,8 @@ impl Worker {
                         });
                         (key, flight, replica, result)
                     });
-                    let status = job.status.map(|s| match api {
-                        Ok(api) => s.run(api),
+                    let status = job.status.map(|(s, revision)| match api {
+                        Ok(api) => s.run_at(api, Ok(revision)),
                         Err(error) => (s.stamp, Err(error), Some(Vec::new())),
                     });
                     if read.as_ref().is_none_or(|r| r.3.is_ok())

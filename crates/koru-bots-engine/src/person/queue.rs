@@ -292,57 +292,6 @@ fn add(count: &mut Count, order: Order) {
     }
 }
 
-fn summarize(bot: Option<Uuid>, marks: Vec<Mark>, through_sequence: Option<u64>) -> Group {
-    let mut count = Count::default();
-    let mut cards = blake3::Hasher::new();
-    let mut replies = blake3::Hasher::new();
-    for mark in marks {
-        match mark {
-            Mark::Card(card) => {
-                if matches!(card, CardId::Result(_)) {
-                    count.to_read += 1;
-                } else {
-                    count.to_answer += 1;
-                }
-                // Each kind has a fixed-width encoding. The order is by
-                // identity, independent of the display order or service.
-                match card {
-                    CardId::Question(id) => {
-                        cards.update(&[0]).update(id.as_bytes());
-                    }
-                    CardId::FailedStart { turn, generation } => {
-                        cards
-                            .update(&[1])
-                            .update(turn.as_bytes())
-                            .update(&generation.to_le_bytes());
-                    }
-                    CardId::Pause { thread, target } => {
-                        cards
-                            .update(&[2])
-                            .update(thread.as_bytes())
-                            .update(target.as_bytes());
-                    }
-                    CardId::Result(id) => {
-                        cards.update(&[3]).update(id.as_bytes());
-                    }
-                }
-            }
-            Mark::Reply { thread, position } => {
-                replies
-                    .update(thread.as_bytes())
-                    .update(&position.to_le_bytes());
-            }
-        }
-    }
-    Group {
-        bot,
-        count,
-        through_sequence,
-        cards_digest: cards.finalize().to_hex().to_string(),
-        replies_digest: replies.finalize().to_hex().to_string(),
-    }
-}
-
 #[derive(Default)]
 struct RoutineTotals {
     count: Count,
@@ -468,7 +417,17 @@ pub(super) fn waiting(
     let groups = scope
         .groups(&addresses, None)?
         .into_iter()
-        .map(|(bot, marks)| summarize(bot, marks, through.get(&bot).copied()))
+        .map(|(bot, marks)| {
+            Group::summarize(
+                bot,
+                marks,
+                through.get(&bot).copied(),
+                |hash: &mut blake3::Hasher, bytes| {
+                    hash.update(bytes);
+                },
+                |hash| hash.finalize().to_hex().to_string(),
+            )
+        })
         .collect();
 
     let mut page = Rows {

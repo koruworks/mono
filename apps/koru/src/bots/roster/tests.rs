@@ -41,6 +41,66 @@ fn fixture() -> Fixture {
     }
 }
 
+#[test]
+fn shared_roster_shows_restart_dims_cached_rows_and_retires_denied_snapshots() {
+    let Fixture {
+        mut roster, home, ..
+    } = fixture();
+    let scope = Scope {
+        owner: 1,
+        profile: uuid::Uuid::new_v4(),
+        workspace: home,
+    };
+    roster.set_scope(Some(scope));
+    let snapshot = std::sync::Arc::new(crate::bots_hub::Snapshot {
+        bots: vec![bot(BotId::mint(), home, "fixture", true)],
+        activity: koru_ai_core::bots::BotActivityPage {
+            entries: vec![],
+            rooms: vec![],
+            truncated: false,
+            next_cursor: None,
+        },
+        creations: Listing::all(Vec::new()),
+        waiting: None,
+    });
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::Older),
+        snapshot: Some(snapshot.clone()),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsQueueRestart));
+    assert!(!roster.writes_blocked());
+    assert_eq!(roster.bots.len(), 1);
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::Offline),
+        snapshot: Some(snapshot.clone()),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsQueueOffline));
+    assert_eq!(roster.bots.len(), 1);
+    assert!(roster.writes_blocked());
+    assert!(!roster.ask_create());
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::Denied),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsNoAccess));
+    assert!(roster.bots.is_empty() && roster.snapshot.is_none());
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::from(Failure::Refused("schema_too_new".into()))),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsUpdateRequired));
+    assert!(roster.bots.is_empty() && roster.writes_blocked());
+    roster.receive_snapshot(Update {
+        snapshot: Some(snapshot),
+        ..Default::default()
+    });
+    assert_eq!(roster.bots.len(), 1);
+    roster.set_scope(Some(Scope { owner: 2, ..scope }));
+    assert!(roster.bots.is_empty() && roster.snapshot.is_none());
+}
+
 impl Fixture {
     /// The one request the roster just sent: its sequence number.
     /// Its activity reads (S10) are skipped: see `activity_asked`.

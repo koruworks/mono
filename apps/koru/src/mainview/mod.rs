@@ -7261,17 +7261,16 @@ impl MainView {
     /// nobody is looking at asks the Bot service for nothing and folds
     /// nothing. Its link starts the first time it is shown.
     fn maintain_bots(&mut self) -> bool {
-        let navigation_changed = self.maintain_bot_roster_actions();
+        let scope = self
+            .current_workspace()
+            .and_then(|workspace| self.bots_scope(workspace));
+        let moved = self.explore.bots_mut().set_scope(scope);
+        let navigation_changed = self.maintain_bot_roster_actions() || moved;
         if !self.explore.showing_bots() {
             return navigation_changed;
         }
         self.explore.start_bots(crate::search::gateway_root());
-        let workspace = self
-            .current_workspace()
-            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()));
-        let roster = self.explore.bots_mut();
-        let moved = roster.set_workspace(workspace);
-        let mut changed = roster.maintain() || moved;
+        let mut changed = self.explore.bots_mut().maintain();
         // **An Unarchive from the Archived filter** (S14): the Bot's tab
         // and the Trash read what holds it now.
         for done in self.explore.bots_mut().take_finished() {
@@ -7760,6 +7759,15 @@ impl MainView {
         }
         self.ai_chat.activate();
         self.ai_chat.rename_chat(chat, title)
+    }
+
+    fn bots_scope(&self, workspace: WorkspaceId) -> Option<crate::bots_hub::Scope> {
+        let (_, profile, _, _) = self.pane_context.as_ref()?;
+        Some(crate::bots_hub::Scope {
+            owner: self.account_scope,
+            profile: profile.as_uuid(),
+            workspace: koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid()),
+        })
     }
 
     /// The workspace this window is showing.
@@ -15600,6 +15608,7 @@ impl View for MainView {
         visible: bool,
         focused: bool,
     ) -> bool {
+        self.explore.bots_mut().suspend(!visible);
         self.poll_assignments(workspace, now, visible, focused)
     }
 
@@ -18447,9 +18456,7 @@ impl View for MainView {
                     "view:explore_bots",
                 )
             }),
-            // While the shown roster holds a running Bot (e.g. a Routine whose
-            // tab is not open), re-read activity on a slow cadence so finished
-            // work clears instead of animating forever.
+            // Collect a new publication without asking the gateway from the window.
             self.explore
                 .showing_bots()
                 .then(|| self.explore.bots().activity_deadline())

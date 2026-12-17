@@ -7156,6 +7156,12 @@ opens agent configuration and keeps your draft so you can
 return to it. **More** contains working-folder options. The runtime choice is
 fixed after creation.
 
+The Bots list updates across open windows. If Koru loses contact with your
+Bots, the last list for this workspace dims while Koru retries. Switching
+workspaces clears those rows. If the window loses access, Koru clears the
+list and tells you why. If a message asks you to restart Koru to see waiting
+work, you can still open ordinary Bot conversations.
+
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 

@@ -10,6 +10,9 @@ impl MainView {
         bot: Option<BotId>,
         action: MenuAction,
     ) -> bool {
+        if self.explore.bots().writes_blocked() {
+            return false;
+        }
         if action == MenuAction::BotMetrics {
             use koru_ai_core::bots::MetricsScope;
             return self.open_metrics(bot.map_or(MetricsScope::Workspace, MetricsScope::Bot));

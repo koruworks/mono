@@ -215,6 +215,8 @@ pub(super) struct Observer {
     stamp: Stamp,
     visible_threads: Vec<Uuid>,
     revision: Option<Revision>,
+    clock: Option<crate::bots_hub::Listener>,
+    observed: Option<Result<Revision, Failure>>,
     status_failure: Option<Failure>,
     poll: Option<Instant>,
     deadline: Option<Instant>,
@@ -240,6 +242,42 @@ impl Observer {
 
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    fn listen(&mut self, scope: Option<crate::bots_hub::Scope>) {
+        use crate::bots_hub::{Interest, Listener, Problem};
+        if self.clock.as_ref().map(|listener| listener.scope) != scope {
+            self.refresh();
+            self.observed = None;
+            self.clock = scope.and_then(|scope| Listener::listen(scope, Interest::Clock));
+        }
+        if let Some(update) = self.clock.as_ref().and_then(Listener::take) {
+            let revision = match update.problem {
+                Some(Problem::Denied) => Err(Failure::Denied),
+                Some(Problem::Offline) => Err(Failure::Offline),
+                Some(Problem::Update) => Err(Failure::Unavailable),
+                _ => update
+                    .revision
+                    .map(|s| (s.engine_boot.to_string(), s.assign_summary_rev))
+                    .ok_or(Failure::Offline),
+            };
+            self.observe_revision(revision);
+        }
+    }
+
+    fn observe_revision(&mut self, revision: Result<Revision, Failure>) {
+        if self.observed.as_ref() != Some(&revision) {
+            // Invalidate a pending summary, never an in-flight document read.
+            self.stamp.0 += 1;
+            self.observed = Some(revision);
+            self.paused = false;
+            self.poll = None;
+        }
+    }
+
+    fn revision_due(&self, due: bool) -> Option<Revision> {
+        let revision = self.observed.as_ref()?.as_ref().ok()?;
+        (due && Some(revision) != self.revision.as_ref()).then(|| revision.clone())
     }
 
     fn refresh(&mut self) {
@@ -319,6 +357,13 @@ impl Observer {
             self.refresh()
         }
         summaries = self.receive(workspace, now).or(summaries);
+        if let Some(Err(failure)) = self.observed
+            && self.status_failure != Some(failure)
+        {
+            // The shared probe already failed. Clear the previous pill data
+            // immediately without opening another session to repeat it.
+            summaries = self.apply_status(self.stamp, Err(failure), Some(Vec::new()), now);
+        }
         if active.is_some() {
             self.schedule(workspace, key.or_else(|| self.header_key()), now)
         }
@@ -492,7 +537,17 @@ impl Observer {
             return;
         }
         let (status_due, read_key) = self.due(key, now);
-        if !status_due && read_key.is_none() {
+        let revision = self.revision_due(status_due);
+        if self.clock.is_some() {
+            // Check the local inbox only. There is one network clock for all windows.
+            let next = now + Duration::from_secs(1);
+            self.deadline = Some(
+                self.deadline
+                    .filter(|at| *at > now)
+                    .map_or(next, |at| at.min(next)),
+            );
+        }
+        if revision.is_none() && read_key.is_none() {
             return;
         }
         let Some(client) = workspace.store_client() else {
@@ -508,7 +563,7 @@ impl Observer {
             let (flight, replica) = self.documents.get_mut(&k)?.launch(now)?;
             Some((k, flight, replica))
         });
-        let status = status_due.then(|| self.status_job());
+        let status = revision.map(|revision| (self.status_job(), revision));
         if self
             .worker
             .as_ref()
@@ -568,7 +623,22 @@ impl MainView {
         } else {
             Vec::new()
         };
+        let scope = if threads.is_empty() && header_thread.is_none() {
+            None
+        } else {
+            key.map(|(workspace, _)| workspace)
+                .or_else(|| tab.home_workspace())
+                .or_else(|| {
+                    sources
+                        .keys()
+                        .map(|(workspace, _)| *workspace)
+                        .min_by_key(|id| id.as_uuid())
+                })
+                .or_else(|| self.current_workspace())
+                .and_then(|workspace| self.bots_scope(workspace))
+        };
         let observer = &mut self.assignment_observer;
+        observer.listen(scope);
         if observer.header_thread != header_thread || observer.active != active {
             observer.header = None;
             observer.write_failure = None;

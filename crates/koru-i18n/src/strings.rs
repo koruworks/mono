@@ -1902,6 +1902,8 @@ pub enum Key {
     /// The AI service is not answering. **Not an empty roster**: what is on screen stays, and this says why it may be old.
     BotsUnavailable,
     BotsUpdateRequired,
+    BotsQueueOffline,
+    BotsQueueRestart,
     /// Koru AI answered, but refused this window access to bots (it was not vouched for) for longer than a starting Koru takes. Not "isn't answering": the service did answer.
     BotsNoAccess,
     /// The empty roster, in the approved experience's words. It names no button: creating a Bot is not in this build yet.
@@ -6376,7 +6378,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4702] = [
+    pub const ALL: [Key; 4704] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7741,6 +7743,8 @@ impl Key {
         Key::BotsLoading,
         Key::BotsUnavailable,
         Key::BotsUpdateRequired,
+        Key::BotsQueueOffline,
+        Key::BotsQueueRestart,
         Key::BotsNoAccess,
         Key::BotsEmpty,
         Key::BotsPaused,
@@ -20878,6 +20882,28 @@ pub const ROWS: &[Row] = &[
         ar: "حدّث Koru لاستخدام بوتاتك",
         zh_hans: "请更新 Koru 以使用你的 Bot",
         ja: "Bot を使うには Koru を更新してください",
+    },
+    Row {
+        key: Key::BotsQueueOffline,
+        en: "Can't reach your Bots. Trying again.",
+        es: "No se puede conectar con tus bots. Volviendo a intentarlo.",
+        pt_br: "Não foi possível conectar aos seus bots. Tentando novamente.",
+        de: "Deine Bots sind nicht erreichbar. Neuer Versuch läuft.",
+        fr: "Vos bots sont injoignables. Nouvelle tentative en cours.",
+        ar: "تعذّر الاتصال ببوتاتك. جارٍ المحاولة مجددًا.",
+        zh_hans: "无法连接到你的 Bot。正在重试。",
+        ja: "Bot に接続できません。再試行しています。",
+    },
+    Row {
+        key: Key::BotsQueueRestart,
+        en: "Restart Koru to see what is waiting.",
+        es: "Reinicia Koru para ver lo que está pendiente.",
+        pt_br: "Reinicie o Koru para ver o que está pendente.",
+        de: "Starte Koru neu, um zu sehen, was noch aussteht.",
+        fr: "Redémarrez Koru pour voir ce qui est en attente.",
+        ar: "أعِد تشغيل Koru لترى ما ينتظرك.",
+        zh_hans: "重启 Koru 以查看待处理事项。",
+        ja: "保留中の項目を確認するには Koru を再起動してください。",
     },
     Row {
         key: Key::BotsNoAccess,

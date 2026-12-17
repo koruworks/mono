@@ -921,12 +921,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                 }
                 let result = match &client {
                     // The refusal's stable code is all that is kept of it.
-                    Some(connected) => listed(
-                        connected
-                            .ai()
-                            .bots(&BotCommand::List { workspace })
-                            .map_err(|failure| said(failure.code, failure.retryable)),
-                    ),
+                    Some(connected) => roster(connected, workspace),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -954,16 +949,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = connect(root.as_deref());
                 }
                 let result = match &client {
-                    Some(connected) => unfinished(|cursor| {
-                        connected
-                            .ai()
-                            .bots(&BotCommand::ListBotCreations {
-                                workspace,
-                                cursor,
-                                limit: BOT_CREATION_PAGE_LIMIT,
-                            })
-                            .map_err(|failure| said(failure.code, failure.retryable))
-                    }),
+                    Some(connected) => creations(connected, workspace),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1177,14 +1163,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = connect(root.as_deref());
                 }
                 let result = match &client {
-                    Some(connected) => activity_pages(|cursor| {
-                        activity(
-                            connected
-                                .ai()
-                                .bots(&BotCommand::ListActivity { workspace, cursor })
-                                .map_err(|failure| said(failure.code, failure.retryable)),
-                        )
-                    }),
+                    Some(connected) => activities(connected, workspace),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1516,6 +1495,48 @@ pub(crate) fn read(reply: Result<BotResponse, Said>) -> Result<Bot, Failure> {
         Ok(_) => Err(Failure::Unanswered),
         Err(said) => Err(Failure::of(said)),
     }
+}
+
+pub(crate) fn roster(
+    connected: &koru_api_client::Client,
+    workspace: WorkspaceId,
+) -> Result<Vec<Bot>, Failure> {
+    listed(
+        connected
+            .ai()
+            .bots(&BotCommand::List { workspace })
+            .map_err(|failure| said(failure.code, failure.retryable)),
+    )
+}
+
+pub(crate) fn creations(
+    connected: &koru_api_client::Client,
+    workspace: WorkspaceId,
+) -> Result<Listing<BotCreation>, Failure> {
+    unfinished(|cursor| {
+        connected
+            .ai()
+            .bots(&BotCommand::ListBotCreations {
+                workspace,
+                cursor,
+                limit: BOT_CREATION_PAGE_LIMIT,
+            })
+            .map_err(|failure| said(failure.code, failure.retryable))
+    })
+}
+
+pub(crate) fn activities(
+    connected: &koru_api_client::Client,
+    workspace: WorkspaceId,
+) -> Result<BotActivityPage, Failure> {
+    activity_pages(|cursor| {
+        activity(
+            connected
+                .ai()
+                .bots(&BotCommand::ListActivity { workspace, cursor })
+                .map_err(|failure| said(failure.code, failure.retryable)),
+        )
+    })
 }
 
 pub(crate) fn connect(root: Option<&std::path::Path>) -> Option<koru_api_client::Client> {

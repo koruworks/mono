@@ -32,6 +32,7 @@ mod agent_accounts;
 mod ai_chat_view;
 mod app_menu;
 mod bots;
+mod bots_hub;
 mod build_stamp;
 mod canvas_view;
 mod chat_diagrams;

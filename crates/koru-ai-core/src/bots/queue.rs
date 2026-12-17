@@ -142,6 +142,68 @@ pub struct Group {
     pub replies_digest: String,
 }
 
+impl Group {
+    /// Compute the counts and both wire digests in canonical mark order.
+    /// Callers use BLAKE3. Keeping the fixed-width encoding here lets the
+    /// client verify all pages before publishing, without a crypto dependency
+    /// in this contract crate.
+    pub fn summarize<H: Default>(
+        bot: Option<Uuid>,
+        marks: impl IntoIterator<Item = Mark>,
+        through_sequence: Option<u64>,
+        update: impl Fn(&mut H, &[u8]),
+        finish: impl Fn(H) -> String,
+    ) -> Self {
+        let mut count = Count::default();
+        let mut cards = H::default();
+        let mut replies = H::default();
+        for mark in marks {
+            match mark {
+                Mark::Card(card) => {
+                    if matches!(card, CardId::Result(_)) {
+                        count.to_read += 1;
+                    } else {
+                        count.to_answer += 1;
+                    }
+                    // Each kind has a fixed-width encoding. The order is by
+                    // identity, independent of the display order or service.
+                    match card {
+                        CardId::Question(id) => {
+                            update(&mut cards, &[0]);
+                            update(&mut cards, id.as_bytes());
+                        }
+                        CardId::FailedStart { turn, generation } => {
+                            update(&mut cards, &[1]);
+                            update(&mut cards, turn.as_bytes());
+                            update(&mut cards, &generation.to_le_bytes());
+                        }
+                        CardId::Pause { thread, target } => {
+                            update(&mut cards, &[2]);
+                            update(&mut cards, thread.as_bytes());
+                            update(&mut cards, target.as_bytes());
+                        }
+                        CardId::Result(id) => {
+                            update(&mut cards, &[3]);
+                            update(&mut cards, id.as_bytes());
+                        }
+                    }
+                }
+                Mark::Reply { thread, position } => {
+                    update(&mut replies, thread.as_bytes());
+                    update(&mut replies, &position.to_le_bytes());
+                }
+            }
+        }
+        Group {
+            bot,
+            count,
+            through_sequence,
+            cards_digest: finish(cards),
+            replies_digest: finish(replies),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotQueueListed"))]
