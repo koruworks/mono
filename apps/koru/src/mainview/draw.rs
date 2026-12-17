@@ -155,7 +155,7 @@ impl MainView {
     ) {
         // A new tab can be pushed without going through select(). Restore
         // a borrowed conversation before that tab's very first frame.
-        self.dismiss_stale_assignment_pane();
+        self.dismiss_stale_page_chat();
         // The pages Bots made, read since the last frame, drawn once for
         // their tiles before any chat draws.
         self.draw_document_previews(images);
@@ -288,7 +288,7 @@ impl MainView {
         );
         scene.push_clip_layer(Fill::NonZero, root, &clip);
         let inspect_content_clip = koru_draw::inspect::clip(root, clip);
-        let needs_recent_chat_documents = (self.ai_rect().w > 0.0 && !self.assignment_slot.open())
+        let needs_recent_chat_documents = self.ai_rect().w > 0.0
             || (!self.profile_wait_visible()
                 && !self.bots_empty_visible()
                 && self.panes.iter_groups().any(|(_, group)| {
@@ -648,9 +648,7 @@ impl MainView {
             self.draw_lane(scene, root, sb);
         }
         let ai = self.ai_rect();
-        if ai.w > 0.0 && self.assignment_slot.open() {
-            self.draw_assignment_pane(scene, root, ai, caret_on);
-        } else if ai.w > 0.0 {
+        if ai.w > 0.0 {
             let current_workspace = self
                 .current_workspace()
                 .map(|workspace| koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid()));

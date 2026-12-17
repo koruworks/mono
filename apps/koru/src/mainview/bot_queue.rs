@@ -186,7 +186,7 @@ impl MainView {
                 }
                 false
             }
-            Some(Target::Room(chat)) => self.open_assignment_pane(chat),
+            Some(Target::Room(chat)) => self.open_workspace_room(chat),
             Some(Target::Thread(row, chat)) => self.open_bot_conversation(row, chat),
             Some(Target::Edit(bot, id, name)) => self.open_routine_note(
                 bot,

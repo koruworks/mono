@@ -637,16 +637,14 @@ impl MainView {
                 .and_then(|workspace| self.bots_scope(workspace))
         };
         let page_scope = scope.filter(|_| {
-            !self.assignment_slot.open()
-                && matches!(
-                    &tab.view,
-                    super::TabView::Leaf(_) | super::TabView::Tasks(_)
-                )
+            matches!(
+                &tab.view,
+                super::TabView::Leaf(_) | super::TabView::Tasks(_)
+            )
         });
         let observer = &mut self.assignment_observer;
         if observer.page_active != page_scope.is_some() {
-            // The right pane can close without changing the set of pills.
-            // The newly active page must receive an authorized summary too.
+            // Newly active pages must receive an authorized summary.
             observer.page_active = page_scope.is_some();
             if observer.page_active {
                 observer.refresh();
@@ -665,10 +663,17 @@ impl MainView {
             && (observer.visible_threads != threads || observer.task_sources != sources);
         let items = observer.maintain(workspace, active, threads, sources, now);
         if !visible {
-            return self.sync_page_chat(None, None, None);
+            // A direct Room can have no document scope even while visible.
+            // End the actual visit explicitly when its host is hidden.
+            return self.finish_page_chat(false, false) | self.sync_page_chat(None, None, None);
         }
         if matches!(self.tabs().active_tab().view, super::TabView::Bot(_)) {
-            return self.sync_page_chat(None, None, None) | self.update_assignment_header();
+            let changed = items
+                .as_ref()
+                .is_some_and(|items| self.refresh_assignment_chat(items));
+            return changed
+                | self.sync_page_chat(None, None, None)
+                | self.update_assignment_header();
         }
         let summaries_changed = items
             .as_ref()

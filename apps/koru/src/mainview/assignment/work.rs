@@ -297,6 +297,18 @@ impl Draft {
         Ok(())
     }
 
+    pub(super) fn accepted(&self, result: Response) -> Result<Option<Uuid>, Key> {
+        if let Response::Accepted {
+            thread, request, ..
+        } = result
+            && request == self.id
+            && self.thread.is_none_or(|held| held.as_uuid() == thread)
+        {
+            return Ok(Some(thread));
+        }
+        Err(Key::AssignUnavailable)
+    }
+
     pub fn run(&mut self, client: &Client, job: Job) -> Result<Option<Uuid>, Key> {
         match job {
             Job::Attach(title) => {
@@ -347,15 +359,7 @@ impl Draft {
                     .ai()
                     .bot_thread(&self.submit(instructions)?)
                     .map_err(|e| failure(&e.code))?;
-                if let Response::Accepted {
-                    thread, request, ..
-                } = result
-                    && request == self.id
-                    && self.thread.is_none_or(|held| held.as_uuid() == thread)
-                {
-                    return Ok(Some(thread));
-                }
-                return Err(Key::AssignUnavailable);
+                return self.accepted(result);
             }
         }
         Ok(None)

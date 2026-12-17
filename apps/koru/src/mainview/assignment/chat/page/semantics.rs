@@ -59,12 +59,15 @@ impl Page {
     }
     fn visible_part(&self, id: u64) -> Option<Part> {
         let bounds = self.bounds?;
-        if id == self.id(Part::Bubble) && bounds.chat.is_none_or(|c| c.y + c.h <= bounds.bubble.y) {
+        if self.bubble.is_some()
+            && id == self.id(Part::Bubble)
+            && self.panel.is_none_or(|c| c.y + c.h <= bounds.bubble.y)
+        {
             return Some(Part::Bubble);
         }
         bounds.chat?;
         let view = self.live()?;
-        if id == self.id(Part::Composer) && view.body().is_some() {
+        if id == self.id(Part::Composer) && !view.showing_card() && view.body().is_some() {
             return Some(Part::Composer);
         }
         view.controls().into_iter().find_map(|(key, _, _, active)| {
@@ -77,11 +80,12 @@ impl MainView {
     pub(crate) fn page_semantics(&self, cx: &Shell) -> Vec<SemanticNode> {
         let mut out = vec![];
         let p = &self.assignment_slot.page;
-        let Some(bounds) = p.bounds.filter(|_| self.page_bubble_visible()) else {
+        let Some(bounds) = p.bounds.filter(|_| self.page_visible()) else {
             return out;
         };
-        let bubble = p.bubble.as_ref().unwrap();
-        if bounds.chat.is_none_or(|c| c.y + c.h <= bounds.bubble.y) {
+        if let Some(bubble) = &p.bubble
+            && p.panel.is_none_or(|c| c.y + c.h <= bounds.bubble.y)
+        {
             out.push(
                 SemanticNode::new(p.occurrence(cx, Part::Bubble), Role::Button)
                     .with_label(bubble.label(cx.lang))
@@ -89,22 +93,38 @@ impl MainView {
                     .with_actions([Action::Focus, Action::Click]),
             );
         }
+        if self.assignment_slot.covers_chat() {
+            out.extend(self.page_controls_semantics(cx));
+            return out;
+        }
         let Some(chat) = bounds.chat else { return out };
-        let mut children = vec![];
-        let label = if let Some(v) = p.live() {
+        let mut children = self
+            .page_controls_semantics(cx)
+            .into_iter()
+            .collect::<Vec<_>>();
+        let label = t(cx.lang, Key::PageChat);
+        if let Some(v) = p.live() {
             for (id, label, mut r, button) in v.controls() {
                 r.x += chat.x;
                 r.y += chat.y;
                 let role = if button { Role::Button } else { Role::Label };
                 let mut node = SemanticNode::new(p.occurrence(cx, Part::Control(id)), role)
-                    .with_label(label)
+                    .with_label(label.clone())
                     .with_bounds(r);
-                if button {
+                if let Some(value) = v.field_value(id) {
+                    node = SemanticNode::new(p.occurrence(cx, Part::Control(id)), Role::TextInput)
+                        .with_label(label)
+                        .with_bounds(r)
+                        .with_value(value)
+                        .with_actions([Action::Focus, Action::SetValue]);
+                } else if button {
                     node = node.with_actions([Action::Focus, Action::Click]);
                 }
                 children.push(node);
             }
-            if let Some(body) = v.body() {
+            if !v.showing_card()
+                && let Some(body) = v.body()
+            {
                 let mut r = v.surface().composer_box();
                 r.x += chat.x + body.x;
                 r.y += chat.y + body.y;
@@ -115,20 +135,11 @@ impl MainView {
                         .with_actions([Action::Focus]),
                 );
             }
-            t(cx.lang, Key::PageChat)
-        } else {
-            t(
-                cx.lang,
-                p.visit
-                    .as_ref()
-                    .and_then(|v| v.error)
-                    .unwrap_or(Key::AssignLoading),
-            )
-        };
+        }
         out.push(
             SemanticNode::new(p.occurrence(cx, Part::Group), Role::Group)
                 .with_label(label)
-                .with_bounds(chat)
+                .with_bounds(p.panel.unwrap_or(chat))
                 .with_children(children),
         );
         out
@@ -140,13 +151,21 @@ impl MainView {
         let p = &self.assignment_slot.page;
         let bounds = p.bounds?;
         let part = match p.focus? {
-            Focus::Bubble if bounds.chat.is_none_or(|c| c.y + c.h <= bounds.bubble.y) => {
-                Part::Bubble
-            }
+            Focus::Bubble if p.panel.is_none_or(|c| c.y + c.h <= bounds.bubble.y) => Part::Bubble,
             _ => {
+                if let Some(id) = self.page_controls_focus(cx) {
+                    return Some(id);
+                }
                 bounds.chat?;
                 if let Some(view) = p.live().filter(|v| v.body().is_some()) {
-                    view.focused_id().map_or(Part::Composer, Part::Control)
+                    view.focused_id().map_or(
+                        if view.showing_card() {
+                            Part::Group
+                        } else {
+                            Part::Composer
+                        },
+                        Part::Control,
+                    )
                 } else {
                     Part::Group
                 }
@@ -154,12 +173,20 @@ impl MainView {
         };
         Some(p.occurrence(cx, part))
     }
+    #[cfg(test)]
     pub(crate) fn page_action(&mut self, target: Occurrence, action: Action) -> Option<bool> {
+        self.page_action_data(target, action, None)
+    }
+
+    pub(crate) fn page_action_data(
+        &mut self,
+        target: Occurrence,
+        action: Action,
+        data: Option<&accesskit::ActionData>,
+    ) -> Option<bool> {
         let id = instance_of(target, SURFACE)?;
         let p = &self.assignment_slot.page;
-        if target.part != ControlPart::ROOT
-            || !self.page_bubble_visible()
-            || self.blockers().is_blocking()
+        if target.part != ControlPart::ROOT || !self.page_visible() || self.blockers().is_blocking()
         {
             return Some(false);
         }
@@ -171,14 +198,32 @@ impl MainView {
         } else {
             p.visit.as_ref().unwrap().thread
         };
-        if !p
-            .rows
-            .iter()
-            .any(|r| r.target.thread() == thread && self.page_present(p.owner.unwrap(), r))
+        if (part == Part::Bubble || p.visit.as_ref().is_some_and(|v| v.require_origin))
+            && !p
+                .rows
+                .iter()
+                .any(|r| r.target.thread() == thread && self.page_present(p.owner.unwrap(), r))
         {
             return Some(false);
         }
+        if part != Part::Bubble {
+            if self.assignment_slot.covers_chat() {
+                return Some(false);
+            }
+            if let Some(p) = self.assignment_slot.current.as_mut() {
+                p.header.focus = None;
+            }
+        }
         Some(match (part, action) {
+            (Part::Control(key), Action::SetValue) => {
+                let Some(accesskit::ActionData::Value(value)) = data else {
+                    return Some(false);
+                };
+                self.assignment_slot
+                    .page
+                    .live_mut()
+                    .is_some_and(|v| v.set_value(key, value))
+            }
             (Part::Bubble, Action::Click) => {
                 self.finish_page_chat(false, true) || self.start_page_chat()
             }
@@ -211,12 +256,14 @@ impl MainView {
     }
     pub(crate) fn revise_page(&self, rev: &mut Revision) {
         let p = &self.assignment_slot.page;
-        let Some(bounds) = p.bounds.filter(|_| self.page_bubble_visible()) else {
+        let Some(bounds) = p.bounds.filter(|_| self.page_visible()) else {
             return;
         };
-        let bubble = p.bubble.as_ref().unwrap();
+        self.revise_assignment_chat(rev);
+        if let Some(bubble) = &p.bubble {
+            rev.str(&bubble.label(crate::format::lang()));
+        }
         rev.uuid(p.nonce)
-            .str(&bubble.label(crate::format::lang()))
             .bool(self.page_has_focus())
             .bool(p.focus == Some(Focus::Bubble));
         for r in std::iter::once(bounds.bubble).chain(bounds.chat) {
@@ -224,7 +271,7 @@ impl MainView {
         }
         if let Some(v) = &p.visit {
             rev.uuid(v.opening);
-            if let Some(error) = v.error {
+            if let Some(error) = self.assignment_slot.current.as_ref().and_then(|p| p.error) {
                 rev.str(t(crate::format::lang(), error));
             }
         }

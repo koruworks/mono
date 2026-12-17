@@ -10,6 +10,7 @@ use winit::{
 #[derive(Clone, Copy)]
 enum Hit {
     Bubble,
+    Header,
     Chat(f32, f32),
 }
 impl MainView {
@@ -28,8 +29,24 @@ impl MainView {
     pub(crate) fn page_live(&self) -> bool {
         self.page_surface().is_some()
     }
+    pub(super) fn page_visible(&self) -> bool {
+        self.page_owner_current()
+            && (self.assignment_slot.open() || self.assignment_slot.page.bubble.is_some())
+    }
+    pub(super) fn page_chat_focused(&self) -> bool {
+        self.assignment_slot.page.focus == Some(Focus::Chat)
+            && !self.assignment_slot.covers_chat()
+            && self
+                .assignment_slot
+                .current
+                .as_ref()
+                .is_some_and(|p| p.header.focus.is_none())
+    }
     pub(crate) fn page_visible_reply(&self) -> Option<(ChatId, u64)> {
         let p = &self.assignment_slot.page;
+        if self.assignment_slot.covers_chat() || p.live()?.showing_card() {
+            return None;
+        }
         p.bounds?.chat?;
         let thread = p.visit.as_ref()?.thread;
         Some((thread, self.page_surface()?.visible_reply_position(thread)?))
@@ -61,7 +78,8 @@ impl MainView {
         let p = &self.assignment_slot.page;
         if !self.page_has_focus()
             || self.blockers().is_blocking()
-            || p.focus != Some(Focus::Chat)
+            || !self.page_chat_focused()
+            || p.live()?.showing_card()
             || p.live()?.focused_id().is_some()
         {
             return None;
@@ -109,7 +127,7 @@ impl MainView {
                 }
                 if mods.is_empty() && matches!(key, Input::Named(NamedKey::Enter | NamedKey::Space))
                 {
-                    return Some(if self.assignment_slot.page.visit.is_some() {
+                    return Some(if self.assignment_slot.open() {
                         self.focus_page(Focus::Chat);
                         true
                     } else {
@@ -133,40 +151,48 @@ impl MainView {
                 return None;
             }
         }
+        if !self.page_chat_focused()
+            || (matches!(key, Input::Named(NamedKey::Tab))
+                && mods == ModifiersState::SHIFT
+                && self
+                    .assignment_slot
+                    .page
+                    .live()
+                    .is_none_or(|v| v.focused_id().is_none()))
+        {
+            if matches!(key, Input::Named(NamedKey::Enter))
+                && self
+                    .assignment_slot
+                    .current
+                    .as_ref()
+                    .is_some_and(|p| p.error.is_some() && p.header.focus.is_none())
+            {
+                return Some(self.run_assignment_control(super::super::header::Control::Retry));
+            }
+            return Some(self.page_controls_key(key, text, mods));
+        }
         if let Some(view) = self.assignment_slot.page.live_mut() {
             let handled = view.key(ws, key, text, mods);
             return Some(self.page_requests() | self.serve_chat_microphones() | handled);
-        }
-        if matches!(key, Input::Named(NamedKey::Escape)) {
-            return Some(self.finish_page_chat(false, true));
-        }
-        if matches!(key, Input::Named(NamedKey::Enter))
-            && self
-                .assignment_slot
-                .page
-                .visit
-                .as_ref()
-                .is_some_and(|v| v.error.is_some())
-        {
-            return Some(self.start_page_chat());
         }
         Some(true)
     }
     fn page_hit(&self, x: f32, y: f32) -> Option<Hit> {
         let p = &self.assignment_slot.page;
         let layout = p.bounds?;
-        if !self.page_bubble_visible()
-            || self.blockers().is_blocking()
-            || self.profile_wait_visible()
-        {
+        if !self.page_visible() || self.blockers().is_blocking() || self.profile_wait_visible() {
             return None;
         }
-        if let Some(r) = layout.chat
+        if !self.assignment_slot.covers_chat()
+            && let Some(r) = layout.chat
             && r.contains(x, y)
         {
             return Some(Hit::Chat(x - r.x, y - r.y));
         }
-        layout.bubble.contains(x, y).then_some(Hit::Bubble)
+        if self.assignment_slot.open() && p.panel.is_some_and(|r| r.contains(x, y)) {
+            return Some(Hit::Header);
+        }
+        (p.bubble.is_some() && layout.bubble.contains(x, y)).then_some(Hit::Bubble)
     }
     pub(crate) fn page_press(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         match self.page_hit(x, y) {
@@ -175,7 +201,14 @@ impl MainView {
                     self.start_page_chat();
                 }
             }
+            Some(Hit::Header) => {
+                self.focus_page(Focus::Chat);
+                self.page_controls_press(x, y);
+            }
             Some(Hit::Chat(x, y)) => {
+                if let Some(p) = self.assignment_slot.current.as_mut() {
+                    p.header.focus = None;
+                }
                 self.focus_page(Focus::Chat);
                 self.assignment_slot.page.pressed = true;
                 if let Some(view) = self.assignment_slot.page.live_mut() {
@@ -194,18 +227,18 @@ impl MainView {
         true
     }
     pub(crate) fn page_motion(&mut self, x: f32, y: f32) -> Option<bool> {
-        if !self.page_bubble_visible()
-            || self.blockers().is_blocking()
-            || self.profile_wait_visible()
-        {
+        if !self.page_visible() || self.blockers().is_blocking() || self.profile_wait_visible() {
             return None;
         }
         let hit = self.page_hit(x, y);
+        let header = self.assignment_slot.open() && self.page_controls_hover(x, y);
+        let covered = self.assignment_slot.covers_chat();
         let p = &mut self.assignment_slot.page;
         let hovered = matches!(hit, Some(Hit::Bubble));
-        let mut changed = hovered != p.hover;
+        let mut changed = header || hovered != p.hover;
         p.hover = hovered;
-        if let Some(r) = p.bounds.and_then(|b| b.chat)
+        if !covered
+            && let Some(r) = p.bounds.and_then(|b| b.chat)
             && let Some(view) = p.live_mut()
         {
             changed |= view.mouse_move(x - r.x, y - r.y);
@@ -252,6 +285,9 @@ impl MainView {
         let Some(hit) = self.page_hit(self.pointer.0, self.pointer.1) else {
             return false;
         };
+        if let Hit::Header = hit {
+            self.artifact_scroll(false, -Self::wheel_lines(d) * 32.);
+        }
         if let Hit::Chat(..) = hit
             && let Some(v) = self.assignment_slot.page.live_mut()
         {
@@ -261,7 +297,7 @@ impl MainView {
     }
     pub(crate) fn page_cursor(&self) -> Option<CursorIcon> {
         Some(match self.page_hit(self.pointer.0, self.pointer.1)? {
-            Hit::Bubble => CursorIcon::Pointer,
+            Hit::Header | Hit::Bubble => CursorIcon::Pointer,
             Hit::Chat(..) => self
                 .assignment_slot
                 .page

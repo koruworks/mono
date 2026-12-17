@@ -9,7 +9,7 @@ use accesskit::{Action, Role};
 use koru_i18n::{Lang, t};
 use koru_workspace_host::accessibility::{ControlPart, Occurrence, Revision, SemanticNode};
 
-impl Pane {
+impl Details {
     fn instance(&self, control: Option<Control>) -> u64 {
         let mut rev = Revision::new();
         rev.uuid(self.nonce).uuid(self.rooms.generation);
@@ -18,6 +18,11 @@ impl Pane {
         }
         if let Some(control) = control {
             rev.str(&format!("{control:?}"));
+            if control == Control::Stop
+                && let Some(summary) = self.summary()
+            {
+                rev.u64(summary.updated_at_ms as u64);
+            }
             if let Control::Pick(i) | Control::EntryMetrics(i) = control
                 && let Some(entry) = self.rooms.entry(i)
             {
@@ -63,7 +68,7 @@ impl Pane {
 }
 
 impl MainView {
-    pub(crate) fn assignment_pane_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
+    pub(crate) fn page_controls_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
         let p = self.assignment_slot.current.as_ref()?;
         let mut children: Vec<_> = p
             .header
@@ -90,19 +95,17 @@ impl MainView {
             .collect();
         if p.list.is_some() {
             children.extend(self.artifact_semantics(cx, false));
-        } else if p.session.is_some() && !p.rooms.overlay() {
-            children.extend(self.assignment_pane_card_semantics(cx));
         }
         Some(
             SemanticNode::new(p.occurrence(cx, None), Role::Group)
                 .with_label(p.label(cx.lang))
-                .with_bounds(self.ai_rect())
+                .with_bounds(p.header.area()?)
                 .with_actions(vec![Action::Focus])
                 .with_children(children),
         )
     }
 
-    pub(crate) fn assignment_pane_focus(&self, cx: &Shell) -> Option<Occurrence> {
+    pub(crate) fn page_controls_focus(&self, cx: &Shell) -> Option<Occurrence> {
         let p = self.assignment_slot.current.as_ref()?;
         if let Some(c) = p.header.focus {
             return Some(p.occurrence(cx, Some(c)));
@@ -110,17 +113,13 @@ impl MainView {
         if p.list.is_some() {
             return self.artifact_focus(cx, false);
         }
-        if p.session.is_some()
-            && !p.rooms.overlay()
-            && let Some(focus) = self.assignment_pane_card_focus(cx)
-        {
-            return Some(focus);
-        }
-        Some(p.occurrence(cx, None))
+        self.assignment_slot
+            .covers_chat()
+            .then(|| p.occurrence(cx, None))
     }
 
-    pub(crate) fn assignment_pane_action(&mut self, target: Occurrence, action: Action) -> bool {
-        if !self.ai_visible()
+    pub(crate) fn page_controls_action(&mut self, target: Occurrence, action: Action) -> bool {
+        if !self.page_owner_current()
             || self.blockers().is_blocking()
             || (self.bot_context.floating
                 && self.bot_context_current()
@@ -131,9 +130,6 @@ impl MainView {
         let Some(p) = self.assignment_slot.current.as_ref() else {
             return false;
         };
-        if p.tab != self.tabs().active_tab().id || p.workspace != self.current_workspace() {
-            return false;
-        }
         let control = if let Some(id) = instance_of(target, SURFACE) {
             let c = p
                 .header
@@ -144,27 +140,22 @@ impl MainView {
                 return false;
             }
             match action {
-                Action::Click if c.is_some() => return self.run_assignment_control(c.unwrap()),
+                Action::Click if c.is_some() => {
+                    self.focus_page_chat();
+                    return self.run_assignment_control(c.unwrap());
+                }
                 Action::Focus => c,
                 _ => return false,
             }
-        } else if p.session.is_some()
-            && !p.rooms.overlay()
-            && p.list.is_none()
-            && self.assignment_pane_card_action(target, action)
-        {
-            None
         } else {
             return false;
         };
-        self.ai_focused = true;
-        self.chrome_focus = None;
-        self.explore.clear_focus();
+        self.focus_page_chat();
         self.assignment_slot.current.as_mut().unwrap().header.focus = control;
         true
     }
 
-    pub(crate) fn revise_assignment_pane(&self, rev: &mut Revision) {
+    pub(crate) fn revise_assignment_chat(&self, rev: &mut Revision) {
         let Some(p) = self.assignment_slot.current.as_ref() else {
             return;
         };
@@ -173,9 +164,7 @@ impl MainView {
             .str(p.status(crate::format::lang()))
             .uuid(p.rooms.generation);
         if let Some(s) = &p.session {
-            rev.str(&s.bot.name)
-                .u64(s.summary.artifact_count)
-                .u64(self.ai_chat.attention_card_revision());
+            rev.str(&s.bot.name).u64(s.summary.artifact_count);
         }
         for (control, r) in p.header.controls() {
             rev.u64(p.instance(Some(control)))

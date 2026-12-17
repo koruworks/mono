@@ -68,7 +68,7 @@ impl MainView {
                     return if let Some(split) = artifact {
                         self.activate_artifact_half(split)
                     } else {
-                        self.open_assignment_pane(ChatId::from_uuid(s.thread))
+                        self.open_assignment_chat(ChatId::from_uuid(s.thread))
                     };
                 }
                 Input::Named(NamedKey::ContextMenu) => {
@@ -136,7 +136,7 @@ impl MainView {
                 self.blockers() != Blockers::Prompt(PromptKind::Delegate)
                     || self.assignment_slot.gallery.popup.as_ref()?.owner != self.artifact_owner()
             } else {
-                !self.ai_visible() || self.blockers().is_blocking()
+                !self.page_owner_current() || self.blockers().is_blocking()
             }
         {
             return None;
@@ -163,9 +163,7 @@ impl MainView {
                 return false;
             }
             if !popup {
-                self.ai_focused = true;
-                self.chrome_focus = None;
-                self.explore.clear_focus();
+                self.focus_page_chat();
                 self.assignment_slot.current.as_mut().unwrap().header.focus = None;
             }
             self.assignment_slot.list_mut(popup).unwrap().focus = Some(row);
@@ -193,11 +191,11 @@ impl MainView {
         {
             self.activate_artifact_half(split)
         } else {
-            self.open_assignment_pane(ChatId::from_uuid(control.thread))
+            self.open_assignment_chat(ChatId::from_uuid(control.thread))
         }
     }
 
-    pub(in crate::mainview::assignment::pane) fn assignment_halves(
+    pub(in crate::mainview::assignment::chat) fn assignment_halves(
         &self,
     ) -> Vec<AssignmentControl> {
         if !crate::bots::shown() {
@@ -252,7 +250,7 @@ impl MainView {
         out
     }
 
-    pub(in crate::mainview::assignment::pane) fn half_id(
+    pub(in crate::mainview::assignment::chat) fn half_id(
         &self,
         s: &AssignmentControl,
         artifact: bool,

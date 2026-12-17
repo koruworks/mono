@@ -85,7 +85,7 @@ impl MainView {
         match request {
             Forward::Request(request) => self.handle_chat_request(request),
             Forward::Chat(row, id) => self.open_bot_conversation(row, id),
-            Forward::Room(id) => self.open_assignment_pane(id),
+            Forward::Room(id) => self.open_workspace_room(id),
             Forward::Trash(row, chat, title) => {
                 let bot = row.id;
                 self.open_bot_conversation(row, chat)

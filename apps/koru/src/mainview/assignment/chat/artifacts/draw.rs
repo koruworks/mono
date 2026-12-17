@@ -63,7 +63,7 @@ impl List {
         )
     }
 
-    pub(in crate::mainview::assignment::pane) fn draw(
+    pub(in crate::mainview::assignment::chat) fn draw(
         &mut self,
         engine: &mut TextEngine,
         canvas: &mut Scene,

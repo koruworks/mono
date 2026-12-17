@@ -73,11 +73,10 @@ fn paint(v: &mut MainView, popup: bool) {
     if popup {
         v.draw_artifact_popup(&mut canvas, Affine::IDENTITY);
     } else {
-        v.draw_assignment_pane(
+        v.draw_page_controls(
             &mut canvas,
             Affine::IDENTITY,
             Rect::new(20., 32., 320., 540.),
-            true,
         );
     }
 }
@@ -164,7 +163,7 @@ fn split_popover_pages_and_focus_are_addressed_to_the_opening() {
     let list = v.assignment_slot.list_mut(true).unwrap();
     assert!(list.page.is_some());
     list.page = channel(Ok(page(32, true)));
-    assert!(v.maintain_assignment_pane());
+    assert!(v.maintain_assignment_chat());
     let frame = koru_draw::inspect::Frame::begin(
         1,
         Affine::IDENTITY,
@@ -216,7 +215,7 @@ fn split_popover_pages_and_focus_are_addressed_to_the_opening() {
     let l = v.assignment_slot.list_mut(true).unwrap();
     assert!(l.page.is_some());
     l.page = channel(Ok(page(2, false)));
-    assert!(v.maintain_assignment_pane());
+    assert!(v.maintain_assignment_chat());
     assert_eq!(v.assignment_slot.list(true).unwrap().items.len(), 34);
     assert!(v.artifact_key(
         true,
@@ -254,18 +253,13 @@ fn only_selecting_artifacts_loads_a_page_and_leaving_drops_the_receiver() {
             true,
             true,
         );
-        let segments: Vec<_> = p
+        let r = p
             .header
             .controls()
-            .filter(|(c, _)| matches!(c, Control::Thread | Control::Artifacts))
-            .collect();
-        assert_eq!(segments.len(), 2);
-        assert_eq!(segments[0].0 == Control::Artifacts, lang.is_rtl());
-        assert!(
-            segments
-                .iter()
-                .all(|(_, r)| r.w > 0. && r.h > 0. && r.x + r.w <= 340.1)
-        );
+            .find(|(c, _)| *c == Control::Artifacts)
+            .unwrap()
+            .1;
+        assert!(r.w > 0. && r.h > 0. && r.x + r.w <= 340.1);
     }
     paint(&mut v, false);
     let (_, r) = v
@@ -278,7 +272,7 @@ fn only_selecting_artifacts_loads_a_page_and_leaving_drops_the_receiver() {
         .find(|(c, _)| *c == Control::Artifacts)
         .unwrap();
     let (x, y) = r.centre();
-    assert!(v.assignment_pane_press(x, y));
+    assert!(v.page_controls_press(x, y));
     assert!(v.assignment_slot.showing_artifacts());
     let l = v.assignment_slot.list_mut(false).unwrap();
     assert!(l.page.is_some());
@@ -287,7 +281,7 @@ fn only_selecting_artifacts_loads_a_page_and_leaving_drops_the_receiver() {
     records.items[1].bot = Some(bot.id.as_uuid());
     records.items[1].bot_name_snapshot = "Current author".into();
     l.page = channel(Ok(records));
-    assert!(v.maintain_assignment_pane());
+    assert!(v.maintain_assignment_chat());
     paint(&mut v, false);
     let l = v.assignment_slot.list(false).unwrap();
     assert_eq!(l.hits.len(), 2);
@@ -306,7 +300,7 @@ fn only_selecting_artifacts_loads_a_page_and_leaving_drops_the_receiver() {
             .contains(t(crate::format::lang(), Key::AssignmentArtifactPrimary))
     );
     let (x, y) = l.hits[1].1.centre();
-    assert!(v.assignment_pane_press(x, y));
+    assert!(v.page_controls_press(x, y));
     let l = v.assignment_slot.list_mut(false).unwrap();
     assert!(l.open.is_some());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -326,7 +320,7 @@ fn single_result_pill_also_offers_the_thread_before_opening_the_document() {
     assert!(view.request_artifact(thread, Some(Rect::new(30., 40., 80., 24.))));
     let list = view.assignment_slot.list_mut(true).unwrap();
     list.page = channel(Ok(page(1, false)));
-    assert!(view.maintain_assignment_pane());
+    assert!(view.maintain_assignment_chat());
     paint(&mut view, true);
     let list = view.assignment_slot.list(true).unwrap();
     assert_eq!(
@@ -370,7 +364,7 @@ fn direct_document_skips_listing_and_downloads_keep_bytes_inside_koru() {
     let data = Download::prepare(artifact.clone(), vec![0, 1, 2]);
     assert!(data.preview.is_none() && data.lines.is_none());
     l.open = channel(Ok(data));
-    assert!(v.maintain_assignment_pane());
+    assert!(v.maintain_assignment_chat());
     assert!(
         v.file_preview
             .as_ref()

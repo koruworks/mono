@@ -4,8 +4,8 @@
 //! Listing, draft attachment work and activation are separate operations.
 //! Only a matching Accepted response authorizes writing the origin pill.
 
+pub(super) mod chat;
 pub(super) mod menu;
-pub(super) mod pane;
 mod panel;
 mod work;
 
@@ -552,7 +552,7 @@ impl MainView {
                     });
                     self.assignments.modal = None;
                     if open_room {
-                        self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+                        self.open_assignment_chat(koru_ai_core::ChatId::from_uuid(thread));
                     }
                 } else {
                     modal.error = result.err();

@@ -327,11 +327,7 @@ impl MainView {
         // Named and empty, so that "the keyboard is in the AI composer" can be
         // published as somewhere that exists. Describing what is in it is
         // `koru-ai-ui`'s surface and another plan's.
-        if self.ai_visible()
-            && let Some(pane) = self.assignment_pane_semantics(cx)
-        {
-            out.push(pane);
-        } else if self.ai_visible() {
+        if self.ai_visible() {
             out.push(
                 SemanticNode::new(cx.surface(SHELL, parts::AI), Role::Group)
                     .with_label(t(cx.lang, Key::A11yAiPane))
@@ -421,9 +417,6 @@ impl MainView {
             return Some(focus);
         }
         if self.ai_visible() && self.ai_focused {
-            if let Some(focus) = self.assignment_pane_focus(&cx) {
-                return Some(focus);
-            }
             return Some(cx.surface(SHELL, parts::AI));
         }
         if let Some(half) = self.assignment_half_focus(&cx) {
@@ -593,7 +586,6 @@ impl MainView {
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
         rev.bool(self.empty_context_rect().is_some());
-        self.revise_assignment_pane(rev);
         self.revise_page(rev);
         self.revise_artifacts(rev);
         self.explore.revise(rev);
@@ -720,7 +712,7 @@ impl MainView {
             return page.accessible_action(id, action);
         }
         if !blocking {
-            if let Some(handled) = self.page_action(target, action) {
+            if let Some(handled) = self.page_action_data(target, action, data) {
                 return handled;
             }
             if action == Action::Focus {
@@ -728,7 +720,7 @@ impl MainView {
             }
         }
         if self.artifact_action(target, action)
-            || self.assignment_pane_action(target, action)
+            || self.page_controls_action(target, action)
             || self.assignment_accessible_action(target, action, data)
             || self.routine_creation_action(target, action, data)
         {

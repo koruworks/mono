@@ -7183,8 +7183,9 @@ Select a Bot to open its main chat. Its other conversations appear below
 the name. You see up to three, starting with any that need you, then work in
 progress, then recent messages. Opening another Bot folds the first list.
 Select the name above the conversation for **Routines** and **Artifacts**.
-A Room opens in the side pane. Its faces stay in the same order when the
-lead changes. Right-click a chat row or use **…** in the pane to **Find in chat**.
+A Room opens over the current page. Its faces stay in the same order when
+the lead changes. Right-click a chat row or use **…** in the chat header
+to **Find in chat**.
 
 #### Find a thread
 
@@ -7438,9 +7439,9 @@ To link to an existing conversation, type `@`, highlight a Bot, then
 type `#` and choose the thread. This adds a link without sending a
 message. Backspace over the `#` returns to the Bot list. Escape cancels.
 
-Select the link to open the conversation beside your document or task.
-Drag the divider to resize the pane. Use **Open in tab** when you need
-more room. Escape closes the pane and returns focus to the source.
+Select a link to open that conversation over your document or task.
+The arrow opens the same conversation in a tab, including your unsent reply.
+Press Escape in the conversation to return to the link.
 
 Look for a Bot face in the lower corner of the page or task list. It
 appears while a linked conversation is open, a Bot is working, a reply
@@ -7450,22 +7451,23 @@ an outline until you read it in any window. A question alone changes
 the count. Copies of links from other pages still open their threads
 but the face tracks work started here, even if the link is out of view.
 
-Select the face to open the conversation with the most urgent work.
+Select the face to open the conversation. If there are several, choose
+one under **On this page**. Conversations waiting for you come first.
 You can also reach it with F6 and press Enter. This small chat keeps
 your AI pane and its draft in place. On a narrow page the chat covers
 the page. Use **Open in tab** for more room or press Escape from the
 conversation to close it. Your unsent reply stays with the thread.
-Use the original link to handle decisions or choose a different thread.
 
 Right-click the link for more actions. **Add follow-up…** puts the
 cursor in the reply field. **Copy thread link** gives you a link to
 the conversation. You can also open the current result or stop active
 work. Removing a link affects only the copy you selected.
 
-When the link says **Needs you**, select it to see the decision.
-The same question or approval appears in the Bot's Main chat. You only
-need to respond once. To read the conversation first, use **Back to
-thread** in the pane or **Back to chat** in Main chat.
+When a decision is waiting, select the link to answer the question,
+review an approval, retry a failed start or continue a paused Room.
+The same card appears in **Needs you**. Answer once in either place.
+To read the conversation first, use the back arrow. Select the link
+again to return to the decision.
 
 Use the conversation to ask a follow-up or stop the Bot.
 If work stops or fails, review any partial results before choosing
@@ -7486,7 +7488,8 @@ as **+2** means there are two more results.
 Select the Bot's name to read the conversation. Select the result title
 to see all linked results, even when there’s only one. Choose a result
 to open it, or use the first row to read and reply in the thread.
-You can also switch between **Thread** and **Artifacts** in the pane.
+In the chat, select the result under the title or open **Artifacts**.
+Choose **Thread** to return to your reply.
 Stopping a reply keeps results that the Bot has already published.
 
 ### Working with several Bots
@@ -7497,8 +7500,10 @@ conversation and its context. The first Bot is the lead and answers
 first unless you select a different reply order. Choose the members
 before attaching files. To change the list, remove the files first
 and attach them again after your changes. Choose **Assign & open room**
-to start the work and open the shared conversation beside its source.
-You can also use **+** in the conversation pane to add another Bot later.
+to start the work and open the shared conversation over its source.
+Use **+** in the header to add another Bot later. The header shows
+the members and lead. Open **…** to choose the lead, view metrics or
+move the Room to Trash. Use **Stop** to stop active work.
 
 Select a participant with `@` to direct your reply. When you address
 several participants, they take turns in the order you chose. If you
@@ -7518,10 +7523,10 @@ handoffs waiting in the queue.
 Permanently deleting a Bot leaves the shared history and results in
 the Room. If the lead is gone, pick a replacement or address a
 remaining participant. If no Bots remain, you can still read the
-conversation and open its results. Choose **… → Rooms** in the Chats
-heading to find it even if the original link is gone. Add a Bot to
-resume work. Move a Room to Trash to set it aside. From the Rooms
-list, open **Trash** to restore it or confirm **Delete room**. Permanent
+conversation and open its results. Choose **Rooms** in Chats to find
+it even if the original link is gone. Add a Bot to resume work.
+To restore a Room or confirm **Delete room**, open the app's **Trash**
+and choose **Rooms** in the header menu. Permanent
 deletion removes the conversation and its shared files.
 
 ### Where a Bot works

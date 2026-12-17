@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Owner-authorized Room navigation and actions. Every receiver belongs to
-//! exactly one pane. Switching tabs or leaving a picker drops its replies.
+//! exactly one visit. Switching tabs or leaving a picker drops its replies.
 use super::header::Control;
 use super::*;
 use koru_ai_core::bots::{
@@ -24,6 +24,8 @@ pub(super) struct State {
     pub(super) screen: Option<Screen>,
     pub(super) notice: Option<Key>,
     job: Pending<Reply>,
+    #[cfg(test)]
+    sent: Option<Command>,
     history: Pending<Transcript>,
     transcript: Transcript,
     index: usize,
@@ -36,7 +38,9 @@ pub(super) struct State {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Screen {
-    Directory(bool),
+    Trash,
+    Page,
+    Menu,
     Add,
     Lead,
     Confirm(bool),
@@ -91,8 +95,9 @@ impl State {
     }
     pub(super) fn heading(&self) -> Key {
         match self.screen {
-            Some(Screen::Directory(false)) => Key::RoomPaneRooms,
-            Some(Screen::Directory(true)) => Key::WorkspacesTrash,
+            Some(Screen::Trash) => Key::WorkspacesTrash,
+            Some(Screen::Page) => Key::PageThreads,
+            Some(Screen::Menu) => Key::A11yMoreActions,
             Some(Screen::Add) => Key::RoomPaneAdd,
             Some(Screen::Lead) => Key::RoomPaneChoose,
             Some(Screen::Confirm(true)) => Key::RoomPaneConfirm,
@@ -102,6 +107,11 @@ impl State {
     }
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
+    }
+    pub(super) fn show_page(&mut self, entries: Vec<Entry>) {
+        self.clear();
+        self.screen = Some(Screen::Page);
+        self.entries = entries;
     }
     fn clear(&mut self) {
         self.screen = None;
@@ -113,12 +123,12 @@ impl State {
         self.notice = None;
         self.generation = Uuid::new_v4();
     }
-    fn directory(&mut self, workspace: Uuid, trash: bool, after: Option<Uuid>) {
-        self.screen = Some(Screen::Directory(trash));
+    fn directory(&mut self, workspace: Uuid, after: Option<Uuid>) {
+        self.screen = Some(Screen::Trash);
         self.entries.clear();
         self.notice = None;
         self.job = background(move |client| {
-            let (items, next) = if trash {
+            let (items, next) = {
                 let BotResponse::TrashedChats { page } = client
                     .ai()
                     .bots(&BotCommand::ListTrashedBotChats {
@@ -135,21 +145,6 @@ impl State {
                     return Err(Key::AssignUnavailable);
                 };
                 (page.rooms, page.next_cursor.map(|c| c.chat_id.as_uuid()))
-            } else {
-                let Response::WorkspaceRooms { items, next, .. } = client
-                    .ai()
-                    .bot_thread(&Command::WorkspaceRooms {
-                        include_global: false,
-                        membership: None,
-                        workspace,
-                        after,
-                        limit: PAGE as u16,
-                    })
-                    .map_err(|e| work::failure(&e.code))?
-                else {
-                    return Err(Key::AssignUnavailable);
-                };
-                (items, next)
             };
             if next.is_some() && next <= after {
                 return Err(Key::AssignUnavailable);
@@ -178,18 +173,25 @@ impl State {
     }
     fn command(&mut self, command: Command, request: Uuid) {
         self.notice = None;
+        #[cfg(test)]
+        {
+            self.sent = Some(command.clone());
+        }
         self.job = background(move |client| {
             let reply = client
                 .ai()
                 .bot_thread(&command)
                 .map_err(|e| work::failure(&e.code))?;
-            match reply {
-                Response::Changed { request: id, .. } if id == request => Ok(Reply::Changed),
-                Response::RoomPurged { request: id, .. } if id == request => Ok(Reply::Purged),
-                Response::RoomChanged { request: id, .. } if id == request => Ok(Reply::Refresh),
-                _ => Err(Key::AssignUnavailable),
-            }
+            Self::receipt(reply, request)
         });
+    }
+    fn receipt(reply: Response, request: Uuid) -> Result<Reply, Key> {
+        match reply {
+            Response::Changed { request: id, .. } if id == request => Ok(Reply::Changed),
+            Response::RoomPurged { request: id, .. } if id == request => Ok(Reply::Purged),
+            Response::RoomChanged { request: id, .. } if id == request => Ok(Reply::Refresh),
+            _ => Err(Key::AssignUnavailable),
+        }
     }
     pub(super) fn fetch_history(&mut self, thread: ChatId) {
         let before = self.transcript.before;
@@ -230,7 +232,7 @@ impl State {
         Some((name, fragment(&m.content.body, self.part)?))
     }
     pub(super) fn pagination(&self) -> (bool, bool) {
-        if matches!(self.screen, Some(Screen::Directory(_))) {
+        if matches!(self.screen, Some(Screen::Trash)) {
             return (self.previous.len() > 1, self.next.is_some());
         }
         if self.screen.is_some() {
@@ -246,13 +248,13 @@ impl State {
         (older, newer)
     }
     fn navigate(&mut self, forward: bool, workspace: Uuid, thread: Option<ChatId>) {
-        if let Some(Screen::Directory(trash)) = self.screen {
+        if let Some(Screen::Trash) = self.screen {
             if forward {
                 self.previous.push(self.next)
             } else {
                 self.previous.pop();
             }
-            self.directory(workspace, trash, self.previous.last().copied().flatten());
+            self.directory(workspace, self.previous.last().copied().flatten());
         } else if self.screen.is_some() {
             self.offset = if forward {
                 self.offset + PAGE
@@ -309,14 +311,16 @@ fn fragment(mut body: &str, part: usize) -> Option<&str> {
     None
 }
 
-impl Pane {
+impl Details {
     fn metrics_thread(&self, control: Control) -> Option<ChatId> {
         if self.rooms.busy() {
             return None;
         }
         match (control, self.rooms.screen) {
-            (Control::Metrics, None) if self.rooms.room.is_some() => self.thread,
-            (Control::EntryMetrics(i), Some(Screen::Directory(_))) if i < PAGE => {
+            (Control::Metrics, None | Some(Screen::Menu)) if self.rooms.room.is_some() => {
+                self.thread
+            }
+            (Control::EntryMetrics(i), Some(Screen::Trash)) if i < PAGE => {
                 Some(ChatId::from_uuid(self.rooms.entry(i)?.id))
             }
             // Add and Lead entries are Bot IDs, never thread IDs.
@@ -359,7 +363,7 @@ impl Pane {
             .collect::<Vec<_>>()
             .join(", ")
     }
-    fn update_room_controls(&mut self) {
+    pub(super) fn update_room_controls(&mut self) {
         self.rooms.generation = Uuid::new_v4();
         self.header.focus = None;
         self.header.invalidate();
@@ -373,10 +377,18 @@ impl MainView {
         if !crate::bots::shown() {
             return false;
         }
-        self.start_assignment_pane(None, self.tabs().active_tab().id, Some(workspace));
+        if !trash {
+            return self
+                .explore
+                .bots_mut()
+                .press_key(crate::bots::roster::inbox::ROOMS);
+        }
+        if !self.begin_page_thread(None, true, false) {
+            return false;
+        }
         let p = self.assignment_slot.current.as_mut().unwrap();
         p.rooms.previous.push(None);
-        p.rooms.directory(workspace.as_uuid(), trash, None);
+        p.rooms.directory(workspace.as_uuid(), None);
         true
     }
     pub(super) fn maintain_room(&mut self) -> bool {
@@ -384,13 +396,18 @@ impl MainView {
             return false;
         };
         let mut changed = false;
-        if p.session.is_some() && !p.rooms.overlay() && p.list.is_none() {
+        if p.session.is_some()
+            && !p.rooms.overlay()
+            && p.list.is_none()
+            && let Some(view) = self.assignment_slot.page.live_mut()
+        {
+            let chat = view.surface_mut();
             // Freeze this revision while a confirmation is visible.
-            if let Some(rev) = self.ai_chat.room_revision() {
+            if let Some(rev) = chat.room_revision() {
                 p.rooms.revision = p.rooms.revision.max(rev);
             }
-            if self.ai_chat.take_room_changed()
-                && let Some(room) = self.ai_chat.room_info()
+            if chat.take_room_changed()
+                && let Some(room) = chat.room_info()
                 && Some(room) != p.rooms.room.as_ref()
             {
                 p.rooms.room = Some(room.clone());
@@ -425,7 +442,9 @@ impl MainView {
             }
             Ok(Reply::Changed) if p.session.is_some() => {
                 p.rooms.clear();
-                self.ai_chat.refresh_room();
+                if let Some(view) = self.assignment_slot.page.live_mut() {
+                    view.surface_mut().refresh_room();
+                }
             }
             Ok(Reply::Purged) => {
                 if let Some(thread) = p.thread {
@@ -435,8 +454,9 @@ impl MainView {
             }
             Ok(Reply::Refresh | Reply::Changed) => {
                 let Some(thread) = p.thread else { return false };
-                self.close_assignment_pane();
-                return self.open_assignment_pane(thread);
+                let owned = p.workspace_owned;
+                self.close_assignment_chat();
+                return self.begin_page_thread(Some(thread), owned, false);
             }
         }
         true
@@ -447,7 +467,7 @@ impl MainView {
             let Some(p) = self.assignment_slot.current.as_ref() else {
                 return false;
             };
-            if p.tab != self.tabs().active_tab().id || p.workspace != self.current_workspace() {
+            if !self.page_owner_current() {
                 return false;
             }
             let Some(thread) = p.metrics_thread(c) else {
@@ -455,8 +475,11 @@ impl MainView {
             };
             // Return a borrowed conversation and park unsent drafts before
             // moving focus to the Metrics tab.
-            self.close_assignment_pane();
-            return self.open_metrics(koru_ai_core::bots::MetricsScope::Thread(thread));
+            let home = p
+                .workspace
+                .filter(|id| Some(*id) != self.current_workspace());
+            self.close_assignment_chat();
+            return self.open_metrics_at(home, koru_ai_core::bots::MetricsScope::Thread(thread));
         }
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
@@ -473,8 +496,30 @@ impl MainView {
             Back => {
                 r.clear();
             }
-            Directory => return self.open_workspace_rooms(false),
-            TrashDirectory => return self.open_workspace_rooms(true),
+            ChatMenu if p.session.is_some() => {
+                r.clear();
+                r.screen = Some(Screen::Menu);
+            }
+            Find if r.screen == Some(Screen::Menu) => {
+                r.clear();
+                p.update_room_controls();
+                return self.page_surface_mut().is_some_and(|chat| chat.open_find());
+            }
+            Stop => {
+                let Some(thread) = p.thread else {
+                    return false;
+                };
+                let Some(s) = p.session.as_ref().filter(|s| {
+                    matches!(
+                        s.summary.status,
+                        ReferenceStatus::Working | ReferenceStatus::NeedsYou
+                    )
+                }) else {
+                    return false;
+                };
+                let opened_at = s.summary.updated_at_ms;
+                return self.stop_page_thread(thread, opened_at);
+            }
             Previous | Next => {
                 let (prev, next) = r.pagination();
                 if (c == Previous && !prev) || (c == Next && !next) || r.pending() {
@@ -579,8 +624,11 @@ impl MainView {
                 let Some(target) = r.entry(i).map(|e| e.id) else {
                     return false;
                 };
-                if matches!(r.screen, Some(Screen::Directory(_))) {
-                    return self.open_assignment_pane(ChatId::from_uuid(target));
+                if matches!(r.screen, Some(Screen::Trash)) {
+                    return self.open_workspace_room(ChatId::from_uuid(target));
+                }
+                if r.screen == Some(Screen::Page) {
+                    return self.pick_page_thread(ChatId::from_uuid(target));
                 }
                 let Some(thread) = p.thread else { return false };
                 let bot = BotId::from_uuid(target);

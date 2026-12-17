@@ -62,10 +62,10 @@ fn resolve_with(v: &mut MainView, reply: Result<(RosterBot, ReferenceSummary), K
         .is_ok()
     );
     v.assignment_slot.current.as_mut().unwrap().job = Some(recv);
-    assert!(v.maintain_assignment_pane());
+    assert!(v.maintain_assignment_chat());
 }
 pub(super) fn mount(v: &mut MainView, bot: &RosterBot, summary: &ReferenceSummary) {
-    assert!(v.open_assignment_pane(summary.target.thread()));
+    assert!(v.open_assignment_chat(summary.target.thread()));
     assert!(v.assignment_slot.pending());
     resolve_with(v, Ok((bot.clone(), summary.clone())));
     assert!(v.assignment_slot.mounted());
@@ -79,7 +79,7 @@ fn type_in(chat: &mut ChatSurface, text: &str) {
     assert!(chat.has_unsent_draft());
 }
 fn key(v: &mut MainView, key: NamedKey) -> bool {
-    v.assignment_pane_key(&Input::Named(key), None, ModifiersState::empty())
+    v.page_controls_key(&Input::Named(key), None, ModifiersState::empty())
 }
 
 #[test]
@@ -88,21 +88,22 @@ fn assignment_follow_up_focuses_the_composer_while_loading_and_on_reopen() {
     let (bot, mut summary) = fixture();
     summary.status = ReferenceStatus::NeedsYou;
     let thread = summary.target.thread();
-    assert!(v.assignment_pane_follow_up(thread));
+    assert!(v.page_thread_follow_up(thread));
     resolve_with(&mut v, Ok((bot, summary)));
-    assert!(v.ai_focused);
-    assert!(!v.ai_chat.assignment_attention_open());
-    type_in(&mut v.ai_chat, "One");
-    assert!(v.open_assignment_pane(thread));
-    assert!(v.ai_chat.assignment_attention_open());
-    assert!(v.assignment_pane_follow_up(thread));
-    assert!(v.ai_focused && !v.ai_chat.assignment_attention_open());
-    type_in(&mut v.ai_chat, " more");
-    assert_eq!(v.ai_chat.composer_text_for_host_test(), "One more");
+    assert!(v.page_has_focus());
+    type_in(v.page_surface_mut().unwrap(), "One");
+    assert!(v.open_assignment_chat(thread));
+    assert!(v.page_thread_follow_up(thread));
+    assert!(v.page_has_focus());
+    type_in(v.page_surface_mut().unwrap(), " more");
+    assert_eq!(
+        v.page_surface().unwrap().composer_text_for_host_test(),
+        "One more"
+    );
 }
 
 #[test]
-fn pane_close_restores_prior_chat_focus_width_and_both_drafts() {
+fn page_close_preserves_independent_ai_width_and_both_drafts() {
     let (mut v, _) = container();
     let (bot, summary) = fixture();
     let ordinary = std::ptr::from_ref(v.ai_chat.as_ref());
@@ -110,19 +111,22 @@ fn pane_close_restores_prior_chat_focus_width_and_both_drafts() {
     v.ai_focused = true;
     type_in(&mut v.ai_chat, "ordinary");
     mount(&mut v, &bot, &summary);
-    assert_eq!(v.ai_panel.full(), NORMAL);
-    assert_eq!(v.ai_chat.composer_text_for_host_test(), "");
-    type_in(&mut v.ai_chat, "assignment");
+    assert_eq!(v.ai_panel.full(), 570.);
+    assert_eq!(v.page_surface().unwrap().composer_text_for_host_test(), "");
+    type_in(v.page_surface_mut().unwrap(), "assignment");
     assert!(v.set_ai_width(632.));
     v.commit_ai_width();
     assert!(key(&mut v, NamedKey::Escape));
-    assert!(v.ai_focused && v.ai_panel.is_open());
-    assert_eq!(v.ai_panel.full(), 570.);
+    assert!(v.ai_panel.is_open());
+    assert_eq!(v.ai_panel.full(), 632.);
     assert_eq!(std::ptr::from_ref(v.ai_chat.as_ref()), ordinary);
     assert_eq!(v.ai_chat.composer_text_for_host_test(), "ordinary");
     mount(&mut v, &bot, &summary);
-    assert_eq!(v.ai_chat.composer_text_for_host_test(), "assignment");
-    assert!(v.close_assignment_pane());
+    assert_eq!(
+        v.page_surface().unwrap().composer_text_for_host_test(),
+        "assignment"
+    );
+    assert!(v.close_assignment_chat());
     assert!(!v.assignment_slot.pending());
 }
 
@@ -132,8 +136,8 @@ fn promoting_moves_the_live_session_and_borrowing_an_existing_tab_returns_its_dr
     let (bot, summary) = fixture();
     let source = v.tabs().active();
     mount(&mut v, &bot, &summary);
-    type_in(&mut v.ai_chat, "saved");
-    let live = std::ptr::from_ref(v.ai_chat.as_ref());
+    type_in(v.page_surface_mut().unwrap(), "saved");
+    let live = std::ptr::from_ref(v.page_surface().unwrap());
     assert!(v.run_assignment_control(Control::Open));
     assert!(!v.assignment_slot.open());
     let full = v.tabs().active();
@@ -148,10 +152,10 @@ fn promoting_moves_the_live_session_and_borrowing_an_existing_tab_returns_its_dr
     assert_eq!(chat.composer_text_for_host_test(), "saved");
     assert!(v.select(source));
     mount(&mut v, &bot, &summary);
-    assert_eq!(std::ptr::from_ref(v.ai_chat.as_ref()), live);
-    type_in(&mut v.ai_chat, "!");
+    assert_eq!(std::ptr::from_ref(v.page_surface().unwrap()), live);
+    type_in(v.page_surface_mut().unwrap(), "!");
     assert!(v.select(full));
-    v.maintain_assignment_pane();
+    v.maintain_assignment_chat();
     assert!(!v.assignment_slot.open());
     assert_eq!(v.tabs().len(), count);
     let chat = v.active_view().chat_view_mut().unwrap().dictation_surface();
@@ -165,15 +169,14 @@ fn attention_targets_exactly_one_thread_and_later_summaries_cannot_steal_focus()
     let (bot, mut summary) = fixture();
     summary.status = ReferenceStatus::NeedsYou;
     mount(&mut v, &bot, &summary);
-    assert_eq!(v.ai_panel.full(), ATTENTION);
-    assert!(v.ai_chat.assignment_attention_open());
-    assert!(key(&mut v, NamedKey::Escape));
-    assert!(!v.ai_chat.assignment_attention_open());
+    assert!(v.page_has_focus());
+    // A reference status alone never binds to an arbitrary card.
+    assert!(!v.assignment_slot.page.live().unwrap().showing_card());
     assert!(v.assignment_slot.mounted());
-    assert!(!v.refresh_assignment_pane(&[fixture().1]));
+    assert!(!v.refresh_assignment_chat(&[fixture().1]));
     summary.status = ReferenceStatus::Replied;
-    assert!(v.refresh_assignment_pane(&[summary.clone()]));
-    assert!(!v.refresh_assignment_pane(&[summary.clone()]));
+    assert!(v.refresh_assignment_chat(&[summary.clone()]));
+    assert!(!v.refresh_assignment_chat(&[summary.clone()]));
     assert_eq!(
         v.assignment_slot
             .current
@@ -186,7 +189,7 @@ fn attention_targets_exactly_one_thread_and_later_summaries_cannot_steal_focus()
             .status,
         ReferenceStatus::Replied
     );
-    assert!(!v.ai_chat.assignment_attention_open());
+    assert!(!v.assignment_slot.page.live().unwrap().showing_card());
     assert!(key(&mut v, NamedKey::Escape));
     assert!(!v.ai_focused && !v.ai_panel.is_open());
 }
@@ -208,7 +211,7 @@ fn a_pinned_document_uses_the_authorized_origin_outside_the_window_workspace() {
     let target = v.assignment_origin().unwrap();
     assert_eq!((target.document, target.node), (document, node));
     summary.origin.as_mut().unwrap().workspace_id = current.as_uuid();
-    assert!(v.refresh_assignment_pane(&[summary]));
+    assert!(v.refresh_assignment_chat(&[summary]));
     assert!(v.assignment_origin().is_none());
 }
 
@@ -217,13 +220,13 @@ fn a_stale_workspace_or_permission_failure_never_exposes_the_previous_chat() {
     let (mut v, _) = container();
     let (bot, summary) = fixture();
     let thread = summary.target.thread();
-    assert!(v.open_assignment_pane(thread));
+    assert!(v.open_assignment_chat(thread));
     resolve_with(&mut v, Err(Key::AssignDenied));
     assert_eq!(
         v.assignment_slot.current.as_ref().unwrap().error,
         Some(Key::AssignmentPaneDenied)
     );
-    assert!(v.assignment_slot.waiting() && !v.assignment_slot.pending());
+    assert!(v.assignment_slot.covers_chat() && !v.assignment_slot.pending());
     assert!(v.run_assignment_control(Control::Retry));
     resolve_with(&mut v, Err(Key::AssignOffline));
     assert_eq!(
@@ -255,53 +258,55 @@ fn measured_controls_share_pointer_keyboard_and_accessible_bounds_at_narrow_and_
     mount(&mut v, &bot, &summary);
     let p = v.assignment_slot.current.as_mut().unwrap();
     for lang in Lang::ALL {
-        for width in [320., NORMAL, ATTENTION, 900.] {
+        for width in [320., 380., 580., 900.] {
             let area = Rect::new(12., 32., width, 610.);
             p.measure(&mut v.engine, lang, area, true, true);
             let controls: Vec<_> = p.header.controls().collect();
-            assert_eq!(controls.len(), 4);
+            assert_eq!(controls.len(), 3);
             for &(c, r) in &controls {
                 assert!(
                     r.x >= area.x - 0.1 && r.x + r.w <= area.x + width + 0.1,
                     "{lang:?} {c:?} {r:?} {area:?}"
                 );
             }
-            assert_eq!(controls[0].1.x > controls[1].1.x, lang.is_rtl());
+            let x = |control| controls.iter().find(|(c, _)| *c == control).unwrap().1.x;
+            assert_eq!(x(Control::Add) > x(Control::ChatMenu), lang.is_rtl());
         }
     }
-    let area = Rect::new(300., 28., NORMAL, 580.);
+    let area = Rect::new(300., 28., 380., 580.);
     let capture = koru_draw::inspect::Frame::begin(
         1,
         Affine::IDENTITY,
         koru_draw::scene::rect(0., 0., 900., 700.),
     );
-    v.draw_assignment_pane(&mut Scene::new(), Affine::IDENTITY, area, true);
+    v.draw_page_controls(&mut Scene::new(), Affine::IDENTITY, area);
     let records = capture.finish().records;
     let idx = records
         .iter()
-        .position(|r| r.name == "Assignment pane")
+        .position(|r| r.name == "Page thread controls")
         .unwrap();
     assert!(records.iter().any(|r| r.parent == Some(idx)));
-    assert!(key(&mut v, NamedKey::Tab));
+    assert!(v.page_controls_key(&Input::Named(NamedKey::Tab), None, ModifiersState::SHIFT));
     let p = v.assignment_slot.current.as_ref().unwrap();
-    assert_eq!(p.header.focus, Some(Control::Open));
+    assert_eq!(p.header.focus, Some(Control::Stop));
     let (_, close) = p
         .header
         .controls()
-        .find(|(c, _)| *c == Control::Close)
+        .find(|(c, _)| *c == Control::ChatMenu)
         .unwrap();
-    let tree = v.assignment_pane_semantics(&cx).unwrap();
+    let tree = v.page_controls_semantics(&cx).unwrap();
     let target = tree
         .children
         .iter()
         .find(|node| node.bounds == Some(close))
         .unwrap()
         .occurrence;
-    assert!(v.assignment_pane_action(target, Action::Focus));
-    assert_eq!(v.assignment_pane_focus(&cx), Some(target));
-    assert!(v.assignment_pane_press(close.x + close.w / 2., close.y + close.h / 2.));
-    assert!(!v.assignment_slot.open() && !v.ai_focused);
+    assert!(v.page_controls_action(target, Action::Focus));
+    assert_eq!(v.page_controls_focus(&cx), Some(target));
+    assert!(v.page_controls_press(close.x + close.w / 2., close.y + close.h / 2.));
+    assert!(v.assignment_slot.covers_chat());
+    assert!(v.close_assignment_chat());
     mount(&mut v, &bot, &summary);
-    v.draw_assignment_pane(&mut Scene::new(), Affine::IDENTITY, area, true);
-    assert!(!v.assignment_pane_action(target, Action::Click));
+    v.draw_page_controls(&mut Scene::new(), Affine::IDENTITY, area);
+    assert!(!v.page_controls_action(target, Action::Click));
 }

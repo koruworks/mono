@@ -1952,6 +1952,7 @@ pub enum Key {
     QueueActions,
     QueueDiscard,
     PageChat,
+    PageThreads,
     SmallChatOpen,
     SmallChatFloat,
     SmallChatName,
@@ -6462,7 +6463,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4788] = [
+    pub const ALL: [Key; 4789] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7877,6 +7878,7 @@ impl Key {
         Key::QueueActions,
         Key::QueueDiscard,
         Key::PageChat,
+        Key::PageThreads,
         Key::SmallChatOpen,
         Key::SmallChatFloat,
         Key::SmallChatName,
@@ -21593,6 +21595,17 @@ pub const ROWS: &[Row] = &[
         ar: "محادثات هذه الصفحة",
         zh_hans: "此页上的聊天",
         ja: "このページのチャット",
+    },
+    Row {
+        key: Key::PageThreads,
+        en: "On this page",
+        es: "En esta página",
+        pt_br: "Nesta página",
+        de: "Auf dieser Seite",
+        fr: "Sur cette page",
+        ar: "في هذه الصفحة",
+        zh_hans: "在此页上",
+        ja: "このページ",
     },
     Row {
         key: Key::SmallChatOpen,

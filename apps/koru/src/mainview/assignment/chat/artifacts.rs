@@ -267,6 +267,7 @@ impl Slot {
     pub(crate) fn artifact_popup(&self) -> bool {
         self.gallery.popup.is_some()
     }
+    #[cfg(test)]
     pub(crate) fn showing_artifacts(&self) -> bool {
         self.current.as_ref().is_some_and(|p| p.list.is_some())
     }
@@ -317,6 +318,13 @@ impl MainView {
     }
 
     pub(crate) fn assignment_summary(&self, thread: Uuid) -> Option<&ReferenceSummary> {
+        if self.page_owner_current()
+            && let Some(current) = self.assignment_slot.current.as_ref()
+            && current.thread.is_some_and(|id| id.as_uuid() == thread)
+            && let Some(summary) = current.summary()
+        {
+            return Some(summary);
+        }
         let g = &self.assignment_slot.gallery;
         if g.owner != Some(self.artifact_owner()) {
             // A pinned page can retain a different workspace from Explore.
@@ -502,7 +510,7 @@ impl MainView {
         match row {
             Row::Thread => {
                 self.assignment_slot.gallery.popup = None;
-                self.open_assignment_pane(thread)
+                self.open_assignment_chat(thread)
             }
             Row::More => {
                 list.fetch();

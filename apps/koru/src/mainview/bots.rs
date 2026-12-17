@@ -827,7 +827,7 @@ impl MainView {
             where_,
             koru_editor::OpenWhere::SameTab | koru_editor::OpenWhere::Reuse
         ) {
-            return self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+            return self.open_assignment_chat(koru_ai_core::ChatId::from_uuid(thread));
         }
         self.open_assignment_thread(thread, where_)
     }
@@ -1211,7 +1211,7 @@ impl MainView {
                 let (changed, request) = self.explore.bots_mut().sync_threads(view);
                 moved |= changed;
                 moved |= match request {
-                    Some(Request::Room(id)) => self.open_assignment_pane(id),
+                    Some(Request::Room(id)) => self.open_workspace_room(id),
                     // Both an authorized thread row and a Routine link
                     // resolve the Bot and bind its owned surface here. A
                     // parked assignment composer must travel with its tab.

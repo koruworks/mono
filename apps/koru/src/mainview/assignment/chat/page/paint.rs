@@ -2,10 +2,10 @@
 use super::*;
 use koru_draw::{
     ImageCache,
-    el::{Action, FrameCx, Key as Id, Role, row, text},
+    el::{Action, FrameCx, Key as Id, Role, row},
     face::Face,
     inspect, scene,
-    theme::{self, Metric, Profile::Desktop, Radius, Space, roles},
+    theme::{self, Metric, Profile::Desktop, Radius, Space},
 };
 use koru_ui::badge::NumericBadge;
 use koru_workspace::Workspace;
@@ -67,10 +67,11 @@ impl MainView {
         let rtl = lang.is_rtl();
         let area = self.focused_view_rect();
         let bounds = self
-            .page_bubble_visible()
-            .then(|| layout(area, rtl, self.assignment_slot.page.visit.is_some()))
+            .page_visible()
+            .then(|| layout(area, rtl, self.assignment_slot.open()))
             .flatten();
         self.assignment_slot.page.bounds = bounds;
+        self.assignment_slot.page.panel = bounds.and_then(|b| b.chat);
         let Some(Bounds { bubble: r, chat }) = bounds else {
             return;
         };
@@ -107,8 +108,9 @@ impl MainView {
             );
         }
         let p = &mut self.assignment_slot.page;
-        let b = p.bubble.as_ref().unwrap();
-        if chat.is_none_or(|c| c.y + c.h <= r.y) {
+        if let Some(b) = &p.bubble
+            && chat.is_none_or(|c| c.y + c.h <= r.y)
+        {
             let radius = Radius::XL.px(Desktop, r.w, r.h);
             let _panel = scene::floating_panel_scope(
                 scene,
@@ -217,8 +219,13 @@ impl MainView {
                 &scene::rrect(r.x, r.y, r.w, r.h, radius),
             );
             let _clip = inspect::clip(root, scene::rect(r.x, r.y, r.w, r.h));
-            let caret = focused && p.focus == Some(Focus::Chat) && caret_on;
-            if let Some(v) = p.live_mut() {
+            let inner = self.draw_page_controls(scene, root, r);
+            let caret = focused && self.page_chat_focused() && caret_on;
+            let p = &mut self.assignment_slot.page;
+            p.bounds.as_mut().unwrap().chat = inner;
+            if let Some(r) = inner
+                && let Some(v) = p.live_mut()
+            {
                 v.set_viewport(r.w, r.h);
                 v.surface_mut()
                     .submit_embedded_when_durable(workspace.owed() == 0);
@@ -231,18 +238,6 @@ impl MainView {
                     caret,
                     (pointer.0 - r.x, pointer.1 - r.y),
                 );
-            } else {
-                let key = p
-                    .visit
-                    .as_ref()
-                    .and_then(|v| v.error)
-                    .unwrap_or(Key::AssignLoading);
-                let tree = row("Page chat status")
-                    .pad(Space::S4)
-                    .items_center()
-                    .child(text(t(lang, key)).role(roles::UI).truncate().fill());
-                tree.layout(&mut self.engine, &mut p.cache, r, FrameCx::root())
-                    .paint(&tree, scene, root, &mut self.engine);
             }
             scene.pop_layer();
         }

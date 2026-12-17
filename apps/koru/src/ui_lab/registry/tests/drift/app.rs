@@ -274,38 +274,56 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/assignment/menu.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane.rs"),
+        "apps/koru/src/mainview/assignment/chat.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/accessibility.rs",
+        "apps/koru/src/mainview/assignment/chat/accessibility.rs",
         include_str!(
-            "../../../../../../../apps/koru/src/mainview/assignment/pane/accessibility.rs"
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/accessibility.rs"
         ),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/artifacts.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts.rs"),
+        "apps/koru/src/mainview/assignment/chat/artifacts.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/artifacts.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/artifacts/access.rs",
+        "apps/koru/src/mainview/assignment/chat/artifacts/access.rs",
         include_str!(
-            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/access.rs"
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/artifacts/access.rs"
         ),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/artifacts/draw.rs",
+        "apps/koru/src/mainview/assignment/chat/artifacts/draw.rs",
         include_str!(
-            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/draw.rs"
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/artifacts/draw.rs"
         ),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/header.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/header.rs"),
+        "apps/koru/src/mainview/assignment/chat/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/header.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/rooms.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/rooms.rs"),
+        "apps/koru/src/mainview/assignment/chat/page.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/page.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/page/input.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/page/input.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/page/paint.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/page/paint.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/page/semantics.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/page/semantics.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/rooms.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/rooms.rs"),
     ),
     (
         "apps/koru/src/mainview/assignment/panel.rs",

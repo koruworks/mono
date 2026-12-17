@@ -254,7 +254,7 @@ batch's counts.
 | domain crate lib.rs public modules | 131 |
 | domain crate modules excluded | 102 |
 | app crates baselined | 5 |
-| app source files | 414 |
+| app source files | 418 |
 | app files baselined | 24 |
 | app modules classified | 320 |
 | app modules excluded | 177 |
@@ -279,7 +279,7 @@ batch's counts.
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2522 |
+| symbols | 2523 |
 | symbols with typed recipes | 26 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
@@ -289,7 +289,7 @@ batch's counts.
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 25 |
-| symbol story: no story yet | 453 |
+| symbol story: no story yet | 454 |
 | symbol story: nonvisual | 1746 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
@@ -297,7 +297,7 @@ batch's counts.
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2470 |
+| A2UI: not supported | 2471 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -1282,6 +1282,15 @@ reports were then checked against the source for every name a record
 uses, and the drift checks below hold each recorded name to a
 declaration. The `mini_app` folder, `leaf.rs` and the module root of
 `tasks_view` were read by the batch's author directly.
+
+### Assignment page chat
+
+`H-APP-TAB-HOSTS` lists `draw_page_chat` and `draw_page_controls` in
+`mainview/assignment/chat`. Open the Small chat story for the two shared
+headers and the attached card. The page chooser, Room menu and retained
+history require the app host. Use a page with two assignments, choose
+the face and open a Room. The app Trash menu hosts retained Room actions.
+These desktop compositions have no mobile adapter.
 
 ### How app symbols are written and checked
 

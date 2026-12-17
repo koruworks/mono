@@ -15,14 +15,14 @@ use koru_draw::{
     geometry::Rect,
     icons, scene,
     text::TextEngine,
-    theme::{self, Ink, Line, Space, Surface, alias, roles},
+    theme::{Ink, Line, Space, Surface, alias, roles},
 };
 use koru_i18n::{Lang, t};
 use koru_ui::button::ActionStyle;
 use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
 
-pub(super) const SURFACE: &str = "assignment-pane";
+pub(super) const SURFACE: &str = "assignment-page-controls";
 const BODY: Id = Id::surface(SURFACE, "body");
 const SWITCH: Id = Id::surface(SURFACE, "switch");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,8 +37,8 @@ pub(super) enum Control {
     Add,
     Lead,
     Metrics,
-    Directory,
-    TrashDirectory,
+    Stop,
+    Find,
     Trash,
     Restore,
     Delete,
@@ -70,8 +70,8 @@ impl Control {
                 Self::Add => "add",
                 Self::Lead => "lead",
                 Self::Metrics => "room-metrics",
-                Self::Directory => "rooms",
-                Self::TrashDirectory => "trashed-rooms",
+                Self::Stop => "stop",
+                Self::Find => "find",
                 Self::Trash => "trash",
                 Self::Restore => "restore",
                 Self::Delete => "delete",
@@ -97,8 +97,8 @@ impl Control {
                 Self::Add => Key::RoomPaneAdd,
                 Self::Lead => Key::RoomPaneChoose,
                 Self::Metrics | Self::EntryMetrics(_) => Key::MetricsView,
-                Self::Directory => Key::RoomPaneRooms,
-                Self::TrashDirectory => Key::WorkspacesTrash,
+                Self::Stop => Key::AssignStopWork,
+                Self::Find => Key::AiFindPlaceholder,
                 Self::Trash => Key::RoomPaneTrash,
                 Self::Restore => Key::TrashRestore,
                 Self::Delete | Self::Confirm => Key::RoomPaneDelete,
@@ -166,7 +166,7 @@ impl koru_draw::el::Leaf for RoomFaces {
     }
 }
 
-impl Pane {
+impl Details {
     pub(super) fn room_label(&self, c: Control, lang: Lang) -> String {
         match c {
             Control::Pick(index) => self
@@ -278,14 +278,23 @@ impl Pane {
             return body.child(text(t(lang, Key::AssignLoading)).role(roles::META));
         }
         let button = |c| self.line(lang, c, interaction);
-        if let Some(Screen::Directory(trash)) = self.rooms.screen {
-            body = body.child(button(if trash {
-                Control::Directory
-            } else {
-                Control::TrashDirectory
-            }));
-        } else {
+        if self.thread.is_some() {
             body = body.child(button(Control::Back));
+        }
+        if self.rooms.screen == Some(Screen::Menu) {
+            if self.rooms.room.is_some() {
+                body = body
+                    .child(button(Control::Lead))
+                    .child(button(Control::Metrics));
+            }
+            if self.summary().is_some_and(|s| s.origin.is_some()) {
+                body = body.child(button(Control::Origin));
+            }
+            body = body.child(button(Control::Find));
+            if self.rooms.room.is_some() {
+                body = body.child(button(Control::Trash));
+            }
+            return body;
         }
         if matches!(self.rooms.screen, Some(Screen::Confirm(_))) {
             if let Some(s) = self.summary() {
@@ -296,7 +305,7 @@ impl Pane {
         for i in 0..rooms::PAGE {
             if self.rooms.entry(i).is_some() {
                 let pick = button(Control::Pick(i));
-                if matches!(self.rooms.screen, Some(Screen::Directory(_))) {
+                if matches!(self.rooms.screen, Some(Screen::Trash)) {
                     let entry = row("Room").items_center().gap(Space::S2);
                     let metrics = button(Control::EntryMetrics(i)).fill();
                     body = body.child(if lang.is_rtl() {
@@ -383,11 +392,12 @@ impl Header {
             Control::Close,
             Control::Origin,
             Control::Retry,
+            Control::Artifacts,
             Control::Add,
             Control::Lead,
             Control::Metrics,
-            Control::Directory,
-            Control::TrashDirectory,
+            Control::Stop,
+            Control::Find,
             Control::Trash,
             Control::Restore,
             Control::Delete,
@@ -408,12 +418,15 @@ impl Header {
             .find(|(_, r)| r.contains(x, y))
             .map(|(c, _)| c)
     }
+    pub(super) fn area(&self) -> Option<Rect> {
+        Some(self.layout.as_ref()?.area)
+    }
     pub(super) fn body(&self) -> Option<Rect> {
         Some(self.layout.as_ref()?.frame.node(BODY)?.rect)
     }
 }
 
-impl Pane {
+impl Details {
     fn switch_labels(&self, lang: Lang) -> Option<[String; 2]> {
         let count = self.summary()?.artifact_count;
         if count == 0 {
@@ -463,6 +476,8 @@ impl Pane {
             let glyph = match c {
                 Control::Close => Some(icons::WINDOW_CLOSE),
                 Control::Add => Some(icons::PLUS),
+                Control::Artifacts => Some(icons::PAPERCLIP),
+                Control::Stop => Some(icons::STOP),
                 Control::Open => Some(icons::POP_OUT),
                 Control::ChatMenu => Some(icons::DOTS_THREE),
                 Control::Metrics => Some(icons::ACTIVITY),
@@ -552,6 +567,28 @@ impl Pane {
             if self.rooms.active() && self.rooms.members() < 8 {
                 top.push(action(engine, Control::Add))
             }
+            if self.session.is_some() && self.list.is_none() {
+                if matches!(
+                    s.status,
+                    ReferenceStatus::Working | ReferenceStatus::NeedsYou
+                ) {
+                    top.push(action(engine, Control::Stop));
+                }
+                if s.artifact_count > 0 {
+                    top.push(action(engine, Control::Artifacts));
+                }
+                top.push(action(engine, Control::ChatMenu));
+                if rtl {
+                    top.reverse();
+                }
+                for part in top {
+                    title = title.child(part);
+                }
+                return column
+                    .child(title)
+                    .child(divider(Line::Divider))
+                    .child(boxed("Conversation").id(BODY).fill());
+            }
             if self.rooms.room.is_some() {
                 top.push(action(engine, Control::Metrics));
             }
@@ -577,13 +614,9 @@ impl Pane {
                 } else if !self.rooms.active() {
                     vec![Control::Restore, Control::Trash]
                 } else if self.session.is_some() {
-                    let mut controls = vec![Control::Lead, Control::Trash];
-                    if self.list.is_none() {
-                        controls.push(Control::ChatMenu);
-                    }
-                    controls
+                    vec![Control::Lead, Control::Trash]
                 } else {
-                    vec![Control::Directory, Control::Trash]
+                    vec![Control::Trash]
                 };
                 if rtl {
                     buttons.reverse()
@@ -734,19 +767,17 @@ impl Pane {
 }
 
 impl MainView {
-    pub(crate) fn draw_assignment_pane(
+    pub(crate) fn draw_page_controls(
         &mut self,
         scene: &mut Scene,
         root: Affine,
         area: Rect,
-        caret_on: bool,
-    ) {
+    ) -> Option<Rect> {
+        let focused = self.page_has_focus();
         let origin = self.assignment_origin().is_some();
-        let Some(p) = self.assignment_slot.current.as_mut() else {
-            return;
-        };
+        let p = self.assignment_slot.current.as_mut()?;
         let _scope = koru_draw::inspect::scope(
-            "Assignment pane",
+            "Page thread controls",
             "column",
             root,
             scene::rect(area.x, area.y, area.w, area.h),
@@ -757,7 +788,7 @@ impl MainView {
             crate::format::lang(),
             area,
             origin,
-            self.ai_focused,
+            focused,
         );
         let layout = p.header.layout.as_ref().unwrap();
         layout
@@ -773,49 +804,22 @@ impl MainView {
             && body.w > 0.
             && body.h > 0.
         {
-            self.ai_chat.set_viewport(body);
-            self.ai_chat.draw_with_caret_phase(
-                scene,
-                root,
-                caret_on && self.ai_focused && p.header.focus.is_none(),
-            );
+            return Some(body);
         }
-        scene::fill(
-            scene,
-            root,
-            theme::p().panel_border,
-            &scene::rect(area.x, area.y, 1., area.h),
-        );
+        None
     }
 
     pub(super) fn run_assignment_control(&mut self, c: Control) -> bool {
         match c {
-            Control::ChatMenu => {
-                let Some(p) = self.assignment_slot.current.as_ref() else {
-                    return false;
-                };
-                let (Some(chat), Some((_, r))) = (
-                    p.thread,
-                    p.header.controls().find(|(c, _)| *c == Control::ChatMenu),
-                ) else {
-                    return false;
-                };
-                let visit = Some(p.nonce);
-                self.room_can_find(chat, visit)
-                    && self.open_inbox_menu(
-                        crate::mainview::MenuSubject::RoomChat { chat, visit },
-                        (r.x, r.y + r.h),
-                    )
-            }
             Control::Thread => self.show_assignment_thread(),
             Control::Artifacts => self.show_assignment_artifacts(),
-            Control::Open => self.finish_assignment_pane(true),
-            Control::Close => self.close_assignment_pane(),
+            Control::Open => self.finish_assignment_chat(true),
+            Control::Close => self.close_assignment_chat(),
             Control::Origin => {
                 let Some(target) = self.assignment_origin() else {
                     return false;
                 };
-                self.close_assignment_pane();
+                self.close_assignment_chat();
                 self.open_document_target(target, OpenWhere::NewTab);
                 true
             }
@@ -835,7 +839,7 @@ impl MainView {
         }
     }
 
-    pub(crate) fn assignment_pane_press(&mut self, x: f32, y: f32) -> bool {
+    pub(crate) fn page_controls_press(&mut self, x: f32, y: f32) -> bool {
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
         };
@@ -852,7 +856,7 @@ impl MainView {
             || !p.header.body().is_some_and(|r| r.contains(x, y))
     }
 
-    pub(crate) fn assignment_pane_hover(&mut self, x: f32, y: f32) -> bool {
+    pub(crate) fn page_controls_hover(&mut self, x: f32, y: f32) -> bool {
         let moved = self.artifact_hover(false, x, y);
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
@@ -861,7 +865,7 @@ impl MainView {
         std::mem::replace(&mut p.header.hot, hit) != hit || moved
     }
 
-    pub(crate) fn assignment_pane_key(
+    pub(crate) fn page_controls_key(
         &mut self,
         key: &Input,
         _text: Option<&str>,
@@ -877,12 +881,7 @@ impl MainView {
             if p.list.is_some() {
                 return self.show_assignment_thread();
             }
-            if p.session.is_some()
-                && (self.ai_chat.dismiss_popovers() || self.ai_chat.dismiss_assignment_attention())
-            {
-                return true;
-            }
-            return self.close_assignment_pane();
+            return self.close_assignment_chat();
         }
         if *key == Input::Named(NamedKey::Tab)
             && (mods == ModifiersState::empty() || mods == ModifiersState::SHIFT)
@@ -890,7 +889,7 @@ impl MainView {
                 || p.rooms.overlay()
                 || p.session.is_none()
                 || p.list.is_some()
-                || !self.ai_chat.assignment_attention_open())
+                || mods.shift_key())
         {
             let mut controls: Vec<_> = p.header.controls().map(|(c, _)| Some(c)).collect();
             if p.session.is_some() && !p.rooms.overlay() {
@@ -910,6 +909,7 @@ impl MainView {
         }
         if let Some(c) = p.header.focus {
             if matches!(c, Control::Thread | Control::Artifacts)
+                && p.header.controls().any(|(key, _)| key == Control::Thread)
                 && matches!(
                     key,
                     Input::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
@@ -923,6 +923,9 @@ impl MainView {
                 return true;
             }
             if matches!(key, Input::Named(NamedKey::Enter | NamedKey::Space)) {
+                if !p.header.controls().any(|(key, _)| key == c) {
+                    return false;
+                }
                 return self.run_assignment_control(c);
             }
             return true;

@@ -271,9 +271,7 @@ impl MainView {
         if let Some(chat) = self.ai_chat.current_chat_id() {
             if self.ai_visible() {
                 looking.insert(chat);
-                if !self.assignment_slot.waiting()
-                    && let Some(position) = self.ai_chat.visible_reply_position(chat)
-                {
+                if let Some(position) = self.ai_chat.visible_reply_position(chat) {
                     changed |= see_reply(chat, position);
                 }
             }

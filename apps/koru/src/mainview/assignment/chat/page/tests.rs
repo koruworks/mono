@@ -87,7 +87,7 @@ fn mount(
         }))
         .is_ok()
     );
-    v.assignment_slot.page.visit.as_mut().unwrap().job = Some(rx);
+    v.assignment_slot.current.as_mut().unwrap().job = Some(rx);
     assert!(v.maintain_page_chat(&mut w.ws, Instant::now()));
     assert!(v.page_live());
 }
@@ -238,12 +238,12 @@ fn origin_and_active_pill_both_required_even_after_rename_and_delayed_access() {
     assert!(v.start_page_chat());
     let (tx, rx) = std::sync::mpsc::channel();
     assert!(tx.send(Err(Key::AssignDenied)).is_ok());
-    v.assignment_slot.page.visit.as_mut().unwrap().job = Some(rx);
+    v.assignment_slot.current.as_mut().unwrap().job = Some(rx);
     v.maintain_page_chat(&mut w.ws, Instant::now());
     assert!(!v.page_live());
     assert_eq!(
-        v.assignment_slot.page.visit.as_ref().unwrap().error,
-        Some(Key::AssignDenied)
+        v.assignment_slot.current.as_ref().unwrap().error,
+        Some(Key::AssignmentPaneDenied)
     );
     assert!(v.finish_page_chat(false, true));
     assert!(v.start_page_chat());
@@ -480,4 +480,155 @@ fn two_windows_rank_by_published_position_independent_of_waiting_or_activity() {
         page.project(true);
         assert!(page.bubble.is_none());
     }
+}
+
+#[test]
+fn multiple_threads_have_a_local_picker_and_a_pill_bypasses_it() {
+    use super::super::header::Control as Entry;
+    use accesskit::Action;
+    let (mut v, mut w, _, s, scope, doc) = document();
+    let mut other = s.clone();
+    let second = ChatId::new();
+    other.target = ReferenceTarget::Conversation { thread: second };
+    other.status = ReferenceStatus::NeedsYou;
+    other.title = "Second".into();
+    let root = v.assignment_document_root(doc).unwrap();
+    w.ws.insert_pill(
+        root,
+        0,
+        &koru_core::attributes::bot_assignment(second.as_uuid(), "Second"),
+    )
+    .unwrap();
+    let leaf = v.active_editing_leaf().unwrap();
+    leaf.body_mut().rebuild(&w.ws);
+    leaf.reflow();
+    v.sync_page_chat(
+        Some(scope),
+        Some(doc),
+        Some(&[s.clone(), other.clone(), other.clone()]),
+    );
+    assert_eq!(v.assignment_slot.page.rows.len(), 2);
+    assert_eq!(v.assignment_slot.page.bubble.as_ref().unwrap().waiting, 1);
+    assert!(v.start_page_chat());
+    let cx = paint(&mut v, &w);
+    assert!(v.page_visit().is_none());
+    let details = v.assignment_slot.current.as_ref().unwrap();
+    assert_eq!(details.rooms.heading(), Key::PageThreads);
+    assert_eq!(details.rooms.entry(0).unwrap().id, second.as_uuid());
+    let pick = details
+        .header
+        .controls()
+        .find(|(c, _)| *c == Entry::Pick(0))
+        .unwrap()
+        .1;
+    let target = v
+        .page_controls_semantics(&cx)
+        .unwrap()
+        .children
+        .into_iter()
+        .find(|n| n.bounds == Some(pick))
+        .unwrap()
+        .occurrence;
+    other.status = ReferenceStatus::Replied;
+    v.sync_page_chat(Some(scope), Some(doc), Some(&[s.clone(), other]));
+    paint(&mut v, &w);
+    assert!(
+        !v.page_controls_action(target, Action::Click),
+        "old row retired"
+    );
+    assert!(v.pick_page_thread(second));
+    assert_eq!(v.assignment_slot.opening_thread(), Some(second));
+    assert!(v.open_assignment_chat(s.target.thread()));
+    assert_eq!(v.assignment_slot.opening_thread(), Some(s.target.thread()));
+    assert!(v.close_assignment_chat());
+}
+
+#[test]
+fn live_page_matches_only_its_own_card_and_preserves_a_draft_through_back() {
+    let (_, _, bot, s, scope, _) = document();
+    let mut chat = Box::new(ChatSurface::new());
+    chat.show_reply_for_host_test("Question");
+    let thread = chat.shown_chat_id().unwrap();
+    let mut view = SmallChatView::new(header(&s, &bot, Lang::En), chat, scope, Default::default());
+    view.visibility(Some(scope), true);
+    let mut cards = Cards::default();
+    let row = |id: CardId, thread: ChatId| queue::Row {
+        first: queue::Address {
+            order: queue::Order {
+                level: queue::Level::Normal,
+                to_read: matches!(id, CardId::Result(_)),
+                at_ms: 10,
+                id,
+            },
+            thread: thread.as_uuid(),
+            bot: Some(bot.id.as_uuid()),
+            routine: None,
+            room: matches!(id, CardId::Pause { .. }),
+            result_sequence: None,
+        },
+        title: String::new(),
+        preview: String::new(),
+        count: 1,
+    };
+    let mut rows = queue::Rows {
+        stamp: queue::Stamp {
+            membership: None,
+            engine_boot: Uuid::new_v4(),
+            assign_summary_rev: 2,
+        },
+        total: queue::Count {
+            to_answer: 1,
+            to_read: 1,
+        },
+        groups: vec![],
+        listed: vec![],
+        routines: vec![],
+        next: None,
+        rows: vec![
+            row(CardId::Question(Uuid::new_v4()), ChatId::new()),
+            row(CardId::Result(Uuid::new_v4()), thread),
+        ],
+    };
+    cards.refresh(scope, thread, &rows);
+    assert!(!cards.maintain(thread, &mut view, false));
+    assert!(view.surface_mut().key(
+        &Input::Character("keep".into()),
+        Some("keep"),
+        ModifiersState::empty()
+    ));
+    // Approval and a plain question are different engine questions.
+    for id in [
+        CardId::Question(Uuid::new_v4()),
+        CardId::Question(Uuid::new_v4()),
+        CardId::FailedStart {
+            turn: Uuid::new_v4(),
+            generation: 2,
+        },
+        CardId::Pause {
+            thread: thread.as_uuid(),
+            target: Uuid::new_v4(),
+        },
+    ] {
+        rows.stamp.assign_summary_rev += 1;
+        rows.rows.truncate(2);
+        rows.rows.push(row(id, thread));
+        cards.refresh(scope, thread, &rows);
+        assert!(
+            !cards.maintain(thread, &mut view, true),
+            "picker covers the chat"
+        );
+        assert!(cards.maintain(thread, &mut view, false));
+        assert!(view.showing_card());
+        assert_eq!(cards.seen, Some(id));
+        view.return_to_chat();
+        assert!(!cards.maintain(thread, &mut view, false), "Back must stick");
+        assert_eq!(view.surface().composer_text_for_host_test(), "keep");
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    cards.more = Some(rx);
+    rows.stamp.assign_summary_rev += 1;
+    rows.rows.clear();
+    cards.refresh(scope, thread, &rows);
+    assert!(tx.send(Ok(Some(CardId::Question(Uuid::new_v4())))).is_err());
+    assert!(!cards.maintain(thread, &mut view, false));
 }

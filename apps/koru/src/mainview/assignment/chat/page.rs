@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! A page is the owner, independent of the workspace selected in Explore.
-//! Reuse the pane's access read, live tab loan and draft store, without
-//! mounting the thread in the AI pane.
+//! The page and its workspace own the visit, controls and keyboard route.
 mod input;
 mod paint;
 mod semantics;
@@ -11,11 +10,15 @@ mod tests;
 use super::*;
 use crate::{
     bots::queue::small::{Request, SmallChatView},
-    bots_hub::Scope,
+    bots_hub::{Interest, Listener, Scope},
     mainview::{Editing, chat_requests::ChatHost, chat_status},
 };
-use koru_ai_core::bots::references::LinkState;
+use koru_ai_core::bots::{
+    queue::{self, CardId},
+    references::LinkState,
+};
 use koru_ai_ui::small_chat::{Control, Header, Host};
+use koru_api_client::bot_routines;
 use koru_core::schema::WorkspaceDoc;
 use koru_draw::{el::TextCache, geometry::Rect, theme::Ink};
 use koru_i18n::{Lang, t};
@@ -42,6 +45,7 @@ pub(super) struct Page {
     cache: TextCache,
     // Layout is committed by paint. Input never makes up a new rectangle.
     bounds: Option<paint::Bounds>,
+    panel: Option<Rect>,
     nonce: Uuid,
 }
 
@@ -54,8 +58,7 @@ enum Focus {
 struct Visit {
     thread: ChatId,
     opening: Uuid,
-    job: Pending<Resolved>,
-    error: Option<Key>,
+    require_origin: bool,
     live: Option<Live>,
 }
 
@@ -63,6 +66,110 @@ struct Live {
     view: Box<SmallChatView>,
     bot: RosterBot,
     borrowed: Option<u64>,
+    cards: Cards,
+}
+
+// The Hub owns the clock. The page only listens while its authorized
+// conversation is mounted. Never hydrate another thread to find our card.
+#[derive(Default)]
+struct Cards {
+    listener: Option<Listener>,
+    stamp: Option<queue::Stamp>,
+    more: Pending<Option<CardId>>,
+    next: Option<CardId>,
+    seen: Option<CardId>,
+    follow_up: bool,
+}
+
+fn page_card(rows: &queue::Rows, thread: ChatId) -> Option<CardId> {
+    rows.rows
+        .iter()
+        .map(|r| r.first)
+        .find(|a| a.thread == thread.as_uuid() && !matches!(a.order.id, CardId::Result(_)))
+        .map(|a| a.order.id)
+}
+
+impl Cards {
+    fn refresh(&mut self, scope: Scope, thread: ChatId, rows: &queue::Rows) {
+        if self.stamp == Some(rows.stamp) {
+            return;
+        }
+        self.stamp = Some(rows.stamp);
+        self.more = None;
+        self.next = page_card(rows, thread);
+        if self.next.is_none()
+            && rows.total.to_answer > 0
+            && let Some(mut cursor) = rows.next
+        {
+            let stamp = rows.stamp;
+            self.more = background(move |client| {
+                while cursor.stamp == stamp {
+                    let request = queue::Waiting {
+                        workspace: scope.workspace,
+                        include_global: false,
+                        filter: None,
+                        cursor: Some(cursor),
+                    };
+                    let bot_routines::Response::Waiting { page } = client
+                        .ai()
+                        .bot_routine(&bot_routines::Command::Waiting(request))
+                        .map_err(|e| work::failure(&e.code))?
+                    else {
+                        return Err(Key::AssignUnavailable);
+                    };
+                    if page.stamp != stamp {
+                        return Err(Key::AssignUnavailable);
+                    }
+                    if let Some(id) = page_card(&page, thread) {
+                        return Ok(Some(id));
+                    }
+                    let Some(next) = page.next else {
+                        return Ok(None);
+                    };
+                    if next.after <= cursor.after {
+                        return Err(Key::AssignUnavailable);
+                    }
+                    cursor = next;
+                }
+                Err(Key::AssignUnavailable)
+            });
+        }
+    }
+    fn maintain(&mut self, thread: ChatId, view: &mut SmallChatView, covered: bool) -> bool {
+        if let Some(listener) = &self.listener
+            && let Some(update) = listener.take()
+        {
+            if let Some(rows) = update
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.waiting.as_ref())
+                .filter(|_| update.problem.is_none())
+            {
+                self.refresh(listener.scope, thread, rows);
+            } else {
+                self.stamp = None;
+                self.more = None;
+                self.next = None;
+            }
+        }
+        if let Some(Ok(next)) = poll(&mut self.more) {
+            self.next = next;
+        }
+        if let Some(id) = self.next
+            && !covered
+            && !view.showing_card()
+            && self.seen != Some(id)
+        {
+            if self.follow_up {
+                self.follow_up = false;
+                self.seen = Some(id);
+            } else if view.attach(thread, id) {
+                self.seen = Some(id);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,10 +248,10 @@ fn header(summary: &ReferenceSummary, bot: &RosterBot, lang: Lang) -> Header {
 }
 
 impl Page {
-    fn live(&self) -> Option<&SmallChatView> {
+    pub(super) fn live(&self) -> Option<&SmallChatView> {
         Some(&self.visit.as_ref()?.live.as_ref()?.view)
     }
-    fn live_mut(&mut self) -> Option<&mut SmallChatView> {
+    pub(super) fn live_mut(&mut self) -> Option<&mut SmallChatView> {
         Some(&mut self.visit.as_mut()?.live.as_mut()?.view)
     }
 
@@ -165,7 +272,10 @@ impl Page {
             for s in &self.rows {
                 let thread = s.target.thread();
                 let fresh = book.unread(thread, newest(s));
-                let needs = s.status == ReferenceStatus::NeedsYou;
+                let needs = matches!(
+                    s.status,
+                    ReferenceStatus::NeedsYou | ReferenceStatus::Failed
+                );
                 let busy = s.status == ReferenceStatus::Working;
                 waiting += usize::from(needs);
                 working |= busy;
@@ -208,7 +318,7 @@ impl Page {
 }
 
 impl MainView {
-    fn page_owner_current(&self) -> bool {
+    pub(super) fn page_owner_current(&self) -> bool {
         let Some(owner) = self.assignment_slot.page.owner else {
             return false;
         };
@@ -217,8 +327,11 @@ impl MainView {
             && owner.document == tab.edits().or_else(|| tab.view.tasks()?.page_document())
             && self.bots_scope(WorkspaceId::from_uuid(owner.scope.workspace.as_uuid()))
                 == Some(owner.scope)
-            && matches!(&tab.view, TabView::Leaf(_) | TabView::Tasks(_))
-            && !self.assignment_slot.open()
+            && self.assignment_slot.current.as_ref().is_none_or(|p| {
+                p.tab == owner.tab
+                    && p.workspace == Some(WorkspaceId::from_uuid(owner.scope.workspace.as_uuid()))
+                    && (!p.workspace_owned || p.workspace == self.current_workspace())
+            })
     }
 
     fn page_present(&self, owner: Owner, summary: &ReferenceSummary) -> bool {
@@ -296,6 +409,14 @@ impl MainView {
             document,
         });
         let mut changed = self.dismiss_stale_page_chat();
+        if self.assignment_slot.open()
+            && self.page_owner_current()
+            && owner != self.assignment_slot.page.owner
+        {
+            // A Room opened from Chats can be above a non-document tab.
+            // The observer has no originating page to subscribe to there.
+            return changed;
+        }
         if owner != self.assignment_slot.page.owner {
             self.finish_page_chat(false, false);
             *self.assignment_slot.page = Page {
@@ -334,7 +455,14 @@ impl MainView {
             chat_status::reply_unread(summary.target.thread(), newest(summary), false);
         }
         if let Some(v) = self.assignment_slot.page.visit.as_mut() {
-            if let Some(s) = rows.iter().find(|s| s.target.thread() == v.thread)
+            if let Some(s) = rows
+                .iter()
+                .find(|s| s.target.thread() == v.thread)
+                .or_else(|| {
+                    (!v.require_origin)
+                        .then(|| items.iter().find(|s| s.target.thread() == v.thread))
+                        .flatten()
+                })
                 && v.live.as_ref().is_none_or(|live| {
                     s.participants
                         .iter()
@@ -342,15 +470,30 @@ impl MainView {
                 })
             {
                 if let Some(live) = v.live.as_mut() {
+                    if !matches!(
+                        s.status,
+                        ReferenceStatus::NeedsYou | ReferenceStatus::Failed
+                    ) {
+                        live.cards.follow_up = false;
+                    }
                     live.view
                         .update(header(s, &live.bot, crate::format::lang()), None);
                     changed = true;
                 }
-            } else {
+            } else if v.require_origin {
                 changed |= self.finish_page_chat(false, false);
             }
         }
+        let refresh = self.assignment_slot.page.rows != rows
+            && self
+                .assignment_slot
+                .current
+                .as_ref()
+                .is_some_and(|p| p.rooms.screen == Some(rooms::Screen::Page));
         self.assignment_slot.page.rows = rows;
+        if refresh {
+            changed |= self.show_page_threads();
+        }
         self.assignment_slot.page.project(true) | changed
     }
 
@@ -369,22 +512,204 @@ impl MainView {
         {
             return false;
         }
-        self.finish_page_chat(false, false);
-        self.focus_page(Focus::Chat);
-        let p = &mut self.assignment_slot.page;
-        p.visit = Some(Visit {
-            thread,
-            opening: Uuid::new_v4(),
-            job: resolve(thread),
-            error: None,
-            live: None,
+        if page.rows.len() > 1 {
+            return self.show_page_threads();
+        }
+        self.begin_page_thread(Some(thread), false, true)
+    }
+
+    fn show_page_threads(&mut self) -> bool {
+        if self.assignment_slot.page.rows.is_empty() {
+            return self.finish_page_chat(false, false);
+        }
+        if !self.begin_page_thread(None, false, false) {
+            return false;
+        }
+        let lang = crate::format::lang();
+        let mut rows = self.assignment_slot.page.rows.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|s| {
+            std::cmp::Reverse((
+                matches!(
+                    s.status,
+                    ReferenceStatus::NeedsYou | ReferenceStatus::Failed
+                ),
+                s.updated_at_ms,
+            ))
         });
-        p.bounds = None;
-        tracing::debug!(target:"koru_bots::page",thread=%thread.as_uuid(),"opening");
+        let entries = rows
+            .into_iter()
+            .map(|s| {
+                let member = s.participants.iter().find(|p| p.active && !p.deleted);
+                let mut label =
+                    member.map_or_else(|| s.title.clone(), |m| format!("{} · {}", m.name, s.title));
+                if matches!(
+                    s.status,
+                    ReferenceStatus::NeedsYou | ReferenceStatus::Failed
+                ) {
+                    label = format!("{} · {}", t(lang, Key::AssignmentNeedsYou), label);
+                }
+                rooms::Entry {
+                    id: s.target.thread().as_uuid(),
+                    label,
+                    avatar: member.and_then(|p| p.avatar),
+                }
+            })
+            .collect();
+        let p = self.assignment_slot.current.as_mut().unwrap();
+        p.rooms.show_page(entries);
+        p.update_room_controls();
         true
     }
 
-    fn install_page_chat(&mut self, data: Resolved) -> bool {
+    pub(super) fn pick_page_thread(&mut self, thread: ChatId) -> bool {
+        let page = &self.assignment_slot.page;
+        self.page_owner_current()
+            && page
+                .rows
+                .iter()
+                .any(|s| s.target.thread() == thread && self.page_present(page.owner.unwrap(), s))
+            && self.begin_page_thread(Some(thread), false, true)
+    }
+
+    pub(super) fn focus_page_chat(&mut self) {
+        self.focus_page(Focus::Chat);
+    }
+    pub(super) fn page_follow_up(&mut self) {
+        if let Some(live) = self
+            .assignment_slot
+            .page
+            .visit
+            .as_mut()
+            .and_then(|v| v.live.as_mut())
+        {
+            live.cards.seen = live.cards.next;
+            live.cards.follow_up = live.cards.next.is_none()
+                && self
+                    .assignment_slot
+                    .current
+                    .as_ref()
+                    .and_then(|p| p.summary())
+                    .is_some_and(|s| {
+                        matches!(
+                            s.status,
+                            ReferenceStatus::NeedsYou | ReferenceStatus::Failed
+                        )
+                    });
+            live.view.return_to_chat();
+            live.view.focus_composer();
+        }
+    }
+
+    pub(super) fn begin_page_thread(
+        &mut self,
+        thread: Option<ChatId>,
+        workspace_owned: bool,
+        require_origin: bool,
+    ) -> bool {
+        if !crate::bots::shown() {
+            return false;
+        }
+        let tab = self.tabs().active_tab();
+        let document = tab.edits().or_else(|| tab.view.tasks()?.page_document());
+        let workspace = if workspace_owned {
+            self.current_workspace()
+        } else {
+            tab.home_workspace()
+                .or_else(|| {
+                    self.assignment_slot
+                        .page
+                        .owner
+                        .filter(|o| {
+                            o.tab == tab.id
+                                && o.document == document
+                                && self
+                                    .assignment_slot
+                                    .current
+                                    .as_ref()
+                                    .is_none_or(|p| !p.workspace_owned)
+                        })
+                        .map(|o| WorkspaceId::from_uuid(o.scope.workspace.as_uuid()))
+                })
+                .or_else(|| self.current_workspace())
+        };
+        let Some(scope) = workspace.and_then(|w| self.bots_scope(w)) else {
+            return false;
+        };
+        let owner = Owner {
+            tab: tab.id,
+            scope,
+            document,
+        };
+        if thread.is_some()
+            && self.assignment_slot.page.owner == Some(owner)
+            && self
+                .assignment_slot
+                .current
+                .as_ref()
+                .is_some_and(|p| p.thread == thread && p.error.is_none())
+        {
+            self.show_assignment_thread();
+            if let Some(live) = self
+                .assignment_slot
+                .page
+                .visit
+                .as_mut()
+                .and_then(|v| v.live.as_mut())
+            {
+                live.cards.seen = None;
+                live.cards.follow_up = false;
+            }
+            self.focus_page_chat();
+            if let Some(p) = self.assignment_slot.current.as_mut() {
+                p.header.focus = None;
+                p.follow_up = false;
+                p.workspace_owned = workspace_owned;
+                if !p.rooms.busy() && p.rooms.overlay() {
+                    self.run_room_control(super::header::Control::Back);
+                }
+            }
+            return true;
+        }
+        self.finish_page_chat(false, false);
+        if self.assignment_slot.page.owner != Some(owner) {
+            *self.assignment_slot.page = Page {
+                owner: Some(owner),
+                ..Default::default()
+            };
+        }
+        let opening = Uuid::new_v4();
+        let page = &mut self.assignment_slot.page;
+        let require_origin = require_origin
+            || (!workspace_owned && page.rows.iter().any(|r| Some(r.target.thread()) == thread));
+        page.visit = thread.map(|thread| Visit {
+            thread,
+            opening,
+            require_origin,
+            live: None,
+        });
+        page.bounds = None;
+        page.project(true);
+        self.assignment_slot.current = Some(Box::new(Details {
+            tab: owner.tab,
+            workspace,
+            workspace_owned,
+            nonce: opening,
+            thread,
+            follow_up: false,
+            find_on_open: false,
+            rooms: Default::default(),
+            job: thread.and_then(resolve),
+            error: None,
+            session: None,
+            list: None,
+            header: Default::default(),
+        }));
+        self.focus_page_chat();
+        tracing::debug!(target:"koru_bots::page",?thread,"opening");
+        true
+    }
+
+    pub(super) fn install_page_chat(&mut self, data: Resolved) -> bool {
         if !self.page_owner_current() {
             return false;
         }
@@ -397,12 +722,25 @@ impl MainView {
         if v.live.is_some() || data.summary.target != (ReferenceTarget::Conversation { thread }) {
             return false;
         }
-        if !self.page_present(owner, &data.summary) {
+        if v.require_origin && !self.page_present(owner, &data.summary) {
             return self.finish_page_chat(false, false);
         }
+        let Some(p) = self
+            .assignment_slot
+            .current
+            .as_mut()
+            .filter(|p| p.thread == Some(thread))
+        else {
+            return false;
+        };
+        p.rooms.room = data.room;
+        p.rooms.revision = data.revision;
+        p.header.invalidate();
+        let find = std::mem::take(&mut p.find_on_open);
         let Some(bot) = data.bot else {
-            // A held room has no live composer. Never displace the AI chat.
-            self.assignment_slot.page.visit.as_mut().unwrap().error = Some(Key::AssignUnavailable);
+            p.rooms.held = data.held;
+            p.rooms.summary = Some(data.summary);
+            p.rooms.fetch_history(thread);
             return true;
         };
         if !data
@@ -411,7 +749,7 @@ impl MainView {
             .iter()
             .any(|p| p.active && !p.deleted && p.bot_id == bot.id.as_uuid())
         {
-            self.assignment_slot.page.visit.as_mut().unwrap().error = Some(Key::AssignUnavailable);
+            p.error = Some(Key::AssignUnavailable);
             return true;
         }
         if self.panes.iter_groups().any(|(_,g)|matches!(&g.active_tab().view,TabView::Bot(v) if v.chat_id()==thread && v.bot()==Some(bot.id))){
@@ -432,6 +770,9 @@ impl MainView {
         chat.focus_assignment_composer();
         chat.set_reduced_motion(self.reduced_motion);
         chat.activate();
+        if find {
+            chat.open_find();
+        }
         let mut view = Box::new(SmallChatView::new(
             header(&data.summary, &bot, crate::format::lang()),
             chat,
@@ -441,19 +782,39 @@ impl MainView {
         view.visibility(Some(owner.scope), true);
         view.set_window_focused(self.window_focused);
         self.assignment_slot.page.bounds = None;
+        let p = self.assignment_slot.current.as_mut().unwrap();
+        let follow_up = p.follow_up
+            && matches!(
+                data.summary.status,
+                ReferenceStatus::NeedsYou | ReferenceStatus::Failed
+            );
+        p.session = Some(Session {
+            bot: bot.clone(),
+            summary: data.summary,
+        });
         let v = self.assignment_slot.page.visit.as_mut().unwrap();
         v.live = Some(Live {
             view,
             bot,
             borrowed,
+            cards: Cards {
+                listener: Listener::listen(owner.scope, Interest::List),
+                follow_up,
+                ..Default::default()
+            },
         });
         true
     }
 
     pub(crate) fn finish_page_chat(&mut self, promote: bool, restore: bool) -> bool {
+        let current = self.assignment_slot.current.take();
         let p = &mut self.assignment_slot.page;
         let Some(visit) = p.visit.take() else {
-            return false;
+            if current.is_some() {
+                p.bounds = None;
+                p.focus = None;
+            }
+            return current.is_some();
         };
         let thread = visit.thread;
         p.bounds = None;
@@ -464,6 +825,7 @@ impl MainView {
             view,
             bot,
             borrowed,
+            ..
         }) = visit.live
         {
             let mut chat = view.into_chat();
@@ -524,6 +886,15 @@ impl MainView {
                     }
                 }
                 Request::Chat(request) => changed |= self.handle_chat_request(request),
+                Request::Queue(crate::bots::queue::Target::Document(id)) => {
+                    return self.open_document_target(
+                        DocumentTarget {
+                            document: DocumentId::from_uuid(id),
+                            node: None,
+                        },
+                        OpenWhere::NewTab,
+                    );
+                }
                 Request::Header(Control::Float) | Request::Queue(_) => {}
             }
         }
@@ -531,33 +902,32 @@ impl MainView {
     }
 
     pub(crate) fn page_deadline(&self) -> Option<Instant> {
-        let v = self.assignment_slot.page.visit.as_ref()?;
-        if v.job.is_some() {
+        if self.assignment_slot.pending()
+            || self
+                .assignment_slot
+                .page
+                .visit
+                .as_ref()
+                .and_then(|v| v.live.as_ref())
+                .is_some_and(|l| l.cards.more.is_some())
+        {
             return Some(Instant::now() + Duration::from_millis(40));
         }
-        v.live.as_ref()?.view.maintenance_deadline()
+        self.assignment_slot.page.live()?.maintenance_deadline()
     }
 
     pub(crate) fn maintain_page_chat(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
-        if self.dismiss_stale_page_chat() {
-            return true;
-        }
+        let mut changed = self.maintain_assignment_chat();
+        let covered = self.assignment_slot.covers_chat();
         let page = &mut self.assignment_slot.page;
-        let mut changed = page.project(false);
+        changed |= page.project(false);
         let Some(v) = page.visit.as_mut() else {
             return changed;
         };
-        match poll(&mut v.job) {
-            Some(Ok(data)) => return self.install_page_chat(data),
-            Some(Err(error)) => {
-                v.error = Some(error);
-                return true;
-            }
-            None => {}
-        }
         if let Some(live) = v.live.as_mut() {
             live.view.set_window_focused(self.window_focused);
             changed |= live.view.maintain(ws, now);
+            changed |= live.cards.maintain(v.thread, &mut live.view, covered);
             changed |= self.page_requests();
         }
         changed

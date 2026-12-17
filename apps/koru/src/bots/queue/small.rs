@@ -275,6 +275,14 @@ impl SmallChatView {
         self.sync();
         self.requests.pop_front()
     }
+    pub(crate) fn showing_card(&self) -> bool {
+        self.shell.showing_card()
+    }
+    pub(crate) fn return_to_chat(&mut self) {
+        if self.shell.showing_card() {
+            self.enter(false);
+        }
+    }
     pub(crate) fn focus_composer(&mut self) {
         self.shell.release_keyboard();
         self.chat.set_host_keyboard(false);

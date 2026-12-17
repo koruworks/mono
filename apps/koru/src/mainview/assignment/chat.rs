@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The assignment temporarily occupies the right chat slot. Move the live
-//! surface between owners so the composer, uploads, reader and review target
-//! travel together. A background read authorizes the target before any swap.
+//! Authorization, live tab loans and the page chat's contextual controls.
+//! The AI panel stays bound to its own reader and composer.
 
 mod accessibility;
 mod artifacts;
@@ -25,6 +24,8 @@ use koru_ai_core::{
 };
 use koru_ai_ui::{ChatSurface, OwnedConversation};
 use koru_api_client::bot_threads::{Command, Response};
+
+#[cfg(test)]
 use koru_app_shell::panel::Panel;
 use koru_core::{DocumentId, NodeId, WorkspaceId};
 use koru_editor::trigger::DocumentTarget;
@@ -32,19 +33,16 @@ use koru_i18n::Key;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const NORMAL: f32 = 440.;
-const ATTENTION: f32 = 480.;
-
 #[derive(Default)]
 pub(crate) struct Slot {
-    current: Option<Box<Pane>>,
+    current: Option<Box<Details>>,
     page: Box<page::Page>,
     gallery: artifacts::Gallery,
     // Only unsent work survives closure. Parked surfaces have no reader.
     drafts: HashMap<ChatId, Box<ChatSurface>>,
 }
 
-struct Pane {
+struct Details {
     follow_up: bool,
     find_on_open: bool,
     tab: u64,
@@ -56,10 +54,9 @@ struct Pane {
     error: Option<Key>,
     session: Option<Session>,
     list: Option<Box<artifacts::List>>,
-    panel: Panel,
-    context: bool,
-    focused: bool,
-    resized: bool,
+    // The app Trash entry point and a Chat list selection follow the
+    // workspace. Pill visits follow their source tab, including pinned tabs.
+    workspace_owned: bool,
     header: header::Header,
 }
 
@@ -74,8 +71,6 @@ struct Resolved {
 }
 
 struct Session {
-    ordinary: Box<ChatSurface>,
-    borrowed: Option<u64>,
     bot: RosterBot,
     summary: ReferenceSummary,
 }
@@ -101,16 +96,10 @@ impl Slot {
             .is_some_and(|pane| pane.job.is_some() || pane.rooms.pending())
             || self.artifact_pending()
     }
-    pub(crate) fn waiting(&self) -> bool {
-        self.open()
-            && (!self.mounted()
-                || self.showing_artifacts()
-                || self.current.as_ref().is_some_and(|p| p.rooms.overlay()))
-    }
-    pub(crate) fn blocks_composer(&self) -> bool {
-        self.current.as_ref().is_some_and(|p| {
-            p.session.is_none() || p.header.focus.is_some() || p.list.is_some() || p.rooms.overlay()
-        })
+    fn covers_chat(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|p| p.session.is_none() || p.list.is_some() || p.rooms.overlay())
     }
     /// Keep the selected room in Only unread while its authorized summary loads.
     pub(crate) fn opening_thread(&self) -> Option<ChatId> {
@@ -122,11 +111,6 @@ impl Slot {
             .as_ref()
             .filter(|pane| pane.summary().is_some())
             .and_then(|p| p.thread.map(|t| t.as_uuid()))
-    }
-    pub(crate) fn resized(&mut self) {
-        if let Some(pane) = self.current.as_mut() {
-            pane.resized = true;
-        }
     }
 }
 
@@ -198,49 +182,24 @@ fn resolve(thread: ChatId) -> Pending<Resolved> {
 }
 
 impl MainView {
-    pub(crate) fn assignment_pane_follow_up(&mut self, thread: ChatId) -> bool {
-        if !self.open_assignment_pane(thread) {
+    pub(crate) fn page_thread_follow_up(&mut self, thread: ChatId) -> bool {
+        if !self.open_assignment_chat(thread) {
             return false;
         }
         self.show_assignment_thread();
         if let Some(p) = self.assignment_slot.current.as_mut() {
             p.follow_up = true;
-            if p.session.is_some() {
-                self.ai_chat.focus_assignment_composer();
-            }
         }
+        self.page_follow_up();
         true
     }
 
-    pub(crate) fn open_assignment_pane(&mut self, thread: ChatId) -> bool {
-        if !crate::bots::shown() {
-            return false;
-        }
-        self.finish_page_chat(false, false);
-        let tab = self.tabs().active_tab().id;
-        let workspace = self.current_workspace();
-        if let Some(pane) = self.assignment_slot.current.as_mut()
-            && pane.thread == Some(thread)
-            && pane.tab == tab
-            && pane.workspace == workspace
-        {
-            self.chrome_focus = None;
-            self.ai_focused = true;
-            pane.header.focus = None;
-            if pane.list.take().is_some() {
-                pane.header.invalidate();
-            }
-            pane.follow_up = false;
-            if pane
-                .session
-                .as_ref()
-                .is_some_and(|s| s.summary.status == ReferenceStatus::NeedsYou)
-            {
-                self.ai_chat.show_assignment_attention(thread);
-            }
-            return true;
-        }
-        self.start_assignment_pane(Some(thread), tab, workspace)
+    pub(crate) fn open_assignment_chat(&mut self, thread: ChatId) -> bool {
+        self.begin_page_thread(Some(thread), false, false)
+    }
+
+    pub(crate) fn open_workspace_room(&mut self, thread: ChatId) -> bool {
+        self.begin_page_thread(Some(thread), true, false)
     }
 
     pub(crate) fn room_can_find(&self, chat: ChatId, visit: Option<Uuid>) -> bool {
@@ -252,7 +211,9 @@ impl MainView {
                     && p.session.is_some()
                     && p.list.is_none()
                     && !p.rooms.overlay()
-                    && self.ai_chat.current_chat_id() == Some(chat)
+                    && self
+                        .page_surface()
+                        .is_some_and(|s| s.current_chat_id() == Some(chat))
             })
         } else {
             self.explore.bots().visible_room(chat)
@@ -263,7 +224,7 @@ impl MainView {
         if !self.room_can_find(chat, visit) {
             return false;
         }
-        if visit.is_none() && !self.open_assignment_pane(chat) {
+        if visit.is_none() && !self.open_workspace_room(chat) {
             return false;
         }
         let Some(p) = self.assignment_slot.current.as_mut() else {
@@ -277,58 +238,13 @@ impl MainView {
             return p.find_on_open;
         }
         p.header.focus = None;
-        self.ai_focused = true;
-        self.ai_chat.current_chat_id() == Some(chat) && self.ai_chat.open_find()
+        self.focus_page_chat();
+        self.page_surface_mut()
+            .is_some_and(|s| s.current_chat_id() == Some(chat) && s.open_find())
     }
 
-    fn start_assignment_pane(
-        &mut self,
-        thread: Option<ChatId>,
-        tab: u64,
-        workspace: Option<WorkspaceId>,
-    ) -> bool {
-        self.close_assignment_pane();
-        self.assignment_slot.current = Some(Box::new(Pane {
-            follow_up: false,
-            find_on_open: false,
-            tab,
-            workspace,
-            nonce: Uuid::new_v4(),
-            thread,
-            rooms: Default::default(),
-            job: thread.and_then(resolve),
-            error: None,
-            session: None,
-            list: None,
-            panel: std::mem::replace(&mut self.ai_panel, Panel::new(NORMAL, true)),
-            context: self.context.is_open(),
-            focused: self.ai_focused,
-            resized: false,
-            header: Default::default(),
-        }));
-        self.context.set_immediately(false);
-        self.explore.clear_focus();
-        self.ai_focused = true;
-        self.ai_drag = None;
-        self.chrome_focus = None;
-        self.relayout();
-        true
-    }
-
-    pub(crate) fn dismiss_stale_assignment_pane(&mut self) -> bool {
-        let page = self.dismiss_stale_page_chat();
-        page | self.stale_assignment_pane()
-    }
-    fn stale_assignment_pane(&mut self) -> bool {
-        self.assignment_slot.current.as_ref().is_some_and(|p| {
-            p.tab != self.tabs().active_tab().id
-                || p.workspace != self.current_workspace()
-                || !self.ai_panel.is_open()
-        }) && self.close_assignment_pane()
-    }
-
-    pub(crate) fn maintain_assignment_pane(&mut self) -> bool {
-        if self.dismiss_stale_assignment_pane() {
+    pub(crate) fn maintain_assignment_chat(&mut self) -> bool {
+        if self.dismiss_stale_page_chat() {
             return true;
         }
         let artifacts_changed = self.maintain_assignment_artifacts() | self.maintain_room();
@@ -346,89 +262,11 @@ impl MainView {
                 p.header.invalidate();
                 true
             }
-            Some(Ok(data)) => self.install_assignment_pane(data),
+            Some(Ok(data)) => self.install_page_chat(data),
         }
     }
 
-    fn install_assignment_pane(&mut self, data: Resolved) -> bool {
-        let Resolved {
-            names,
-            bot,
-            room,
-            held,
-            revision,
-            summary,
-            accounts,
-        } = data;
-        let Some(p) = self.assignment_slot.current.as_mut() else {
-            return false;
-        };
-        let Some(thread) = p.thread else { return false };
-        if summary.target != (ReferenceTarget::Conversation { thread }) || p.session.is_some() {
-            return false;
-        }
-        p.rooms.room = room;
-        p.rooms.revision = revision;
-        let Some(bot) = bot else {
-            p.rooms.held = held;
-            p.rooms.summary = Some(summary);
-            p.rooms.fetch_history(thread);
-            p.header.invalidate();
-            return true;
-        };
-        let follow_up = p.follow_up;
-        let find = std::mem::take(&mut p.find_on_open);
-        let owned = OwnedConversation {
-            chat: thread,
-            destination: bot.home,
-            provider: bot.provider.clone(),
-            offers: crate::bots::view::BOT_OFFERS,
-            refusals: crate::bots::view::BOT_REFUSALS,
-        };
-        // A second visible split must not draw an empty copy of a borrowed
-        // chat. Focus its existing editor instead.
-        if self.panes.iter_groups().any(|(_,g)|matches!(&g.active_tab().view,TabView::Bot(v) if v.bot()==Some(bot.id) && v.chat_id()==thread)) {
-            self.close_assignment_pane();
-            self.open_bot_conversation(bot,thread);
-            if let Some(chat)=self.active_view().chat_view_mut() {
-                if find{
-                    chat.dictation_surface_mut().open_find();
-                }else if follow_up {
-                    chat.dictation_surface_mut().focus_assignment_composer();
-                } else if summary.status==ReferenceStatus::NeedsYou {
-                    chat.dictation_surface_mut().show_assignment_attention(thread);
-                }
-            }
-            return true;
-        }
-        let (mut session, borrowed) = self.borrow_assignment_chat(owned, &bot, &names, accounts);
-        let p = self.assignment_slot.current.as_mut().unwrap();
-        let needs_you = !follow_up && summary.status == ReferenceStatus::NeedsYou;
-        if follow_up {
-            session.focus_assignment_composer();
-        } else if needs_you {
-            session.show_assignment_attention(thread);
-        }
-        session.activate();
-        if find {
-            session.open_find();
-        }
-        p.session = Some(Session {
-            ordinary: std::mem::replace(&mut self.ai_chat, session),
-            borrowed,
-            bot,
-            summary,
-        });
-        p.header.invalidate();
-        if needs_you && !p.resized {
-            self.ai_panel.set_full(ATTENTION);
-            self.ai_panel.commit_width();
-            self.relayout();
-        }
-        true
-    }
-
-    pub(crate) fn refresh_assignment_pane(&mut self, summaries: &[ReferenceSummary]) -> bool {
+    pub(crate) fn refresh_assignment_chat(&mut self, summaries: &[ReferenceSummary]) -> bool {
         let Some(p) = self.assignment_slot.current.as_mut() else {
             return false;
         };
@@ -454,8 +292,13 @@ impl MainView {
                 && !prior.participants.iter().any(|p| p.active)
                 && summary.participants.iter().any(|p| p.active);
             if lost_entry || resumed {
-                self.close_assignment_pane();
-                return self.open_assignment_pane(summary.target.thread());
+                let workspace_owned = p.workspace_owned;
+                self.close_assignment_chat();
+                return self.begin_page_thread(
+                    Some(summary.target.thread()),
+                    workspace_owned,
+                    false,
+                );
             }
         }
         if summary.artifact_count == 0 {
@@ -476,31 +319,12 @@ impl MainView {
         true
     }
 
-    pub(crate) fn close_assignment_pane(&mut self) -> bool {
-        self.finish_assignment_pane(false)
+    pub(crate) fn close_assignment_chat(&mut self) -> bool {
+        self.finish_assignment_chat(false)
     }
 
-    pub(super) fn finish_assignment_pane(&mut self, promote: bool) -> bool {
-        let Some(p) = self.assignment_slot.current.take() else {
-            return false;
-        };
-        self.ai_drag = None;
-        self.ai_panel = p.panel;
-        self.ai_focused = p.focused && !promote && self.ai_panel.is_open();
-        self.context.set_immediately(p.context);
-        if let Some(Session {
-            ordinary,
-            borrowed,
-            bot,
-            ..
-        }) = p.session
-            && let Some(thread) = p.thread
-        {
-            let session = std::mem::replace(&mut self.ai_chat, ordinary);
-            self.return_assignment_chat(thread, session, borrowed, bot, promote);
-        }
-        self.relayout();
-        true
+    pub(super) fn finish_assignment_chat(&mut self, promote: bool) -> bool {
+        self.finish_page_chat(promote, !promote)
     }
 
     fn borrow_assignment_chat(

@@ -305,9 +305,6 @@ impl MainView {
         // The AI composer, which sits below every chord and above the tab — the
         // same place `MainView::key` routes it.
         if self.ai_visible() && self.ai_focused {
-            if self.assignment_slot.blocks_composer() {
-                return EditableTarget::None;
-            }
             return EditableTarget::Field(FieldId::Ai);
         }
         match &self.tabs().active_tab().view {
