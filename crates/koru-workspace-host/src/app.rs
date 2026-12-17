@@ -1789,7 +1789,23 @@ fn rendered_import_warning(lang: koru_i18n::Lang, warning: &koru_import::ImportW
         return warning.message.clone();
     };
     let values: Vec<&str> = warning.arguments.iter().map(String::as_str).collect();
-    koru_i18n::fill(koru_i18n::t(lang, key), &values)
+    let rendered = koru_i18n::fill(koru_i18n::t(lang, key), &values);
+    if warning.code == Some(koru_import::ImportWarningCode::EvernoteMissingResource)
+        && let Some(detail) = warning
+            .arguments
+            .first()
+            .map(|detail| detail.trim())
+            .filter(|detail| !detail.is_empty())
+    {
+        if let Some(stem) = rendered.strip_suffix('.') {
+            return format!("{stem} ({detail}).");
+        }
+        if let Some(stem) = rendered.strip_suffix('。') {
+            return format!("{stem} ({detail})。");
+        }
+        return format!("{rendered} ({detail})");
+    }
+    rendered
 }
 
 /// Resolve the stable id on the worker before reading bytes. The currently
