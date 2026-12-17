@@ -3,6 +3,8 @@ use super::*;
 use crate::routines::{Change, tests::Fixture};
 use serde_json::json;
 
+mod outcomes;
+
 // Exercise the IPC frame the worker writes as well as the page codec.
 // This includes Reply::checked's real one-MiB response bound.
 fn framed<T: serde::Serialize + serde::de::DeserializeOwned>(page: &T) -> T {

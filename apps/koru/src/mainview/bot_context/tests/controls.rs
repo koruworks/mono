@@ -121,6 +121,7 @@ fn reply(
 fn confirmed(schedule: ScheduleId, action: BotRoutineControlAction, on: bool) -> BotResponse {
     BotResponse::RoutineControl {
         control: BotRoutineControl {
+            importance: Default::default(),
             schedule_id: schedule,
             action,
             outcome: RoutineControlOutcome::Applied,
@@ -1115,6 +1116,7 @@ fn instructions_open_as_a_note_that_saves_itself() {
             schedule: id,
             result: Ok(BotResponse::RoutineControl {
                 control: BotRoutineControl {
+                    importance: Default::default(),
                     schedule_id: id,
                     action: koru_ai_core::bots::BotRoutineControlAction::Edit,
                     outcome: RoutineControlOutcome::Applied,

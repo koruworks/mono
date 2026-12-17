@@ -362,6 +362,7 @@ fn person_reads_cover_bots_memory_routines_seen_and_conversations_with_strict_is
     port.execute_person(Command::Routine {
         id: Uuid::new_v4(),
         action: RoutineChange::Create {
+            importance: Default::default(),
             bot: bot_a.id,
             expected_bot_revision: bot_a.revision,
             name: "Daily Brief".into(),

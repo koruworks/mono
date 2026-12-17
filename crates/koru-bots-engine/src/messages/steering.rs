@@ -36,6 +36,7 @@ impl Database {
         else {
             return Ok(None);
         };
+        crate::database::compatibility::check_message(&tx, &message)?;
         let boundary: u64 = tx.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM messages WHERE thread=?1",
             [thread.to_string()],

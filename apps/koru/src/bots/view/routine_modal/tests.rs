@@ -3,6 +3,7 @@ use super::*;
 
 fn command(id: Uuid, name: &str) -> wire::Command {
     wire::Command::Create {
+        importance: Default::default(),
         id,
         bot: BotId::from_uuid(Uuid::new_v4()),
         expected_bot_revision: 1,

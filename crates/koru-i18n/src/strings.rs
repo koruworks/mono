@@ -1901,6 +1901,7 @@ pub enum Key {
     BotsLoading,
     /// The AI service is not answering. **Not an empty roster**: what is on screen stays, and this says why it may be old.
     BotsUnavailable,
+    BotsUpdateRequired,
     /// Koru AI answered, but refused this window access to bots (it was not vouched for) for longer than a starting Koru takes. Not "isn't answering": the service did answer.
     BotsNoAccess,
     /// The empty roster, in the approved experience's words. It names no button: creating a Bot is not in this build yet.
@@ -6375,7 +6376,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4701] = [
+    pub const ALL: [Key; 4702] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7739,6 +7740,7 @@ impl Key {
         Key::BotsTitle,
         Key::BotsLoading,
         Key::BotsUnavailable,
+        Key::BotsUpdateRequired,
         Key::BotsNoAccess,
         Key::BotsEmpty,
         Key::BotsPaused,
@@ -20865,6 +20867,17 @@ pub const ROWS: &[Row] = &[
         ar: "لا يستجيب Koru AI، لذا لا يمكن عرض البوتات الآن.",
         zh_hans: "Koru AI 没有响应，暂时无法列出你的 Bot。",
         ja: "Koru AI が応答していないため、今は Bot を一覧表示できません。",
+    },
+    Row {
+        key: Key::BotsUpdateRequired,
+        en: "Update Koru to use your Bots",
+        es: "Actualiza Koru para usar tus bots",
+        pt_br: "Atualize o Koru para usar seus bots",
+        de: "Aktualisiere Koru, um deine Bots zu verwenden",
+        fr: "Mettez Koru à jour pour utiliser vos bots",
+        ar: "حدّث Koru لاستخدام بوتاتك",
+        zh_hans: "请更新 Koru 以使用你的 Bot",
+        ja: "Bot を使うには Koru を更新してください",
     },
     Row {
         key: Key::BotsNoAccess,

@@ -257,6 +257,7 @@ pub(crate) enum Load {
     /// **Koru AI refused this window access to bots** past the while a
     /// starting Koru takes to vouch for it ([`super::link::Vouching`]).
     Denied,
+    UpdateRequired,
 }
 
 /// What the tab has done, so a test can assert a count rather than a clock.
@@ -1777,7 +1778,11 @@ impl BotView {
                         self.settings.read_refused();
                     }
                     Reread::Final => {
-                        self.load = Load::Unavailable;
+                        self.load = if failure.update_required() {
+                            Load::UpdateRequired
+                        } else {
+                            Load::Unavailable
+                        };
                         self.settings.read_refused();
                     }
                 }
@@ -1829,6 +1834,7 @@ impl BotView {
             (Load::Cold | Load::Loading, false) => Some(Words::BotsBotLoading),
             (Load::Unavailable, _) => Some(Words::BotsBotUnavailable),
             (Load::Denied, _) => Some(Words::BotsBotNoAccess),
+            (Load::UpdateRequired, _) => Some(Words::BotsUpdateRequired),
             _ => None,
         }
     }

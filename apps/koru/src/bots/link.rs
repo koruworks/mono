@@ -392,6 +392,10 @@ const UNVOUCHED: &str = "forbidden";
 pub(crate) const UNVOUCHED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Failure {
+    pub(crate) fn update_required(&self) -> bool {
+        matches!(self, Self::Refused(code) if code == "schema_too_new")
+    }
+
     /// **The one classification** of what the client said: an answer that
     /// leaves the outcome unknown is [`Failure::Unanswered`]; a named
     /// refusal keeps its code.

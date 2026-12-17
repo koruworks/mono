@@ -212,6 +212,8 @@ pub(super) fn query_at(
         Query::Waiting(r) => value(queue::waiting(db, who, boot, r)?),
         Query::WaitingCards(r) => value(queue::cards(db, who, boot, r)?),
         Query::Marks(r) => value(queue::marks(db, who, boot, r)?),
+        Query::Handled(r) => value(queue::history::handled(db, who, boot, r)?),
+        Query::HistoryDays(r) => value(queue::history::days(db, who, boot, r)?),
         // Only the worker's independent WAL reader serves these. Never fall
         // back to scanning history on the writer if that reader is absent.
         Query::MetricsOverview(_)

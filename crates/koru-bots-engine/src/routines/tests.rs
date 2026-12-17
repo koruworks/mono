@@ -273,6 +273,7 @@ impl Fixture {
     fn create_at(&mut self, now: i64) -> Routine {
         self.change(
             Change::Create {
+                importance: Default::default(),
                 bot: self.bot,
                 expected_bot_revision: 1,
                 name: "Briefing".into(),

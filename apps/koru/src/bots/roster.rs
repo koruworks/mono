@@ -216,6 +216,7 @@ pub(crate) enum Load {
     /// What was on screen stays; the sentence says why, not that Koru AI is
     /// silent.
     Denied,
+    UpdateRequired,
 }
 
 /// One row: what the service said about one Bot that the roster draws, and
@@ -1212,6 +1213,7 @@ impl BotsRoster {
                         }
                         // What was listed stays; the sentence says it may be
                         // old.
+                        Err(f) if f.update_required() => self.archived_load = Load::UpdateRequired,
                         Err(_) => self.archived_load = Load::Unavailable,
                     }
                     changed = true;
@@ -1323,7 +1325,11 @@ impl BotsRoster {
                         false
                     }
                     Reread::Final => {
-                        self.load = Load::Unavailable;
+                        self.load = if failure.update_required() {
+                            Load::UpdateRequired
+                        } else {
+                            Load::Unavailable
+                        };
                         false
                     }
                 };
@@ -1750,6 +1756,7 @@ impl BotsRoster {
             Load::Loading => Some(Words::BotsLoading),
             Load::Unavailable => Some(Words::BotsUnavailable),
             Load::Denied => Some(Words::BotsNoAccess),
+            Load::UpdateRequired => Some(Words::BotsUpdateRequired),
             Load::Cold | Load::Ready => None,
         }
     }
@@ -2535,6 +2542,7 @@ impl BotsRoster {
                 Some(Words::BotsArchivedLoading)
             }
             Load::Unavailable => Some(Words::BotsArchivedUnavailable),
+            Load::UpdateRequired => Some(Words::BotsUpdateRequired),
             Load::Ready if self.archived.is_empty() => Some(Words::BotsArchivedEmpty),
             _ if self.unarchive_refused.is_some() => self.unarchive_refused,
             _ if self.archived.iter().any(|bot| !self.can_unarchive(bot.id)) => {

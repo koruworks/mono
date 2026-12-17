@@ -207,6 +207,8 @@ pub enum Query {
     Waiting(koru_ai_core::bots::queue::Waiting),
     WaitingCards(koru_ai_core::bots::queue::WaitingCards),
     Marks(koru_ai_core::bots::queue::Marks),
+    Handled(koru_ai_core::bots::queue::Handled),
+    HistoryDays(koru_ai_core::bots::queue::HistoryDays),
     MetricsOverview(koru_ai_core::bots::MetricsRequest),
     MetricsBotsPage(koru_ai_core::bots::MetricsPageRequest),
     MetricsRoutinesPage(koru_ai_core::bots::MetricsPageRequest),

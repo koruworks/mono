@@ -4,8 +4,9 @@ use std::io::Read;
 use std::net::TcpListener;
 
 #[test]
-fn legacy_service_still_lists_rooms_without_offering_create_room() {
-    // Use the previous gateway's two HTTP shapes with today's blocking client.
+fn older_service_allows_ordinary_reads_and_newer_schema_refusal_is_distinct() {
+    // Use the previous gateway's HTTP shapes with today's blocking client.
+    let bot = koru_ai_core::bots::BotId::from_uuid(koru_ai_core::WorkspaceId::new().as_uuid());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
@@ -24,6 +25,14 @@ fn legacy_service_still_lists_rooms_without_offering_create_room() {
                 serde_json::json!({
                     "kind": "workspace_rooms", "items": [], "next": null
                 }),
+            ),
+            (
+                "POST /v1/ai/bots/routines ",
+                serde_json::json!({"kind":"reviews","page":{"bot":bot,"count":0,"items":[],"next":null}}),
+            ),
+            (
+                "GET /v1/status ",
+                serde_json::json!({"code":"schema_too_new","message":"Update required","retryable":false}),
             ),
         ] {
             let (stream, _) = listener.accept().unwrap();
@@ -48,13 +57,23 @@ fn legacy_service_still_lists_rooms_without_offering_create_room() {
                     .unwrap();
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                assert_eq!(
-                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["kind"],
-                    "workspace_rooms"
-                );
+                let request = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+                if path.contains("routines") {
+                    assert_eq!(
+                        request,
+                        serde_json::json!({"kind":"reviews","bot":bot,"before":null})
+                    );
+                } else {
+                    assert_eq!(request["kind"], "workspace_rooms");
+                }
             }
+            let status = if reply.get("code").is_some() {
+                "409 Conflict"
+            } else {
+                "200 OK"
+            };
             let body = reply.to_string();
-            write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            write!(reader.get_mut(), "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         }
     });
     let client = Client::from_gateway(koru_api_discovery::GatewayHello {
@@ -82,5 +101,20 @@ fn legacy_service_still_lists_rooms_without_offering_create_room() {
         }).unwrap(),
         bot_threads::Response::WorkspaceRooms { items, next: None } if items.is_empty()
     ));
+    for feature in [IMPORTANCE_CAPABILITY, HISTORY_CAPABILITY, QUEUE_CAPABILITY] {
+        assert!(!status.capabilities.iter().any(|name| name == feature));
+    }
+    let request = bot_routines::Command::Reviews {
+        bot,
+        before: None,
+        routine: None,
+        thread: None,
+    };
+    assert!(matches!(
+        client.ai().bot_routine(&request).unwrap(),
+        bot_routines::Response::Reviews{page} if page.bot == bot.as_uuid() && page.items.is_empty()
+    ));
+    let error = client.assignment_gateway_status().err().unwrap();
+    assert_eq!(error.code(), koru_store_core::Code::SchemaTooNew);
     server.join().unwrap();
 }

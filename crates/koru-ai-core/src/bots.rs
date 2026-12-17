@@ -36,7 +36,14 @@ pub mod references;
 /// Features that both the running engine and its gateway must understand.
 pub const CREATE_ROOM_CAPABILITY: &str = "bots.create_room";
 pub const QUEUE_CAPABILITY: &str = "bots.queue";
-pub const ENGINE_CAPABILITIES: &[&str] = &[CREATE_ROOM_CAPABILITY, QUEUE_CAPABILITY];
+pub const IMPORTANCE_CAPABILITY: &str = "bots.importance";
+pub const HISTORY_CAPABILITY: &str = "bots.history";
+pub const ENGINE_CAPABILITIES: &[&str] = &[
+    CREATE_ROOM_CAPABILITY,
+    QUEUE_CAPABILITY,
+    IMPORTANCE_CAPABILITY,
+    HISTORY_CAPABILITY,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

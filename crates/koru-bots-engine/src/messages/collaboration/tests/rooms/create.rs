@@ -14,6 +14,55 @@ fn create(workspace: Uuid, bots: Vec<Uuid>, lead: Uuid) -> Command {
 }
 
 #[test]
+fn mixed_room_inbox_stops_startup_and_claim_even_for_the_ordinary_first_recipient() {
+    let mut f = Fixture::new(2);
+    let (a, b) = (f.bots[0].0, f.bots[1].0);
+    let created = f
+        .action(create(f.workspace.as_uuid(), vec![a, b], a))
+        .unwrap();
+    let thread: person::Thread = serde_json::from_value(created["answer"].clone()).unwrap();
+    let message = f.follow(thread.id, a, vec![a, b]).unwrap();
+    f.db.connection
+        .execute(
+            "UPDATE messages SET payload=CAST(json_set(CAST(payload AS TEXT),
+        '$.workspace',?2,'$.global_recipients',json_array(?3)) AS BLOB) WHERE id=?1",
+            rusqlite::params![
+                message.to_string(),
+                Uuid::new_v4().to_string(),
+                b.to_string()
+            ],
+        )
+        .unwrap();
+    for scope in ["profile", "workspace"] {
+        f.db.connection
+            .execute(
+                "UPDATE bots SET scope=?1 WHERE id=?2",
+                [scope, &b.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            Error::from(crate::database::compatibility::preflight(&f.db.connection).unwrap_err()),
+            Error::SchemaTooNew
+        );
+        assert_eq!(
+            f.db.claim_messages(
+                a,
+                thread.id,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                Resume::Rebuilt,
+                65536,
+                6
+            )
+            .err(),
+            Some(Error::SchemaTooNew)
+        );
+        assert_eq!(f.count("SELECT count(*) FROM turns"), 0);
+        assert_eq!(f.count("SELECT count(*) FROM inbox"), 2);
+    }
+}
+
+#[test]
 fn create_room_is_receipted_once_and_routes_to_the_lead_then_the_last_speaker() {
     let mut f = Fixture::new(2);
     let (a, b) = (f.bots[0].0, f.bots[1].0);

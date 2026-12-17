@@ -6230,6 +6230,190 @@
           }
         ]
       },
+      "BotHistoryCounts": {
+        "properties": {
+          "answered": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "approved": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cleared": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "declined": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "done": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "replied": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answered",
+          "approved",
+          "declined",
+          "done",
+          "replied",
+          "cleared"
+        ],
+        "type": "object"
+      },
+      "BotHistoryCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "$ref": "#/components/schemas/BotQueueCardId"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "at_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "BotHistoryMonth": {
+        "properties": {
+          "after_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "any": {
+            "type": "boolean"
+          },
+          "before_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "days": {
+            "description": "One answer per adjacent pair of boundaries.",
+            "items": {
+              "type": "boolean"
+            },
+            "type": "array"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "days",
+          "any"
+        ],
+        "type": "object"
+      },
+      "BotHistoryOutcome": {
+        "enum": [
+          "answered",
+          "approved",
+          "declined",
+          "done",
+          "replied",
+          "cleared"
+        ],
+        "type": "string"
+      },
+      "BotHistoryPage": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/BotHistoryCounts"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotHistoryCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/BotHistoryRow"
+            },
+            "type": "array"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "counts",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "BotHistoryRow": {
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/BotHistoryOutcome"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadQuestion"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Only the durable, redacted answer. Results open via Review."
+          },
+          "row": {
+            "$ref": "#/components/schemas/BotQueueRow"
+          }
+        },
+        "required": [
+          "at_ms",
+          "outcome",
+          "row"
+        ],
+        "type": "object"
+      },
+      "BotHistorySection": {
+        "enum": [
+          "handled",
+          "cleared"
+        ],
+        "type": "string"
+      },
       "BotId": {
         "format": "uuid",
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -7348,7 +7532,9 @@
       },
       "BotQueueLevel": {
         "enum": [
-          "normal"
+          "high",
+          "normal",
+          "low"
         ],
         "type": "string"
       },
@@ -8684,6 +8870,113 @@
           {
             "additionalProperties": false,
             "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotHistoryCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "end_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "handled"
+                ],
+                "type": "string"
+              },
+              "section": {
+                "$ref": "#/components/schemas/BotHistorySection"
+              },
+              "start_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "start_ms",
+              "end_ms",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "boundaries_ms": {
+                "description": "Midnight at the start of the month and each next midnight, up to\nand including the first boundary of the following month.",
+                "items": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "history_days"
+                ],
+                "type": "string"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "boundaries_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "set_importance"
+                ],
+                "type": "string"
+              },
+              "level": {
+                "$ref": "#/components/schemas/BotQueueLevel"
+              },
+              "routine": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot",
+              "routine",
+              "level"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "bot": {
                 "$ref": "#/components/schemas/BotId"
               },
@@ -8695,6 +8988,9 @@
               "id": {
                 "format": "uuid",
                 "type": "string"
+              },
+              "importance": {
+                "$ref": "#/components/schemas/BotQueueLevel"
               },
               "kind": {
                 "enum": [
@@ -9232,6 +9528,9 @@
             "minimum": 1,
             "type": "integer"
           },
+          "importance": {
+            "$ref": "#/components/schemas/BotQueueLevel"
+          },
           "next": {
             "$ref": "#/components/schemas/RoutineNextObservation"
           },
@@ -9470,6 +9769,9 @@
           "destination": {
             "$ref": "#/components/schemas/RoutineDestinationObservation"
           },
+          "importance": {
+            "$ref": "#/components/schemas/BotQueueLevel"
+          },
           "live": {
             "$ref": "#/components/schemas/RoutineDetailLive"
           },
@@ -9572,6 +9874,9 @@
           },
           "grant": {
             "$ref": "#/components/schemas/BotRoutineGrantSummary"
+          },
+          "importance": {
+            "$ref": "#/components/schemas/BotQueueLevel"
           },
           "live": {
             "$ref": "#/components/schemas/BotRoutineLiveObservation"
@@ -10071,6 +10376,69 @@
             "required": [
               "kind",
               "page"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/BotRoutineListItem"
+              },
+              "kind": {
+                "enum": [
+                  "importance_set"
+                ],
+                "type": "string"
+              },
+              "replayed": {
+                "type": "boolean"
+              },
+              "request": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "item",
+              "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "handled"
+                ],
+                "type": "string"
+              },
+              "page": {
+                "$ref": "#/components/schemas/BotHistoryPage"
+              }
+            },
+            "required": [
+              "kind",
+              "page"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "history_days"
+                ],
+                "type": "string"
+              },
+              "month": {
+                "$ref": "#/components/schemas/BotHistoryMonth"
+              }
+            },
+            "required": [
+              "kind",
+              "month"
             ],
             "type": "object"
           },
@@ -14122,6 +14490,35 @@
             "properties": {
               "action": {
                 "enum": [
+                  "set_importance"
+                ],
+                "type": "string"
+              },
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "level": {
+                "$ref": "#/components/schemas/BotQueueLevel"
+              },
+              "routine": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "bot",
+              "routine",
+              "level"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
                   "create"
                 ],
                 "type": "string"
@@ -14141,6 +14538,9 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "importance": {
+                "$ref": "#/components/schemas/BotQueueLevel"
               },
               "name": {
                 "type": "string"
@@ -25949,6 +26349,80 @@
               "kind",
               "workspace",
               "groups"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotHistoryCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "end_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "handled"
+                ],
+                "type": "string"
+              },
+              "section": {
+                "$ref": "#/components/schemas/BotHistorySection"
+              },
+              "start_ms": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "start_ms",
+              "end_ms",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "boundaries_ms": {
+                "description": "Midnight at the start of the month and each next midnight, up to\nand including the first boundary of the following month.",
+                "items": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "history_days"
+                ],
+                "type": "string"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "boundaries_ms"
             ],
             "type": "object"
           },

@@ -191,7 +191,7 @@ impl Fixture {
         let abandon = Arc::new(AtomicBool::new(false));
         let flag = abandon.clone();
         let gateway = Gateway {
-            engine_status: Arc::new(|| None),
+            engine_status: Arc::new(|| Err(Error::EngineUnavailable)),
             metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             attachments: Arc::new(move |request| {
                 koru_bots_engine::attachments::handle(

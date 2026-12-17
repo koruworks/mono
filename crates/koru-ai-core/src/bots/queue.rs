@@ -5,6 +5,9 @@ use crate::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod history;
+pub use history::*;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -53,8 +56,26 @@ pub enum Filter {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotQueueLevel"))]
+#[derive(Default)]
 pub enum Level {
+    High,
+    #[default]
     Normal,
+    Low,
+}
+
+impl Level {
+    pub fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
 }
 
 /// The order of these fields is the order across all four kinds of card.

@@ -9,6 +9,9 @@ fn queue_requests_and_marked_send_keep_ordinary_send_bytes() {
         json!({"kind":"waiting","workspace":workspace,"cursor":null,"filter":null}),
         json!({"kind":"waiting_cards","workspace":workspace,"cursor":null,"filter":null,"start":{"question":Uuid::new_v4()}}),
         json!({"kind":"marks","workspace":workspace,"cursor":null,"groups":[null,Uuid::new_v4()]}),
+        json!({"kind":"set_importance","id":Uuid::new_v4(),"bot":Uuid::new_v4(),"routine":Uuid::new_v4(),"level":"high"}),
+        json!({"kind":"history_days","workspace":workspace,"boundaries_ms":[0,23,48]}),
+        json!({"kind":"handled","workspace":workspace,"start_ms":23,"end_ms":48,"section":"cleared","cursor":null}),
     ] {
         let decoded: Command = serde_json::from_value(request.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), request);

@@ -424,6 +424,36 @@ fn assignment_question_and_approval_resolve_on_the_exact_turn_then_allow_follow_
 }
 
 #[test]
+fn retry_of_a_stopped_foreign_message_or_turn_cannot_make_it_runnable() {
+    for sql in [
+        "UPDATE messages SET payload=CAST(json_set(CAST(payload AS TEXT),'$.workspace','b') AS BLOB)",
+        "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.reach',json_array('b')) AS BLOB)",
+    ] {
+        let mut job = Job::new();
+        let delivery = job.claim(Resume::Rebuilt);
+        job.f
+            .db
+            .delivery_accepted(delivery.turn, delivery.id)
+            .unwrap();
+        job.f
+            .db
+            .stop_turn(&job.f.who, Uuid::new_v4(), delivery.turn, 6)
+            .unwrap();
+        let snapshot = job.snapshot();
+        let action = job.retry(snapshot.turns[0].id);
+        job.f.db.connection.execute(sql, []).unwrap();
+        crate::database::compatibility::preflight(&job.f.db.connection).unwrap();
+        assert_eq!(
+            change::apply(&mut job.f.db, &job.f.who, Uuid::new_v4(), &action, 7).err(),
+            Some(Error::SchemaTooNew)
+        );
+        assert_eq!(job.snapshot().waiting_messages, 0);
+        assert_eq!(job.snapshot().turns[0].state, "stopped");
+        job.summary(ReferenceStatus::Stopped);
+    }
+}
+
+#[test]
 fn assignment_stop_then_explicit_retry_restores_exact_work_once_and_fences_stale_commands() {
     let mut job = Job::new();
     let d = job.claim(Resume::Rebuilt);

@@ -199,6 +199,17 @@ fn a_hidden_roster_asks_nothing_and_lays_nothing_out() {
     assert_eq!(f.roster.work().layouts, 0);
 }
 
+#[test]
+fn newer_bot_work_asks_for_an_update_and_never_reports_an_empty_list() {
+    let mut f = fixture();
+    f.roster.set_shown(true);
+    f.roster.maintain();
+    let seq = f.asked();
+    assert!(f.answer(seq, Err(Failure::Refused("schema_too_new".into()))));
+    assert_eq!(f.roster.notice(), Some(Words::BotsUpdateRequired));
+    assert!(!f.roster.list_retry_due_for_test());
+}
+
 /// **A listing Koru AI did not answer is asked again while the roster is
 /// shown**, on the bounded clock — not only when it is hidden and shown
 /// again (the first window run: after a restart the roster said *Koru AI

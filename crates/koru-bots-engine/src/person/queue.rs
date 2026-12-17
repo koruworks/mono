@@ -8,6 +8,8 @@ use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+pub(super) mod history;
+
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +34,7 @@ const VISIBLE: &str = "WITH active AS MATERIALIZED (
 // The pause target follows messages::room::queue_target, including the
 // recipient ordinal for a single message addressed to several Bots.
 const SET: &str = ", latest AS MATERIALIZED (
- SELECT t.id,t.thread,t.bot,t.created_at_ms,t.generation,v.room,r.id AS routine,
+ SELECT t.id,t.thread,t.bot,t.created_at_ms,t.generation,v.room,r.id AS routine,r.importance,
  json_extract(CAST(t.details AS TEXT),'$.setup_failure') IS NOT NULL AS failure FROM turns t
  JOIN visible v ON v.id=t.thread JOIN active b ON b.id=t.bot
  JOIN participants p ON p.thread=t.thread AND p.participant=t.bot AND p.kind='bot'
@@ -40,25 +42,25 @@ const SET: &str = ", latest AS MATERIALIZED (
  WHERE t.state='needs_you' AND t.stopped=0 AND NOT EXISTS(
      SELECT 1 FROM turns n WHERE n.thread=t.thread AND n.bot=t.bot AND n.generation>t.generation)
 )
-SELECT 'question',q.id,t.thread,t.bot,t.room,t.routine,t.created_at_ms,t.generation
+SELECT 'question',q.id,t.thread,t.bot,t.room,t.routine,t.created_at_ms,t.generation,COALESCE(t.importance,'normal')
  FROM questions q JOIN latest t ON t.id=q.turn
  WHERE q.state='open' AND (json_extract(CAST(q.prompt AS TEXT),'$.kind')='approval'
  OR json_extract(CAST(q.prompt AS TEXT),'$.blocking')=1)
  AND NOT t.failure
 UNION ALL
-SELECT 'failure',t.id,t.thread,t.bot,t.room,NULL,t.created_at_ms,t.generation FROM latest t
+SELECT 'failure',t.id,t.thread,t.bot,t.room,NULL,t.created_at_ms,t.generation,'normal' FROM latest t
  WHERE t.failure
 UNION ALL
 SELECT 'pause',(SELECT i.id FROM inbox i JOIN messages m ON m.id=i.message
  JOIN obligations o ON o.id=i.id WHERE i.thread=rf.thread AND i.priority=1
  AND o.state IN ('owed','delivered')
  ORDER BY m.sequence,i.recipient_ordinal,i.id LIMIT 1),
- rf.thread,b.id,1,NULL,rf.updated_at_ms,NULL
+ rf.thread,b.id,1,NULL,rf.updated_at_ms,NULL,'normal'
  FROM room_floor rf JOIN visible v ON v.id=rf.thread
  LEFT JOIN participants p ON p.thread=rf.thread AND p.participant=rf.lead_bot AND p.kind='bot'
  LEFT JOIN active b ON b.id=p.participant WHERE rf.paused_reason='hop_limit'
 UNION ALL
-SELECT 'result',o.id,r.thread,r.bot,0,r.id,m.accepted_at_ms,card.sequence
+SELECT 'result',o.id,r.thread,r.bot,0,r.id,m.accepted_at_ms,card.sequence,r.importance
  FROM routine_occurrences o JOIN routines r ON r.id=o.routine
  JOIN visible v ON v.id=r.thread
  JOIN messages m ON m.id=o.reply AND m.thread=r.thread AND m.sender=r.bot
@@ -205,7 +207,11 @@ impl<'a> Scope<'a> {
                 _ => return Err(Error::StorageUnavailable),
             };
             let order = Order {
-                level: Level::Normal,
+                level: crate::routines::level(
+                    row.get_ref(8)?
+                        .as_str()
+                        .map_err(|_| Error::StorageUnavailable)?,
+                )?,
                 to_read: matches!(card, CardId::Result(_)),
                 at_ms: row.get(6)?,
                 id: card,

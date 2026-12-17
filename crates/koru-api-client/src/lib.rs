@@ -34,7 +34,9 @@ use koru_ai_wire::{
 };
 
 #[cfg(feature = "ai")]
-pub use koru_ai_core::bots::{CREATE_ROOM_CAPABILITY, QUEUE_CAPABILITY, queue};
+pub use koru_ai_core::bots::{
+    CREATE_ROOM_CAPABILITY, HISTORY_CAPABILITY, IMPORTANCE_CAPABILITY, QUEUE_CAPABILITY, queue,
+};
 #[cfg(feature = "ai")]
 pub use koru_ai_wire::{bot_routines, bot_threads};
 use koru_store_core::errors::{Code, Error, Result};
@@ -797,6 +799,7 @@ impl Client {
                 let code = match failure.code.as_str() {
                     "invalid_request" | "invalid_cursor" => Code::InvalidRequest,
                     "unauthenticated" => Code::Unauthenticated,
+                    "schema_too_new" => Code::SchemaTooNew,
                     "forbidden" => Code::Forbidden,
                     "ai_unavailable" | "gateway_unavailable" => Code::StoreUnreachable,
                     _ => Code::SearchUnavailable,

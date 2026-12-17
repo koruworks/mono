@@ -193,6 +193,7 @@ pub(crate) fn receipt(
         return Ok(None);
     };
     authorize_thread(c, who, answer.thread)?;
+    crate::database::compatibility::check_message(c, &answer.message.to_string())?;
     Ok(Some(Receipt {
         answer,
         replayed: true,
@@ -455,6 +456,16 @@ pub(crate) fn retry(
         turn.to_string(),
         who.owner
     ];
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM turns t JOIN thread_assignments a ON a.thread=t.thread
+         WHERE t.thread=?1 AND t.bot=?2 AND t.id=?3 AND a.owner=?4
+           AND (json_type(CAST(t.details AS TEXT),'$.workspace') IS NOT NULL
+             OR json_type(CAST(t.details AS TEXT),'$.reach') IS NOT NULL))",
+        params,
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::SchemaTooNew);
+    }
     let changed = c.execute(
         "UPDATE turns AS t SET details=CAST(json_set(CAST(details AS TEXT),
              '$.assignment_retried',json('true'),'$.fresh_session',json('true')) AS BLOB)
@@ -490,6 +501,13 @@ pub(crate) fn retry(
     )?;
     if queued == 0 {
         return Err(Error::StaleTurn);
+    }
+    // Reject a retry before the transaction can make old work runnable.
+    let mut messages = c.prepare("SELECT message FROM inbox WHERE thread=?1 AND bot=?2")?;
+    for message in messages.query_map(params![thread.to_string(), bot.to_string()], |r| {
+        r.get::<_, String>(0)
+    })? {
+        crate::database::compatibility::check_message(c, &message?)?;
     }
     c.execute(
         "UPDATE obligations SET state='owed' WHERE id IN

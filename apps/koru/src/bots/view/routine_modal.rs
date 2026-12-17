@@ -95,6 +95,7 @@ impl BotView {
             return Err(Words::BotsErrPending);
         }
         let command = wire::Command::Create {
+            importance: Default::default(),
             id: Uuid::new_v4(),
             bot: bot.id,
             expected_bot_revision: bot.revision,

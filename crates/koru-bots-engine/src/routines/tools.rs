@@ -245,6 +245,7 @@ pub fn execute(
         } => (
             id,
             Change::Create {
+                importance: Default::default(),
                 bot: identity.bot,
                 expected_bot_revision,
                 name,

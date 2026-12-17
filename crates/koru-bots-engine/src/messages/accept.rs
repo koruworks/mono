@@ -24,13 +24,19 @@ impl Database {
             authorize_thread(&self.connection, person, thread)?;
         }
         let digest = send_digest(envelope, from_card)?;
-        Ok(receipts::find(
+        let answer = receipts::find::<Accepted>(
             &self.connection,
             &person.receipt_subject(),
             envelope.id,
             &digest,
-        )?
-        .map(|answer| Receipt {
+        )?;
+        if let Some(accepted) = &answer {
+            crate::database::compatibility::check_message(
+                &self.connection,
+                &accepted.message.to_string(),
+            )?;
+        }
+        Ok(answer.map(|answer| Receipt {
             answer,
             replayed: true,
         }))
@@ -67,7 +73,8 @@ impl Database {
         if let Some(thread) = envelope.thread {
             authorize_thread(&tx, person, thread)?;
         }
-        if let Some(answer) = receipts::find(&tx, &subject, envelope.id, &digest)? {
+        if let Some(answer) = receipts::find::<Accepted>(&tx, &subject, envelope.id, &digest)? {
+            crate::database::compatibility::check_message(&tx, &answer.message.to_string())?;
             return Ok(Receipt {
                 answer,
                 replayed: true,

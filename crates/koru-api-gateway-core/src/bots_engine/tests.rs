@@ -87,7 +87,7 @@ impl Fixture {
         let retained = receipt.clone();
         let scope = authority.owner.user_scope.to_storage();
         let gateway = Gateway {
-            engine_status: Arc::new(|| None),
+            engine_status: Arc::new(|| Err(Error::EngineUnavailable)),
             metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             attachments: Arc::new(|_| Err(Error::EngineUnavailable)),
             files: Arc::new(attachments::files::Native),
@@ -171,12 +171,14 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
     let mut gateway = Fixture::new().gateway;
     gateway.engine_status = Arc::new(move || {
         counter.fetch_add(1, Ordering::Relaxed);
-        Some(EngineStatus {
+        Ok(EngineStatus {
             boot: boot.to_string(),
             assignment: 37,
             capabilities: vec![
                 "bots.create_room".into(),
                 "bots.queue".into(),
+                "bots.importance".into(),
+                "bots.history".into(),
                 "bots.unknown".into(),
             ],
             metrics: Some((11, 12)),
@@ -237,7 +239,12 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
         assert_eq!(
             status.capabilities,
             if expected {
-                vec!["bots.create_room", "bots.queue"]
+                vec![
+                    "bots.create_room",
+                    "bots.queue",
+                    "bots.importance",
+                    "bots.history",
+                ]
             } else {
                 vec![]
             }
@@ -650,6 +657,7 @@ async fn window_failures_keep_existing_ui_codes_and_retryability() {
         (Error::TurnRunning, "bot_working", false),
         (Error::NotAllowed, "wrong_owner", false),
         (Error::EngineUnavailable, "bot_unavailable", true),
+        (Error::SchemaTooNew, "schema_too_new", false),
     ] {
         let response = window_failed(error);
         let body = axum::body::to_bytes(response.into_body(), 4096)

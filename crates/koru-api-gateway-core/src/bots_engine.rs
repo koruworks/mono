@@ -38,7 +38,7 @@ struct EngineStatus {
     metrics: Option<(u64, u64)>,
 }
 pub(crate) struct Gateway {
-    engine_status: Arc<dyn Fn() -> Option<EngineStatus> + Send + Sync>,
+    engine_status: Arc<dyn Fn() -> Result<EngineStatus, Error> + Send + Sync>,
     attachments: attachments::Call,
     files: Arc<dyn attachments::files::Files>,
     capacity: Arc<capacity::Refresh>,
@@ -83,15 +83,20 @@ impl GatewayState {
         let attachment_engine = engine.clone();
         let capacity_engine = engine.clone();
         let status_engine = engine.clone();
+        let diagnostic = Arc::new(probe::Compatibility::default());
+        let status_diagnostic = diagnostic.clone();
+        let diagnostic_root = root.clone();
+        let status_root = root.clone();
         self.bots_engine
             .set(Arc::new(Gateway {
                 engine_status: Arc::new(move || {
-                    match worker::request(
+                    let response = worker::request(
                         &status_engine.endpoint,
                         status_engine.authority.expose(),
                         worker::Command::AssignmentStatus,
-                    )
-                    .ok()?
+                    );
+                    match status_diagnostic
+                        .check(response, || koru_bots_engine::inspect(&status_root))?
                     {
                         worker::Reply::AssignmentStatus {
                             engine_boot,
@@ -99,13 +104,14 @@ impl GatewayState {
                             capabilities,
                             metrics_rev,
                             metrics_live_rev,
-                        } => Some(EngineStatus {
+                        } => Ok(EngineStatus {
                             boot: engine_boot.to_string(),
                             assignment: assign_summary_rev,
                             capabilities,
                             metrics: metrics_rev.zip(metrics_live_rev),
                         }),
-                        _ => None,
+                        worker::Reply::Refused(error) => Err(error),
+                        _ => Err(Error::EngineUnavailable),
                     }
                 }),
                 files: Arc::new(attachments::files::Native),
@@ -146,11 +152,18 @@ impl GatewayState {
                     }
                 }),
                 call: Arc::new(move |request| {
-                    match worker::request(
+                    let read = matches!(request.command, Command::Read { .. });
+                    let response = worker::request(
                         &engine.endpoint,
                         engine.authority.expose(),
                         worker::Command::Person(request),
-                    )? {
+                    );
+                    let response = if read {
+                        diagnostic.check(response, || koru_bots_engine::inspect(&diagnostic_root))
+                    } else {
+                        response
+                    };
+                    match response? {
                         worker::Reply::Person(reply) => Ok(reply),
                         worker::Reply::Refused(error) => Err(error),
                         _ => Err(Error::EngineUnavailable),
@@ -274,6 +287,19 @@ impl Gateway {
                 return Ok(receipt);
             }
         }
+        let read_bot = |bot| -> Result<person::Bot, Error> {
+            serde_json::from_value(send(Command::Read {
+                query: Query::Bot { bot },
+            })?)
+            .map_err(|_| Error::EngineUnavailable)
+        };
+        if let Command::Read {
+            query: Query::RoutineReceipt { action, .. },
+        } = &command
+        {
+            self.window_workspace(owner, read_bot(action.bot())?.definition.access.workspace)?;
+            return send(command);
+        }
         if let Command::Routine { id, action } = &command {
             let receipt = send(Command::Read {
                 query: Query::RoutineReceipt {
@@ -282,15 +308,10 @@ impl Gateway {
                 },
             })?;
             if !receipt.is_null() {
+                self.window_workspace(owner, read_bot(action.bot())?.definition.access.workspace)?;
                 return Ok(receipt);
             }
         }
-        let read_bot = |bot| -> Result<person::Bot, Error> {
-            serde_json::from_value(send(Command::Read {
-                query: Query::Bot { bot },
-            })?)
-            .map_err(|_| Error::EngineUnavailable)
-        };
         let mut workspaces = vec![];
         let mut pages = vec![];
         let mut accepted_send = None;
@@ -553,6 +574,12 @@ impl Gateway {
             Command::Read {
                 query: Query::Marks(r),
             } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::Handled(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::HistoryDays(r),
+            } => workspaces.push(r.workspace),
             Command::Read { query } => self.check_metrics(owner, query)?,
             Command::Send {
                 envelope,
@@ -783,6 +810,7 @@ fn window_failed(error: Error) -> Response {
         Error::FolderFrozen => (StatusCode::CONFLICT, BotError::FolderLocked.code()),
         Error::TurnRunning => (StatusCode::CONFLICT, BotError::Working.code()),
         Error::StorageUnavailable => (StatusCode::INTERNAL_SERVER_ERROR, BotError::Storage.code()),
+        Error::SchemaTooNew => (StatusCode::CONFLICT, "schema_too_new"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "bot_unavailable"),
     };
     crate::failure(status, code, "The Bot request could not be completed.")

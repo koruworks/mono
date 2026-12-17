@@ -4,6 +4,75 @@ use koru_ai_core::bots::*;
 use koru_bots_engine::routines as native;
 
 #[test]
+fn importance_and_history_share_workspace_checks_including_replays() {
+    use koru_ai_core::bots::queue::{Handled, HistoryDays, HistorySection, Level};
+    use koru_ai_wire::bot_routines::{Command as C, Response as R};
+    let f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap();
+    let owner = crate::GatewayPrincipal {
+        label: "synthetic".into(),
+        scopes: vec![koru_ai_api::AiScope::ManageBots.as_str().into()],
+    };
+    let command = C::Create {
+        importance: Level::High,
+        id: Uuid::new_v4(),
+        bot: bot.id,
+        expected_bot_revision: bot.revision,
+        name: "Watch changes".into(),
+        objective: "Report changes".into(),
+        recurrence: RoutineRecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap(),
+        run: Default::default(),
+    };
+    let R::Created { item, .. } = f.gateway.routine_command(&owner, command.clone()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(item.importance, Level::High);
+    let set = C::SetImportance {
+        id: Uuid::new_v4(),
+        bot: bot.id,
+        routine: item.schedule_id.as_uuid(),
+        level: Level::Low,
+    };
+    for expected in [false, true] {
+        let R::ImportanceSet { item, replayed, .. } =
+            f.gateway.routine_command(&owner, set.clone()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(item.importance, Level::Low);
+        assert_eq!(replayed, expected);
+    }
+    let workspace = f.store.home;
+    let handled = C::Handled(Handled {
+        workspace,
+        start_ms: 0,
+        end_ms: 1,
+        section: HistorySection::Handled,
+        cursor: None,
+    });
+    let days = C::HistoryDays(HistoryDays {
+        workspace,
+        boundaries_ms: vec![0, 1],
+    });
+    assert!(
+        matches!(f.gateway.routine_command(&owner,handled.clone()),Ok(R::Handled{page}) if page.rows.is_empty())
+    );
+    assert!(
+        matches!(f.gateway.routine_command(&owner,days.clone()),Ok(R::HistoryDays{month}) if !month.any)
+    );
+    f.store.moved.store(true, Ordering::Relaxed);
+    for command in [command, set, handled, days] {
+        assert!(matches!(
+            f.gateway.routine_command(&owner, command),
+            Err(Error::NotAllowed)
+        ));
+    }
+}
+
+#[test]
 fn modal_creation_is_owner_scoped_narrow_and_retries_one_enabled_routine() {
     use koru_ai_wire::bot_routines::{Command as C, Response as R};
     let f = Fixture::new();
@@ -15,6 +84,7 @@ fn modal_creation_is_owner_scoped_narrow_and_retries_one_enabled_routine() {
         scopes: vec![koru_ai_api::AiScope::ManageBots.as_str().into()],
     };
     let command = C::Create {
+        importance: Default::default(),
         id: Uuid::new_v4(),
         bot: bot.id,
         expected_bot_revision: bot.revision,
@@ -23,6 +93,9 @@ fn modal_creation_is_owner_scoped_narrow_and_retries_one_enabled_routine() {
         recurrence: RoutineRecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap(),
         run: Default::default(),
     };
+    let encoded = serde_json::to_value(&command).unwrap();
+    assert!(encoded.get("importance").is_none());
+    let command = serde_json::from_value::<C>(encoded).unwrap();
     let denied = crate::GatewayPrincipal {
         label: "synthetic".into(),
         scopes: vec![],
@@ -611,6 +684,7 @@ fn a_routine_runs_as_the_model_and_effort_the_person_chose() {
         .routine_command(
             &principal,
             C::Create {
+                importance: Default::default(),
                 id: Uuid::new_v4(),
                 bot: bot.id,
                 expected_bot_revision: bot.revision,

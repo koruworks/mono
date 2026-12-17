@@ -186,6 +186,16 @@ struct Immutable {
     recorded_call: Binding,
 }
 
+pub(crate) fn understands_intent(bytes: &[u8]) -> bool {
+    decode::<Immutable>(bytes).is_ok_and(|intent| {
+        intent.prepared.kind == intent.store.kind
+            && matches!(
+                intent.prepared.kind,
+                NativeEffectKind::CreateDocument | NativeEffectKind::EditDocument
+            )
+    })
+}
+
 fn v4(id: Uuid) -> bool {
     id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
 }

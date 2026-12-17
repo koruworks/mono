@@ -18,6 +18,7 @@ pub(super) fn held(v: &mut MainView) -> &mut BotView {
 }
 pub(super) fn item() -> BotRoutineListItem {
     BotRoutineListItem {
+        importance: Default::default(),
         run: Default::default(),
         schedule_id: ScheduleId::mint(),
         creation: BotRoutineCreationObservation {
@@ -164,6 +165,7 @@ pub(super) fn detail_page(
         BotRoutineLiveObservation::Unavailable {} => RoutineDetailLive::Unavailable {},
     };
     BotRoutineDetail {
+        importance: Default::default(),
         run: Default::default(),
         objective: None,
         bot_id: bot.id,
