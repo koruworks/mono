@@ -12,6 +12,7 @@ fn enabled(view: &mut QueueView) {
     snapshot.features = crate::bots_hub::Features {
         importance: true,
         history: true,
+        ..Default::default()
     };
 }
 

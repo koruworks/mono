@@ -58,6 +58,9 @@ impl Chats {
             r.str(dialog.body())
                 .bool(dialog.focused() == Some(koru_ui::confirm::Outcome::Confirm));
         }
+        if let Some(form) = self.roster.room_form() {
+            form.revise(&mut r);
+        }
         bots::revise(&self.roster, &mut r);
         r.bool(self.room_chip)
             .bool(self.in_queue)
@@ -93,6 +96,9 @@ impl Chats {
         r.finish()
     }
     pub(super) fn nodes(&self, view: ViewSlot) -> Vec<SemanticNode> {
+        if let Some(form) = self.roster.room_form() {
+            return form.semantics(self.window, view).into_iter().collect();
+        }
         let cx = self.cx(view);
         if let Some(dialog) = self.voice.consent.as_ref() {
             return crate::input_engine::with(|engine| {
@@ -273,6 +279,9 @@ impl Chats {
         out
     }
     pub(super) fn focused_control(&self, view: ViewSlot) -> Option<Occurrence> {
+        if let Some(form) = self.roster.room_form() {
+            return Some(form.focused(self.window, view));
+        }
         let cx = self.cx(view);
         if let Some(dialog) = self.voice.consent.as_ref() {
             return Some(cx.instance(
@@ -331,6 +340,9 @@ impl Chats {
     ) -> bool {
         if target.window != self.window || target.view != self.slot {
             return false;
+        }
+        if let Some(form) = self.roster.room_form_mut() {
+            return form.action(&mut self.engine, target, action, data);
         }
         if self.voice.consent.is_some() {
             if action != Action::Click || instance_of(target, "voice-consent") != Some(self.visit) {

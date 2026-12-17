@@ -8,6 +8,23 @@ fn independently_advertised_queue_features_are_part_of_the_clock() {
     let queue = koru_api_client::QUEUE_CAPABILITY.to_owned();
     let old = Clock::decode(Some(&boot), Some(1), std::slice::from_ref(&queue)).unwrap();
     assert_eq!(old.features, Features::default());
+    let rooms = Clock::decode(
+        Some(&boot),
+        Some(1),
+        &[
+            queue.clone(),
+            koru_api_client::CREATE_ROOM_CAPABILITY.into(),
+        ],
+    )
+    .unwrap();
+    assert_ne!(old, rooms);
+    assert_eq!(
+        rooms.features,
+        Features {
+            create_room: true,
+            ..Default::default()
+        }
+    );
     let importance = Clock::decode(
         Some(&boot),
         Some(1),
@@ -62,6 +79,7 @@ fn reply(thread: u128, position: u64) -> GroupMark {
 /// Model the wire boundary with the same digest format as the service.
 struct Service {
     clock: Clock,
+    room: Option<koru_ai_core::bots::references::RoomThread>,
     problem: Option<Problem>,
     marks: Vec<GroupMark>,
     at_ms: i64,
@@ -174,8 +192,8 @@ impl Reader for Service {
                 next: None,
             }),
             room_replies: vec![],
-            rooms: vec![],
-            features: Default::default(),
+            rooms: self.room.clone().into_iter().collect(),
+            features: clock.features,
             bots: Vec::new(),
             creations: Listing::all(Vec::new()),
             activity: BotActivityPage {
@@ -239,6 +257,7 @@ impl Fixture {
             workspace: WorkspaceId::new(),
         };
         let mut service = Service {
+            room: None,
             clock: Clock {
                 features: Default::default(),
                 stamp: None,
@@ -353,6 +372,65 @@ fn woke(listener: &Listener) -> bool {
     let wake = listener.take().is_some_and(|u| u.wake.is_some());
     assert!(listener.take().is_none());
     wake
+}
+
+#[test]
+fn a_room_without_activity_appears_on_both_open_lists_and_a_downgrade_retires_creation() {
+    use koru_ai_core::bots::references::{ReferenceParticipant, RoomInfo, RoomThread};
+    let mut f = Fixture::new(0);
+    f.service.clock.features.create_room = true;
+    let a = f.list();
+    let b = f.list();
+    f.step();
+    for listener in [&a, &b] {
+        let s = listener.take().unwrap().snapshot.unwrap();
+        assert!(s.features.create_room && s.rooms.is_empty());
+    }
+    let thread = Uuid::new_v4();
+    f.service.room = Some(RoomThread {
+        thread,
+        bot: B,
+        settings_revision: Some(1),
+        title: "Review".into(),
+        revision: 1,
+        lifecycle: "active".into(),
+        held_by: None,
+        updated_at_ms: 1,
+        room: RoomInfo {
+            workspace_id: f.scope.workspace.as_uuid(),
+            lead_bot: B,
+            last_active_bot: None,
+            hop_count: 0,
+            hop_limit: 4,
+            paused_reason: None,
+            pause_target: None,
+            queue_target: None,
+            participants: [B.unwrap(), A.unwrap()]
+                .into_iter()
+                .map(|bot_id| ReferenceParticipant {
+                    bot_id,
+                    name: "Bot".into(),
+                    avatar: None,
+                    active: true,
+                    deleted: false,
+                })
+                .collect(),
+        },
+    });
+    f.changed();
+    let snapshot = a.take().unwrap().snapshot.unwrap();
+    assert!(Arc::ptr_eq(&snapshot, &b.take().unwrap().snapshot.unwrap()));
+    assert_eq!(snapshot.rooms[0].thread, thread);
+    assert!(snapshot.activity.rooms.is_empty() && snapshot.activity.entries.is_empty());
+    f.step();
+    assert_eq!(f.service.summaries.len(), 2);
+    f.service.clock.features.create_room = false;
+    f.step();
+    for listener in [&a, &b] {
+        let s = listener.take().unwrap().snapshot.unwrap();
+        assert!(!s.features.create_room);
+        assert_eq!(s.rooms[0].thread, thread);
+    }
 }
 
 #[test]

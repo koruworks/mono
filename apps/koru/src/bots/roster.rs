@@ -75,6 +75,7 @@ use crate::bots_hub::{Interest, Listener, Problem, Scope, Update};
 
 pub(crate) mod inbox;
 mod navigation;
+pub(crate) mod new_room;
 mod summary;
 pub(crate) mod threads;
 pub(crate) use navigation::more_key;
@@ -490,6 +491,9 @@ impl BotsRoster {
     }
 
     pub(crate) fn set_lang(&mut self, lang: Lang) {
+        if let Some(form) = self.room_form_mut() {
+            form.set_lang(lang);
+        }
         self.lang = lang;
     }
 
@@ -647,6 +651,7 @@ impl BotsRoster {
         }
         self.shown = shown;
         if !shown {
+            self.park_room();
             self.disconnect();
             self.cancel_drag();
             self.fresh = false;
@@ -750,6 +755,7 @@ impl BotsRoster {
                 self.activity_read_at = None;
             }
         }
+        self.sync_room_form();
         self.keep_focus();
     }
 
@@ -832,9 +838,10 @@ impl BotsRoster {
             && !self.archived_fresh
             && self.ask_archived();
         let answered = self.poll();
+        let room = self.maintain_room_form();
         let activity = !shared && self.ask_activity();
         let team = !self.writes_blocked() && self.ask_team();
-        asked || answered || activity || archived || team
+        asked || answered || activity || archived || team || room
     }
 
     /// Every Bot a row stands for, in the order the roster draws them.
@@ -1575,7 +1582,8 @@ impl BotsRoster {
     /// clock for the roster.
     pub(crate) fn awaiting(&self) -> bool {
         self.shown
-            && (self.in_flight
+            && (self.room_pending()
+                || self.in_flight
                 || self.activity_in_flight
                 || self.archived_in_flight
                 || self.creations_in_flight

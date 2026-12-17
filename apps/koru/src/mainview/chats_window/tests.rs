@@ -233,10 +233,51 @@ fn dictation_belongs_to_the_origin_even_after_switching_and_rejects_old_generati
 }
 
 #[test]
+fn new_room_owns_keyboard_ime_and_accessibility_until_dismissed() {
+    let _theme = crate::tests::lock_theme();
+    let (_, mut w, mut view, row) = launch();
+    let slot = ViewSlot::from_raw(2);
+    view.seat_accessibility(WindowSlot::from_raw(7), slot);
+    view.set_viewport(720., 440.);
+    view.roster.offer_room_for_test(row.home);
+    render(&mut view, &w);
+    view.focus_on(Focus::List);
+    assert!(view.roster.focus_chat_control(roster::inbox::NEW_ROOM));
+    let before = view.accessibility_focus(slot).unwrap();
+    let key = |view: &mut Chats, w: &mut Workspace, k| {
+        view.key(&mut w.ws, &Key::Named(k), None, ModifiersState::empty())
+    };
+    assert!(key(&mut view, &mut w, NamedKey::Enter));
+    render(&mut view, &w);
+    let field = view.accessibility_focus(slot).unwrap();
+    assert_ne!(field, before);
+    assert!(view.ime_target().is_some());
+    assert_eq!(view.semantics(slot, Publication::Whole).len(), 1);
+    assert!(!view.accessibility_action(&mut w.ws, before, accesskit::Action::Click, None));
+    type_words(&mut view, &mut w, "Topic");
+    render(&mut view, &w);
+    // Edits retire the old publication. Neither a Focus nor a delayed
+    // submit can reach the new text through the previous occurrence.
+    assert!(!view.accessibility_action(&mut w.ws, field, accesskit::Action::Focus, None));
+    let current = view.accessibility_focus(slot).unwrap();
+    assert_ne!(field, current);
+    assert!(view.accessibility_action(&mut w.ws, current, accesskit::Action::Focus, None));
+    assert!(key(&mut view, &mut w, NamedKey::Escape));
+    render(&mut view, &w);
+    assert!(view.roster.room_form().is_none());
+    assert_eq!(view.accessibility_focus(slot), Some(before));
+    assert!(!view.accessibility_action(&mut w.ws, field, accesskit::Action::Click, None));
+}
+
+#[test]
 fn keyboard_menu_can_route_exact_room_and_stale_actions_cannot_move_a_new_window() {
     let _theme = crate::tests::lock_theme();
     let (_, mut w, mut view, row) = launch();
     let id = ChatId::new();
+    // A successful creation may arrive before its directory row.
+    view.opening_room = Some(id);
+    assert!(!view.requests());
+    assert_eq!(view.opening_room, Some(id));
     let mut room = RoomThread {
         thread: id.as_uuid(),
         bot: Some(row.id.as_uuid()),
@@ -289,6 +330,9 @@ fn keyboard_menu_can_route_exact_room_and_stale_actions_cannot_move_a_new_window
         .unwrap()
         .occurrence;
     let before = view.semantics_revision();
+    assert!(view.requests());
+    assert_eq!(view.opening_room, None);
+    assert_eq!(view.active, Some(id));
     assert!(view.accessibility_action(&mut w.ws, target, accesskit::Action::Click, None));
     assert_eq!(view.active, Some(id));
     assert_ne!(view.semantics_revision(), before);
@@ -486,6 +530,116 @@ fn compact_fixture() -> (Workspace, Chats, RosterBot) {
     view.set_window_focused(true);
     view.seat_accessibility(WindowSlot::from_raw(17), ViewSlot::from_raw(8));
     (w, view, row)
+}
+
+#[test]
+fn compact_new_room_owns_focus_waits_for_its_row_and_keeps_drafts_separate() {
+    use accesskit::Action;
+    use roster::inbox::NEW_ROOM;
+
+    let _theme = crate::tests::lock_theme();
+    let (mut w, mut v, row) = compact_fixture();
+    v.set_viewport(320., 360.);
+    v.roster.offer_room_for_test(row.home);
+    v.focus_on(Focus::List);
+    render(&mut v, &w);
+    let press = |v: &mut Chats, w: &mut Workspace, k| {
+        assert!(v.key(&mut w.ws, &Key::Named(k), None, ModifiersState::empty()));
+        render(v, w);
+    };
+    press(&mut v, &mut w, NamedKey::F6);
+    let toolbar = v.accessibility_focus(v.slot).unwrap();
+    press(&mut v, &mut w, NamedKey::Escape);
+    assert!(v.roster.focus_chat_control(NEW_ROOM));
+    let new_room = v.accessibility_focus(v.slot).unwrap();
+    press(&mut v, &mut w, NamedKey::Enter);
+    assert!(v.ime_target().is_some());
+    assert_eq!(v.nodes(v.slot).len(), 1);
+    assert!(!v.perform(toolbar, Action::Click, None));
+    type_words(&mut v, &mut w, "discard");
+    render(&mut v, &w);
+    let discarded = v.accessibility_focus(v.slot).unwrap();
+    press(&mut v, &mut w, NamedKey::Escape);
+    assert!(v.on_list() && v.roster.room_form().is_none());
+    assert_eq!(v.accessibility_focus(v.slot), Some(new_room));
+    assert!(v.take_float_command().is_none());
+    assert!(v.perform(new_room, Action::Click, None));
+    render(&mut v, &w);
+    assert!(!v.perform(discarded, Action::Focus, None));
+    type_words(&mut v, &mut w, "Planning");
+    // Enter the filter and first choice, select both, then pick the second lead.
+    for k in [
+        NamedKey::Enter,
+        NamedKey::Enter,
+        NamedKey::Space,
+        NamedKey::Tab,
+        NamedKey::Space,
+        NamedKey::Tab,
+        NamedKey::Enter,
+        NamedKey::Tab,
+        NamedKey::Enter,
+    ] {
+        press(&mut v, &mut w, k);
+    }
+    let dialog = v.nodes(v.slot).pop().unwrap();
+    let create = dialog
+        .children
+        .iter()
+        .find(|n| n.label.as_deref() == Some(t(crate::format::lang(), Words::RoomCreate)))
+        .unwrap();
+    let (x, y) = create.bounds.unwrap().centre();
+    assert!(x > 0. && y > 0. && x < 320. && y < 360.);
+    assert!(v.perform(create.occurrence, Action::Click, None));
+    let id = ChatId::new();
+    let room = v.roster.accept_room_for_test(id);
+    assert_eq!(room.title, "Planning");
+    assert!(!v.requests());
+    assert_eq!(v.opening_room, Some(id));
+    let lead = &room.room.participants[1];
+    let expected = format!(
+        "{} ({})",
+        lead.name,
+        t(crate::format::lang(), Words::RoomPaneLead)
+    );
+    let bots = room
+        .room
+        .participants
+        .iter()
+        .map(|p| crate::bots::tests::bot(BotId::from_uuid(p.bot_id), row.home, &p.name, false))
+        .collect();
+    v.roster
+        .inbox_fixture(row.home, vec![room], vec![], bots, 0);
+    assert!(v.requests());
+    render(&mut v, &w);
+    assert_eq!(v.opening_room, None);
+    assert_eq!(v.active, Some(id));
+    assert!(v.small().unwrap().room);
+    assert!(
+        v.nodes(v.slot)
+            .iter()
+            .any(|n| n.label.as_deref().is_some_and(|s| s.contains(&expected)))
+    );
+    assert!(!v.perform(create.occurrence, Action::Click, None));
+    type_words(&mut v, &mut w, "private draft");
+    assert!(v.back_to_list());
+    let bot = v.roster.bots()[0].clone();
+    assert!(v.open(bot.clone(), bot.main_chat));
+    render(&mut v, &w);
+    assert!(!v.active_chat().unwrap().has_unsent_draft());
+    type_words(&mut v, &mut w, "other draft");
+    assert!(v.back_to_list());
+    assert!(v.roster.press_key(roster::inbox::room_key(id.as_uuid())));
+    assert!(v.requests());
+    assert_eq!(
+        v.active_chat().unwrap().composer_text_for_host_test(),
+        "private draft"
+    );
+    assert!(v.back_to_list());
+    assert!(v.open(bot.clone(), bot.main_chat));
+    assert_eq!(
+        v.active_chat().unwrap().composer_text_for_host_test(),
+        "other draft"
+    );
 }
 
 #[test]

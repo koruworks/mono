@@ -21,7 +21,10 @@ pub(crate) const ROOMS: Key = Key::surface(SURFACE, "rooms");
 pub(crate) const UNREAD: Key = Key::surface(SURFACE, "only-unread");
 pub(crate) const SHOW: Key = Key::surface(SURFACE, "show-all-chats");
 pub(crate) const INFO: Key = Key::surface(SURFACE, "hidden-chats");
-pub(crate) const PARTS: [Key; 8] = [ALL, BOTS, ROOMS, SEARCH, UNREAD, FIELD, SHOW, INFO];
+pub(crate) const NEW_ROOM: Key = Key::surface(SURFACE, "new-room");
+pub(crate) const PARTS: [Key; 9] = [
+    ALL, BOTS, ROOMS, SEARCH, UNREAD, FIELD, SHOW, INFO, NEW_ROOM,
+];
 pub(crate) const ROOM_PART: &str = "room-chat";
 pub(super) fn thread_number(l: koru_i18n::Lang, n: u64) -> String {
     koru_i18n::time::LocaleFormat::for_system(Some(l.tag()), None)
@@ -40,6 +43,8 @@ pub(super) struct Inbox {
     pub unread: HashSet<ChatId>,
     pub observe_replies: bool,
     pub request: Option<ChatId>,
+    pub form: Option<Box<new_room::RoomForm>>,
+    pub created: Option<ChatId>,
     pub menu: Option<(ChatId, (f32, f32))>,
 }
 
@@ -162,6 +167,11 @@ impl BotsRoster {
     }
 
     pub(crate) fn take_room(&mut self) -> Option<ChatId> {
+        // A creation receipt precedes the next Hub snapshot. Resolve the
+        // new thread through the same authorized route as an existing row.
+        if let Some(created) = self.inbox.created.take() {
+            return Some(created);
+        }
         let chat = self.inbox.request.take()?;
         self.visible_room(chat).then_some(chat)
     }
@@ -231,6 +241,9 @@ impl BotsRoster {
             if self.inbox.input.is_some() {
                 stops.push(FIELD);
             }
+            if self.offers_room() {
+                stops.push(NEW_ROOM);
+            }
         }
         for item in self.selection().items {
             match item {
@@ -280,6 +293,7 @@ impl BotsRoster {
             return true;
         }
         match key {
+            NEW_ROOM => return self.begin_room(),
             ALL => self.inbox.filters.kind = Kind::All,
             BOTS => self.inbox.filters.kind = Kind::Bots,
             ROOMS => self.inbox.filters.kind = Kind::Rooms,
@@ -479,6 +493,33 @@ impl BotsRoster {
                 .name_text(placeholder.to_owned()),
             );
         }
+        if self.offers_room() {
+            let label = t(self.lang, Words::RoomNew);
+            let mut parts = vec![
+                icon(icons::PLUS, IconSize::M).decorative(),
+                text(label).role(roles::ROW).fill().truncate(),
+            ];
+            if self.lang.is_rtl() {
+                parts.reverse();
+            }
+            filters = filters.child(
+                row("New room")
+                    .id(NEW_ROOM)
+                    .min_h(metrics::NAV_ROW_MIN)
+                    .items_center()
+                    .gap(Space::S2)
+                    .pad_x(Space::S2)
+                    .radius(Radius::M)
+                    .states(&BOT_ROW_STATES)
+                    .hit()
+                    .focusable()
+                    .action(Action::Focus)
+                    .action(Action::Click)
+                    .semantics(Role::Button)
+                    .name_text(label.to_owned())
+                    .children(parts),
+            );
+        }
         Some(filters)
     }
 
@@ -623,6 +664,7 @@ impl BotsRoster {
             .as_ref()
             .and_then(|s| s.progress.as_ref().map(|p| p.in_progress))
             .hash(&mut h);
+        self.offers_room().hash(&mut h);
         self.inbox.filters.hash(&mut h);
         self.thread_revision().hash(&mut h);
         for bot in &self.bots {

@@ -62,6 +62,7 @@ pub(crate) enum Problem {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Features {
+    pub create_room: bool,
     pub importance: bool,
     pub history: bool,
 }

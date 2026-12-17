@@ -13112,6 +13112,9 @@ impl View for MainView {
         if self.assignments.open() {
             return self.assignment_ime_target();
         }
+        if let Some(form) = self.explore.bots().room_form() {
+            return form.ime_target();
+        }
         if self.page_has_focus() && !self.blockers().is_blocking() {
             return self.page_ime_target();
         }
@@ -13156,6 +13159,9 @@ impl View for MainView {
             .is_some_and(|active| active.id == target)
         {
             return self.assignment_ime(event);
+        }
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            return form.ime(&mut self.engine, target, event);
         }
         if self.page_has_focus()
             && !self.blockers().is_blocking()

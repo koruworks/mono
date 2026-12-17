@@ -126,6 +126,9 @@ impl Clock {
             supports_queue,
             supports_threads: capabilities.iter().any(|name| name == THREADS_CAPABILITY),
             features: Features {
+                create_room: capabilities
+                    .iter()
+                    .any(|name| name == koru_api_client::CREATE_ROOM_CAPABILITY),
                 importance: capabilities
                     .iter()
                     .any(|name| name == koru_ai_core::bots::IMPORTANCE_CAPABILITY),
@@ -254,7 +257,9 @@ impl Reader for Gateway {
             let activity = link::activities(client, workspace)?;
             // A pre-queue gateway may not know WorkspaceRooms. Never
             // reject a usable Bot list just because it has work in flight.
-            let rooms = if activity.rooms.is_empty()
+            // A newly created Room can have neither a message nor activity.
+            let rooms = if !clock.features.create_room
+                && activity.rooms.is_empty()
                 && (!clock.supports_queue || activity.entries.is_empty())
             {
                 vec![]

@@ -82,6 +82,14 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/bots/roster/inbox.rs"),
     ),
     (
+        "apps/koru/src/bots/roster/new_room.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster/new_room.rs"),
+    ),
+    (
+        "apps/koru/src/bots/roster/new_room/panel.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster/new_room/panel.rs"),
+    ),
+    (
         "apps/koru/src/bots/roster/threads.rs",
         include_str!("../../../../../../../apps/koru/src/bots/roster/threads.rs"),
     ),

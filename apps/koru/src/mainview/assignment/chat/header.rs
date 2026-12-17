@@ -35,6 +35,7 @@ pub(super) enum Control {
     Thread,
     Artifacts,
     Add,
+    Members,
     Lead,
     Metrics,
     Stop,
@@ -68,6 +69,7 @@ impl Control {
                 Self::Thread => "thread",
                 Self::Artifacts => "artifacts",
                 Self::Add => "add",
+                Self::Members => "members",
                 Self::Lead => "lead",
                 Self::Metrics => "room-metrics",
                 Self::Stop => "stop",
@@ -95,6 +97,7 @@ impl Control {
                 Self::Thread => Key::AssignmentPaneThread,
                 Self::Artifacts => Key::ArtifactsTitle,
                 Self::Add => Key::RoomPaneAdd,
+                Self::Members => Key::RoomMembers,
                 Self::Lead => Key::RoomPaneChoose,
                 Self::Metrics | Self::EntryMetrics(_) => Key::MetricsView,
                 Self::Stop => Key::AssignStopWork,
@@ -284,6 +287,7 @@ impl Details {
         if self.rooms.screen == Some(Screen::Menu) {
             if self.rooms.room.is_some() {
                 body = body
+                    .child(button(Control::Members))
                     .child(button(Control::Lead))
                     .child(button(Control::Metrics));
             }
@@ -301,6 +305,48 @@ impl Details {
                 body = body.child(text(s.title.clone()).role(roles::META).truncate())
             }
             return body.child(button(Control::Confirm));
+        }
+        if self.rooms.screen == Some(Screen::Members) {
+            let lead = self.rooms.room.as_ref().and_then(|room| room.lead_bot);
+            for member in self.rooms.members_page() {
+                let mut parts = vec![
+                    leaf(
+                        "Member face",
+                        faces::FaceLeaf::still(
+                            member.avatar.unwrap_or_default(),
+                            &member.name,
+                            FACE,
+                        ),
+                    )
+                    .decorative(),
+                    text(rooms::participant_label(member, lang))
+                        .named("Member name")
+                        .role(roles::ROW)
+                        .fill()
+                        .truncate(),
+                ];
+                if Some(member.bot_id) == lead {
+                    parts.push(
+                        text(t(lang, Key::RoomPaneLead))
+                            .named("Room lead")
+                            .role(roles::META)
+                            .ink(Ink::Accent),
+                    );
+                }
+                if lang.is_rtl() {
+                    parts.reverse();
+                }
+                body = body.child(
+                    row("Room member")
+                        .id(member_key(member.bot_id))
+                        .gap(Space::S2)
+                        .items_center()
+                        .pad(Space::S2)
+                        .children(parts),
+                );
+            }
+            body = self.pager(body, lang, interaction);
+            return body.child(button(Control::Lead));
         }
         for i in 0..rooms::PAGE {
             if self.rooms.entry(i).is_some() {
@@ -381,7 +427,17 @@ pub(super) struct Header {
     cache: TextCache,
     layout: Option<Layout>,
 }
+fn member_key(id: Uuid) -> Id {
+    Id::model(id.as_u128(), "room-member")
+}
 impl Header {
+    pub(super) fn member_bounds(&self, id: Uuid) -> Option<Rect> {
+        self.layout
+            .as_ref()?
+            .frame
+            .node(member_key(id))
+            .map(|n| n.rect)
+    }
     pub(super) fn invalidate(&mut self) {
         self.layout = None;
     }
@@ -394,6 +450,7 @@ impl Header {
             Control::Retry,
             Control::Artifacts,
             Control::Add,
+            Control::Members,
             Control::Lead,
             Control::Metrics,
             Control::Stop,
@@ -544,8 +601,26 @@ impl Details {
                         .map(|p| (p.avatar.unwrap_or_default(), p.name.clone()))
                         .collect(),
                 },
-            )
-            .decorative();
+            );
+            let face = if self.rooms.room.is_some() && self.rooms.active() && self.session.is_some()
+            {
+                let face = face
+                    .semantic()
+                    .id(Control::Members.id())
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name_text(Control::Members.label(lang));
+                if interaction.focused == Some(Control::Members.id()) {
+                    face.bg(Surface::Selected)
+                } else if interaction.hot == Some(Control::Members.id()) {
+                    face.bg(Surface::Hover)
+                } else {
+                    face
+                }
+            } else {
+                face.decorative()
+            };
             let label = col("Bot identity")
                 .fill()
                 .gap(Space::S1)

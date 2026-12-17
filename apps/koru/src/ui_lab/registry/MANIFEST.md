@@ -255,7 +255,7 @@ batch's counts.
 | domain crate lib.rs public modules | 133 |
 | domain crate modules excluded | 102 |
 | app crates baselined | 5 |
-| app source files | 420 |
+| app source files | 422 |
 | app files baselined | 24 |
 | app modules classified | 321 |
 | app modules excluded | 177 |
@@ -280,7 +280,7 @@ batch's counts.
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2535 |
+| symbols | 2536 |
 | symbols with typed recipes | 27 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
@@ -290,7 +290,7 @@ batch's counts.
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 26 |
-| symbol story: no story yet | 456 |
+| symbol story: no story yet | 457 |
 | symbol story: nonvisual | 1753 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 166 |
@@ -298,7 +298,7 @@ batch's counts.
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2483 |
+| A2UI: not supported | 2484 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -2772,3 +2772,14 @@ history state in `apps/koru/src/bots/queue/history.rs` and its elements
 in `apps/koru/src/bots/queue/elements/history_view.rs`.
 Windows has the Lab stories. Linux and macOS share source and need native
 verification. Neither phone has an adapter. No new A2UI declaration.
+
+## New room
+
+`H-APP-TAB-HOSTS` includes the room form painter beside the roster and
+compact page chat. The two new source entries are `bots/roster/new_room.rs`
+and `bots/roster/new_room/panel.rs`. The form composes `C-CHAT-INBOX`
+rows, text fields, dropdown and action buttons. It has no separate Lab
+story. Open Bots → New room on a workspace with two active Bots, choose
+the second as lead, then inspect Members in the page chat header.
+Escape dismisses the picker and then the form. Windows has the adapter.
+Linux and macOS share the code and need native verification.

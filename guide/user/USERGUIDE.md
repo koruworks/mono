@@ -7256,6 +7256,27 @@ With a notification area, Ctrl-click the main window’s close button to
 hide that window while you keep using the bubble. Closing the last
 ordinary window exits Koru even when the bubble is still on screen.
 
+#### Start a Room
+
+Select **New room** in **Bots → Chats**, the separate Chats window or
+the floating chat list on Windows. Enter the topic and choose two to
+eight Bots. Use **Find bots** to narrow the list. Everyone in the Room
+can read its whole history.
+
+The first Bot you pick is the lead. To choose another, open **Lead** and
+select it. Choose **Create room**. In the main window, select the faces
+in the page chat header or choose **More actions → Members** to see
+who leads and choose another Bot. The separate and floating Chats
+headers list the members and identify the lead. If creation has no
+confirmation, **Retry** checks the same request. Older services that
+cannot create a Room leave **New room** out of the list.
+
+The lead answers first when you don’t name anyone. Select a Bot with
+`@` to ask it directly. After it replies, that Bot answers your next
+unaddressed message. If the Bots pause after four handoffs, open
+**All threads**. There’s one card for the Room under the lead.
+Choose **Continue 4 more rounds** or **Stop here**.
+
 #### Review what needs you
 
 Choose **All threads** at the top of Chats. The number beside **Needs you**

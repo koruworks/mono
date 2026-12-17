@@ -41,6 +41,7 @@ pub(super) enum Screen {
     Trash,
     Page,
     Menu,
+    Members,
     Add,
     Lead,
     Confirm(bool),
@@ -98,6 +99,7 @@ impl State {
             Some(Screen::Trash) => Key::WorkspacesTrash,
             Some(Screen::Page) => Key::PageThreads,
             Some(Screen::Menu) => Key::A11yMoreActions,
+            Some(Screen::Members) => Key::RoomMembers,
             Some(Screen::Add) => Key::RoomPaneAdd,
             Some(Screen::Lead) => Key::RoomPaneChoose,
             Some(Screen::Confirm(true)) => Key::RoomPaneConfirm,
@@ -112,6 +114,20 @@ impl State {
         self.clear();
         self.screen = Some(Screen::Page);
         self.entries = entries;
+    }
+    fn show_members(&mut self) {
+        self.clear();
+        self.screen = Some(Screen::Members);
+    }
+
+    pub(super) fn members_page(&self) -> impl Iterator<Item = &ReferenceParticipant> {
+        self.room
+            .iter()
+            .filter(|_| self.screen == Some(Screen::Members))
+            .flat_map(|r| r.participants.iter())
+            .filter(|p| !p.deleted)
+            .skip(self.offset)
+            .take(PAGE)
     }
     fn clear(&mut self) {
         self.screen = None;
@@ -234,6 +250,9 @@ impl State {
     pub(super) fn pagination(&self) -> (bool, bool) {
         if matches!(self.screen, Some(Screen::Trash)) {
             return (self.previous.len() > 1, self.next.is_some());
+        }
+        if self.screen == Some(Screen::Members) {
+            return (self.offset > 0, self.members() > self.offset + PAGE);
         }
         if self.screen.is_some() {
             return (self.offset > 0, self.entries.len() > self.offset + PAGE);
@@ -397,7 +416,9 @@ impl MainView {
         };
         let mut changed = false;
         if p.session.is_some()
-            && !p.rooms.overlay()
+            && (!p.rooms.overlay()
+                || (!p.rooms.busy()
+                    && matches!(p.rooms.screen, Some(Screen::Members | Screen::Lead))))
             && p.list.is_none()
             && let Some(view) = self.assignment_slot.page.live_mut()
         {
@@ -410,7 +431,17 @@ impl MainView {
                 && let Some(room) = chat.room_info()
                 && Some(room) != p.rooms.room.as_ref()
             {
+                let members_changed = p.rooms.room.as_ref().is_none_or(|prior| {
+                    prior.lead_bot != room.lead_bot || prior.participants != room.participants
+                });
                 p.rooms.room = Some(room.clone());
+                if members_changed && matches!(p.rooms.screen, Some(Screen::Members | Screen::Lead))
+                {
+                    // A changed membership invalidates a lead pick even if
+                    // a Bot now occupies the very same position.
+                    p.rooms.show_members();
+                    p.header.focus = Some(Control::Back);
+                }
                 p.rooms.generation = Uuid::new_v4();
                 p.header.invalidate();
                 changed = true;
@@ -492,7 +523,16 @@ impl MainView {
         };
         let r = &mut p.rooms;
         let id = Uuid::new_v4();
+        let return_to_members =
+            c == Back && matches!(r.screen, Some(Screen::Members | Screen::Lead));
         match c {
+            Members => {
+                if r.room.is_none() || !matches!(r.screen, None | Some(Screen::Menu)) || !r.active()
+                {
+                    return false;
+                }
+                r.show_members();
+            }
             Back => {
                 r.clear();
             }
@@ -570,7 +610,7 @@ impl MainView {
                     .unwrap()
                     .participants
                     .iter()
-                    .filter(|p| p.active)
+                    .filter(|p| p.active && !p.deleted)
                     .map(|p| Entry {
                         id: p.bot_id,
                         label: p.name.clone(),
@@ -643,6 +683,11 @@ impl MainView {
         }
         p.list = None;
         p.update_room_controls();
+        if return_to_members {
+            p.header.focus = Some(Members);
+        } else if c == Members || c == Lead {
+            p.header.focus = Some(Back);
+        }
         true
     }
 }

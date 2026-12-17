@@ -38,6 +38,11 @@ const ANSWER_CAPACITY: usize = 8;
 pub(crate) const SCOPES: &[&str] = &["ai.chat", "bots.manage"];
 
 pub(crate) enum Command {
+    /// The form owns the receiving end. Closing a workspace retires it.
+    CreateRoom {
+        command: Box<koru_api_client::bot_threads::Command>,
+        reply: SyncSender<Result<ChatId, Failure>>,
+    },
     /// **A seen-list call** (2026-11-25): the Bot's lists, one list's items,
     /// or the person's edit of one. Answered by `seq` with the owner's reply.
     Seen {
@@ -572,12 +577,78 @@ impl BotsLink {
     }
 }
 
+fn room_receipt(
+    command: &koru_api_client::bot_threads::Command,
+    response: koru_api_client::bot_threads::Response,
+) -> Result<ChatId, Failure> {
+    use koru_api_client::bot_threads::{Command, Response};
+    match (command, response) {
+        (
+            Command::CreateRoom {
+                id,
+                workspace,
+                bots,
+                lead,
+                ..
+            },
+            Response::RoomChanged { request, room, .. },
+        ) if *id == request
+            && room.room.workspace_id == *workspace
+            && room.lifecycle == "active"
+            && !room.thread.is_nil()
+            && room.room.lead_bot
+                == lead.or_else(|| bots.first().copied()).map(|b| b.as_uuid())
+            && room.room.participants.len() == bots.len()
+            && bots.iter().all(|b| {
+                room.room
+                    .participants
+                    .iter()
+                    .any(|p| p.bot_id == b.as_uuid())
+            }) =>
+        {
+            Ok(ChatId::from_uuid(room.thread))
+        }
+        _ => Err(Failure::Unanswered),
+    }
+}
+
 /// The thread: connect when first asked, answer each command, drop the
 /// client after a failure so the next command connects again.
 fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<Answer>) {
     let mut client: Option<koru_api_client::Client> = None;
     while let Ok(command) = commands.recv() {
         match command {
+            Command::CreateRoom { command, reply } => {
+                if client.is_none() {
+                    match connect_checked(root.as_deref()) {
+                        Ok(connected) => client = Some(connected),
+                        Err(error) => {
+                            use koru_store_core::Code;
+                            let reason = match error.code {
+                                Code::Forbidden | Code::Unauthenticated => {
+                                    Failure::Refused("forbidden".into())
+                                }
+                                Code::SchemaTooNew => Failure::Refused("schema_too_new".into()),
+                                _ => Failure::Unanswered,
+                            };
+                            let _ = reply.try_send(Err(reason));
+                            continue;
+                        }
+                    }
+                }
+                let result = match &client {
+                    Some(connected) => connected
+                        .ai()
+                        .bot_thread(&command)
+                        .map_err(|failure| Failure::of(said(failure.code, failure.retryable)))
+                        .and_then(|response| room_receipt(&command, response)),
+                    None => Err(Failure::Unanswered),
+                };
+                if result == Err(Failure::Unanswered) {
+                    client = None;
+                }
+                let _ = reply.try_send(result);
+            }
             Command::Seen { seq, bot, command } => {
                 if client.is_none() {
                     client = connect(root.as_deref());

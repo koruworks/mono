@@ -84,7 +84,8 @@ impl Chats {
     }
     pub(super) fn voice_press(&self, x: f32, y: f32) -> Option<DictationPress> {
         let (id, _) = self.voice.target?;
-        if self.active != Some(id) || !self.body.contains(x, y) {
+        if self.roster.room_form().is_some() || self.active != Some(id) || !self.body.contains(x, y)
+        {
             return None;
         }
         let mut x = x - self.body.x;

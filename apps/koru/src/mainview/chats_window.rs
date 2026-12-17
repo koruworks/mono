@@ -202,6 +202,8 @@ pub(crate) struct Chats {
     parked: HashMap<Scope, HashMap<ChatId, Visit>>,
     sessions: queue::Sessions,
     selected: Option<BotId>,
+    // A creation receipt can precede the shared Room directory.
+    opening_room: Option<ChatId>,
     roster: BotsRoster,
     active: Option<ChatId>,
     origin: Option<ChatId>,
@@ -258,6 +260,7 @@ impl Chats {
             parked: HashMap::new(),
             sessions: Default::default(),
             selected: None,
+            opening_room: None,
             roster: BotsRoster::default(),
             active: None,
             origin: None,
@@ -335,6 +338,7 @@ impl Chats {
         self.origin = None;
         self.active = None;
         self.selected = None;
+        self.opening_room = None;
         self.outbox.clear();
         self.scope = scope;
         self.focus = Focus::List;
@@ -439,6 +443,7 @@ impl Chats {
     }
     fn select_chat(&mut self, chat: ChatId) -> bool {
         self.selected = None;
+        self.opening_room = None;
         if self.active != Some(chat) {
             self.leave();
             self.active = Some(chat);
@@ -546,6 +551,7 @@ impl Chats {
         self.active_chat().is_some_and(|s| s.open_find())
     }
     fn show_queue(&mut self, open: queue::Open) -> bool {
+        self.opening_room = None;
         let Some(scope) = self.scope else {
             return false;
         };
@@ -726,7 +732,7 @@ impl Chats {
     }
 
     fn requests(&mut self) -> bool {
-        if self.voice.consent.is_some() {
+        if self.voice.consent.is_some() || self.roster.room_form().is_some() {
             return false;
         }
         if self.voice_request() {
@@ -775,7 +781,17 @@ impl Chats {
             return self.show_queue(Default::default());
         }
         if let Some(chat) = self.roster.take_room() {
-            return self.open_room(chat);
+            self.selected = None;
+            self.opening_room = Some(chat);
+        }
+        if self.roster.writes_blocked() {
+            self.opening_room = None;
+        }
+        if let Some(chat) = self.opening_room
+            && self.open_room(chat)
+        {
+            self.opening_room = None;
+            return true;
         }
         if self.roster.take_wants_create() {
             return self.forward(Forward::Create);

@@ -5,6 +5,75 @@ use koru_ai_core::ChatId;
 use koru_ai_core::bots::{BotChatReference, BotId};
 
 #[test]
+fn new_room_requires_the_matching_receipt_home_members_and_lead() {
+    use koru_ai_core::bots::references::{ReferenceParticipant, RoomInfo, RoomThread};
+    use koru_api_client::bot_threads::{Command, Response};
+    use uuid::Uuid;
+    let id = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    let bots = [BotId::mint(), BotId::mint()];
+    let thread = ChatId::new();
+    let command = Command::CreateRoom {
+        id,
+        workspace,
+        title: "Launch".into(),
+        bots: bots.to_vec(),
+        lead: Some(bots[1]),
+    };
+    let mut room = RoomThread {
+        thread: thread.as_uuid(),
+        bot: Some(bots[1].as_uuid()),
+        title: "Launch".into(),
+        revision: 1,
+        lifecycle: "active".into(),
+        settings_revision: Some(1),
+        updated_at_ms: 1,
+        held_by: None,
+        room: RoomInfo {
+            workspace_id: workspace,
+            lead_bot: Some(bots[1].as_uuid()),
+            last_active_bot: None,
+            hop_count: 0,
+            hop_limit: 4,
+            paused_reason: None,
+            pause_target: None,
+            queue_target: None,
+            participants: bots
+                .iter()
+                .rev()
+                .map(|b| ReferenceParticipant {
+                    bot_id: b.as_uuid(),
+                    name: "Bot".into(),
+                    active: true,
+                    deleted: false,
+                    avatar: None,
+                })
+                .collect(),
+        },
+    };
+    let resolve = |request, room: &RoomThread| {
+        room_receipt(
+            &command,
+            Response::RoomChanged {
+                request,
+                room: room.clone(),
+                replayed: true,
+            },
+        )
+    };
+    assert_eq!(resolve(id, &room), Ok(thread));
+    assert_eq!(resolve(Uuid::new_v4(), &room), Err(Failure::Unanswered));
+    room.room.lead_bot = Some(bots[0].as_uuid());
+    assert_eq!(resolve(id, &room), Err(Failure::Unanswered));
+    room.room.lead_bot = Some(bots[1].as_uuid());
+    room.room.workspace_id = Uuid::new_v4();
+    assert_eq!(resolve(id, &room), Err(Failure::Unanswered));
+    room.room.workspace_id = workspace;
+    room.room.participants.pop();
+    assert_eq!(resolve(id, &room), Err(Failure::Unanswered));
+}
+
+#[test]
 fn activity_reader_reaches_requests_after_two_hundred_and_rejects_repeating_cursors() {
     use koru_ai_core::bots::{BotActivity, BotActivityCursor, BotActivityState};
     let bot = BotId::mint();

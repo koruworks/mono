@@ -244,6 +244,101 @@ fn retained_trash_requires_an_explicit_choice_before_delete() {
 }
 
 #[test]
+fn new_room_members_show_the_second_bot_as_lead_and_retire_stale_actions() {
+    use accesskit::Action;
+    let (mut v, _) = container();
+    let (bot, mut summary) = fixture();
+    let mut info = room(&summary);
+    summary.origin = None;
+    let lead = Uuid::new_v4();
+    info.lead_bot = Some(lead);
+    for i in 1..8 {
+        info.participants.push(ReferenceParticipant {
+            bot_id: if i == 1 { lead } else { Uuid::new_v4() },
+            name: format!("Internationalization · مرحبا · member {i}"),
+            avatar: Some(2),
+            active: true,
+            deleted: false,
+        });
+    }
+    summary.participants = info.participants.clone();
+    mount(&mut v, &bot, &summary);
+    let p = v.assignment_slot.current.as_mut().unwrap();
+    p.rooms.room = Some(info);
+    p.header.invalidate();
+    for lang in Lang::ALL {
+        let cx = Shell {
+            window: WindowSlot::from_raw(42),
+            view: ViewSlot::from_raw(3),
+            viewport: v.viewport,
+            lang,
+        };
+        let controls = measure(&mut v, lang);
+        let rect = controls
+            .iter()
+            .find(|(c, _)| *c == Control::Members)
+            .unwrap()
+            .1;
+        let open = v
+            .page_controls_semantics(&cx)
+            .unwrap()
+            .children
+            .into_iter()
+            .find(|n| n.bounds == Some(rect))
+            .unwrap()
+            .occurrence;
+        assert!(v.page_controls_action(open, Action::Click));
+        let first = measure(&mut v, lang);
+        assert!(first.iter().any(|(c, _)| *c == Control::Next));
+        let tree = v.page_controls_semantics(&cx).unwrap();
+        let members = tree
+            .children
+            .iter()
+            .filter(|n| n.role == accesskit::Role::Label)
+            .collect::<Vec<_>>();
+        assert_eq!(members.len(), PAGE);
+        let leads = members
+            .iter()
+            .filter(|n| {
+                n.label
+                    .as_deref()
+                    .unwrap()
+                    .contains(t(lang, Key::RoomPaneLead))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(leads.len(), 1);
+        assert!(leads[0].label.as_deref().unwrap().contains("member 1"));
+        crate::bots::tests::assert_publishable("Members", &[tree]);
+        assert!(!v.page_controls_action(open, Action::Click));
+        assert!(v.run_assignment_control(Control::Next));
+        assert!(
+            measure(&mut v, lang)
+                .iter()
+                .any(|(c, _)| *c == Control::Previous)
+        );
+        assert_eq!(
+            v.assignment_slot
+                .current
+                .as_ref()
+                .unwrap()
+                .rooms
+                .members_page()
+                .count(),
+            PAGE
+        );
+        assert!(v.page_controls_key(
+            &Input::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty()
+        ));
+        assert_eq!(
+            v.assignment_slot.current.as_ref().unwrap().header.focus,
+            Some(Control::Members)
+        );
+    }
+}
+
+#[test]
 fn lead_picker_filters_deletions_and_reversible_holds() {
     let (mut v, _) = container();
     let (bot, summary) = fixture();
@@ -584,6 +679,7 @@ fn room_actions_hold_the_same_unsent_editor_until_it_is_parked() {
     assert!(v.run_assignment_control(Control::ChatMenu));
     let menu = measure(&mut v, Lang::En);
     for c in [
+        Control::Members,
         Control::Lead,
         Control::Metrics,
         Control::Trash,
@@ -591,6 +687,13 @@ fn room_actions_hold_the_same_unsent_editor_until_it_is_parked() {
     ] {
         assert!(menu.iter().any(|(key, _)| *key == c));
     }
+    assert!(v.run_assignment_control(Control::Members));
+    assert!(
+        measure(&mut v, Lang::En)
+            .iter()
+            .any(|(key, _)| *key == Control::Lead)
+    );
+    check(&v);
     assert!(v.run_assignment_control(Control::Lead));
     assert!(v.run_assignment_control(Control::Pick(0)));
     v.assignment_slot.current.as_mut().unwrap().rooms.job = channel(Reply::Changed);

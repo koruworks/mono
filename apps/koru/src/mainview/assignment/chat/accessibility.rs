@@ -93,6 +93,26 @@ impl MainView {
                 node
             })
             .collect();
+        for member in p.rooms.members_page() {
+            if let Some(bounds) = p.header.member_bounds(member.bot_id) {
+                let mut id = Revision::new();
+                id.uuid(p.nonce)
+                    .uuid(p.rooms.generation)
+                    .uuid(member.bot_id);
+                let mut name = rooms::participant_label(member, cx.lang);
+                if p.rooms.room.as_ref().and_then(|r| r.lead_bot) == Some(member.bot_id) {
+                    name.push_str(&format!(" · {}", t(cx.lang, Key::RoomPaneLead)));
+                }
+                children.push(
+                    SemanticNode::new(
+                        cx.instance("room-member", id.finish(), ControlPart::ROOT),
+                        Role::Label,
+                    )
+                    .with_label(name)
+                    .with_bounds(bounds),
+                );
+            }
+        }
         if p.list.is_some() {
             children.extend(self.artifact_semantics(cx, false));
         }

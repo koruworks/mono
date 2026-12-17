@@ -170,6 +170,7 @@ impl Fixture {
                 | Command::ReadLibrary { .. }
                 | Command::Artifacts { .. } => continue,
                 Command::List { .. }
+                | Command::CreateRoom { .. }
                 | Command::Seen { .. }
                 | Command::CreateRoutine { .. }
                 | Command::RoutineStartup { .. }

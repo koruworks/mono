@@ -282,6 +282,9 @@ impl Chats {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if let Some(form) = self.roster.room_form_mut() {
+            return form.key(&mut self.engine, key, text, mods);
+        }
         if let Some(dialog) = self.voice.consent.as_mut() {
             let answer = dialog.key(key);
             return self.consent(answer);
@@ -532,6 +535,9 @@ impl View for Chats {
         }
     }
     fn ime_target(&self) -> Option<ImeTarget> {
+        if let Some(form) = self.roster.room_form() {
+            return form.ime_target();
+        }
         if self.focus != Focus::Chat
             || self.menu.is_some()
             || self.voice.consent.is_some()
@@ -548,6 +554,9 @@ impl View for Chats {
         Some(target)
     }
     fn ime(&mut self, ws: &mut WorkspaceDoc, target: ImeTargetId, event: &Ime) -> bool {
+        if let Some(form) = self.roster.room_form_mut() {
+            return form.ime(&mut self.engine, target, event);
+        }
         self.ime_target().is_some_and(|t| t.id == target)
             && self
                 .body_view_mut()
@@ -555,6 +564,9 @@ impl View for Chats {
     }
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         self.pointer = (x, y);
+        if let Some(form) = self.roster.room_form_mut() {
+            return form.press(&mut self.engine, x, y);
+        }
         if let Some(dialog) = self.voice.consent.as_mut() {
             let answer = dialog.mouse_down(&mut self.engine, self.viewport, x, y);
             return self.consent(answer);
@@ -609,6 +621,9 @@ impl View for Chats {
     }
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
+        if let Some(form) = self.roster.room_form_mut() {
+            return form.hover(&mut self.engine, x, y);
+        }
         if let Some(dialog) = self.voice.consent.as_mut() {
             return dialog.mouse_move(&mut self.engine, self.viewport, x, y);
         }
@@ -637,6 +652,10 @@ impl View for Chats {
         changed || self.header().contains(x, y)
     }
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if let Some(form) = self.roster.room_form_mut() {
+            self.capture = None;
+            return form.release();
+        }
         if self.voice.consent.is_some() {
             return true;
         }
@@ -658,7 +677,7 @@ impl View for Chats {
         self.requests() || handled
     }
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
-        if self.voice.consent.is_some() {
+        if self.voice.consent.is_some() || self.roster.room_form().is_some() {
             return true;
         }
         if !self.compact
@@ -677,7 +696,7 @@ impl View for Chats {
                 .is_some_and(|v| v.mouse_double_click(ws, x - r.x, y - r.y))
     }
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
-        if self.voice.consent.is_some() {
+        if self.voice.consent.is_some() || self.roster.room_form().is_some() {
             return true;
         }
         self.menu = None;
@@ -712,6 +731,10 @@ impl View for Chats {
             MouseScrollDelta::LineDelta(_, y) => y * theme::role::ui().metrics.line_height * 3.,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         };
+        if let Some(form) = self.roster.room_form_mut() {
+            form.scroll(dy);
+            return;
+        }
         let (x, y) = self.pointer;
         if self.panel.floating {
             self.panel.scroll_by(dy);
@@ -728,6 +751,9 @@ impl View for Chats {
         }
     }
     fn cursor_icon(&self) -> CursorIcon {
+        if let Some(form) = self.roster.room_form() {
+            return form.cursor(self.pointer.0, self.pointer.1);
+        }
         if let Some(dialog) = self.voice.consent.as_ref() {
             return dialog.cursor();
         }
@@ -834,7 +860,9 @@ impl View for Chats {
             }
             self.panel.paint(&mut self.engine, scene, root);
         }
-        if let Some(dialog) = self.voice.consent.as_ref() {
+        if let Some(form) = self.roster.room_form_mut() {
+            form.draw(scene, root, &mut self.engine, self.viewport);
+        } else if let Some(dialog) = self.voice.consent.as_ref() {
             dialog.draw(scene, root, &mut self.engine, self.viewport);
         } else if let Some(menu) = &self.menu {
             menu.popup.draw_inspected(
@@ -925,7 +953,10 @@ impl View for Chats {
         &mut self,
         offer: koru_workspace_host::voice_install::VoiceOffer,
     ) -> bool {
-        if self.voice.consent.is_some() || self.active.is_none() {
+        if self.voice.consent.is_some()
+            || self.active.is_none()
+            || self.roster.room_form().is_some()
+        {
             return false;
         }
         let lang = crate::format::lang();

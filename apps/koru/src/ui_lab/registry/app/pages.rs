@@ -600,6 +600,7 @@ pub(super) const RECORDS: &[Entry] = &[
             painter("koru::bots::view::context_library::Surface::profile"),
             painter("koru::bots::roster::BotsRoster::bot_row"),
             painter("koru::bots::roster::BotsRoster::chat_filters"),
+            painter("koru::bots::roster::new_room::RoomForm::draw"),
             painter("koru::bots::queue::QueueView::paint"),
             painter("koru::bots::queue::small::SmallChatView::paint"),
             painter("koru::bubble::Bubble::draw"),

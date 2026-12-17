@@ -163,7 +163,8 @@ impl MainView {
 
     /// Whether the modal dialog stands: the blocker table's question.
     pub(super) fn new_bot_open(&self) -> bool {
-        self.first_bot.dialog.is_some()
+        // Both creation forms use the same exclusive modal layer.
+        self.first_bot.dialog.is_some() || self.explore.bots().room_form().is_some()
     }
 
     /// Act on what a gesture in the modal dialog asked for.
@@ -398,6 +399,9 @@ impl MainView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            return form.key(&mut self.engine, key, text, mods);
+        }
         let Some(dialog) = self.first_bot.dialog.as_mut() else {
             return false;
         };
@@ -409,6 +413,9 @@ impl MainView {
     /// A press while the modal dialog stands: it goes no further, whatever it
     /// landed on.
     pub(super) fn new_bot_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            return form.press(&mut self.engine, x, y);
+        }
         let Some(dialog) = self.first_bot.dialog.as_mut() else {
             return false;
         };
@@ -418,6 +425,9 @@ impl MainView {
     }
 
     pub(super) fn new_bot_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            return form.hover(&mut self.engine, x, y);
+        }
         self.first_bot
             .dialog
             .as_mut()
@@ -425,6 +435,9 @@ impl MainView {
     }
 
     pub(super) fn new_bot_mouse_up(&mut self) -> bool {
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            return form.release();
+        }
         self.first_bot
             .dialog
             .as_mut()
@@ -432,6 +445,9 @@ impl MainView {
     }
 
     pub(super) fn new_bot_scroll(&mut self, dy: f32) -> bool {
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            return form.scroll(dy);
+        }
         self.first_bot
             .dialog
             .as_mut()
@@ -439,11 +455,18 @@ impl MainView {
     }
 
     pub(super) fn new_bot_cursor(&self) -> Option<CursorIcon> {
+        if let Some(form) = self.explore.bots().room_form() {
+            return Some(form.cursor(self.pointer.0, self.pointer.1));
+        }
         let dialog = self.first_bot.dialog.as_ref()?;
         Some(dialog.cursor(self.pointer.0, self.pointer.1))
     }
 
     pub(super) fn draw_new_bot(&mut self, scene: &mut Scene, root: Affine) {
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            form.draw(scene, root, &mut self.engine, self.viewport);
+            return;
+        }
         let Some(mut dialog) = self.first_bot.dialog.take() else {
             return;
         };
@@ -457,6 +480,9 @@ impl MainView {
     /// The modal dialog in full: a dialog named *New bot*, every control under
     /// it by the element that draws it.
     pub(super) fn new_bot_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
+        if let Some(form) = self.explore.bots().room_form() {
+            return form.semantics(cx.window, cx.view);
+        }
         let published = self.first_bot.dialog.as_ref()?.published();
         let root = published.nodes.first()?;
         let children = root
@@ -478,12 +504,18 @@ impl MainView {
 
     /// The control the modal dialog's keyboard is on.
     pub(super) fn new_bot_focus(&self, cx: &Shell) -> Option<Occurrence> {
+        if let Some(form) = self.explore.bots().room_form() {
+            return Some(form.focused(cx.window, cx.view));
+        }
         let dialog = self.first_bot.dialog.as_ref()?;
         Some(occurrence_of(cx, dialog.focus()))
     }
 
     /// Whether a request names the standing modal dialog or one of its controls.
     pub(super) fn new_bot_is_target(&self, target: Occurrence) -> bool {
+        if let Some(form) = self.explore.bots().room_form() {
+            return form.is_target(target);
+        }
         self.first_bot.dialog.is_some() && new_bot_key(target).is_some()
     }
 
@@ -494,6 +526,9 @@ impl MainView {
         action: Action,
         data: Option<&ActionData>,
     ) -> bool {
+        if let Some(form) = self.explore.bots_mut().room_form_mut() {
+            return form.action(&mut self.engine, target, action, data);
+        }
         if !self.new_bot_is_target(target) {
             return false;
         }
@@ -510,6 +545,11 @@ impl MainView {
     /// Fold the first-bot surfaces into the chrome's fingerprint: whether
     /// each is there, and what a client would hear differently.
     pub(super) fn revise_first_bot(&self, rev: &mut Revision) {
+        if let Some(form) = self.explore.bots().room_form() {
+            rev.byte(2);
+            form.revise(rev);
+            return;
+        }
         match &self.first_bot.dialog {
             Some(dialog) => {
                 rev.byte(1);
