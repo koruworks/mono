@@ -3120,6 +3120,43 @@ impl Agent {
         }
     }
 
+    /// Dictation into other apps as this Agent holds it, once the hotkey
+    /// thread has said which chord it got.
+    fn global_dictation_push(&self) -> Option<Push> {
+        let shortcut = match &self.dictation_shortcut {
+            crate::tray::Shortcut::Chord(label) => Some(label.clone()),
+            crate::tray::Shortcut::Absent => None,
+            crate::tray::Shortcut::Unknown => return None,
+        };
+        Some(Push::GlobalDictation {
+            // Only the Windows registrar takes a dictation chord.
+            available: cfg!(windows) && self.machine_input_enabled,
+            start_on_login: self.paths.owns_the_machine(),
+            shortcut,
+        })
+    }
+
+    fn push_global_dictation_to(&mut self, connection: ConnectionId) {
+        if let Some(push) = self.global_dictation_push() {
+            self.push(connection, push);
+        }
+    }
+
+    /// Tell every window what Settings draws for dictation into other apps.
+    ///
+    /// **Said when a registration ends, whether or not the chord moved**: a
+    /// window that asked for a chord another program holds is waiting to hear
+    /// that it was refused.
+    fn broadcast_global_dictation(&mut self) {
+        let Some(push) = self.global_dictation_push() else {
+            return;
+        };
+        let ids: Vec<ConnectionId> = self.connections.iter().map(|c| c.id()).collect();
+        for id in ids {
+            self.push(id, push.clone());
+        }
+    }
+
     /// Tell every window which chord opens Search.
     fn broadcast_shortcut(&mut self) {
         let shortcut = match &self.shortcut {
@@ -4201,6 +4238,7 @@ impl Agent {
                 // answered — a window that connected after registration still
                 // learns it, exactly as it learns the update report.
                 self.push_shortcut_to(connection);
+                self.push_global_dictation_to(connection);
                 // And which agent CLIs are behind, for the reason the update
                 // report is re-sent: the check ran once, possibly hours ago.
                 self.push_agent_clis_to(connection);
@@ -4913,6 +4951,14 @@ impl Agent {
             Push::Shortcut { shortcut } => {
                 format!("shortcut {}", shortcut.as_deref().unwrap_or("none"))
             }
+            Push::GlobalDictation {
+                available,
+                shortcut,
+                ..
+            } => format!(
+                "global-dictation available={available} shortcut={}",
+                shortcut.as_deref().unwrap_or("none")
+            ),
             Push::Quitting => "quitting".to_string(),
             Push::NotificationArea { present } => format!("notification_area present={present}"),
         };
@@ -7587,6 +7633,7 @@ impl WindowApp for Agent {
                     Some(label) => crate::tray::Shortcut::Chord(label),
                     None => crate::tray::Shortcut::Absent,
                 };
+                self.broadcast_global_dictation();
                 false
             }
             AgentEvent::DictationHotkeyPrepared {
@@ -7628,6 +7675,11 @@ impl WindowApp for Agent {
                     Some(label) => crate::tray::Shortcut::Chord(label),
                     None => crate::tray::Shortcut::Absent,
                 };
+                // A chord that was taken is still settling; one that was
+                // refused has ended here.
+                if !prepared {
+                    self.broadcast_global_dictation();
+                }
                 false
             }
             AgentEvent::DictationHotkeySettled { generation, active } => {
@@ -7640,6 +7692,7 @@ impl WindowApp for Agent {
                     None => crate::tray::Shortcut::Absent,
                 };
                 self.apply_global_dictation_settings();
+                self.broadcast_global_dictation();
                 false
             }
             AgentEvent::NotificationArea { present } => {

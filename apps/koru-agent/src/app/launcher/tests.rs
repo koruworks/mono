@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use koru_agent_wire::{FromAgent, Request};
+use koru_window::WindowApp as _;
 
 use super::*;
 use crate::Paths;
 use crate::app::shell_launch_arguments;
 use crate::connection::Connection;
+use crate::event::AgentEvent;
 
 fn agent() -> Agent {
     Agent::new(
@@ -613,4 +615,48 @@ fn voice_settings_with_no_window_wait_for_one() {
     assert_eq!(settings_pages(&first), ["voice"]);
     let second = window(&mut agent, 2, home());
     assert_eq!(settings_pages(&second), Vec::<String>::new());
+}
+
+/// What a window was told about dictation into other apps.
+fn dictation_chords(queue: &std::sync::mpsc::Receiver<FromAgent>) -> Vec<Option<String>> {
+    pushed(queue)
+        .into_iter()
+        .filter_map(|push| match push {
+            Push::GlobalDictation { shortcut, .. } => Some(shortcut),
+            _ => None,
+        })
+        .collect()
+}
+
+/// **Settings draws the chord from what the Agent says**, so it is said to the
+/// windows that are open when a registration ends, to one that opens later,
+/// and again when a chord was refused: the window that asked is waiting.
+#[test]
+fn every_window_is_told_which_dictation_chord_the_system_gave() {
+    let mut agent = agent();
+    let early = window(&mut agent, 1, home());
+    assert_eq!(dictation_chords(&early), [], "nothing is known yet");
+
+    agent.wake(AgentEvent::HotkeyRegistered {
+        action: crate::hotkey::Action::Dictation,
+        shortcut: Some("Ctrl+Alt+D".into()),
+    });
+    assert_eq!(dictation_chords(&early), [Some("Ctrl+Alt+D".to_owned())]);
+
+    let late = window(&mut agent, 2, home());
+    assert_eq!(dictation_chords(&late), [Some("Ctrl+Alt+D".to_owned())]);
+
+    // A chord wanted from Settings that another program holds.
+    agent.hotkey_preparing = Some((7, "Ctrl+Shift+M".into()));
+    agent.wake(AgentEvent::DictationHotkeyPrepared {
+        generation: 7,
+        requested: "Ctrl+Shift+M".into(),
+        active: Some("Ctrl+Alt+D".into()),
+        prepared: false,
+    });
+    assert_eq!(
+        dictation_chords(&early),
+        [Some("Ctrl+Alt+D".to_owned())],
+        "refused, and said so with the chord still held"
+    );
 }

@@ -102,6 +102,8 @@ pub struct SettingsView {
     overlay_version: u64,
     /// `spelling::prefs_version` when the spelling switch/language was last read.
     spelling_prefs_version: u64,
+    /// `global_dictation::said` when dictation into other apps was last read.
+    other_apps_said: u64,
     app_menu_read: Option<std::sync::mpsc::Receiver<crate::app_menu::Outcome>>,
     /// *Text in pictures and PDFs* (OCR Plan 2.5): the thread that asks the
     /// Store, the state it last answered, and when it was last asked — a
@@ -188,6 +190,7 @@ impl SettingsView {
             dictionary_version: 0,
             overlay_version: 0,
             spelling_prefs_version: 0,
+            other_apps_said: 0,
             app_menu_read: koru_autostart::app_menu::SUPPORTED.then(crate::app_menu::read),
             reader: None,
             reader_state: None,
@@ -915,6 +918,13 @@ impl View for SettingsView {
         if downloaded {
             self.push_spelling_preferences();
         }
+        // The Agent said again what it holds for dictation into other apps.
+        let said = crate::global_dictation::said();
+        let other_apps = said != self.other_apps_said;
+        if other_apps {
+            self.other_apps_said = said;
+            self.surface.set_other_apps(crate::global_dictation::get());
+        }
         // The Terminal section's link, and the liveness the read-only state
         // reads off it. Never blocks: a `try_recv` and a clock comparison.
         let app_menu = self
@@ -940,7 +950,7 @@ impl View for SettingsView {
         // What this page shows is what open terminals should draw — a press
         // here reaches them now, not after the authority's round trip.
         crate::terminal_prefs::adopt(self.surface.terminal());
-        polled || downloaded || app_menu_changed || reader_moved || manage_changed
+        polled || downloaded || other_apps || app_menu_changed || reader_moved || manage_changed
     }
 
     fn dictation_refused(&mut self, refusal: koru_dictation::Refusal) -> bool {

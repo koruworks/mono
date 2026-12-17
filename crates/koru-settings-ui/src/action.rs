@@ -14,9 +14,9 @@
 use koru_draw::theme::FontChoice;
 use koru_settings::{
     CaretColorChoice, CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice,
-    DictationGesture, DictationInput, DictationLanguage, DictationTier, FontFamily, IconPackChoice,
-    LanguageChoice, ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight,
-    TerminalCursorWidth, ThemeChoice, ViewModeChoice,
+    DictationGesture, DictationInput, DictationLanguage, DictationShortcut, DictationTier,
+    FontFamily, IconPackChoice, LanguageChoice, ScrollSpeedChoice, TerminalCursorBlink,
+    TerminalCursorHeight, TerminalCursorWidth, ThemeChoice, ViewModeChoice,
 };
 
 /// Which of the five font roles a chip belongs to.
@@ -144,6 +144,11 @@ pub(crate) enum Action {
     VoiceInput(DictationInput),
     VoiceTier(DictationTier),
     VoiceGesture(DictationGesture),
+    /// Dictation into other apps, on or off.
+    GlobalDictation(bool),
+    /// The chord wanted for it. The Koru Agent registers it, or says that
+    /// another program holds it.
+    GlobalDictationShortcut(DictationShortcut),
     SpellcheckEnabled(bool),
     SpellcheckLanguage(LanguageChoice),
     /// *Link previews*: the value the switch moves to.

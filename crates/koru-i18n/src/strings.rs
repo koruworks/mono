@@ -817,6 +817,10 @@ pub enum Key {
     SettingsGlobal,
     SettingsTerminal,
     SettingsStartOnLogin,
+    SettingsVoiceOtherApps,
+    SettingsVoiceDictateOtherApps,
+    SettingsVoiceShortcutTakenUsing,
+    SettingsVoiceShortcutTaken,
     /// Linux only: the switch that adds Koru's entry to the desktop's app menu.
     SettingsShowInAppMenu,
     SettingsShowInAppMenuHint,
@@ -6393,7 +6397,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4719] = [
+    pub const ALL: [Key; 4723] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7026,6 +7030,10 @@ impl Key {
         Key::SettingsGlobal,
         Key::SettingsTerminal,
         Key::SettingsStartOnLogin,
+        Key::SettingsVoiceOtherApps,
+        Key::SettingsVoiceDictateOtherApps,
+        Key::SettingsVoiceShortcutTakenUsing,
+        Key::SettingsVoiceShortcutTaken,
         Key::SettingsShowInAppMenu,
         Key::SettingsShowInAppMenuHint,
         Key::WelcomeAppMenu,
@@ -16284,6 +16292,10 @@ pub const ROWS: &[Row] = &[
     Row { key: Key::SettingsGlobal, en: "Global", es: "General", pt_br: "Geral", de: "Allgemein", fr: "Général", ar: "عام", zh_hans: "通用", ja: "全般" },
     Row { key: Key::SettingsTerminal, en: "Terminal", es: "Terminal", pt_br: "Terminal", de: "Terminal", fr: "Terminal", ar: "الطرفية", zh_hans: "终端", ja: "ターミナル" },
     Row { key: Key::SettingsStartOnLogin, en: "Start Koru when you log in", es: "Iniciar Koru al iniciar sesión", pt_br: "Iniciar o Koru ao entrar", de: "Koru bei der Anmeldung starten", fr: "Lancer Koru à l'ouverture de session", ar: "تشغيل Koru عند تسجيل الدخول", zh_hans: "登录时启动 Koru", ja: "ログイン時に Koru を起動" },
+    Row { key: Key::SettingsVoiceOtherApps, en: "Other apps", es: "Otras aplicaciones", pt_br: "Outros aplicativos", de: "Andere Apps", fr: "Autres applications", ar: "التطبيقات الأخرى", zh_hans: "其他应用", ja: "ほかのアプリ" },
+    Row { key: Key::SettingsVoiceDictateOtherApps, en: "Dictate into other apps", es: "Dictar en otras aplicaciones", pt_br: "Ditar em outros aplicativos", de: "In andere Apps diktieren", fr: "Dicter dans d’autres applications", ar: "الإملاء في التطبيقات الأخرى", zh_hans: "在其他应用中听写", ja: "ほかのアプリに音声入力" },
+    Row { key: Key::SettingsVoiceShortcutTakenUsing, en: "{} is already used by another app. Koru is using {}.", es: "Otra aplicación ya usa {}. Koru está usando {}.", pt_br: "Outro aplicativo já usa {}. O Koru está usando {}.", de: "{} wird bereits von einer anderen App verwendet. Koru verwendet {}.", fr: "{} est déjà utilisé par une autre application. Koru utilise {}.", ar: "يستخدم تطبيق آخر الاختصار \u{2068}{}\u{2069} بالفعل. يستخدم Koru الاختصار \u{2068}{}\u{2069}.", zh_hans: "{} 已被其他应用占用。Koru 正在使用 {}。", ja: "{} はほかのアプリで使われています。Koru は {} を使っています。" },
+    Row { key: Key::SettingsVoiceShortcutTaken, en: "{} is already used by another app, so there is no shortcut. Choose another.", es: "Otra aplicación ya usa {}, así que no hay atajo. Elige otro.", pt_br: "Outro aplicativo já usa {}, então não há atalho. Escolha outro.", de: "{} wird bereits von einer anderen App verwendet, daher gibt es kein Tastenkürzel. Wählen Sie ein anderes.", fr: "{} est déjà utilisé par une autre application : il n’y a donc pas de raccourci. Choisissez-en un autre.", ar: "يستخدم تطبيق آخر الاختصار \u{2068}{}\u{2069} بالفعل، لذا لا يوجد اختصار. اختر اختصارًا آخر.", zh_hans: "{} 已被其他应用占用，因此没有快捷键。请另选一个。", ja: "{} はほかのアプリで使われているため、ショートカットがありません。別のものを選んでください。" },
     Row { key: Key::SettingsShowInAppMenu, en: "Show Koru in the app menu", es: "Mostrar Koru en el menú de aplicaciones", pt_br: "Mostrar o Koru no menu de aplicativos", de: "Koru im Anwendungsmenü anzeigen", fr: "Afficher Koru dans le menu des applications", ar: "إظهار Koru في قائمة التطبيقات", zh_hans: "在应用菜单中显示 Koru", ja: "アプリメニューに Koru を表示" },
     Row { key: Key::SettingsShowInAppMenuHint, en: "Adds Koru to your desktop's app list, with its own icon in the dock.", es: "Añade Koru a la lista de aplicaciones del escritorio, con su propio icono en el dock.", pt_br: "Adiciona o Koru à lista de aplicativos da área de trabalho, com seu próprio ícone no dock.", de: "Fügt Koru der App-Liste Ihres Desktops hinzu, mit eigenem Symbol im Dock.", fr: "Ajoute Koru à la liste des applications de votre bureau, avec sa propre icône dans le dock.", ar: "يضيف Koru إلى قائمة التطبيقات في سطح المكتب، مع أيقونته الخاصة في شريط التطبيقات.", zh_hans: "将 Koru 添加到桌面的应用列表，并在程序坞中显示其图标。", ja: "デスクトップのアプリ一覧に Koru を追加し、ドックに専用のアイコンを表示します。" },
     Row { key: Key::WelcomeAppMenu, en: "Add Koru to your app menu", es: "Añadir Koru al menú de aplicaciones", pt_br: "Adicionar o Koru ao menu de aplicativos", de: "Koru zum Anwendungsmenü hinzufügen", fr: "Ajouter Koru au menu des applications", ar: "إضافة Koru إلى قائمة التطبيقات", zh_hans: "将 Koru 添加到应用菜单", ja: "Koru をアプリメニューに追加" },

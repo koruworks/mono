@@ -114,6 +114,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/format.rs"),
     ),
     (
+        "apps/koru/src/global_dictation.rs",
+        include_str!("../../../../../../../apps/koru/src/global_dictation.rs"),
+    ),
+    (
         "apps/koru/src/input_engine.rs",
         include_str!("../../../../../../../apps/koru/src/input_engine.rs"),
     ),
@@ -1815,6 +1819,10 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "format",
                 Module::Excluded("support: the display language and date and size wording"),
+            ),
+            (
+                "global_dictation",
+                Module::Excluded("data: what the Agent last said about dictation into other apps"),
             ),
             (
                 "input_engine",

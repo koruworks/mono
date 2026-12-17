@@ -41,6 +41,7 @@ mod diff;
 mod dock_button;
 mod feedback;
 mod format;
+mod global_dictation;
 mod input_engine;
 mod leaf;
 pub(crate) mod mainview;

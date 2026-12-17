@@ -152,7 +152,7 @@ impl PageId {
                 "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary link links preview previews web url chat reply replies ip privacy"
             }
             Self::Voice => {
-                "voice dictation microphone mic audio usb input speech model quality shortcut consent language"
+                "voice dictation microphone mic audio usb input speech model quality shortcut consent language other apps global anywhere"
             }
             Self::Reminders => {
                 "reminder notification notifications sound tone week day end of day deliver test"
@@ -221,6 +221,8 @@ impl PageId {
                 Key::SettingsQuality,
                 Key::VoiceGlobalShortcut,
                 Key::SettingsConsent,
+                Key::SettingsVoiceOtherApps,
+                Key::SettingsVoiceDictateOtherApps,
             ],
             Self::Reminders => &[
                 Key::ReminderTitle,

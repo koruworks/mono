@@ -2206,6 +2206,24 @@ impl AgentLink {
                             shortcut_dirty.store(true, Ordering::Release);
                             let _ = wake_the_loop(&wake);
                         }
+                        // Kept for the process: Settings draws dictation
+                        // into other apps from the last one.
+                        FromAgent::Push {
+                            body:
+                                Push::GlobalDictation {
+                                    available,
+                                    start_on_login,
+                                    shortcut,
+                                },
+                        } => {
+                            crate::global_dictation::set(available.then_some(
+                                koru_settings_ui::OtherApps {
+                                    start_on_login,
+                                    shortcut,
+                                },
+                            ));
+                            let _ = wake_the_loop(&wake);
+                        }
                         // Stored like the update report: the cards are a
                         // function of the last one.
                         FromAgent::Push {
@@ -3127,6 +3145,8 @@ fn translate(push: Push) -> Option<FromTheAgent> {
         // Stored by the reader (like `Pairing`), not queued — the chord is
         // something the taskbar draws from, never an instruction to act on.
         Push::Shortcut { .. } => None,
+        // Kept by the reader for Settings; see `crate::global_dictation`.
+        Push::GlobalDictation { .. } => None,
         // Stored by the reader, like the update report: the cards draw from it.
         Push::AgentClis { .. } => None,
         // Remembered by the reader for the end of the stream; nothing for the

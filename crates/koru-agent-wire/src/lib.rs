@@ -261,6 +261,8 @@ use serde::{Deserialize, Serialize};
 /// answered in two steps by [`Request::AckLauncherIntent`], and
 /// [`Push::ClearRecents`]. A 52 window could not read the push, and would never
 /// answer it, so what somebody typed would go nowhere; the handshake refuses it.
+/// It also adds [`Push::GlobalDictation`], so Settings can draw dictation into
+/// other apps.
 pub const PROTOCOL_VERSION: u32 = 53;
 
 /// The frame version the agent's stream stamps, handed to `koru_ipc::frame`.
@@ -1218,6 +1220,25 @@ pub enum Push {
     /// answer is known once, shortly after the agent starts, and a window that
     /// connects later would otherwise never learn it.
     Shortcut {
+        shortcut: Option<String>,
+    },
+    /// **Dictation into other apps, as this Agent holds it**, so that Settings
+    /// in a Koru window can draw its rows.
+    ///
+    /// The switch and the wanted chord are settings, and a window reads and
+    /// writes those through the settings authority. What only the Agent knows
+    /// is here: whether it takes machine-wide input at all (`available`),
+    /// whether switching dictation on for the first time may also start the
+    /// Agent at sign-in (`start_on_login`: not for an Agent on an explicit
+    /// root), and the chord the system actually gave it, which is not the
+    /// wanted one when another program holds that.
+    ///
+    /// **Pushed like [`Shortcut`](Self::Shortcut)**: on every `Hello` once the
+    /// answer is known, and again whenever a registration ends, taken or
+    /// refused.
+    GlobalDictation {
+        available: bool,
+        start_on_login: bool,
         shortcut: Option<String>,
     },
     /// **The Agent is stopping because a person asked it to** — the tray's

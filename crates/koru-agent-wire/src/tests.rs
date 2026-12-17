@@ -169,6 +169,14 @@ fn the_tag_names_are_stable_snake_case() {
         })
         .contains(r#""kind":"shortcut""#)
     );
+    assert!(
+        json(&Push::GlobalDictation {
+            available: true,
+            start_on_login: false,
+            shortcut: None,
+        })
+        .contains(r#""kind":"global_dictation""#)
+    );
     assert!(json(&Push::Quitting).contains(r#""kind":"quitting""#));
     assert_eq!(
         json(&Push::NotificationArea { present: true }),
@@ -407,6 +415,20 @@ fn every_message_round_trips() {
     ] {
         let pushed = FromAgent::Push {
             body: Push::ShowSession { session },
+        };
+        assert_eq!(
+            serde_json::from_str::<FromAgent>(&json(&pushed)).unwrap(),
+            pushed
+        );
+    }
+
+    for shortcut in [Some("Ctrl+Alt+D".to_owned()), None] {
+        let pushed = FromAgent::Push {
+            body: Push::GlobalDictation {
+                available: shortcut.is_some(),
+                start_on_login: true,
+                shortcut,
+            },
         };
         assert_eq!(
             serde_json::from_str::<FromAgent>(&json(&pushed)).unwrap(),
