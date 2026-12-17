@@ -71,9 +71,7 @@ fn directed_create_rechecks_limits_and_current_scope_at_lease() {
                 Reach::Workspace
             },
         };
-        f.db.connection
-            .execute("UPDATE bots SET scope='profile'", [])
-            .unwrap();
+        crate::person::tests::switch(&mut f.db, f.worker.bot, true);
         f.db.connection
             .execute("UPDATE turns SET details=?1", [encode(&t).unwrap()])
             .unwrap();
@@ -97,9 +95,7 @@ fn directed_create_rechecks_limits_and_current_scope_at_lease() {
         let first = result.unwrap();
         let leased = f.leased();
         assert_eq!(leased.store.workspace, b);
-        f.db.connection
-            .execute("UPDATE bots SET scope='workspace'", [])
-            .unwrap();
+        crate::person::tests::switch(&mut f.db, f.worker.bot, false);
         let outcome = f.db.acquire_operation(
             f.boundary,
             Uuid::new_v4(),

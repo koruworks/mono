@@ -74,11 +74,12 @@ impl BotView {
             ),
         )
         .decorative();
-        let label = koru_i18n::fill(t(self.lang, Words::BotsConversationsA11y), &[&facts.name]);
+        let name = self.marked_name(&facts.name);
+        let label = koru_i18n::fill(t(self.lang, Words::BotsConversationsA11y), &[&name]);
         koru_chats_ui::inbox::name_chip(
             CONVERSATIONS_BUTTON,
             face,
-            &facts.name,
+            &name,
             label,
             self.chat_context_visible || self.list_covers(),
             self.lang.is_rtl(),

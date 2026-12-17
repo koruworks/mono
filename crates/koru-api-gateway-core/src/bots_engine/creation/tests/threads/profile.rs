@@ -71,7 +71,7 @@ fn profile_opt_in_uses_live_gateway_placements_only_and_rechecks_on_each_read() 
         seen.lock().unwrap().push(request.profile.clone());
         actual(request)
     });
-    assert!(!ENGINE_CAPABILITIES.contains(&SCOPE_CAPABILITY));
+    assert!(ENGINE_CAPABILITIES.contains(&SCOPE_CAPABILITY));
     let old = json!({"command":"list","workspace":home});
     let command: BotCommand = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&command).unwrap(), old);
@@ -194,4 +194,75 @@ fn public_reads_refuse_injected_profile_workspaces_and_omit_default_options() {
     .unwrap();
     raw["profile"] = forged;
     assert!(serde_json::from_value::<person::Command>(raw).is_err());
+}
+
+#[test]
+fn switch_global_and_back_changes_current_and_legacy_lists_only_where_eligible() {
+    let mut f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap();
+    let (home, here, other) = (f.store.home, WorkspaceId::new(), WorkspaceId::new());
+    let (profile, foreign) = (f.store.profile, ProfileId::new());
+    let store = Arc::new(Live {
+        owner: f.store.owner,
+        placements: Mutex::new(BTreeMap::from([
+            (home, profile),
+            (here, profile),
+            (other, foreign),
+        ])),
+    });
+    f.gateway.authority = store.clone();
+    let roster = |workspace, include_global| {
+        let BotResponse::List { bots } = f
+            .gateway
+            .window_command(BotCommand::List {
+                workspace,
+                include_global,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        bots
+    };
+    let set = |scope, expected_revision| BotCommand::SetScope {
+        request_id: koru_ai_core::bots::BotRequestId::mint(),
+        bot_id: bot.id,
+        workspace: home,
+        profile,
+        expected_revision,
+        scope,
+    };
+    let on = set(BotScope::Profile, bot.revision);
+    let BotResponse::Bot { bot: wide } = f.gateway.window_command(on.clone()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(wide.summary.as_ref().unwrap().scope, BotScope::Profile);
+    assert_eq!(wide.home_workspace, home);
+    assert_eq!(wide.policy_revision, bot.policy_revision);
+    assert_eq!(wide.revision, bot.revision + 1);
+    assert_eq!(roster(home, false).len(), 1);
+    assert_eq!(roster(home, true).len(), 1);
+    assert!(roster(here, false).is_empty());
+    assert!(roster(other, true).is_empty());
+    assert_eq!(roster(here, true)[0].id, bot.id);
+    store.placements.lock().unwrap().insert(home, foreign);
+    assert_eq!(
+        f.gateway.window_command(on.clone()).err(),
+        Some(Error::NotAllowed)
+    );
+    assert!(roster(here, true).is_empty());
+    store.placements.lock().unwrap().insert(home, profile);
+    let off = set(BotScope::Workspace, wide.revision);
+    let BotResponse::Bot { bot: local } = f.gateway.window_command(off).unwrap() else {
+        panic!()
+    };
+    assert!(roster(here, true).is_empty());
+    assert_eq!(local.summary.as_ref().unwrap().scope, BotScope::Workspace);
+    let BotResponse::Bot { bot: replay } = f.gateway.window_command(on).unwrap() else {
+        panic!()
+    };
+    assert_eq!(replay.revision, local.revision);
+    assert_eq!(replay.summary.as_ref().unwrap().scope, BotScope::Workspace);
 }

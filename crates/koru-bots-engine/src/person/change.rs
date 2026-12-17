@@ -75,6 +75,29 @@ pub(super) fn authorize(
     profile: Option<&ProfileWorkspaces>,
 ) -> Result<(), Error> {
     match action {
+        Change::SetScope {
+            bot,
+            workspace,
+            profile: expected,
+            ..
+        } => {
+            owner(c, who, *bot)?;
+            let proof = profile.ok_or(Error::NotAllowed)?;
+            if who.sender != format!("person:{}", who.owner)
+                || proof.workspace != *workspace
+                || proof.profile != *expected
+            {
+                return Err(Error::NotAllowed);
+            }
+            proof.selection(&who.owner)?;
+            let eligible:bool=c.query_row(
+                "SELECT lifecycle='active' AND json_extract(CAST(access AS TEXT),'$.workspace')=?2 FROM bots WHERE id=?1",
+                params![bot.to_string(), workspace.to_string()],|row|row.get(0))?;
+            if !eligible {
+                return Err(Error::NotAllowed);
+            }
+            Ok(())
+        }
         Change::CreateRoom {
             workspace,
             bots,
@@ -217,6 +240,26 @@ pub(super) fn apply_scoped(
         });
     }
     let answer = match action {
+        Change::SetScope {
+            bot,
+            revision: expected,
+            scope,
+            ..
+        } => {
+            let next = match scope {
+                koru_ai_core::bots::BotScope::Workspace => "workspace",
+                koru_ai_core::bots::BotScope::Profile => "profile",
+            };
+            // The existing change trigger publishes the new roster revision.
+            // Captured policies, pending requests and home are left intact.
+            let affected = tx.execute(
+                "UPDATE bots SET scope=?2,revision=revision+1,updated_at_ms=?3 WHERE id=?1 AND revision=?4",
+                params![bot.to_string(), next, now, expected])?;
+            if affected != 1 {
+                return Err(Error::RevisionConflict);
+            }
+            serde_json::json!({"bot":bot,"scope":scope})
+        }
         Change::Create { bot, definition: d } => {
             let reserved: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM creations WHERE bot=?1)",
@@ -731,6 +774,15 @@ pub(super) fn apply_scoped(
         )?;
     }
     tx.commit()?;
+    if let Change::SetScope {
+        bot,
+        workspace,
+        scope,
+        ..
+    } = action
+    {
+        tracing::info!(target:"koru_bots::scope", %command,%bot,%workspace,?scope,"Bot availability changed");
+    }
     if let Change::CreateRoom {
         workspace, bots, ..
     } = action

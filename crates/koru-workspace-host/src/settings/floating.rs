@@ -19,6 +19,13 @@ pub enum FloatingWindow {
 }
 
 impl FloatingWindow {
+    pub(crate) fn item_in(self, current: WorkspaceId) -> Option<Uuid> {
+        match self {
+            Self::Item { workspace, id } if workspace.is_none_or(|ws| ws == current) => Some(id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn workspace(self) -> Option<WorkspaceId> {
         match self {
             Self::Support => None,
@@ -78,6 +85,55 @@ impl FloatingWindow {
 }
 
 impl Settings {
+    /// Carry a personal icon's last place through a scope change, without
+    /// making another pin at the workspace where the change was observed.
+    pub(crate) fn pin_item(
+        &mut self,
+        id: Uuid,
+        home: WorkspaceId,
+        profile: bool,
+    ) -> FloatingWindow {
+        let item = FloatingWindow::Item {
+            workspace: (!profile).then_some(home),
+            id,
+        };
+        let old = self
+            .floating_items
+            .iter()
+            .copied()
+            .find(|key| matches!(key, FloatingWindow::Item { id: other, .. } if *other == id))
+            .unwrap_or(FloatingWindow::Item {
+                workspace: profile.then_some(home),
+                id,
+            });
+        if old != item {
+            let moved = self.floating_items.remove(&old);
+            if let Some(at) = self.floating_places.remove(&old)
+                && (moved || !self.floating_places.contains_key(&item))
+            {
+                self.floating_places.insert(item, at);
+            }
+        }
+        if profile {
+            self.floating_homes.insert(id, home);
+        } else {
+            self.floating_homes.remove(&id);
+        }
+        self.floating_items.insert(item);
+        item
+    }
+
+    pub(crate) fn unpin_item(&mut self, item: FloatingWindow, forget: bool) {
+        if self.floating_items.remove(&item)
+            && let FloatingWindow::Item { id, .. } = item
+        {
+            self.floating_homes.remove(&id);
+            if forget {
+                self.floating_places.remove(&item);
+            }
+        }
+    }
+
     pub(crate) fn choose_workspace_float(
         &mut self,
         workspace: WorkspaceId,

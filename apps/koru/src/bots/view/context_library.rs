@@ -107,7 +107,7 @@ impl BotView {
             instance: self.context_instance,
             revision: bot.revision,
             bot: bot.id,
-            name: bot.config.name.clone(),
+            name: self.marked_name(&bot.config.name),
             avatar: bot.avatar(),
             lang: self.lang,
             pages: Vec::new(),

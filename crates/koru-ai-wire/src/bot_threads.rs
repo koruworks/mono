@@ -439,6 +439,9 @@ pub struct Message {
     /// Absent on older services and for handovers, notes or stopped output.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub published_reply: bool,
+    /// Recorded request origin for the person looking at the transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<koru_ai_core::WorkspaceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_info: Option<ReferenceParticipant>,
     pub id: Uuid,

@@ -71,7 +71,7 @@ impl Ask {
             let len = boundaries_ms.len();
             let routine::Response::HistoryDays { month } =
                 api.routine(&routine::Command::HistoryDays(HistoryDays {
-                    include_global: false,
+                    include_global: self.stamp.membership.is_some(),
                     workspace,
                     boundaries_ms,
                 }))?
@@ -89,7 +89,7 @@ impl Ask {
         for (section, cursor) in self.sections {
             let routine::Response::Handled { page } = api.routine(&routine::Command::Handled(
                 koru_ai_core::bots::queue::Handled {
-                    include_global: false,
+                    include_global: self.stamp.membership.is_some(),
                     workspace,
                     start_ms: self.start_ms,
                     end_ms: self.end_ms,

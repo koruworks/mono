@@ -98,7 +98,12 @@ struct Service {
 
 impl Service {
     fn stamp(&self) -> Stamp {
-        self.clock.stamp.unwrap()
+        // The global service signal has no workspace. A scoped read adds
+        // the live membership tag to every result, including mark pages.
+        Stamp {
+            membership: self.clock.features.scope.then_some(Uuid::from_u128(101)),
+            ..self.clock.stamp.unwrap()
+        }
     }
 
     fn advance(&mut self) {
@@ -208,6 +213,7 @@ impl Reader for Service {
     }
 
     fn marks(&mut self, ask: Marks) -> Result<MarksPage, Problem> {
+        assert_eq!(ask.include_global, self.clock.features.scope);
         self.requests.push(ask.clone());
         if self.failures > 0 {
             self.failures -= 1;
@@ -337,6 +343,31 @@ impl Fixture {
         assert_eq!(self.book().held(), Some(self.service.marks.len()));
         listener
     }
+}
+
+#[test]
+fn profile_reads_require_the_complete_matching_membership_stamp() {
+    let mut f = Fixture::new(1);
+    let boot = f.service.stamp().engine_boot.to_string();
+    let clock = Clock::decode(
+        Some(&boot),
+        Some(17),
+        &[
+            koru_api_client::QUEUE_CAPABILITY.into(),
+            koru_api_client::SCOPE_CAPABILITY.into(),
+            koru_api_client::THREADS_CAPABILITY.into(),
+        ],
+    )
+    .unwrap();
+    assert!(clock.features.scope);
+    f.service.clock = clock;
+    let mut snapshot = f.service.summary(f.scope, clock, true).unwrap();
+    assert!(clock.matches(&snapshot, true));
+    snapshot.progress.as_mut().unwrap().stamp.membership = Some(Uuid::new_v4());
+    assert!(!clock.matches(&snapshot, true));
+    snapshot.progress = None;
+    snapshot.waiting.as_mut().unwrap().stamp.membership = None;
+    assert!(!clock.matches(&snapshot, false));
 }
 
 #[test]
@@ -1701,4 +1732,162 @@ fn personal_fast_workspace_round_trip_during_marks_preserves_only_the_wake() {
     icon.borrow_mut().collect_fixture(true, true);
     icon.borrow_mut().collect_fixture(true, false);
     assert_eq!(f.book().held(), None);
+}
+
+#[test]
+fn profile_item_scope_changes_reach_both_windows_without_a_second_reader() {
+    use koru_ai_core::bots::{BotScope, BotSummary};
+    let mut f = Fixture::new(2);
+    f.service.clock.features.scope = true;
+    let mut icons = f.icons(1);
+    let mut item = icons.pop().unwrap();
+    let mut other = Bubble::new(f.scope);
+    other.connect_fixture(f.list());
+    let home = koru_core::WorkspaceId::from_uuid(f.scope.workspace.as_uuid());
+    let id = A.unwrap();
+    f.step();
+    other.collect_fixture(true, false);
+    for global in [true, false, true] {
+        let before = f.service.summaries.len();
+        f.service.bots[0].summary = Some(BotSummary {
+            scope: if global {
+                BotScope::Profile
+            } else {
+                BotScope::Workspace
+            },
+            ..Default::default()
+        });
+        f.changed();
+        item.collect_fixture(true, false);
+        assert_eq!(item.floating_item_scope(), Some((home, global)));
+        item.set_profile_item(global.then_some(home));
+        item.assert_split(2, true);
+        for list in [&mut icons[0], &mut other] {
+            list.collect_fixture(true, false);
+            assert_eq!(list.profile_item_home(id), global.then_some(home));
+            list.sync_floating_items(&[id]);
+            list.assert_split(0, false);
+        }
+        assert_eq!(f.service.summaries.len(), before + 1);
+        assert!(f.service.requests.is_empty());
+    }
+    // The home Bot stays ordinary when the service no longer advertises
+    // scope, even if an older summary still labels it profile-wide.
+    f.service.clock.features.scope = false;
+    f.changed();
+    item.collect_fixture(true, false);
+    assert_eq!(item.floating_item_scope(), Some((home, false)));
+    other.collect_fixture(true, false);
+    assert_eq!(other.profile_item_home(id), None);
+}
+
+#[test]
+fn profile_item_hidden_switch_retires_a_late_wake_and_arms_the_new_workspace_quietly() {
+    use koru_ai_core::bots::{BotScope, BotSummary};
+    let mut f = Fixture::new(1);
+    f.service.clock.features.scope = true;
+    let mut icons = f.icons(1);
+    let mut item = icons.pop().unwrap();
+    drop(icons);
+    let home = koru_core::WorkspaceId::from_uuid(f.scope.workspace.as_uuid());
+    let profile = koru_core::ProfileId::from_uuid(f.scope.profile);
+    f.service.bots[0].summary = Some(BotSummary {
+        scope: BotScope::Profile,
+        ..Default::default()
+    });
+    f.changed();
+    item.collect_fixture(true, false);
+    item.set_profile_item(Some(home));
+    item.hide_fixture(1);
+    f.step();
+    f.service.marks.push(result(2));
+    f.changed(); // leave the wake unread in the old visit
+    let b = koru_core::WorkspaceId::new();
+    assert!(item.set_pane_context(vec![], profile, vec![], Some(b)));
+    assert!(item.floating_item_scope().is_none() && !item.visible_after_restore());
+    f.scope.workspace = WorkspaceId::from_uuid(b.as_uuid());
+    item.connect_fixture(f.list());
+    f.step();
+    item.collect_fixture(false, false);
+    assert_eq!(item.floating_item_scope(), Some((home, true)));
+    f.step();
+    item.collect_fixture(false, false);
+    assert_eq!(f.book().held(), Some(2));
+    f.service.restart(1);
+    f.step();
+    item.collect_fixture(false, false);
+    f.service.marks.pop();
+    f.changed();
+    item.collect_fixture(false, false);
+    f.service.marks.push(result(3));
+    f.changed();
+    item.collect_fixture(true, true);
+    item.assert_split(2, true);
+    f.step();
+    assert_eq!(f.book().held(), None);
+    assert!(item.set_pane_context(vec![], koru_core::ProfileId::new(), vec![], Some(b)));
+    assert!(!item.visible_after_restore() && item.floating_item_scope().is_none());
+    assert!(item.background_deadline().is_none());
+    assert!(item.take_float_command().is_none());
+}
+
+#[test]
+fn restored_profile_item_requires_live_grant_and_a_revocation_never_wakes_it() {
+    use koru_ai_core::bots::{BotScope, BotSummary};
+    let mut f = Fixture::new(1);
+    let home = koru_core::WorkspaceId::new();
+    let id = A.unwrap();
+    let mut bot = crate::bots::tests::bot(
+        BotId::from_uuid(id),
+        WorkspaceId::from_uuid(home.as_uuid()),
+        "Global",
+        false,
+    );
+    bot.summary = Some(BotSummary {
+        scope: BotScope::Profile,
+        ..Default::default()
+    });
+    f.service.bots.push(bot.clone());
+    let mut item = Bubble::new(f.scope);
+    item.attach_item(id);
+    item.set_profile_item(Some(home));
+    item.connect_fixture(f.list());
+    f.step();
+    item.collect_fixture(false, false);
+    assert_eq!(item.floating_item_scope(), None);
+    assert_eq!(item.take_float_command(), None);
+    f.service.clock.features.scope = true;
+    f.changed();
+    item.collect_fixture(true, false);
+    item.hide_fixture(1);
+    f.step();
+    f.service.problem = Some(Problem::Denied);
+    f.step();
+    item.collect_fixture(false, false);
+    assert_eq!(item.floating_item_scope(), None);
+    f.service.problem = None;
+    f.service.bots.clear();
+    f.changed();
+    item.collect_fixture(false, false);
+    assert_eq!(item.take_float_command(), None);
+    f.service.bots.push(bot);
+    f.changed();
+    item.collect_fixture(false, false);
+    f.step();
+    item.collect_fixture(false, false);
+    // A quick recovery can replace the denial before the UI consumes it.
+    // The hub carries the old release reason but it is not an arrival.
+    f.service.problem = Some(Problem::Denied);
+    f.step();
+    f.service.problem = None;
+    f.changed();
+    item.collect_fixture(false, false);
+    f.step();
+    f.service.marks.push(result(2));
+    f.changed();
+    item.collect_fixture(true, true);
+    f.service.bots[0].summary = Some(BotSummary::default());
+    f.changed();
+    item.collect_fixture(false, false);
+    assert!(item.floating_item_scope().is_none() && item.take_float_command().is_none());
 }

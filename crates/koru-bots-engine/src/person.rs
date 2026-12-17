@@ -463,6 +463,13 @@ pub struct Definition {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Change {
+    SetScope {
+        bot: Uuid,
+        workspace: Uuid,
+        profile: Uuid,
+        revision: u64,
+        scope: koru_ai_core::bots::BotScope,
+    },
     Join {
         thread: Uuid,
     },
@@ -803,7 +810,7 @@ impl Request {
                     | Command::AddParticipant { .. }
                     | Command::SetRoomLead { .. }
                     | Command::Change {
-                        action: Change::CreateRoom { .. },
+                        action: Change::CreateRoom { .. } | Change::SetScope { .. },
                         ..
                     }
             ) {
@@ -969,4 +976,4 @@ pub fn handle(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

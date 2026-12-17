@@ -84,18 +84,42 @@ fn room(c: &Connection, key: Uuid) -> Result<Option<crate::references::RoomInfo>
 }
 
 fn history(c: &Connection, thread: Uuid, rows: Vec<messages::Message>) -> Result<Value, Error> {
-    let Some(room) = room(c, thread)? else {
+    // Only the person's history projection needs the recorded workspace.
+    // Do not add it to the content given to an agent or to copied text.
+    let keys = rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let origins = c
+        .prepare_cached(
+            "SELECT id,json_extract(CAST(payload AS TEXT),'$.workspace') FROM messages
+         WHERE thread=?1 AND id IN (SELECT value FROM json_each(?2))
+         AND json_type(CAST(payload AS TEXT),'$.workspace')='text'",
+        )?
+        .query_map(
+            params![
+                thread.to_string(),
+                serde_json::to_string(&keys).map_err(|_| Error::InvalidRequest)?
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )?
+        .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+    let room = room(c, thread)?;
+    if room.is_none() && origins.is_empty() {
         return value(rows);
-    };
+    }
     let by_id = room
-        .participants
         .into_iter()
+        .flat_map(|r| r.participants)
         .map(|p| (p.bot_id.to_string(), p))
         .collect::<std::collections::HashMap<_, _>>();
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let sender = by_id.get(&row.sender);
+        let workspace = origins
+            .get(&row.id.to_string())
+            .and_then(|v| Uuid::parse_str(v).ok());
         let mut item = value(row)?;
+        if let Some(id) = workspace {
+            item["workspace"] = value(id)?;
+        }
         if let Some(sender) = sender {
             item["sender_info"] = value(sender)?;
         }
@@ -220,7 +244,7 @@ pub(super) fn query_at(
     match &query {
         Query::AssignmentReceipt { .. }
         | Query::ChangeReceipt {
-            action: Change::CreateRoom { .. },
+            action: Change::CreateRoom { .. } | Change::SetScope { .. },
             ..
         }
         | Query::Bots { .. }
@@ -352,7 +376,12 @@ pub(super) fn query_at(
                 replayed: true,
             }))
         }
-        Query::Bot { bot: key } => value(bot(c, who, key)?),
+        Query::Bot { bot: key } => {
+            let mut result = bot(c, who, key)?;
+            let workspace = boot.bind(result.definition.access.workspace.as_uuid())?;
+            result.summary = summary::page(c, who, &workspace, &[key.to_string()])?.remove(&key);
+            value(result)
+        }
         Query::Bots {
             workspace,
             after,

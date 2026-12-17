@@ -241,7 +241,7 @@ impl Read {
         cursor: Option<Cursor>,
     ) -> Result<Page> {
         let ask = WaitingCards {
-            include_global: false,
+            include_global: self.stamp().membership.is_some(),
             workspace: self.scope.workspace,
             filter,
             start,
@@ -275,7 +275,7 @@ impl Read {
                 self.snapshot.waiting.as_ref().unwrap().clone()
             } else {
                 let ask = Waiting {
-                    include_global: false,
+                    include_global: self.stamp().membership.is_some(),
                     workspace: self.scope.workspace,
                     filter,
                     cursor,

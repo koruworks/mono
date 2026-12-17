@@ -953,6 +953,8 @@ pub struct Settings {
     pub floating_default: bool,
     /// Membership is independent of position. Docking retains the last place.
     pub floating_items: std::collections::BTreeSet<FloatingWindow>,
+    /// The home of each profile-wide item. A saved place never grants access.
+    pub floating_homes: std::collections::BTreeMap<uuid::Uuid, WorkspaceId>,
     /// Inner (client) size in logical pixels.
     pub size: (f32, f32),
     /// Whether the window was maximised. Kept separately from `pos`/`size`,
@@ -1601,6 +1603,7 @@ impl Default for Settings {
             floating_enabled: Default::default(),
             floating_default: false,
             floating_items: Default::default(),
+            floating_homes: Default::default(),
             workspace: None,
             size: DEFAULT_WINDOW_SIZE,
             maximized: false,
@@ -2094,6 +2097,18 @@ impl Settings {
         self.floating_places
             .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
         self.floating_enabled.retain(|id, _| remaining.contains(id));
+        self.floating_homes.retain(|&id, home| {
+            if remaining.contains(home) {
+                return true;
+            }
+            let key = FloatingWindow::Item {
+                workspace: None,
+                id,
+            };
+            self.floating_items.remove(&key);
+            self.floating_places.remove(&key);
+            false
+        });
         self.floating_items
             .retain(|item| item.workspace().is_none_or(|id| remaining.contains(&id)));
         self.sessions.retain(|(id, _, _)| remaining.contains(id));
@@ -2481,16 +2496,13 @@ impl Settings {
             let value = value.trim();
             match key.trim() {
                 "floating_default" => s.floating_default = value == "1",
-                "floating_item" => {
+                "floating_item" | "floating_profile_item" => {
                     if let Some((scope, id)) = value.split_once(',')
                         && let Some(workspace) = WorkspaceId::parse(scope)
                         && let Ok(id) = uuid::Uuid::parse_str(id)
                         && !id.is_nil()
                     {
-                        s.floating_items.insert(FloatingWindow::Item {
-                            workspace: Some(workspace),
-                            id,
-                        });
+                        s.pin_item(id, workspace, key.trim() == "floating_profile_item");
                     }
                 }
                 "floating_enabled" => {
@@ -2990,6 +3002,18 @@ impl Settings {
             ));
         }
         for item in &self.floating_items {
+            if let FloatingWindow::Item {
+                workspace: None,
+                id,
+            } = item
+                && let Some(home) = self.floating_homes.get(id)
+            {
+                out.push_str(&format!(
+                    "floating_profile_item={},{}\n",
+                    home.to_storage(),
+                    id
+                ));
+            }
             if let FloatingWindow::Item {
                 workspace: Some(workspace),
                 id,

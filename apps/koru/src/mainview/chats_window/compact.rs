@@ -137,7 +137,7 @@ impl Chats {
                 can_float: !room && self.roster.float_action(bot.id) == Some(Words::SmallChatFloat),
             },
             title,
-            bot: bot.name.clone(),
+            bot: bot.display_name(lang),
             avatar: bot.avatar,
             status,
             ink,

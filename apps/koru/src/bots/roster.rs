@@ -250,6 +250,21 @@ pub(crate) struct RosterBot {
     pub avatar: u8,
 }
 
+impl RosterBot {
+    pub(crate) fn global(&self) -> bool {
+        self.summary
+            .as_ref()
+            .is_some_and(|s| s.scope == koru_ai_core::bots::BotScope::Profile)
+    }
+    pub(crate) fn display_name(&self, lang: koru_i18n::Lang) -> String {
+        if self.global() {
+            format!("{} · {}", self.name, t(lang, Words::BotGlobal))
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
 impl From<Bot> for RosterBot {
     fn from(bot: Bot) -> Self {
         Self {
@@ -2039,6 +2054,11 @@ impl BotsRoster {
         } else {
             bot.name.clone()
         };
+        let name = if bot.global() {
+            format!("{name} · {}", t(self.lang, Words::BotGlobal))
+        } else {
+            name
+        };
         let preview = if self.floating(bot.id) {
             t(self.lang, Words::FloatBotActive).to_owned()
         } else {
@@ -2089,7 +2109,7 @@ impl BotsRoster {
         let primary = koru_chats_ui::inbox::ChatRow {
             key,
             kind: koru_chats_ui::inbox::Kind::Bots,
-            name: &bot.name,
+            name: &bot.display_name(self.lang),
             preview,
             label: self.accessible_name(bot),
             selected,

@@ -106,7 +106,7 @@ impl Cards {
                 while cursor.stamp == stamp {
                     let request = queue::Waiting {
                         workspace: scope.workspace,
-                        include_global: false,
+                        include_global: stamp.membership.is_some(),
                         filter: None,
                         cursor: Some(cursor),
                     };

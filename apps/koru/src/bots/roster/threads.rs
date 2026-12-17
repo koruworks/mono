@@ -662,7 +662,7 @@ impl BotsRoster {
             (
                 s,
                 View {
-                    include_global: false,
+                    include_global: s.membership.is_some(),
                     workspace: self.workspace.unwrap(),
                     filter: l.filter.unwrap_or(Filter::All),
                     search: l

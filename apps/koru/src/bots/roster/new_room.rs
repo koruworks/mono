@@ -107,11 +107,15 @@ impl BotsRoster {
     fn room_choices(&self) -> Vec<Choice> {
         self.bots
             .iter()
-            .filter(|b| !b.archived && Some(b.home) == self.workspace)
+            .filter(|b| {
+                !b.archived
+                    && (Some(b.home) == self.workspace
+                        || (b.global() && self.snapshot.as_ref().is_some_and(|s| s.features.scope)))
+            })
             .map(|b| Choice {
                 kind: koru_chats_ui::inbox::Kind::Bots,
                 id: b.id,
-                name: b.name.clone(),
+                name: b.display_name(self.lang),
                 avatar: b.avatar,
             })
             .collect()

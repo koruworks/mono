@@ -271,16 +271,18 @@ impl Gateway {
                 .map(|(_, proof)| proof)
         };
         let mut profile = None;
-        // A room receipt includes its members. Recheck the workspace even
+        // A Room receipt includes its members. Profile scope also requires
+        // current placement and the original profile. Recheck even
         // on replay, before returning that snapshot to the caller.
         if let Command::Change {
-            action: Change::CreateRoom { workspace, .. },
+            action: Change::CreateRoom { workspace, .. } | Change::SetScope { workspace, .. },
             ..
         }
         | Command::Read {
             query:
                 Query::ChangeReceipt {
-                    action: Change::CreateRoom { workspace, .. },
+                    action:
+                        Change::CreateRoom { workspace, .. } | Change::SetScope { workspace, .. },
                     ..
                 },
         } = &command

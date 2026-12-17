@@ -21,7 +21,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(owner: String, home: WorkspaceId, profile: ProfileWorkspaces) -> Self {
+    pub fn new(
+        owner: String,
+        home: WorkspaceId,
+        profile: ProfileWorkspaces,
+        access: BotAccess,
+    ) -> Self {
         let mut db = Database::in_memory().unwrap();
         let bot = Uuid::new_v4();
         let thread = Uuid::new_v4();
@@ -36,11 +41,18 @@ impl Session {
         let grant = CapturedBotPolicy {
             workspace: home,
             destination: home,
-            access: BotAccess::Workspace,
+            access,
             selected_pages: Default::default(),
             connections: Default::default(),
         };
-        db.connection.execute("INSERT INTO bots(id,owner,name,settings,access,knowledge_pages,visibility,scope) VALUES (?1,?2,'Maker',x'7b7d',?3,x'5b5d','private','profile')",params![bot.to_string(),person.owner,encode(&grant).unwrap()]).unwrap();
+        db.connection.execute("INSERT INTO bots(id,owner,name,settings,access,knowledge_pages,visibility) VALUES (?1,?2,'Maker',x'7b7d',?3,x'5b5d','private')",params![bot.to_string(),person.owner,encode(&grant).unwrap()]).unwrap();
+        Self::switch(
+            &mut db,
+            bot,
+            &person,
+            &profile,
+            koru_ai_core::bots::BotScope::Profile,
+        );
         db.connection.execute("INSERT INTO threads(id,bot,kind,title,lifecycle) VALUES (?1,?2,'main','','active')",params![thread.to_string(),bot.to_string()]).unwrap();
         db.connection.execute("INSERT INTO participants(thread,participant,kind) VALUES (?1,'person','person'),(?1,?2,'bot')",params![thread.to_string(),bot.to_string()]).unwrap();
         db.connection.execute("INSERT INTO workers(bot,incarnation,started_at_ms,last_heard_at_ms) VALUES (?1,?2,0,0)",params![bot.to_string(),worker.incarnation.to_string()]).unwrap();
@@ -226,13 +238,53 @@ impl Session {
     pub fn restrict_page_edits(&mut self) {
         self.db.connection.execute("UPDATE bots SET access=CAST(json_set(CAST(access AS TEXT),'$.access','default') AS BLOB)",[]).unwrap();
     }
+    // Exercise the same authorized switch for original deliveries, recovery
+    // and revocation at every simulated gateway boundary.
+    fn switch(
+        db: &mut Database,
+        bot: Uuid,
+        person: &Person,
+        profile: &ProfileWorkspaces,
+        scope: koru_ai_core::bots::BotScope,
+    ) {
+        use crate::person::{Change, Command, Request};
+        let (home,revision):(String,u64)=db.connection.query_row(
+            "SELECT json_extract(CAST(access AS TEXT),'$.workspace'), revision FROM bots WHERE id=?1",
+            [bot.to_string()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let workspace = Uuid::parse_str(&home).unwrap();
+        let mut proof = profile.clone();
+        proof.workspace = workspace;
+        let request = Request {
+            sender: format!("person:{}", person.owner),
+            owner: person.owner.clone(),
+            profile: Some(proof),
+            command: Command::Change {
+                id: Uuid::new_v4(),
+                action: Change::SetScope {
+                    bot,
+                    workspace,
+                    profile: profile.profile,
+                    revision,
+                    scope,
+                },
+            },
+        };
+        crate::person::handle(
+            db,
+            &crate::observations::LiveEvents::default(),
+            &mut crate::questions::Transient::default(),
+            request,
+            1,
+        )
+        .unwrap();
+    }
     pub fn make_local(&mut self) {
-        self.db
-            .connection
-            .execute(
-                "UPDATE bots SET scope='workspace' WHERE id=?1",
-                [self.worker.bot.to_string()],
-            )
-            .unwrap();
+        Self::switch(
+            &mut self.db,
+            self.worker.bot,
+            &self.person,
+            &self.profile,
+            koru_ai_core::bots::BotScope::Workspace,
+        );
     }
 }

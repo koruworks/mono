@@ -704,6 +704,7 @@ impl State {
         if self.messages.get(&message.sequence).is_some_and(|old| {
             old.id == message.id
                 && old.sender_info == message.sender_info
+                && old.workspace == message.workspace
                 && old.published_reply == message.published_reply
                 && old.content.body == message.content.body
                 && old.content.references == message.content.references

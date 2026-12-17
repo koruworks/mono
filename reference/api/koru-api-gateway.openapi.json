@@ -5100,6 +5100,48 @@
           },
           {
             "additionalProperties": false,
+            "description": "Person-only setting pinned to the Bot's home and observed profile.",
+            "properties": {
+              "bot_id": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "command": {
+                "enum": [
+                  "set_scope"
+                ],
+                "type": "string"
+              },
+              "expected_revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "profile": {
+                "$ref": "#/components/schemas/ProfileId"
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/BotRequestId"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/BotScope"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "command",
+              "request_id",
+              "bot_id",
+              "workspace",
+              "profile",
+              "expected_revision",
+              "scope"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "access": {
                 "$ref": "#/components/schemas/BotAccess2"
@@ -13029,6 +13071,20 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "Recorded request origin for the person looking at the transcript."
           }
         },
         "required": [
@@ -15369,6 +15425,46 @@
       },
       "Change2": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "set_scope"
+                ],
+                "type": "string"
+              },
+              "profile": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/BotScope"
+              },
+              "workspace": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "workspace",
+              "profile",
+              "revision",
+              "scope"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {

@@ -427,6 +427,9 @@ impl Case {
         Self::target(restore, false)
     }
     fn target(restore: bool, at_home: bool) -> Self {
+        Self::with_access(restore, at_home, koru_delegate_core::BotAccess::Workspace)
+    }
+    fn with_access(restore: bool, at_home: bool, access: koru_delegate_core::BotAccess) -> Self {
         use base64::Engine as _;
         let memory = MemoryStore::open("profile-page-edits").unwrap();
         let now = Timestamp::now();
@@ -500,6 +503,7 @@ impl Case {
                     vec![home.as_uuid(), ws.as_uuid()]
                 },
             },
+            access,
         );
         let (secret, turn) = session.launch();
         let operation = Uuid::new_v4();
@@ -974,4 +978,29 @@ fn creation_names_only_its_maker_and_replays_a_deleted_bot() {
     let s = c.local.session.lock().unwrap();
     assert_eq!(s.artifacts(), 0);
     assert!(s.notes().is_empty());
+}
+
+#[test]
+fn global_access_keeps_the_persons_page_protected_until_all_pages_is_selected() {
+    use koru_delegate_core::BotAccess;
+    for (access, may_edit) in [(BotAccess::Default, false), (BotAccess::Workspace, true)] {
+        let mut c = Case::with_access(false, false, access);
+        assert_ne!(c.local.home, c.local.ws);
+        let before = revision(&c.snapshot());
+        c.request = json!({"name":"edit_document","arguments":{"workspace_id":c.local.ws,"document_id":c.local.page,
+            "operation_id":c.operation,"base_revision":before,"operations":[
+            {"op":"insert","kind":"paragraph","parent_id":c.root.to_storage(),"text":"Changed by global Bot"}]}});
+        if may_edit {
+            assert_eq!(c.run(Stop::None).unwrap()["status"], "applied");
+            assert_ne!(revision(&c.snapshot()), before);
+        } else {
+            assert_eq!(c.run(Stop::None).err(), Some(Error::NotAllowed));
+            assert_eq!(revision(&c.snapshot()), before);
+        }
+        c.new_id();
+        c.request = json!({"name":"create_document","arguments":{"workspace_id":c.local.ws,"operation_id":c.operation,"title":"Created by global Bot"}});
+        let result = c.run(Stop::None).unwrap();
+        assert_eq!(result["status"], "applied", "{result}");
+        assert_eq!(c.run(Stop::None).unwrap(), result);
+    }
 }

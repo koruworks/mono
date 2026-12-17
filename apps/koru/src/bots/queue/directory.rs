@@ -126,7 +126,7 @@ impl QueueView {
             self.stamp()?,
             threads::Threads {
                 workspace: self.scope.workspace,
-                include_global: false,
+                include_global: self.stamp()?.membership.is_some(),
                 tab: d.tab,
                 search: d.search.clone(),
                 cursor: d.page.as_ref().and_then(|p| p.next),

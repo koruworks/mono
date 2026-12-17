@@ -980,6 +980,27 @@ impl ManagerView {
 }
 
 impl View for ManagerView {
+    fn profile_item_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        match self {
+            Self::Container(v) => v.global_home(id),
+            Self::Chats(v) => v.profile_item_home(id),
+            Self::Bubble(v) => v.profile_item_home(id),
+            _ => None,
+        }
+    }
+    fn floating_item_scope(&self) -> Option<(koru_core::WorkspaceId, bool)> {
+        match self {
+            Self::Bubble(v) => v.floating_item_scope(),
+            _ => None,
+        }
+    }
+    fn set_profile_item(&mut self, home: Option<koru_core::WorkspaceId>) {
+        match self {
+            Self::Bubble(v) => v.set_profile_item(home),
+            Self::Chats(v) => v.set_profile_item(home),
+            _ => {}
+        }
+    }
     fn companion_item(&self) -> Option<koru_workspace_host::FloatingWindow> {
         match self {
             Self::Chats(v) => v.companion_item(),

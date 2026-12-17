@@ -65,6 +65,7 @@ pub(crate) struct Features {
     pub create_room: bool,
     pub importance: bool,
     pub history: bool,
+    pub scope: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -329,14 +330,7 @@ impl Visit {
                     .values()
                     .any(|(i, _)| *i == Interest::Directory);
             let snapshot = match reader.summary(scope, clock, directory) {
-                Ok(snapshot)
-                    if snapshot.waiting.as_ref().map(|page| page.stamp)
-                        == clock.stamp.filter(|_| clock.supports_queue)
-                        && snapshot.progress.as_ref().map(|p| p.stamp)
-                            == clock.stamp.filter(|_| directory) =>
-                {
-                    snapshot
-                }
+                Ok(snapshot) if clock.matches(&snapshot, directory) => snapshot,
                 Ok(_) => {
                     hub_debug!(?scope, expected = ?clock.stamp, "discarded mismatched Waiting page");
                     // The engine advanced between the signal and Waiting.

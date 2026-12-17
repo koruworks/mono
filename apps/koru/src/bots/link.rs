@@ -993,7 +993,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                 }
                 let result = match &client {
                     // The refusal's stable code is all that is kept of it.
-                    Some(connected) => roster(connected, workspace),
+                    Some(connected) => roster(connected, workspace, supports_scope(connected)),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1237,7 +1237,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = connect(root.as_deref());
                 }
                 let result = match &client {
-                    Some(connected) => activities(connected, workspace),
+                    Some(connected) => activities(connected, workspace, supports_scope(connected)),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1346,7 +1346,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         connected
                             .ai()
                             .bots(&BotCommand::ListLifecycle {
-                                include_global: false,
+                                include_global: supports_scope(connected),
                                 workspace,
                                 lifecycle,
                             })
@@ -1379,17 +1379,20 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = connect(root.as_deref());
                 }
                 let result = match &client {
-                    Some(connected) => trashed_chats(|cursor| {
-                        connected
-                            .ai()
-                            .bots(&BotCommand::ListTrashedBotChats {
-                                include_global: false,
-                                workspace,
-                                cursor,
-                                limit: BOT_CHAT_PAGE_LIMIT,
-                            })
-                            .map_err(|failure| said(failure.code, failure.retryable))
-                    }),
+                    Some(connected) => {
+                        let include_global = supports_scope(connected);
+                        trashed_chats(|cursor| {
+                            connected
+                                .ai()
+                                .bots(&BotCommand::ListTrashedBotChats {
+                                    include_global,
+                                    workspace,
+                                    cursor,
+                                    limit: BOT_CHAT_PAGE_LIMIT,
+                                })
+                                .map_err(|failure| said(failure.code, failure.retryable))
+                        })
+                    }
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1573,15 +1576,24 @@ pub(crate) fn read(reply: Result<BotResponse, Said>) -> Result<Bot, Failure> {
     }
 }
 
+pub(crate) fn supports_scope(connected: &koru_api_client::Client) -> bool {
+    connected.assignment_gateway_status().is_ok_and(|s| {
+        s.capabilities
+            .iter()
+            .any(|c| c == koru_api_client::SCOPE_CAPABILITY)
+    })
+}
+
 pub(crate) fn roster(
     connected: &koru_api_client::Client,
     workspace: WorkspaceId,
+    include_global: bool,
 ) -> Result<Vec<Bot>, Failure> {
     listed(
         connected
             .ai()
             .bots(&BotCommand::List {
-                include_global: false,
+                include_global,
                 workspace,
             })
             .map_err(|failure| said(failure.code, failure.retryable)),
@@ -1607,13 +1619,14 @@ pub(crate) fn creations(
 pub(crate) fn activities(
     connected: &koru_api_client::Client,
     workspace: WorkspaceId,
+    include_global: bool,
 ) -> Result<BotActivityPage, Failure> {
     activity_pages(|cursor| {
         activity(
             connected
                 .ai()
                 .bots(&BotCommand::ListActivity {
-                    include_global: false,
+                    include_global,
                     workspace,
                     cursor,
                 })

@@ -417,9 +417,20 @@ impl View for Chats {
     fn companion_item(&self) -> Option<koru_workspace_host::FloatingWindow> {
         let (scope, bot) = self.item?;
         Some(koru_workspace_host::FloatingWindow::Item {
-            workspace: Some(koru_core::WorkspaceId::from_uuid(scope.workspace.as_uuid())),
+            workspace: (!self.profile_item)
+                .then(|| koru_core::WorkspaceId::from_uuid(scope.workspace.as_uuid())),
             id: bot.as_uuid(),
         })
+    }
+    fn profile_item_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        if self.scope.is_none() || !self.visible_after_restore() {
+            return None;
+        }
+        self.roster.global_home(id)
+    }
+    fn set_profile_item(&mut self, home: Option<koru_core::WorkspaceId>) {
+        self.profile_item = home.is_some();
+        self.awaiting_item = None;
     }
     fn is_auxiliary(&self) -> bool {
         // A parked companion exists only for draft recovery and cannot
@@ -434,6 +445,19 @@ impl View for Chats {
         let Some((home, _)) = self.item else {
             return false;
         };
+        if self.profile_item {
+            if !enabled && self.scope == Some(home) {
+                self.awaiting_item = Some(home);
+                return self.bind(None);
+            }
+            if enabled && self.awaiting_item == Some(home) {
+                self.awaiting_item = None;
+                self.bind(Some(home));
+                // A workspace switch returns to the list. Only a new click
+                // on a face opens a conversation in the new workspace.
+                self.selected = None;
+            }
+        }
         let ready = enabled && self.scope == Some(home);
         std::mem::replace(&mut self.item_ready, ready) != ready
     }
@@ -506,15 +530,31 @@ impl View for Chats {
         &mut self,
         _: Vec<koru_core::ProfileSummary>,
         profile: koru_core::ProfileId,
-        _: Vec<koru_core::WorkspaceEntry>,
+        workspaces: Vec<koru_core::WorkspaceEntry>,
         current: Option<koru_core::WorkspaceId>,
     ) -> bool {
+        let revision = crate::mainview::bot_workspace_names(profile, &workspaces);
+        let renamed = self.workspace_names_revision != revision;
+        self.workspace_names_revision = revision;
         let next = current.map(|workspace| Scope {
             owner: self.owner,
             profile: profile.as_uuid(),
             workspace: koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid()),
         });
-        self.bind(next.filter(|s| self.item.is_none_or(|(home, _)| home == *s)))
+        if self.profile_item
+            && let Some((home, bot)) = self.item
+        {
+            let next = next.filter(|s| s.owner == home.owner && s.profile == home.profile);
+            if let Some(scope) = next {
+                self.item = Some((scope, bot));
+            }
+            if next != self.scope || next.is_none() {
+                self.awaiting_item = next;
+                return self.bind(None) || renamed;
+            }
+            return renamed;
+        }
+        self.bind(next.filter(|s| self.item.is_none_or(|(home, _)| home == *s))) || renamed
     }
     fn set_account_state(&mut self, state: koru_agent_wire::AccountState) -> bool {
         let changed = self.owner != state.active_scope
@@ -527,6 +567,7 @@ impl View for Chats {
             return false;
         }
         let previous = self.scope;
+        self.awaiting_item = None;
         self.bind(None);
         self.parked.clear();
         self.sessions = Default::default();

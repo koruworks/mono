@@ -46,10 +46,27 @@ impl BotsRoster {
     pub(crate) fn floating(&self, bot: BotId) -> bool {
         self.navigation.floating.contains(&bot.as_uuid())
     }
+    pub(crate) fn global_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        if self.listener.is_none() || self.writes_blocked() || self.problem.is_some() {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref().filter(|s| s.features.scope)?;
+        let bot = snapshot.bots.iter().find(|b| {
+            b.id.as_uuid() == id
+                && b.lifecycle.is_active()
+                && b.summary
+                    .as_ref()
+                    .is_some_and(|s| s.scope == koru_ai_core::bots::BotScope::Profile)
+        })?;
+        Some(koru_core::WorkspaceId::from_uuid(
+            bot.home_workspace.as_uuid(),
+        ))
+    }
+
     pub(crate) fn float_action(&self, bot: BotId) -> Option<Words> {
         let row = self.row(bot)?;
         (koru_window::non_activating::is_supported()
-            && self.workspace == Some(row.home)
+            && (self.workspace == Some(row.home) || self.global_home(bot.as_uuid()).is_some())
             && !self.writes_blocked()
             && !row.archived)
             .then(|| {

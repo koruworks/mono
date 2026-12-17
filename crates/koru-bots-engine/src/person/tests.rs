@@ -11,6 +11,53 @@ mod permissions;
 mod presentation;
 mod settings;
 
+/// Exercise the real command with an authenticated disposable home. The
+/// fixture chooses only the intended scope. SQL supplies the displayed
+/// identity and revision, and never writes the setting.
+pub(crate) fn switch(db: &mut Database, bot: Uuid, global: bool) {
+    use koru_ai_core::bots::BotScope;
+    let (owner,home,revision):(String,String,u64)=db.connection.query_row(
+        "SELECT owner,json_extract(CAST(access AS TEXT),'$.workspace'),revision FROM bots WHERE id=?1",
+        [bot.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let workspace = Uuid::parse_str(&home).unwrap();
+    let profile = Uuid::new_v4();
+    let action = Change::SetScope {
+        bot,
+        workspace,
+        profile,
+        revision,
+        scope: if global {
+            BotScope::Profile
+        } else {
+            BotScope::Workspace
+        },
+    };
+    let request = Request {
+        sender: format!("person:{owner}"),
+        owner,
+        profile: Some(ProfileWorkspaces {
+            workspace,
+            profile,
+            homes: vec![workspace],
+        }),
+        command: Command::Change {
+            id: Uuid::new_v4(),
+            action,
+        },
+    };
+    let rev = db.assign_summary_rev();
+    let reply = handle(
+        db,
+        &crate::observations::LiveEvents::default(),
+        &mut crate::questions::Transient::default(),
+        request,
+        5,
+    )
+    .unwrap();
+    assert_eq!(reply.0["replayed"], false);
+    assert_eq!(db.assign_summary_rev(), rev + 1);
+}
+
 struct Fixture {
     db: Database,
     who: Person,

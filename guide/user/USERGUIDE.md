@@ -7294,10 +7294,12 @@ A paused Room counts once, on its lead. If the lead is archived or
 the Room has no lead, the shared bubble counts the pause. **All
 threads** always shows the full list.
 
-A Bot’s bubble stays with its workspace. Switch back to see it in
-the same place. If you hide it until a card or reply arrives, only
-new work for that Bot brings it back. Koru checks for arrivals when
-you return. Quitting Koru ends a temporary hide.
+A Bot’s bubble normally stays with its workspace. Switch back to see
+it in the same place. A **Global** Bot’s bubble follows you between
+workspaces in the same profile. It keeps one position. If you hide a
+bubble until a card or reply arrives, new work for that Bot brings it
+back. Switching workspaces alone won’t bring it back. Quitting Koru
+ends a temporary hide.
 
 #### Review what needs you
 
@@ -7667,6 +7669,30 @@ Discarding edits won’t undo a folder move.
 Use **Access** to choose which pages the Bot can edit through Koru and whether
 it may ask other Bots for help. The provider controls its own tools and
 connections separately.
+
+### Make a Bot available across a profile
+
+In **Bot settings → Access**, turn on **Available in every workspace
+in this profile**. This switch takes effect immediately. If you don’t
+see it, check that the Bot is active and your Koru service is up to date.
+
+The Bot now appears as **Global** in Chats. You can assign work to it,
+invite it to a Room and answer its cards from any workspace in the
+profile. Answer a card once and it leaves every list. A workspace name
+beside the sender shows where a request began. The Bot keeps its original
+home for its Role, Knowledge, Memory and Routines.
+
+A global Bot can read what you can read across the profile and create
+pages where you can write. By default, it can edit its own pages and
+the ones you select. **All pages** lets it edit any page you can change.
+Save page access changes with **Save changes**. These limits apply to
+Koru. If the Bot writes something to a file on this computer during
+work across the profile, it can open that file later, even on a task
+limited to one workspace.
+
+Turning the switch off returns the Bot to its home workspace. Koru keeps
+the original limits of waiting requests. Work that can no longer run
+where you sent it stops with an explanation.
 
 ## A Bot's Library
 

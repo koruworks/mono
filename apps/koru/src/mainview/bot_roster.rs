@@ -5,7 +5,23 @@ use super::*;
 use koru_ai_core::bots::BotId;
 use koru_chats_ui::inbox::ChatCommand;
 
+pub(crate) fn bot_workspace_names(
+    profile: koru_core::ProfileId,
+    workspaces: &[koru_core::WorkspaceEntry],
+) -> u64 {
+    koru_ai_ui::ChatSurface::set_bot_workspace_names(
+        profile.as_uuid(),
+        workspaces
+            .iter()
+            .filter(|w| w.deleted_at.is_none())
+            .map(|w| (w.id.as_uuid(), w.name.as_str())),
+    )
+}
+
 impl MainView {
+    pub(crate) fn global_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        self.explore.bots().global_home(id)
+    }
     pub(super) fn open_inbox_menu(&mut self, subject: MenuSubject, at: (f32, f32)) -> bool {
         let mut items: Vec<_> = ChatCommand::menu(false)
             .iter()

@@ -179,17 +179,8 @@ fn envelope((to, thread): (Uuid, Uuid)) -> Envelope {
 }
 
 impl Fixture {
-    fn scope(&self, bot: Uuid, global: bool) {
-        self.db
-            .connection
-            .execute(
-                "UPDATE bots SET scope=?2 WHERE id=?1",
-                params![
-                    bot.to_string(),
-                    if global { "profile" } else { "workspace" }
-                ],
-            )
-            .unwrap();
+    fn scope(&mut self, bot: Uuid, global: bool) {
+        person::tests::switch(&mut self.db, bot, global);
     }
     fn restart(&mut self) {
         crate::database::compatibility::preflight(&self.db.connection).unwrap();
@@ -614,6 +605,30 @@ fn ordinary_bytes_retry_after_switch_same_id_other_workspace_and_three_in_order(
     let three = f.direct(&envelope(pair), &p).unwrap();
     f.restart();
     assert_eq!(f.count("SELECT count(*) FROM inbox"), 3);
+    // Person history, in either direction, projects the recorded request
+    // workspace. The legacy message preceding the switch remains unmarked.
+    for query in [
+        person::Query::History {
+            thread: pair.1,
+            after: 0,
+        },
+        person::Query::RecentHistory {
+            thread: pair.1,
+            before: None,
+        },
+    ] {
+        let history = f.action(Command::Read { query }).unwrap();
+        let rows = history.as_array().unwrap();
+        for (id, workspace) in [
+            (first, None),
+            (one, Some(a)),
+            (two, Some(b)),
+            (three, Some(a)),
+        ] {
+            let m = rows.iter().find(|row| row["id"] == json!(id)).unwrap();
+            assert_eq!(m["workspace"], json!(workspace));
+        }
+    }
     f.db.connection
         .execute("UPDATE bots SET paused=0", [])
         .unwrap();
@@ -721,60 +736,82 @@ fn waits_its_turn_and_rechecks_on_take() {
 
 #[test]
 fn one_message_for_two_kinds_of_bot_even_with_no_readable_list() {
-    for variant in ["intact", "missing", "malformed"] {
-        for interrupt in [false, true] {
-            let mut f = Fixture::new(2);
-            let a = f.workspace.as_uuid();
-            let b = Uuid::new_v4();
-            let p = profile(a, b);
-            let (local, global) = (f.bots[0].0, f.bots[1].0);
-            f.scope(global, true);
-            let room = f.directed_room(vec![local, global], &p);
-            let mut e = envelope((local, room));
-            e.mentions = vec![local, global];
-            let message = f.direct(&e, &p).unwrap();
-            let mut value: Value = decode(&f.payload(message)).unwrap();
-            assert_eq!(value["workspace"], json!(a));
-            assert_eq!(value["global_recipients"], json!([global]));
-            if variant == "missing" {
-                value.as_object_mut().unwrap().remove("global_recipients");
-            }
-            if variant == "malformed" {
-                value["global_recipients"] = json!([global, "?"]);
-            }
-            f.db.connection
-                .execute(
-                    "UPDATE messages SET payload=?2 WHERE id=?1",
-                    params![message.to_string(), encode(&value).unwrap()],
-                )
-                .unwrap();
-            if interrupt {
-                f.take_at((local, room), &p, None);
-            }
-            f.scope(local, true);
-            f.restart();
-            for (bot, reach) in [
-                (local, Reach::Workspace),
-                (
-                    global,
-                    if variant == "intact" {
-                        Reach::Profile
+    for global_named_first in [true, false] {
+        // Explicit mentions fix the speaking order. Vary the Room lead
+        // independently, never bypass the engine's ordered recipient queue.
+        for global_leads in [true, false] {
+            for variant in ["intact", "missing", "malformed"] {
+                for interrupt in [false, true] {
+                    let mut f = Fixture::new(2);
+                    let a = f.workspace.as_uuid();
+                    let b = Uuid::new_v4();
+                    let p = profile(a, b);
+                    let (local, global) = (f.bots[0].0, f.bots[1].0);
+                    f.scope(global, true);
+                    let room = f.directed_room(
+                        if global_leads {
+                            vec![global, local]
+                        } else {
+                            vec![local, global]
+                        },
+                        &p,
+                    );
+                    let mut e = envelope((if global_named_first { global } else { local }, room));
+                    e.mentions = if global_named_first {
+                        vec![global, local]
                     } else {
-                        Reach::Workspace
-                    },
-                ),
-            ] {
-                let task = limits(a, reach);
-                let mut d = f.take_at((bot, room), &p, task);
-                if interrupt && bot == global {
+                        vec![local, global]
+                    };
+                    let message = f.direct(&e, &p).unwrap();
+                    let mut value: Value = decode(&f.payload(message)).unwrap();
+                    assert_eq!(value["workspace"], json!(a));
+                    assert_eq!(value["global_recipients"], json!([global]));
+                    if variant == "missing" {
+                        value.as_object_mut().unwrap().remove("global_recipients");
+                    }
+                    if variant == "malformed" {
+                        value["global_recipients"] = json!([global, "?"]);
+                    }
+                    f.db.connection
+                        .execute(
+                            "UPDATE messages SET payload=?2 WHERE id=?1",
+                            params![message.to_string(), encode(&value).unwrap()],
+                        )
+                        .unwrap();
+                    if interrupt && !global_named_first {
+                        f.take_at((local, room), &p, None);
+                    }
+                    f.scope(local, true);
                     f.restart();
-                    d = f.take_at((bot, room), &p, task);
+                    let mut turns = [
+                        (local, Reach::Workspace),
+                        (
+                            global,
+                            if variant == "intact" {
+                                Reach::Profile
+                            } else {
+                                Reach::Workspace
+                            },
+                        ),
+                    ];
+                    if global_named_first {
+                        turns.reverse();
+                    }
+                    assert_eq!(turns.map(|(id, _)| id).as_slice(), e.mentions.as_slice());
+                    for (bot, reach) in turns {
+                        let task = limits(a, reach);
+                        let mut d = f.take_at((bot, room), &p, task);
+                        if interrupt && (bot == global || global_named_first) {
+                            f.restart();
+                            d = f.take_at((bot, room), &p, task);
+                        }
+                        assert_eq!(d.work[0].id, message);
+                        assert_eq!(Task::authorize(task, a, b).is_ok(), reach == Reach::Profile);
+                        f.publish(&d);
+                    }
+                    f.floor(room, 0, false);
                 }
-                assert_eq!(d.work[0].id, message);
-                assert_eq!(Task::authorize(task, a, b).is_ok(), reach == Reach::Profile);
-                f.publish(&d);
             }
-            f.floor(room, 0, false);
         }
     }
 }

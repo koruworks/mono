@@ -1994,6 +1994,16 @@ impl ChatSurface {
         self.dismissed_context_document = None;
     }
 
+    /// Supply the active profile’s display names for Bot request labels.
+    /// Returns the generation for each window to track, so the second
+    /// pane is redrawn even if the first one installed the same rename.
+    pub fn set_bot_workspace_names<'a>(
+        profile: uuid::Uuid,
+        names: impl Iterator<Item = (uuid::Uuid, &'a str)> + Clone,
+    ) -> u64 {
+        Self::install_bot_workspace_names(profile, names)
+    }
+
     /// Tell an embedded surface which workspace its host is currently showing.
     /// The workspace is presented first and becomes the initial grant for each
     /// chat; users may still remove it afterwards.
@@ -6639,7 +6649,10 @@ impl ChatSurface {
     fn navigate_questions(&mut self, down: bool) -> bool {
         self.follow_tail = false;
         let area = self.conversation_rect();
-        if self.messages_dirty || (self.message_width - area.w).abs() > 0.5 {
+        if self.messages_dirty
+            || self.workspace_labels_changed()
+            || (self.message_width - area.w).abs() > 0.5
+        {
             self.rebuild_messages(area.w);
         }
         let questions = self
@@ -10367,7 +10380,10 @@ impl ChatSurface {
 
     fn draw_messages(&mut self, canvas: &mut Scene, root: Affine) {
         let area = self.conversation_rect();
-        if self.messages_dirty || (self.message_width - area.w).abs() > 0.5 {
+        if self.messages_dirty
+            || self.workspace_labels_changed()
+            || (self.message_width - area.w).abs() > 0.5
+        {
             self.rebuild_messages(area.w);
             let content_extent = self.conversation_content_extent();
             let mut anchored_question = false;

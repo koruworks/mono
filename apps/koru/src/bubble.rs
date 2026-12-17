@@ -42,6 +42,9 @@ pub(crate) struct Bubble {
     scope: Scope,
     workspace: String,
     item: Option<uuid::Uuid>,
+    /// Last saved profile item home. Restoration is not proof of visibility.
+    profile_home: Option<koru_core::WorkspaceId>,
+    admitted: Option<(koru_core::WorkspaceId, bool)>,
     away: bool,
     peers: Vec<uuid::Uuid>,
     listener: Option<Listener>,
@@ -76,6 +79,8 @@ impl Bubble {
             scope,
             workspace: String::new(),
             item: None,
+            profile_home: None,
+            admitted: None,
             away: false,
             peers: vec![],
             listener: None,
@@ -113,6 +118,31 @@ impl Bubble {
     fn local(&self) -> koru_core::WorkspaceId {
         koru_core::WorkspaceId::from_uuid(self.scope.workspace.as_uuid())
     }
+    fn authorized(
+        &self,
+        snapshot: &Snapshot,
+        id: uuid::Uuid,
+    ) -> Option<(koru_core::WorkspaceId, bool)> {
+        let bot = snapshot
+            .bots
+            .iter()
+            .find(|b| b.id.as_uuid() == id && b.lifecycle.is_active())?;
+        let profile = snapshot.features.scope
+            && bot
+                .summary
+                .as_ref()
+                .is_some_and(|s| s.scope == koru_ai_core::bots::BotScope::Profile);
+        if self
+            .profile_home
+            .is_some_and(|home| home.as_uuid() != bot.home_workspace.as_uuid())
+        {
+            return None;
+        }
+        (profile || bot.home_workspace == self.scope.workspace).then_some((
+            koru_core::WorkspaceId::from_uuid(bot.home_workspace.as_uuid()),
+            profile,
+        ))
+    }
     fn groups(&self) -> Groups {
         match self.item {
             Some(id) => Groups::One(Some(id)),
@@ -138,6 +168,7 @@ impl Bubble {
             return false;
         }
         self.away = away;
+        self.admitted = None;
         self.intent = None;
         self.command = None;
         self.snapshot = None;
@@ -181,6 +212,7 @@ impl Bubble {
         self.reply = None;
         self.problem = None;
         self.peers.clear();
+        self.admitted = None;
         self.scope = scope;
         self.due = Instant::now();
         self.generation = self.generation.wrapping_add(1);
@@ -317,38 +349,81 @@ impl Bubble {
             return;
         }
         let delivered = update.snapshot.is_some();
-        if let Some(id) = self.item
-            && update.problem.is_none()
-            && update.snapshot.as_ref().is_some_and(|s| {
-                !s.bots.iter().any(|b| {
-                    b.id.as_uuid() == id
-                        && b.lifecycle.is_active()
-                        && b.home_workspace == self.scope.workspace
-                })
-            })
-        {
-            self.bind(self.scope);
-            self.command = Some(FloatCommand::Item {
-                workspace: self.local(),
-                id,
-                action: ItemAction::Forget,
-            });
-            return;
-        }
+        let mut reason = update.wake;
         self.problem = update.problem;
         let invalid = matches!(
             self.problem,
             Some(Problem::Denied | Problem::Update | Problem::Older)
         );
+        if let Some(id) = self.item {
+            if reason == Some(crate::bots_hub::Wake::Unavailable) {
+                // Denial and recovery may coalesce before the next draw.
+                // The old marks were retired, not replaced by a new card.
+                reason = None;
+                if self.visibility == Visibility::Hidden {
+                    self.visibility = Visibility::Baseline;
+                }
+            }
+            if !invalid
+                && self.problem.is_none()
+                && let Some(snapshot) = &update.snapshot
+            {
+                self.admitted = self.authorized(snapshot, id);
+                if self.admitted.is_some()
+                    && matches!(
+                        self.command,
+                        Some(FloatCommand::Item {
+                            action: ItemAction::Forget,
+                            ..
+                        })
+                    )
+                {
+                    self.command = None;
+                }
+            }
+            if invalid || self.admitted.is_none() {
+                self.admitted = None;
+                self.snapshot = None;
+                self.painted = None;
+                self.command = None;
+                self.intent = None;
+                self.reply = None;
+                self.popup = None;
+                self.press = None;
+                self.drag = false;
+                self.generation = self.generation.wrapping_add(1);
+                if self.visibility == Visibility::Hidden {
+                    if let Some(listener) = &self.listener {
+                        listener.show();
+                    }
+                    self.visibility = Visibility::Baseline;
+                }
+                // Missing in a foreign workspace is not proof of deletion.
+                // The same listener can authorize the item again on a later
+                // revision. Do not wake it merely because access returned.
+                if delivered
+                    && self.problem.is_none()
+                    && self.profile_home.is_none_or(|home| home == self.local())
+                {
+                    self.command = Some(FloatCommand::Item {
+                        workspace: self.local(),
+                        id,
+                        action: ItemAction::Forget,
+                    });
+                }
+                self.describe();
+                return;
+            }
+        }
         if invalid {
             self.popup = None;
             self.painted = None;
             self.snapshot = None;
             self.reply = None;
-        } else if update.snapshot.is_some() {
+        } else if update.snapshot.is_some() && (self.item.is_none() || self.problem.is_none()) {
             self.snapshot = update.snapshot;
         }
-        let wake = self.visibility != Visibility::Shown && (update.wake.is_some() || invalid);
+        let wake = self.visibility != Visibility::Shown && (reason.is_some() || invalid);
         if wake {
             if !invalid && let Some(crate::bots_hub::Wake::Reply { thread, position }) = update.wake
             {
@@ -371,6 +446,9 @@ impl Bubble {
         }
     }
     fn toggle(&mut self) -> bool {
+        if !self.visible_after_restore() || self.problem.is_some() && self.item.is_some() {
+            return false;
+        }
         self.command = Some(if self.icon.open {
             FloatCommand::CloseCompanion
         } else {
@@ -379,6 +457,9 @@ impl Bubble {
         true
     }
     fn menu(&mut self) -> bool {
+        if !self.visible_after_restore() {
+            return false;
+        }
         let Some(host) = &self.host else { return false };
         let l = crate::format::lang();
         let open = self
@@ -429,12 +510,25 @@ impl View for Bubble {
     fn floating_window(&self) -> Option<FloatingWindow> {
         Some(if let Some(id) = self.item {
             FloatingWindow::Item {
-                workspace: Some(self.local()),
+                workspace: self.profile_home.is_none().then(|| self.local()),
                 id,
             }
         } else {
             FloatingWindow::Workspace(self.local())
         })
+    }
+    fn profile_item_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        if self.away || self.problem.is_some() || self.item.is_some() {
+            return None;
+        }
+        let (home, profile) = self.authorized(self.snapshot.as_deref()?, id)?;
+        profile.then_some(home)
+    }
+    fn floating_item_scope(&self) -> Option<(koru_core::WorkspaceId, bool)> {
+        self.admitted
+    }
+    fn set_profile_item(&mut self, home: Option<koru_core::WorkspaceId>) {
+        self.profile_home = home;
     }
     fn floating_shape(&self) -> Option<koru_window::FloatingShape> {
         let s = self.icon.shape(self.viewport);
@@ -468,7 +562,10 @@ impl View for Bubble {
                 self.bind(self.scope);
                 self.visibility = Visibility::Shown;
             }
-            if foreign || current != Some(self.local()) {
+            if foreign
+                || current.is_none()
+                || self.profile_home.is_none() && current != Some(self.local())
+            {
                 return self.switch_item(true);
             }
             resumed = self.switch_item(false);
@@ -589,6 +686,9 @@ impl View for Bubble {
         }
     }
     fn mouse_down(&mut self, _: &mut WorkspaceDoc, x: f32, y: f32, _: bool) -> bool {
+        if !self.visible_after_restore() {
+            return false;
+        }
         self.press = self
             .icon
             .shape(self.viewport)
@@ -618,7 +718,12 @@ impl View for Bubble {
     }
     fn popup_chosen(&mut self, id: &str) -> bool {
         match self.popup.as_ref().and_then(|p| p.tag_of_str(id)) {
-            Some(OPEN) => self.command = Some(FloatCommand::Focus),
+            Some(OPEN)
+                if self.visible_after_restore()
+                    && (self.item.is_none() || self.problem.is_none()) =>
+            {
+                self.command = Some(FloatCommand::Focus)
+            }
             Some(DOCK) => self.command = Some(FloatCommand::Dock),
             Some(HIDE) => {
                 self.hide();

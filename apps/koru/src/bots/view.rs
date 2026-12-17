@@ -307,6 +307,10 @@ pub(crate) struct BotView {
     facts: Option<BotFacts>,
     /// The home workspace's name, as the window last said.
     home_name: Option<String>,
+    // The host moves tabs by value. Only a visible Bot tab needs the listener.
+    scope_listener: Option<Box<crate::bots_hub::Listener>>,
+    scope_collect: Option<std::time::Instant>,
+    scope_ready: Option<(uuid::Uuid, u64)>,
     load: Load,
     /// The conversation, once the tab knows enough to bind it: the Bot's
     /// home and agent come from the Bot service.
@@ -550,6 +554,9 @@ impl BotView {
             chat,
             facts: None,
             home_name: None,
+            scope_listener: None,
+            scope_collect: None,
+            scope_ready: None,
             load: Load::Cold,
             conversation: None,
             started_chat: false,
@@ -1020,6 +1027,67 @@ impl BotView {
     }
 
     /// The Bot's full display name, or its placeholder before the service answers.
+    fn marked_name(&self, name: &str) -> String {
+        if self.settings.global() {
+            format!("{name} · {}", t(self.lang, Words::BotGlobal))
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// The regular roster may be closed in this window. An active tab shares
+    /// the hub's roster so an edit elsewhere also invalidates this switch.
+    pub(crate) fn sync_scope(&mut self, scope: Option<crate::bots_hub::Scope>) -> bool {
+        use crate::bots_hub::{Interest, Listener};
+        let scope = scope.filter(|_| self.bot.is_some() && self.create.is_none());
+        let mut changed = false;
+        if self.scope_listener.as_ref().map(|l| l.scope) != scope {
+            changed = self.scope_ready.take().is_some();
+            self.scope_listener = scope
+                .and_then(|s| Listener::listen(s, Interest::List))
+                .map(Box::new);
+            self.scope_collect = None;
+        }
+        if let Some(listener) = self.scope_listener.as_ref() {
+            let now = std::time::Instant::now();
+            if self.scope_collect.is_none_or(|at| at <= now) {
+                self.scope_collect = Some(now + std::time::Duration::from_millis(400));
+            }
+            if let Some(update) = listener.take() {
+                changed |= self.scope_update(listener.scope, update);
+            }
+        }
+        if changed && self.focus.is_some_and(|key| key.part == "bot-scope") {
+            self.focus = self.scope_key().or(Some(region::ACCESS));
+        }
+        changed
+    }
+    fn scope_update(
+        &mut self,
+        scope: crate::bots_hub::Scope,
+        update: crate::bots_hub::Update,
+    ) -> bool {
+        let old = self.scope_ready.take();
+        if update.problem.is_none()
+            && update.features.scope
+            && let Some(snapshot) = update.snapshot
+            && let Some(bot) = snapshot
+                .bots
+                .iter()
+                .find(|b| Some(b.id) == self.bot && b.lifecycle.is_active())
+        {
+            self.scope_ready = Some((scope.profile, bot.revision));
+            if self
+                .settings
+                .bot()
+                .is_some_and(|current| current.revision < bot.revision)
+            {
+                self.take(Ok(bot.clone()));
+                return true;
+            }
+        }
+        self.scope_ready != old
+    }
     fn bot_display_name(&self) -> String {
         match (&self.facts, &self.label_name) {
             (Some(facts), _) if !facts.name.trim().is_empty() => facts.name.trim().to_owned(),
@@ -2036,6 +2104,8 @@ impl BotView {
         (self.opening as u8).hash(&mut h);
         self.chat.as_uuid().hash(&mut h);
         self.home_name.hash(&mut h);
+        self.scope_ready.hash(&mut h);
+        self.settings.global().hash(&mut h);
         if let Some(facts) = &self.facts {
             facts.id.as_uuid().hash(&mut h);
             facts.name.hash(&mut h);
@@ -2280,6 +2350,8 @@ impl BotView {
                 rev.byte(0);
             }
         }
+        rev.bool(self.scope_ready.is_some())
+            .bool(self.settings.global());
         rev.str(self.home_name.as_deref().unwrap_or(""))
             .f32(self.size.0)
             .f32(self.size.1);
@@ -2962,6 +3034,7 @@ impl View for BotView {
                 .map(|at| (at, "bot:routines")),
             // A request read on its way, owed, or come due (M6), shown only.
             self.settings.deadline(now).map(|at| (at, "bot:settings")),
+            self.scope_collect.map(|at| (at, "bot:scope")),
             self.lifecycle_deadline(now).map(|at| (at, "bot:lifecycle")),
             creating,
             reread,

@@ -134,6 +134,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_ai_ui::ChatSurface::open_link"),
             support("koru_ai_ui::ChatSurface::set_context_document"),
             support("koru_ai_ui::ChatSurface::set_context_workspace"),
+            support("koru_ai_ui::ChatSurface::set_bot_workspace_names"),
             support("koru_ai_ui::ChatSurface::take_open_document_request"),
             support("koru_ai_ui::ChatSurface::take_place_document_request"),
             support("koru_ai_ui::WorkingFolderRequest"),

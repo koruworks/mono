@@ -205,7 +205,7 @@ impl Book {
         if !changed.is_empty() {
             loop {
                 let page = reader.marks(Marks {
-                    include_global: false,
+                    include_global: rows.stamp.membership.is_some(),
                     workspace,
                     groups: changed.clone(),
                     cursor: read.cursor,

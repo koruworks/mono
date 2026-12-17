@@ -160,10 +160,13 @@ fn instance(button: &Button) -> u64 {
 impl SmallChatView {
     pub(crate) fn new(
         header: Header,
-        chat: Box<ChatSurface>,
+        mut chat: Box<ChatSurface>,
         scope: Scope,
         sessions: Sessions,
     ) -> Self {
+        // Owned conversations keep their home. The task of a global Bot
+        // starts in the workspace of this visit, as it does in AiChatView.
+        chat.set_context_workspace(Some(scope.workspace));
         Self {
             shell: KoruSmallChat::new(header),
             chat,

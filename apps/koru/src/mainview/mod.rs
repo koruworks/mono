@@ -77,6 +77,7 @@ mod bot_metrics;
 mod bot_onboard;
 mod bot_queue;
 mod bot_roster;
+pub(crate) use bot_roster::bot_workspace_names;
 mod bot_work;
 mod bots;
 mod canvas;
@@ -16535,6 +16536,7 @@ impl View for MainView {
         let next = (profiles, current_profile, workspaces, current);
         let changed = self.pane_context.as_ref() != Some(&next);
         if changed {
+            bot_workspace_names(current_profile, &next.2);
             if self.current_workspace() != current {
                 self.file_images = file_images::FileImages::default();
             }

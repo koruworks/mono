@@ -1048,6 +1048,7 @@ impl MainView {
     /// strip owes a remeasure.
     pub(super) fn refresh_bot_tabs(&mut self) -> bool {
         self.sync_bot_context();
+        let scope = self.current_workspace().and_then(|w| self.bots_scope(w));
         let placed = self.place_opening_tabs();
         // What every Bot tab's lifecycle finished, into the window's book,
         // and the book back into every tab (S14).
@@ -1086,6 +1087,7 @@ impl MainView {
             let active = group.active();
             for (index, tab) in group.iter_tabs_mut().enumerate() {
                 if let TabView::Bot(view) = &mut tab.view {
+                    moved |= view.sync_scope((index == active).then_some(scope).flatten());
                     if index != active {
                         view.hidden();
                     }

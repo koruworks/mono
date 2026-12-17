@@ -156,3 +156,40 @@ fn ten_personal_bubbles_round_trip_separately_and_prune_only_the_lost_workspace(
     assert_eq!(docked.floating_items.len(), 4);
     assert_eq!(docked.floating_places.len(), 5);
 }
+
+#[test]
+fn profile_item_uses_one_slot_through_restart_dock_and_scope_changes() {
+    let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+    let id = Uuid::new_v4();
+    let mut s = Settings::default();
+    let local = s.pin_item(id, a, false);
+    s.remember_floating(local, (-520, 420));
+    assert_eq!(local.item_in(b), None);
+    let global = s.pin_item(id, a, true);
+    assert_eq!(global.item_in(a), Some(id));
+    assert_eq!(global.item_in(b), Some(id));
+    assert_eq!(s.floating_items.len(), 1);
+    assert_eq!(s.floating_places.len(), 1);
+    assert_eq!(s.floating_position(global), Some((-520, 420)));
+    assert_eq!(s.floating_position(local), None);
+    let mut restored = Settings::from_text(&s.profile_body());
+    assert_eq!(restored.floating_homes.get(&id), Some(&a));
+    assert_eq!(restored.floating_items, s.floating_items);
+    assert_eq!(restored.floating_places, s.floating_places);
+    restored.remember_floating(global, (400, 350));
+    restored.unpin_item(global, false);
+    let mut docked = Settings::from_text(&restored.profile_body());
+    assert!(docked.floating_homes.is_empty() && docked.floating_items.is_empty());
+    assert_eq!(docked.pin_item(id, a, true), global);
+    assert_eq!(docked.floating_position(global), Some((400, 350)));
+    assert_eq!(docked.pin_item(id, a, false), local);
+    assert_eq!(docked.floating_position(local), Some((400, 350)));
+    assert_eq!(docked.floating_places.len(), 1);
+    assert!(docked.floating_homes.is_empty());
+    docked.unpin_item(local, true);
+    assert!(docked.floating_places.is_empty());
+    s.retain_workspace_state(&[b].into_iter().collect());
+    assert!(
+        s.floating_items.is_empty() && s.floating_homes.is_empty() && s.floating_places.is_empty()
+    );
+}

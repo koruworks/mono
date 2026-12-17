@@ -166,6 +166,7 @@ pub(crate) fn event(state: &State, cursor: u64, text: Option<&str>) -> wire::Eve
 
 pub(crate) fn message(sequence: u64, id: Uuid) -> wire::Message {
     wire::Message {
+        workspace: None,
         sender_info: None,
         published_reply: false,
         id,

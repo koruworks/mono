@@ -129,16 +129,14 @@ impl<H: Host> App<H> {
                 .values()
                 .filter(|p| {
                     p.floating_place.is_some_and(|key| {
-                        key != which
-                            && key
-                                .workspace()
-                                .is_none_or(|id| Some(id) == which.workspace())
+                        key != which && key.workspace().is_none_or(|id| id == self.runtime.current)
                     })
                 })
                 .filter_map(|p| physical(&p.window))
                 .collect();
             // Reserve the shared slot even if it has yet to be opened.
-            if let Some(ws) = which.workspace() {
+            if let FloatingWindow::Item { .. } = which {
+                let ws = self.runtime.current;
                 let at = FloatingWindow::Workspace(ws).corner(
                     (pos.x, pos.y),
                     (monitor.size().width, monitor.size().height),
@@ -196,8 +194,9 @@ impl<H: Host> App<H> {
         }
         pane.item_drag = false;
         let item = pane.floating_place?;
-        if item.workspace() != Some(self.runtime.current)
+        if item.item_in(self.runtime.current).is_none()
             || pane.stowed
+            || !pane.view.visible_after_restore()
             || pane.window.is_visible() != Some(true)
         {
             return None;
@@ -217,12 +216,63 @@ impl<H: Host> App<H> {
         }
     }
 
+    // Re-key a live icon and its companion in place. Scope changes must not
+    // activate a window or discard a composer. Only the icon itself may
+    // demote a profile pin, using its own current authorized snapshot.
+    fn sync_item_scopes(&mut self) {
+        let current = self.runtime.current;
+        let mut changes = Vec::new();
+        for p in self.panes.values() {
+            if let Some(old @ FloatingWindow::Item { id, workspace }) = p.floating_place
+                && let Some((home, profile)) = p.view.floating_item_scope()
+                && workspace.is_none() != profile
+                && self.runtime.settings.floating_items.contains(&old)
+            {
+                changes.push((old, id, home, profile));
+            }
+        }
+        // A Bot may become profile-wide while its home icon is parked.
+        // Consult only already-visible lists, never start a reader here.
+        for &old in &self.runtime.settings.floating_items {
+            if let FloatingWindow::Item {
+                workspace: Some(home),
+                id,
+            } = old
+                && home != current
+                && self
+                    .panes
+                    .values()
+                    .any(|p| p.view.profile_item_home(id) == Some(home))
+            {
+                changes.push((old, id, home, true));
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+        for (old, id, home, profile) in changes {
+            let item = self.runtime.settings.pin_item(id, home, profile);
+            for pane in self.panes.values_mut() {
+                if pane.floating_place == Some(old) {
+                    pane.floating_place = Some(item);
+                } else if pane.view.companion_item() != Some(old) {
+                    continue;
+                }
+                pane.view.set_profile_item(profile.then_some(home));
+            }
+        }
+        self.sync_pane_context();
+    }
+
     fn sync_items(
         &mut self,
         event_loop: &ActiveEventLoop,
         pending: Option<(WindowId, FloatCommand)>,
     ) {
         let current = self.runtime.current;
+        if self.runtime.live_workspace {
+            self.sync_item_scopes();
+        }
         let mut command = self.dropped_item().map(|item| (item, ItemAction::Dock));
         if let Some((
             origin,
@@ -236,9 +286,20 @@ impl<H: Host> App<H> {
             && self.runtime.live_workspace
             && !id.is_nil()
         {
-            let item = FloatingWindow::Item {
-                workspace: Some(workspace),
-                id,
+            let item = if let ItemAction::Pin(_) = action {
+                let home = self
+                    .panes
+                    .get(&origin)
+                    .and_then(|p| p.view.profile_item_home(id));
+                self.runtime
+                    .settings
+                    .pin_item(id, home.unwrap_or(workspace), home.is_some())
+            } else {
+                FloatingWindow::Item {
+                    workspace: (!self.runtime.settings.floating_homes.contains_key(&id))
+                        .then_some(workspace),
+                    id,
+                }
             };
             if let ItemAction::Pin(Some((x, y))) = action
                 && let Some(p) = self.panes.get(&origin)
@@ -256,14 +317,8 @@ impl<H: Host> App<H> {
         if let Some((item, action)) = command {
             let settings = &mut self.runtime.settings;
             match action {
-                ItemAction::Pin(_) => {
-                    settings.floating_items.insert(item);
-                }
                 ItemAction::Dock | ItemAction::Forget => {
-                    settings.floating_items.remove(&item);
-                    if action == ItemAction::Forget {
-                        settings.floating_places.remove(&item);
-                    }
+                    settings.unpin_item(item, action == ItemAction::Forget);
                 }
                 _ => {}
             }
@@ -271,7 +326,7 @@ impl<H: Host> App<H> {
                 ?item,
                 action = ?std::mem::discriminant(&action),
                 count = settings.floating_items.len(),
-                "updated local floating windows"
+                "updated floating windows"
             );
         }
         let mut remove = Vec::new();
@@ -287,7 +342,7 @@ impl<H: Host> App<H> {
                 || (owner.is_some() && command == Some((which, ItemAction::Close)))
             {
                 remove.push((id, owner.is_some()));
-            } else if which.workspace() != Some(current) {
+            } else if which.item_in(current).is_none() {
                 if pane.window.is_visible() == Some(true) {
                     pane.window.set_visible(false);
                 }
@@ -311,31 +366,24 @@ impl<H: Host> App<H> {
         else {
             return;
         };
-        let ids: Vec<_> = self
+        let active: Vec<_> = self
             .runtime
             .settings
             .floating_items
             .iter()
-            .filter_map(|item| match item {
-                FloatingWindow::Item {
-                    workspace: Some(ws),
-                    id,
-                } if *ws == current => Some(*id),
-                _ => None,
-            })
+            .filter_map(|&item| item.item_in(current).map(|id| (item, id)))
             .collect();
-        for &id in &ids {
-            let which = FloatingWindow::Item {
-                workspace: Some(current),
-                id,
-            };
+        let mut ids = Vec::with_capacity(active.len());
+        for (which, id) in active {
+            let home = self.runtime.settings.floating_homes.get(&id).copied();
             let icon = if let Some(&handle) = icons.get(&which) {
                 handle
             } else {
-                let Some(view) = self.host.workspace_float(current, profile, false, Some(id))
+                let Some(mut view) = self.host.workspace_float(current, profile, false, Some(id))
                 else {
                     continue;
                 };
+                view.set_profile_item(home);
                 let title = self.app_window_title();
                 let handle = self.open_pane(event_loop, view, &title);
                 self.sync_pane_context();
@@ -345,12 +393,18 @@ impl<H: Host> App<H> {
                 .filter(|(item, _)| *item == which)
                 .map(|(_, action)| action);
             let mut panel = companions.get(&which).copied();
-            if request == Some(ItemAction::Focus) {
+            if request == Some(ItemAction::Focus)
+                && self
+                    .panes
+                    .get(&icon)
+                    .is_some_and(|p| p.view.visible_after_restore())
+            {
                 if let Some(peer) = panel {
                     self.foreground_pane(peer);
-                } else if let Some(view) =
+                } else if let Some(mut view) =
                     self.host.workspace_float(current, profile, true, Some(id))
                 {
+                    view.set_profile_item(home);
                     let title = self.app_window_title();
                     let peer = self.open_pane(event_loop, view, &title);
                     self.sync_pane_context();
@@ -370,20 +424,35 @@ impl<H: Host> App<H> {
                 .panes
                 .get(&icon)
                 .is_some_and(|p| p.view.visible_after_restore());
+            // A hidden admitted item still owns its count. An unverified
+            // restored or revoked item must never subtract from the total.
+            if self
+                .panes
+                .get(&icon)
+                .is_some_and(|p| p.view.floating_item_scope().is_some())
+            {
+                ids.push(id);
+            }
             if let Some(peer) = panel.and_then(|id| self.panes.get_mut(&id)) {
                 peer.view.sync_workspace_float(ready, true, false);
             }
             let visible = ready && self.panes.get(&icon).is_some_and(|p| !p.stowed);
             for handle in [Some(icon), panel].into_iter().flatten() {
                 if let Some(pane) = self.panes.get(&handle).filter(|p| !p.stowed) {
-                    if visible && pane.window.is_visible() != Some(true) {
+                    if visible
+                        && pane.view.visible_after_restore()
+                        && pane.window.is_visible() != Some(true)
+                    {
                         self.reveal_pane(handle);
-                    } else if !visible && pane.window.is_visible() == Some(true) {
+                    } else if (!visible || !pane.view.visible_after_restore())
+                        && pane.window.is_visible() == Some(true)
+                    {
                         pane.window.set_visible(false);
                     }
                 }
             }
         }
+        ids.sort_unstable();
         for pane in self.panes.values_mut() {
             if pane.view.sync_floating_items(&ids) {
                 pane.window.request_redraw();

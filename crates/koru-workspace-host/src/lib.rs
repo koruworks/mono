@@ -2511,6 +2511,18 @@ pub trait View {
     fn sync_floating_items(&mut self, _ids: &[uuid::Uuid]) -> bool {
         false
     }
+    /// A live list can discover a previously local item in another workspace.
+    /// The icon still checks its own current visit before it becomes visible.
+    fn profile_item_home(&self, _id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        None
+    }
+    /// The item's own authorized snapshot supplies its home and reach.
+    fn floating_item_scope(&self) -> Option<(koru_core::WorkspaceId, bool)> {
+        None
+    }
+    /// Set the placement key. A profile-wide key retains the original home
+    /// so a missing item elsewhere cannot be mistaken for a deletion.
+    fn set_profile_item(&mut self, _home: Option<koru_core::WorkspaceId>) {}
     fn companion_item(&self) -> Option<FloatingWindow> {
         None
     }

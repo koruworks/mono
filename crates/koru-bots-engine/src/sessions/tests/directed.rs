@@ -20,11 +20,11 @@ impl Fixture {
             profile: Uuid::new_v4(),
             homes: vec![a, b],
         });
-        let db = self.port.db.lock().unwrap();
+        let mut db = self.port.db.lock().unwrap();
         let c = &db.connection;
         let policy = serde_json::json!({"workspace":b,"destination":b});
         c.execute(
-            "UPDATE bots SET scope='profile',access=?1,memory_page=?2",
+            "UPDATE bots SET access=?1,memory_page=?2",
             params![
                 serde_json::to_vec(&policy).unwrap(),
                 Uuid::new_v4().to_string()
@@ -47,6 +47,7 @@ impl Fixture {
         )
         .unwrap();
         c.execute("UPDATE messages SET payload=CAST(json_set(CAST(payload AS TEXT),'$.workspace',?1,'$.global_recipients',json_array(?2)) AS BLOB)",params![a.to_string(),bot.to_string()]).unwrap();
+        crate::person::tests::switch(&mut db, bot, true);
     }
     fn limited_request(&self, a: Uuid) {
         let mut db = self.port.db.lock().unwrap();

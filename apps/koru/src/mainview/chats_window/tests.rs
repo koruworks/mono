@@ -970,3 +970,57 @@ fn personal_menu_from_the_current_chat_and_list_revalidates_a_dock() {
     assert!(v.choose(back));
     assert!(v.take_float_command().is_none());
 }
+
+#[test]
+fn profile_companion_rechecks_access_returns_to_list_and_keeps_drafts_in_their_visit() {
+    let _theme = crate::tests::lock_theme();
+    let (mut w, mut own, row) = compact_fixture();
+    let home = own.scope.unwrap();
+    let profile = koru_core::ProfileId::from_uuid(home.profile);
+    let a = koru_core::WorkspaceId::from_uuid(home.workspace.as_uuid());
+    let b = koru_core::WorkspaceId::new();
+    own.attach_item(row.id.as_uuid());
+    own.set_profile_item(Some(a));
+    let key = own.companion_item();
+    assert!(matches!(
+        key,
+        Some(koru_workspace_host::FloatingWindow::Item {
+            workspace: None,
+            ..
+        })
+    ));
+    assert!(own.open(row.clone(), row.main_chat));
+    render(&mut own, &w);
+    type_words(&mut own, &mut w, "in A");
+    let old = own.accessibility_focus(own.slot).unwrap();
+    assert!(own.set_pane_context(vec![], profile, vec![], Some(b)));
+    assert!(own.is_auxiliary() && own.scope.is_none() && !own.visible_after_restore());
+    assert!(!own.perform(old, accesskit::Action::Focus, None));
+    assert!(own.sync_workspace_float(true, true, false));
+    assert!(own.on_list() && own.selected.is_none());
+    assert_eq!(own.scope.unwrap().workspace.as_uuid(), b.as_uuid());
+    assert_eq!(own.companion_item(), key);
+    assert!(own.open(row.clone(), row.main_chat));
+    render(&mut own, &w);
+    assert!(!own.active_chat().unwrap().has_unsent_draft());
+    type_words(&mut own, &mut w, "in B");
+    // Revoking in B must retire the old editor before tray restore.
+    assert!(own.sync_workspace_float(false, true, false));
+    assert!(own.scope.is_none() && own.is_auxiliary() && own.active.is_none());
+    own.set_pane_context(vec![], koru_core::ProfileId::new(), vec![], Some(b));
+    assert!(!own.sync_workspace_float(true, true, false));
+    assert!(!own.visible_after_restore());
+    own.set_pane_context(vec![], profile, vec![], Some(a));
+    assert!(own.sync_workspace_float(true, true, false));
+    assert!(own.on_list() && own.selected.is_none());
+    assert!(own.open(row.clone(), row.main_chat));
+    render(&mut own, &w);
+    assert_eq!(
+        own.active_chat().unwrap().composer_text_for_host_test(),
+        "in A"
+    );
+    own.set_profile_item(None);
+    assert!(own.set_pane_context(vec![], profile, vec![], Some(b)));
+    assert!(!own.sync_workspace_float(true, true, false));
+    assert!(!own.visible_after_restore());
+}

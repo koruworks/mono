@@ -40,7 +40,7 @@ pub const QUEUE_CAPABILITY: &str = "bots.queue";
 pub const IMPORTANCE_CAPABILITY: &str = "bots.importance";
 pub const HISTORY_CAPABILITY: &str = "bots.history";
 pub const THREADS_CAPABILITY: &str = "bots.threads";
-/// Reserved until the engine also enforces task reach and tool permissions.
+/// Profile membership, task reach and worker authority are enforced together.
 pub const SCOPE_CAPABILITY: &str = "bots.scope";
 pub const ENGINE_CAPABILITIES: &[&str] = &[
     CREATE_ROOM_CAPABILITY,
@@ -48,6 +48,7 @@ pub const ENGINE_CAPABILITIES: &[&str] = &[
     IMPORTANCE_CAPABILITY,
     HISTORY_CAPABILITY,
     THREADS_CAPABILITY,
+    SCOPE_CAPABILITY,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -418,6 +419,15 @@ pub enum BotCommand {
         bot_id: BotId,
         expected_revision: u64,
         folder: String,
+    },
+    /// Person-only setting pinned to the Bot's home and observed profile.
+    SetScope {
+        request_id: BotRequestId,
+        bot_id: BotId,
+        workspace: WorkspaceId,
+        profile: ProfileId,
+        expected_revision: u64,
+        scope: BotScope,
     },
     UpdateAccess {
         request_id: BotRequestId,

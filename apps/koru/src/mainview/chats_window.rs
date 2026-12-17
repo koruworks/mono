@@ -191,6 +191,11 @@ pub(crate) struct Chats {
     scope: Option<Scope>,
     compact: bool,
     item: Option<(Scope, BotId)>,
+    // Only rebind a profile companion after the icon has authorized this
+    // visit. The old visit's unsent editor stays parked in its own scope.
+    profile_item: bool,
+    workspace_names_revision: u64,
+    awaiting_item: Option<Scope>,
     // A returning companion must wait for its own icon's fresh access check.
     item_ready: bool,
     in_queue: bool,
@@ -263,6 +268,9 @@ impl Chats {
             scope: None,
             compact: false,
             item: None,
+            profile_item: false,
+            workspace_names_revision: 0,
+            awaiting_item: None,
             item_ready: false,
             in_queue: false,
             lane: None,
@@ -402,6 +410,7 @@ impl Chats {
         self.set_section(None);
         match self.active.and_then(|id| self.visits.get_mut(&id)) {
             Some(Visit::Bot(view)) => {
+                view.sync_scope(None);
                 view.hidden();
                 view.release_conversation();
             }
@@ -417,9 +426,9 @@ impl Chats {
     }
 
     fn open(&mut self, row: RosterBot, chat: ChatId) -> bool {
-        if self.scope.is_none() {
+        let Some(scope) = self.scope else {
             return false;
-        }
+        };
         if self
             .roster
             .rooms()
@@ -431,7 +440,7 @@ impl Chats {
         // Keep an opened assignment's source even if a filtered row on
         // page two is absent from the new visit's first page.
         use crate::bots::view::assignment::Header;
-        let workspace = row.home.as_uuid();
+        let workspace = scope.workspace.as_uuid();
         let header = if self.active.is_none() {
             self.queue
                 .as_ref()
@@ -890,6 +899,7 @@ impl Chats {
         if let Some(chat) = self.active
             && let Some(Visit::Bot(view)) = self.visits.get_mut(&chat)
         {
+            changed |= view.sync_scope(Some(scope));
             changed |= view.know_mention_roster(self.roster.bots());
         }
         if self.on_list()

@@ -39,6 +39,7 @@ pub(crate) struct Page {
 }
 #[derive(Default)]
 pub(crate) struct State {
+    origin_revision: u64,
     references: timeline::Batch,
     reference_scan: timeline::Batch,
     items: Vec<wire::Card>,
@@ -478,6 +479,7 @@ impl ChatSurface {
         let Some(state) = &mut self.managed else {
             return;
         };
+        state.navigation.origin_revision = room::origin_revision();
         let lang = self.lang;
         let focused = (self.focus == Focus::ManagedNavigation)
             .then(|| {
@@ -566,9 +568,11 @@ impl ChatSurface {
             .to_string();
         for message in state.messages.values().filter(|m| {
             crate::managed::is_visible_message(m)
-                && (m.sender != host || state.snapshot.room.is_some())
+                && (m.workspace.is_some() || m.sender != host || state.snapshot.room.is_some())
         }) {
-            if let Some((name, _)) = speaker(&state.snapshot, message, lang) {
+            if let Some(name) = room::origin_label(&state.snapshot, message, lang)
+                .or_else(|| speaker(&state.snapshot, message, lang).map(|(name, _)| name))
+            {
                 push(
                     message.id,
                     name,
@@ -934,7 +938,11 @@ impl ChatSurface {
                     bot,
                     avatar,
                     rtl: lang.is_rtl(),
-                    name: name.clone(),
+                    name: if message.workspace.is_some() {
+                        row.heading.clone()
+                    } else {
+                        name.clone()
+                    },
                     owner: bot,
                     owner_name: name,
                     chat: state.thread(),
@@ -1077,12 +1085,14 @@ impl ChatSurface {
             }
         }
         state.navigation.room_speakers.clear();
-        if state.snapshot.room.is_some() {
+        if state.snapshot.room.is_some() || messages.values().any(|m| m.workspace.is_some()) {
             state
                 .navigation
                 .room_speakers
                 .extend(rows.iter().enumerate().filter_map(|(index, row)| {
-                    if row.action.is_some() || row.targets.is_empty() {
+                    if row.action.is_some()
+                        || (row.targets.is_empty() && messages.get(&row.id)?.workspace.is_none())
+                    {
                         return None;
                     }
                     Some((index, messages.get(&row.id)?.sequence))

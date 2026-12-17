@@ -101,6 +101,18 @@ impl Gateway {
 }
 
 impl Clock {
+    /// The service signal is workspace independent. The first Waiting page
+    /// pins the membership tag for all pages and readers of this snapshot.
+    pub(super) fn matches(&self, snapshot: &Snapshot, directory: bool) -> bool {
+        let stamp = snapshot.waiting.as_ref().map(|p| p.stamp);
+        self.features == snapshot.features
+            && stamp.and_then(|s| s.membership).is_some() == self.features.scope
+            && stamp.map(|s| Stamp {
+                membership: None,
+                ..s
+            }) == self.stamp.filter(|_| self.supports_queue)
+            && snapshot.progress.as_ref().map(|p| p.stamp) == stamp.filter(|_| directory)
+    }
     pub(super) fn decode(
         boot: Option<&str>,
         revision: Option<u64>,
@@ -126,6 +138,10 @@ impl Clock {
             supports_queue,
             supports_threads: capabilities.iter().any(|name| name == THREADS_CAPABILITY),
             features: Features {
+                scope: supports_queue
+                    && capabilities
+                        .iter()
+                        .any(|v| v == koru_api_client::SCOPE_CAPABILITY),
                 create_room: capabilities
                     .iter()
                     .any(|name| name == koru_api_client::CREATE_ROOM_CAPABILITY),
@@ -146,14 +162,19 @@ impl Clock {
 fn room_directory(
     client: &Client,
     workspace: Uuid,
+    membership: Option<Uuid>,
 ) -> Result<Vec<koru_ai_core::bots::references::RoomThread>, Problem> {
     use koru_api_client::bot_threads::{Command, Response};
     room_pages(workspace, |after| {
-        let Response::WorkspaceRooms { items, next, .. } = client
+        let Response::WorkspaceRooms {
+            items,
+            next,
+            membership: actual,
+        } = client
             .ai()
             .bot_thread(&Command::WorkspaceRooms {
-                include_global: false,
-                membership: None,
+                include_global: membership.is_some(),
+                membership,
                 workspace,
                 after,
                 limit: 100,
@@ -162,6 +183,9 @@ fn room_directory(
         else {
             return Err(Problem::Offline);
         };
+        if actual != membership {
+            return Err(Problem::Offline);
+        }
         Ok((items, next))
     })
 }
@@ -252,38 +276,10 @@ impl Reader for Gateway {
     ) -> Result<Snapshot, Problem> {
         self.with(|client| {
             let workspace = scope.workspace;
-            let bots = link::roster(client, workspace)?;
-            let creations = link::creations(client, workspace)?;
-            let activity = link::activities(client, workspace)?;
-            // A pre-queue gateway may not know WorkspaceRooms. Never
-            // reject a usable Bot list just because it has work in flight.
-            // A newly created Room can have neither a message nor activity.
-            let rooms = if !clock.features.create_room
-                && activity.rooms.is_empty()
-                && (!clock.supports_queue || activity.entries.is_empty())
-            {
-                vec![]
-            } else {
-                room_directory(client, workspace.as_uuid())?
-            };
-            let room_replies = room_replies(clock, &rooms, |targets| {
-                use koru_api_client::bot_threads::{Command, Response};
-                let Response::ReferenceSummaries { stamp, items } = client
-                    .ai()
-                    .bot_thread(&Command::ReferenceSummaries {
-                        include_global: false,
-                        workspace: Some(workspace),
-                        targets,
-                    })
-                    .map_err(|e| Problem::from(link::Failure::Refused(e.code)))?
-                else {
-                    return Err(Problem::Offline);
-                };
-                Ok((stamp, items))
-            })?;
+            let include_global = clock.features.scope;
             let waiting = if clock.supports_queue {
                 let request = queue::Waiting {
-                    include_global: false,
+                    include_global,
                     workspace,
                     filter: None,
                     cursor: None,
@@ -299,6 +295,43 @@ impl Reader for Gateway {
             } else {
                 None
             };
+            let mut clock = clock;
+            if let Some(page) = &waiting {
+                clock.stamp = Some(page.stamp);
+            }
+            let bots = link::roster(client, workspace, include_global)?;
+            let creations = link::creations(client, workspace)?;
+            let activity = link::activities(client, workspace, include_global)?;
+            // A pre-queue gateway may not know WorkspaceRooms. Never
+            // reject a usable Bot list just because it has work in flight.
+            // A newly created Room can have neither a message nor activity.
+            let rooms = if !clock.features.create_room
+                && activity.rooms.is_empty()
+                && (!clock.supports_queue || activity.entries.is_empty())
+            {
+                vec![]
+            } else {
+                room_directory(
+                    client,
+                    workspace.as_uuid(),
+                    clock.stamp.and_then(|s| s.membership),
+                )?
+            };
+            let room_replies = room_replies(clock, &rooms, |targets| {
+                use koru_api_client::bot_threads::{Command, Response};
+                let Response::ReferenceSummaries { stamp, items } = client
+                    .ai()
+                    .bot_thread(&Command::ReferenceSummaries {
+                        include_global,
+                        workspace: Some(workspace),
+                        targets,
+                    })
+                    .map_err(|e| Problem::from(link::Failure::Refused(e.code)))?
+                else {
+                    return Err(Problem::Offline);
+                };
+                Ok((stamp, items))
+            })?;
             let progress = if directory {
                 use koru_ai_core::bots::threads::{Tab, Threads};
                 use koru_api_client::bot_threads::{Command, Response};
@@ -306,7 +339,7 @@ impl Reader for Gateway {
                     .ai()
                     .bot_thread(&Command::Threads(Threads {
                         workspace,
-                        include_global: false,
+                        include_global,
                         tab: Tab::InProgress,
                         search: String::new(),
                         cursor: None,

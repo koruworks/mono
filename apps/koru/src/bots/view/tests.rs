@@ -2093,3 +2093,90 @@ fn ambient_face_ticks_reuse_cached_bot_chrome_layout_and_resize_invalidates() {
         "resize invalidates cached chrome layout"
     );
 }
+
+#[test]
+fn only_live_scope_offers_can_change_access_and_late_replies_never_revert_another_window() {
+    use crate::bots_hub::{Features, Scope, Snapshot, Update};
+    use koru_ai_core::bots::{BotActivityPage, BotScope, BotSummary};
+    let mut bot = unpaused();
+    bot.summary = Some(BotSummary::default());
+    let scope = Scope {
+        profile: uuid::Uuid::new_v4(),
+        owner: 1,
+        workspace: bot.home_workspace,
+    };
+    let update = |bot: &Bot, enabled: bool| {
+        let features = Features {
+            scope: enabled,
+            ..Default::default()
+        };
+        Update {
+            features,
+            problem: None,
+            revision: None,
+            wake: None,
+            snapshot: Some(std::sync::Arc::new(Snapshot {
+                bots: vec![bot.clone()],
+                features,
+                progress: None,
+                waiting: None,
+                rooms: vec![],
+                room_replies: vec![],
+                creations: crate::bots::link::Listing::all(vec![]),
+                activity: BotActivityPage {
+                    entries: vec![],
+                    rooms: vec![],
+                    truncated: false,
+                    next_cursor: None,
+                },
+            })),
+        }
+    };
+    let mut first = Fixture::opened(bot.clone());
+    let mut second = Fixture::opened(bot.clone());
+    for f in [&mut first, &mut second] {
+        assert!(f.press(ACCESS));
+        f.view.scope_update(scope, update(&bot, false));
+        assert!(f.view.scope_key().is_none());
+        assert!(f.view.scope_update(scope, update(&bot, true)));
+        f.publishable("available in profile");
+    }
+    let initial = first.view.scope_key().unwrap();
+    assert!(first.keys().contains(&initial));
+    assert!(first.press(initial));
+    assert!(!first.view.perform(region::Act::SetScope(initial)));
+    let (request, command) = first.wrote();
+    assert!(
+        matches!(command,BotCommand::SetScope{bot_id,profile,workspace,expected_revision,scope:BotScope::Profile,..}
+        if bot_id==bot.id&&profile.as_uuid()==scope.profile&&workspace==scope.workspace&&expected_revision==bot.revision)
+    );
+    bot.summary.as_mut().unwrap().scope = BotScope::Profile;
+    bot.revision += 1;
+    for f in [&mut first, &mut second] {
+        assert!(f.view.scope_update(scope, update(&bot, true)));
+        assert!(f.view.settings.global());
+        assert!(!f.view.perform(region::Act::SetScope(initial)));
+    }
+    let next = second.view.scope_key().unwrap();
+    assert!(second.press(next));
+    let (reset, command) = second.wrote();
+    assert!(matches!(
+        command,
+        BotCommand::SetScope {
+            scope: BotScope::Workspace,
+            ..
+        }
+    ));
+    let mut local = bot.clone();
+    local.summary.as_mut().unwrap().scope = BotScope::Workspace;
+    local.revision += 1;
+    second.reply(reset, Ok(BotResponse::Bot { bot: local.clone() }));
+    first.view.scope_update(scope, update(&local, true));
+    first.reply(request, Ok(BotResponse::Bot { bot }));
+    assert!(!first.view.settings.global());
+    assert!(!second.view.settings.global());
+    let last = first.view.scope_key().unwrap();
+    first.view.scope_update(scope, update(&local, false));
+    assert!(!first.keys().contains(&last));
+    assert!(!first.view.perform(region::Act::SetScope(last)));
+}

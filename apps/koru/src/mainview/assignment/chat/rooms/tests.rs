@@ -56,6 +56,7 @@ fn retained(v: &mut MainView, trash: bool) {
     });
     assert!(v.maintain_assignment_chat());
     let message = Message {
+        workspace: None,
         sender_info: Some(speaker.clone()),
         published_reply: false,
         id: Uuid::new_v4(),
