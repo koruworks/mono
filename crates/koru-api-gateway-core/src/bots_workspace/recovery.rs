@@ -36,6 +36,7 @@ impl Boundary {
                 }
                 let backend = self.backend(ReadAuthority {
                     owner: record.store.user_scope,
+                    directed: None,
                     workspace: record.store.workspace,
                 })?;
                 let description = NativeWriteDescription {

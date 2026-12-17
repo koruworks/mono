@@ -10,6 +10,7 @@ use super::*;
 use crate::Database;
 mod context;
 mod metrics;
+mod placements;
 mod purge;
 mod recovery;
 
@@ -81,6 +82,10 @@ pub(super) fn serve(
     let launch_id = bootstrap.launch_id;
     let metrics_root = bootstrap.root.clone();
     let mut contexts = context::Jobs::new(
+        crate::workspace::endpoint(&bootstrap.root, &bootstrap.segment)?,
+        crate::authority::Secret::parse(bootstrap.authority.clone())?,
+    );
+    let mut placements = placements::Jobs::new(
         crate::workspace::endpoint(&bootstrap.root, &bootstrap.segment)?,
         crate::authority::Secret::parse(bootstrap.authority.clone())?,
     );
@@ -173,7 +178,7 @@ pub(super) fn serve(
             dispatch = true;
             routine_clock.changed();
         }
-        for request in worker_commands.try_iter().take(16) {
+        for (request, profile) in placements.ready(&database, worker_commands.try_iter().take(16)) {
             let who = request.worker;
             let context_assignment = match &request.command {
                 crate::carrier::Command::Context { reservation } => Some(*reservation),
@@ -199,13 +204,14 @@ pub(super) fn serve(
             if changes {
                 routine_clock.changed();
             }
-            let response = crate::carrier::handle(
+            let response = crate::carrier::handle_scoped(
                 &mut database,
                 &mut admission,
                 &mut answers,
                 who,
                 request.command,
                 now_ms(),
+                profile.as_ref(),
             );
             let response = match response {
                 crate::carrier::Reply::Observed(event) => observations

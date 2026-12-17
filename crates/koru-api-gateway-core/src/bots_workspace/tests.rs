@@ -3,8 +3,8 @@ use super::*;
 use koru_bots_engine::{authority::Binding, messages::Turn};
 use std::cell::RefCell;
 
-struct ResolverFixture(
-    RefCell<Result<Resolution, Error>>,
+pub(super) struct ResolverFixture(
+    pub(super) RefCell<Result<Resolution, Error>>,
     RefCell<usize>,
     RefCell<(Option<Uuid>, Vec<koru_bots_engine::seen::List>)>,
 );
@@ -72,7 +72,7 @@ fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
         Some(Error::CredentialRevoked)
     );
 }
-fn fixture() -> (ResolverFixture, Secret, Uuid, Call) {
+pub(super) fn fixture() -> (ResolverFixture, Secret, Uuid, Call) {
     let workspace = WorkspaceId::new();
     let grant = serde_json::to_value(CapturedBotPolicy {
         workspace,
@@ -92,6 +92,7 @@ fn fixture() -> (ResolverFixture, Secret, Uuid, Call) {
         },
     };
     let resolved = Resolution {
+        task: None,
         scope: Uuid::new_v4().to_string(),
         bot: Uuid::new_v4(),
         thread: Uuid::new_v4(),
@@ -201,6 +202,8 @@ fn context_requires_engine_authority_and_reads_only_configured_current_pages() {
     let knowledge = Uuid::new_v4();
     let memory = Uuid::new_v4();
     let sources = workspace::Sources {
+        launch: None,
+        limit: None,
         scope: resolved.scope,
         grant: resolved.current_grant,
         role: Some(role),
@@ -524,6 +527,7 @@ fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals()
         },
     };
     let resolved = Resolution {
+        task: None,
         scope: owner.to_storage(),
         bot: Uuid::new_v4(),
         thread: Uuid::new_v4(),
@@ -706,6 +710,8 @@ fn load_context_maps_trashed_memory_page_to_memory_in_trash() {
     })
     .unwrap();
     let sources = workspace::Sources {
+        launch: None,
+        limit: None,
         scope: owner.to_string(),
         grant: grant.clone(),
         role: Some(role_id),
@@ -724,6 +730,8 @@ fn load_context_maps_trashed_memory_page_to_memory_in_trash() {
 
     // A trashed Role page stays InTrash, not MemoryInTrash.
     let role_trashed = workspace::Sources {
+        launch: None,
+        limit: None,
         scope: owner.to_string(),
         grant,
         role: Some(role_id),
@@ -765,6 +773,7 @@ fn task_write_authority_intersects_captured_and_current_page_grants() {
         })
         .unwrap();
         Resolution {
+            task: None,
             scope: Uuid::new_v4().to_string(),
             bot: Uuid::new_v4(),
             thread: Uuid::new_v4(),

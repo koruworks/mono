@@ -256,15 +256,21 @@ impl Gateway {
             return self.person_read(owner, query.clone());
         }
         let scope = owner.user_scope.to_storage();
-        let send = |command| {
+        let scoped = |command, profile| {
             (self.call)(person::Request {
-                profile: None,
+                profile,
                 owner: scope.clone(),
                 sender: format!("person:{scope}"),
                 command,
             })
             .map(|reply| reply.0)
         };
+        let send = |command| scoped(command, None);
+        let membership = |workspace| {
+            self.window_scope(owner, workspace, true)
+                .map(|(_, proof)| proof)
+        };
+        let mut profile = None;
         // A room receipt includes its members. Recheck the workspace even
         // on replay, before returning that snapshot to the caller.
         if let Command::Change {
@@ -279,8 +285,8 @@ impl Gateway {
                 },
         } = &command
         {
-            self.window_workspace(owner, koru_ai_core::WorkspaceId::from_uuid(*workspace))?;
-            return send(command);
+            let proof = membership(koru_ai_core::WorkspaceId::from_uuid(*workspace))?;
+            return scoped(command, proof);
         }
         if let Command::Change { id, action } = &command {
             let receipt = send(Command::Read {
@@ -344,15 +350,8 @@ impl Gateway {
                 if !(1..=8).contains(&assignees.len()) {
                     return Err(Error::InvalidRequest);
                 }
-                let home = read_bot(assignees[0])?.definition.access.workspace;
-                for &member in &assignees[1..] {
-                    if read_bot(member)?.definition.access.workspace != home {
-                        return Err(Error::NotAllowed);
-                    }
-                }
-                if entity.workspace_id != home.as_uuid() {
-                    return Err(Error::NotAllowed);
-                }
+                let home = koru_ai_core::WorkspaceId::from_uuid(entity.workspace_id);
+                profile = membership(home)?;
                 workspaces.push(home);
                 pages.push(BotPage {
                     workspace: home,
@@ -361,11 +360,14 @@ impl Gateway {
                 if let Command::Assign { request } = &command {
                     // Check before file validation. A committed retry already
                     // owns its files and must not try to stage them again.
-                    let receipt = send(Command::Read {
-                        query: Query::AssignmentReceipt {
-                            request: request.clone(),
+                    let receipt = scoped(
+                        Command::Read {
+                            query: Query::AssignmentReceipt {
+                                request: request.clone(),
+                            },
                         },
-                    })?;
+                        profile.clone(),
+                    )?;
                     if !receipt.is_null() {
                         return Ok(receipt);
                     }
@@ -607,19 +609,33 @@ impl Gateway {
             Command::Send {
                 envelope,
                 from_card,
+                workspace,
             } => {
-                let home = read_bot(envelope.to)?.definition.access.workspace;
-                if from_card.is_some_and(|source| source.workspace != home) {
-                    return Err(Error::NotAllowed);
+                let bot_home = read_bot(envelope.to)?.definition.access.workspace;
+                let home = workspace
+                    .map(koru_ai_core::WorkspaceId::from_uuid)
+                    .or_else(|| from_card.map(|s| s.workspace))
+                    .unwrap_or(bot_home);
+                if workspace.is_some() || home != bot_home || !envelope.mentions.is_empty() {
+                    profile = membership(home)?;
+                    if !profile
+                        .as_ref()
+                        .is_some_and(|p| p.homes.contains(&bot_home.as_uuid()))
+                    {
+                        return Err(Error::NotAllowed);
+                    }
                 }
                 if !envelope.attachments.is_empty() {
-                    accepted_send =
-                        self.send_attachments(&scope, envelope, *from_card, home, &mut pages)?;
+                    accepted_send = self.send_attachments(
+                        &scope, envelope, *from_card, *workspace, home, &mut pages,
+                    )?;
                 }
                 workspaces.push(home);
             }
             Command::AddParticipant { bot, .. } | Command::SetRoomLead { bot, .. } => {
-                workspaces.push(read_bot(*bot)?.definition.access.workspace);
+                let home = read_bot(*bot)?.definition.access.workspace;
+                profile = membership(home)?;
+                workspaces.push(home);
             }
             Command::ContinueRoom { thread, .. } | Command::StopRoom { thread, .. } => {
                 let view: person::ThreadView = serde_json::from_value(send(Command::Read {
@@ -666,7 +682,7 @@ impl Gateway {
         // request and confirmation once, on a read-only route. A missing
         // receipt cannot initiate deletion or authorize external cleanup.
         let purge = command.purge();
-        match (send(command), purge) {
+        match (scoped(command, profile), purge) {
             (Err(Error::EngineUnavailable), Some(purge)) => {
                 let receipt = send(Command::Read {
                     query: Query::PurgeReceipt { purge },

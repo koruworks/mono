@@ -98,6 +98,7 @@ impl Fixture {
     }
     fn identity(&self, d: &Delivery, bot: Uuid, thread: Uuid) -> Resolution {
         Resolution {
+            task: None,
             scope: self.person.owner.clone(),
             bot,
             thread,

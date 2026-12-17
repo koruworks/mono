@@ -364,6 +364,7 @@ impl QueueView {
                             thread: main,
                             body,
                             in_reply_to: Some(item.card),
+                            workspace: None,
                             from_card: Some(CardSource {
                                 workspace: self.scope.workspace,
                                 occurrence,

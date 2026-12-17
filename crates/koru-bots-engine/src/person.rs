@@ -163,6 +163,8 @@ pub enum Command {
     },
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         from_card: Option<koru_ai_core::bots::queue::CardSource>,
         envelope: messages::Envelope,
     },
@@ -672,6 +674,8 @@ pub struct ActiveTurn {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ThreadView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_workspace: Option<koru_ai_core::bots::SendWorkspace>,
     pub thread: Thread,
     pub turns: Vec<ActiveTurn>,
     pub waiting_messages: u64,
@@ -788,8 +792,23 @@ fn owner(connection: &rusqlite::Connection, who: &Person, bot: Uuid) -> Result<(
 }
 impl Request {
     pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.profile.is_some() && !matches!(self.command, Command::Read { .. }) {
-            return Err(Error::NotAllowed);
+        if let Some(proof) = &self.profile {
+            proof.selection(&self.owner)?;
+            if !matches!(
+                self.command,
+                Command::Read { .. }
+                    | Command::Send { .. }
+                    | Command::PrepareAssignment { .. }
+                    | Command::Assign { .. }
+                    | Command::AddParticipant { .. }
+                    | Command::SetRoomLead { .. }
+                    | Command::Change {
+                        action: Change::CreateRoom { .. },
+                        ..
+                    }
+            ) {
+                return Err(Error::NotAllowed);
+            }
         }
         if self.owner.is_empty()
             || self.sender.is_empty()
@@ -826,6 +845,7 @@ pub fn handle(
         owner: request.owner,
         sender: request.sender,
     };
+    let profile = request.profile.as_ref();
     let result = match request.command {
         Command::AddParticipant { id, thread, bot } => value(messages::room::change(
             db,
@@ -834,6 +854,7 @@ pub fn handle(
             thread,
             messages::room::Change::AddParticipant(bot),
             now,
+            profile,
         )?),
         Command::SetRoomLead { id, thread, bot } => value(messages::room::change(
             db,
@@ -842,6 +863,7 @@ pub fn handle(
             thread,
             messages::room::Change::SetRoomLead(bot),
             now,
+            profile,
         )?),
         Command::ContinueRoom { id, thread, target } => {
             value(db.continue_room(&who, id, thread, target, now)?)
@@ -853,15 +875,15 @@ pub fn handle(
             id,
             assignees,
             entity,
-        } => value(messages::assignment::prepare(
-            db, &who, id, &assignees, &entity, now,
+        } => value(messages::assignment::prepare_scoped(
+            db, &who, id, &assignees, &entity, now, profile,
         )?),
         Command::CancelPreparedAssignment { thread } => {
             value(messages::assignment::cancel(db, &who, thread)?)
         }
-        Command::Assign { request } => {
-            value(messages::assignment::assign(db, &who, &request, now)?)
-        }
+        Command::Assign { request } => value(messages::assignment::assign_scoped(
+            db, &who, &request, now, profile,
+        )?),
         Command::ReconcileOriginLink {
             thread,
             observed_present,
@@ -918,11 +940,14 @@ pub fn handle(
         Command::Read { query } => {
             read::query_at(db, &who, query, events.boot(), request.profile.as_ref())
         }
-        Command::Change { id, action } => value(change::apply(db, &who, id, &action, now)?),
+        Command::Change { id, action } => {
+            value(change::apply_scoped(db, &who, id, &action, now, profile)?)
+        }
         Command::Send {
+            workspace,
             envelope,
             from_card,
-        } => value(db.accept_from(&who, &envelope, from_card, now)?),
+        } => value(db.accept_at(&who, &envelope, from_card, now, workspace, profile)?),
         Command::Answer {
             id,
             question,

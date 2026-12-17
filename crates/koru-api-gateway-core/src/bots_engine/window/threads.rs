@@ -452,6 +452,7 @@ impl Gateway {
                 let team: person::Team = convert(read(Query::Team)?)?;
                 wire::Response::Read {
                     snapshot: wire::Snapshot {
+                        send_workspace: view.send_workspace,
                         conversation: Self::conversation_view(&bot, &view.thread, profile)?,
                         revision: view.thread.revision,
                         settings_revision: view
@@ -502,6 +503,7 @@ impl Gateway {
                 }
             }
             wire::Command::Send {
+                workspace,
                 from_card,
                 id,
                 bot,
@@ -513,6 +515,7 @@ impl Gateway {
                 references,
             } => {
                 let result: Receipt<messages::Accepted> = convert(execute(Command::Send {
+                    workspace: workspace.map(|w| w.as_uuid()),
                     from_card,
                     envelope: messages::Envelope {
                         id,

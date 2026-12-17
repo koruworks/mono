@@ -240,6 +240,7 @@ fn room_thread_actions_require_management_and_confirm_the_current_member_set() {
         Err(Refusal::Engine(Error::NotAllowed))
     ));
     let send = || C::Send {
+        workspace: None,
         from_card: None,
         id: Uuid::new_v4(),
         bot: a,
@@ -451,6 +452,7 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
         .collect();
     let grant = koru_bots_engine::authority::input::Grant {
         resolution: koru_bots_engine::authority::Resolution {
+            task: None,
             scope,
             bot: bot.id.as_uuid(),
             thread: actual,
@@ -616,6 +618,7 @@ fn uploaded_files_bind_to_real_messages_replay_and_recall_without_legacy_state()
     let id = ChatAttachmentId::new();
     run(&f, bot.main_chat, upload(id)).unwrap();
     let command = C::Send {
+        workspace: None,
         from_card: None,
         mentions: Vec::new(),
         id: Uuid::new_v4(),
@@ -712,6 +715,7 @@ fn workspace_source_is_fresh_for_new_sends_but_cannot_revoke_a_retained_receipt(
         .unwrap();
     }
     let command = |id| C::Send {
+        workspace: None,
         from_card: None,
         mentions: Vec::new(),
         id: Uuid::new_v4(),
@@ -782,6 +786,7 @@ fn startup_collects_unaccepted_uploads_but_preserves_recent_drafts_and_sent_byte
             .thread_command(
                 &principal(),
                 C::Send {
+                    workspace: None,
                     from_card: None,
                     mentions: Vec::new(),
                     id: Uuid::new_v4(),

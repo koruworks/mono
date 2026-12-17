@@ -450,6 +450,7 @@ impl Gateway {
             sender: format!("person:{scope}"),
             command: person::Command::Send {
                 envelope,
+                workspace: None,
                 from_card: None,
             },
         }) {

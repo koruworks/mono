@@ -39,6 +39,23 @@ fn stop_and_input_refusal_remain_visible_without_inventing_answers() {
 }
 
 #[test]
+fn lost_workspace_has_a_durable_explanation_in_the_thread() {
+    let lang = koru_i18n::Lang::En;
+    let gone = notice_words(lang, &serde_json::json!({"notice":"workspace_untraced"})).unwrap();
+    assert_eq!(
+        gone,
+        "This request could not be traced to a workspace you can use, so it was not run."
+    );
+    let id = Uuid::new_v4();
+    let unavailable = notice_words(
+        lang,
+        &serde_json::json!({"notice":"workspace_unavailable","workspace":id}),
+    )
+    .unwrap();
+    assert!(unavailable.contains(&id.to_string()));
+}
+
+#[test]
 fn waiting_notice_names_the_occupants_and_the_global_setting_without_an_attempt() {
     let mut opened = crate::managed::tests::opened();
     let mut notice = crate::managed::tests::message(1, Uuid::new_v4());

@@ -7465,6 +7465,23 @@ resume work. Move a Room to Trash to set it aside. From the Rooms
 list, open **Trash** to restore it or confirm **Delete room**. Permanent
 deletion removes the conversation and its shared files.
 
+### Where a Bot works
+
+A Bot normally works in its own workspace. If a Bot is available across
+a profile, Koru keeps the workspace where you sent each request. Retrying
+a send after switching workspaces keeps the original destination. Work
+on a page or in a Room stays associated with that page or Room. A Bot
+can only save to places where you can write.
+
+When a Bot passes along work limited to one workspace, the next Bot
+keeps that limit. If a workspace is no longer available, check the
+conversation for the reason the request couldn’t run.
+
+A Bot working across a profile starts limited tasks in a separate folder
+for each workspace. Files there stay for the next task with the same
+limit. An agent with access to your files can still open other files
+by path.
+
 ## Bot settings on Windows
 
 Choose **Settings** from the Bot’s **…** menu. Switch between **General**,

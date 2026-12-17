@@ -279,6 +279,7 @@ impl Stack {
     }
     pub fn send(&self, envelope: koru_bots_engine::messages::Envelope) -> Value {
         self.thread(koru_ai_wire::bot_threads::Command::Send {
+            workspace: None,
             from_card: None,
             mentions: envelope
                 .mentions

@@ -261,7 +261,15 @@ impl Database {
         budget: usize,
         now: i64,
     ) -> Result<Option<messages::Delivery>, Error> {
-        self.claim_launched_session(who, session, resume, budget, now, None)
+        self.claim_launched_session(
+            who,
+            session,
+            resume,
+            budget,
+            now,
+            None,
+            crate::reach::Access::default(),
+        )
     }
 
     pub(crate) fn claim_launched_session(
@@ -272,6 +280,7 @@ impl Database {
         budget: usize,
         now: i64,
         provenance: Option<&crate::carrier::LaunchProvenance>,
+        access: crate::reach::Access<'_>,
     ) -> Result<Option<messages::Delivery>, Error> {
         worker(&self.connection, who)?;
         let thread:Option<String>=self.connection.query_row("SELECT thread FROM credentials WHERE bot=?1 AND worker_incarnation=?2 AND session=?3 AND revoked=0",params![who.bot.to_string(),who.incarnation.to_string(),session.to_string()],|r|r.get(0)).optional()?;
@@ -295,6 +304,7 @@ impl Database {
             budget,
             now,
             provenance,
+            access,
         )
     }
 }

@@ -28,6 +28,7 @@ pub fn handles(name: &str) -> bool {
         )
 }
 
+#[cfg(test)]
 pub(crate) fn execute(
     db: &mut Database,
     secret: &Secret,
@@ -35,7 +36,31 @@ pub(crate) fn execute(
     call: &Call,
     now: i64,
 ) -> Result<Value, Error> {
+    execute_scoped(db, secret, binding, call, now, None)
+}
+
+pub(crate) fn execute_scoped(
+    db: &mut Database,
+    secret: &Secret,
+    binding: Uuid,
+    call: &Call,
+    now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
+) -> Result<Value, Error> {
     let identity = db.resolve_call(secret, binding, call)?;
+    let restricted = identity.task.filter(|t| !t.wide()).map(|t| t.workspace);
+    if let Some(task) = identity.task {
+        let b = crate::reach::Bot::read(&db.connection, identity.bot)?;
+        let home = b.home()?;
+        b.available(task.workspace, Some(profile.ok_or(Error::NotAllowed)?))?;
+        // Routines and persistent seen lists are home resources.
+        if crate::routines::tools::handles(call.tool())
+            || crate::seen::handles(call.tool())
+            || call.tool() == "read_routine_result"
+        {
+            crate::reach::Task::authorize(identity.task, home, home)?;
+        }
+    }
     if crate::routines::tools::handles(call.tool()) {
         return crate::routines::tools::execute(db, &identity, call, now);
     }
@@ -43,9 +68,14 @@ pub(crate) fn execute(
         return crate::seen::execute(db, &identity, call, now);
     }
     match call.tool() {
-        "handoff_in_room" | "suggest_participant" => {
-            crate::messages::room::tool(db, &identity, call.tool(), call.arguments(), now)
-        }
+        "handoff_in_room" | "suggest_participant" => crate::messages::room::tool_scoped(
+            db,
+            &identity,
+            call.tool(),
+            call.arguments(),
+            now,
+            profile,
+        ),
         "read_routine_result" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -76,7 +106,7 @@ pub(crate) fn execute(
         "message_bot" => {
             let request = serde_json::from_value(call.arguments().clone())
                 .map_err(|_| Error::InvalidRequest)?;
-            crate::messages::collaboration::ask(db, &identity, &request, now)
+            crate::messages::collaboration::ask_scoped(db, &identity, &request, now, profile)
         }
         "open_terminal" => {
             let kind: String = db.connection.query_row(
@@ -96,7 +126,11 @@ pub(crate) fn execute(
             }
             let args: Arguments = serde_json::from_value(call.arguments().clone())
                 .map_err(|_| Error::InvalidRequest)?;
-            if let Some(requested_workspace) = args.workspace_id {
+            if let Some(task) = identity.task {
+                if args.workspace_id.is_some_and(|id| id != task.workspace) {
+                    return Err(Error::NotAllowed);
+                }
+            } else if let Some(requested_workspace) = args.workspace_id {
                 crate::membership::authorize_selector(
                     &db.connection,
                     identity.bot,
@@ -112,7 +146,7 @@ pub(crate) fn execute(
                  FROM bots a JOIN bots b ON b.owner=a.owner
                  WHERE a.id=?1 AND b.lifecycle='active' AND b.id<>a.id AND b.id>?2
                     AND ",
-                    bot_workspace!(peers),
+                    bot_workspace!(available "b.access","COALESCE(?4,json_extract(CAST(a.access AS TEXT),'$.workspace'))"),
                     "
                  ORDER BY b.id LIMIT 65"
                 ))?
@@ -120,7 +154,8 @@ pub(crate) fn execute(
                     rusqlite::params![
                         identity.bot.to_string(),
                         args.after.map(|id| id.to_string()).unwrap_or_default(),
-                        identity.thread.to_string()
+                        identity.thread.to_string(),
+                        identity.task.map(|t|t.workspace.to_string())
                     ],
                     |r| {
                         let mut item =
@@ -169,6 +204,11 @@ pub(crate) fn execute(
                 Some(before) => (Some(before.at_ms), before.id.to_string()),
                 None => (None, String::new()),
             };
+            let homes = identity
+                .task
+                .and(profile)
+                .map(|p| serde_json::to_string(&p.homes).map_err(|_| Error::InvalidRequest))
+                .transpose()?;
             let mut items: Vec<Value> = db.connection.prepare(
                 "SELECT t.id,t.kind,t.title,t.updated_at_ms,
                    (SELECT count(*) FROM messages m WHERE m.thread=t.id AND m.kind='words'),
@@ -177,11 +217,16 @@ pub(crate) fn execute(
                  FROM threads t JOIN participants me ON me.thread=t.id AND me.participant=?1 AND me.kind='bot'
                  WHERE t.lifecycle='active' AND t.id<>?2
                    AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
+                   AND (?6 IS NULL OR (
+                       NOT EXISTS(SELECT 1 FROM room_floor rf WHERE rf.thread=t.id AND rf.workspace_id NOT IN (SELECT value FROM json_each(?6)))
+                       AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.workspace_id NOT IN (SELECT value FROM json_each(?6)))))
+                   AND (?5 IS NULL OR EXISTS(SELECT 1 FROM room_floor rf WHERE rf.thread=t.id AND rf.workspace_id=?5)
+                      OR EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=0 AND a.workspace_id=?5))
                    AND (?3 IS NULL OR t.updated_at_ms<?3 OR (t.updated_at_ms=?3 AND t.id<?4))
                  ORDER BY t.updated_at_ms DESC,t.id DESC LIMIT 33",
             )?
             .query_map(
-                rusqlite::params![identity.bot.to_string(), identity.thread.to_string(), at, after_id],
+                rusqlite::params![identity.bot.to_string(), identity.thread.to_string(), at, after_id,restricted.map(|id|id.to_string()),homes],
                 |r| {
                     Ok(json!({
                         "id": r.get::<_, String>(0)?,
@@ -220,6 +265,25 @@ pub(crate) fn execute(
             }
             // Only a conversation the Bot takes part in: the same rule its
             // own history is read by.
+            if let Some(task) = identity.task
+                && args.conversation != identity.thread
+            {
+                let source: Option<String> = db.connection.query_row(
+                    "SELECT COALESCE(
+                      (SELECT workspace_id FROM room_floor WHERE thread=?1),
+                      (SELECT workspace_id FROM thread_assignments WHERE thread=?1 AND draft=0))",
+                    [args.conversation.to_string()],
+                    |r| r.get(0),
+                )?;
+                if let Some(source) = source {
+                    let target = Uuid::parse_str(&source).map_err(|_| Error::NotAllowed)?;
+                    let bot = crate::reach::Bot::read(&db.connection, identity.bot)?;
+                    crate::reach::Task::authorize(Some(task), bot.home()?, target)?;
+                    bot.available(target, profile)?;
+                } else if !task.wide() {
+                    return Err(Error::NotAllowed);
+                }
+            }
             let messages = db.read_messages_for_bot(identity.bot, args.conversation, args.after)?;
             let names: std::collections::HashMap<String, String> = db
                 .connection

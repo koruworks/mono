@@ -105,6 +105,8 @@ pub enum Command {
     },
     SendReceipt {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         from_card: Option<koru_ai_core::bots::queue::CardSource>,
         envelope: crate::messages::Envelope,
     },
@@ -189,10 +191,11 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
             .collect_attachment(&who, thread, id, cutoff_ms)
             .map(Reply::Collect),
         Command::SendReceipt {
+            workspace,
             envelope,
             from_card,
         } => db
-            .message_receipt(&who, &envelope, from_card)
+            .message_receipt_at(&who, &envelope, from_card, workspace)
             .map(Reply::Receipt),
         Command::Probe { thread } => {
             let exists: bool = db.connection.query_row(

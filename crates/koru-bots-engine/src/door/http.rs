@@ -246,6 +246,13 @@ fn rpc(door: &Door, bytes: &[u8]) -> Result<Option<Value>, Error> {
         "tools/call" => {
             let raw = serde_json::to_vec(&params).map_err(|_| Error::InvalidRequest)?;
             match door.call(&raw) {
+                Ok(value)
+                    if value["status"] == "refused" && value["workspace_limit"].is_string() =>
+                {
+                    serde_json::json!({
+                        "content":[{"type":"text","text":value["workspace_limit"]}],"structuredContent":value,"isError":true
+                    })
+                }
                 Ok(value) => {
                     serde_json::json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                 }

@@ -129,6 +129,7 @@ fn held_room_owner_keeps_attribution_but_only_active_members_can_receive() {
             .any(|p| p.bot_id == lead && !p.active)
     );
     let send = |to, mentions| Command::Send {
+        workspace: None,
         from_card: None,
         envelope: messages::Envelope {
             id: Uuid::new_v4(),
@@ -247,6 +248,7 @@ fn removed_speakers_and_bound_file_stay_discoverable_until_explicit_room_purge()
     request(
         &mut job,
         Command::Send {
+            workspace: None,
             from_card: None,
             envelope: messages::Envelope {
                 id: Uuid::new_v4(),

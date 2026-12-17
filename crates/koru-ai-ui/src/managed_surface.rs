@@ -10,6 +10,14 @@ pub(crate) mod tests;
 const HANDOFF_RESEND: Duration = Duration::from_secs(3);
 
 impl ChatSurface {
+    pub(crate) fn managed_send_workspace(&self) -> Option<WorkspaceId> {
+        use koru_ai_core::bots::SendWorkspace;
+        match self.managed.as_ref()?.snapshot.send_workspace? {
+            SendWorkspace::Window => self.bot_request_workspace,
+            SendWorkspace::Fixed(workspace) => Some(workspace),
+        }
+    }
+
     /// The same authorized projection that drives the transcript and inline
     /// picker also drives the containing pane's membership and lead controls.
     pub fn room_info(&self) -> Option<&koru_ai_core::bots::references::RoomInfo> {
@@ -198,7 +206,11 @@ impl ChatSurface {
         let Some(state) = &self.managed else {
             return false;
         };
-        if text.trim().is_empty() || self.observing_bot_thread() {
+        let workspace = self.managed_send_workspace();
+        if text.trim().is_empty()
+            || self.observing_bot_thread()
+            || (state.snapshot.send_workspace.is_some() && workspace.is_none())
+        {
             return false;
         }
         let thread = state.thread();
@@ -206,6 +218,7 @@ impl ChatSurface {
         self.queue_command(Command::Engine {
             thread,
             command: C::Send {
+                workspace,
                 from_card: None,
                 mentions: Vec::new(),
                 id: uuid::Uuid::new_v4(),
@@ -276,7 +289,13 @@ impl ChatSurface {
             Command::Send(request) => {
                 // These inputs need their engine carrier before they can be
                 // admitted. Never silently discard part of a person's send.
+                let workspace = self
+                    .sent_message
+                    .as_ref()
+                    .filter(|s| s.chat == thread)
+                    .map_or_else(|| self.managed_send_workspace(), |s| s.bot_workspace);
                 if request.chat_id != thread
+                    || (state.snapshot.send_workspace.is_some() && workspace.is_none())
                     || request.answers.is_some()
                     || request.system_prompt_override.is_some()
                 {
@@ -314,6 +333,7 @@ impl ChatSurface {
                     None => Vec::new(),
                 };
                 C::Send {
+                    workspace,
                     from_card: None,
                     mentions,
                     id: request.operation_id,

@@ -6,6 +6,7 @@ use crate::GatewayState;
 use koru_bots_engine::{
     Error,
     authority::{Call, Resolution, Secret},
+    reach::{Launch, Task},
     worker, workspace,
 };
 use koru_delegate_core::CapturedBotPolicy;
@@ -144,6 +145,28 @@ impl GatewayState {
 impl Boundary {
     pub fn handle(&self, command: workspace::Command) -> workspace::Reply {
         match command {
+            workspace::Command::Placement {
+                authority,
+                owner,
+                home,
+            } => {
+                if !same_authority(&authority, &self.engine.authority) {
+                    return workspace::Reply::Refused(Error::Unauthenticated);
+                }
+                match koru_ai_server::BotAuthorityAdapter::profile_snapshot(
+                    &self.store,
+                    UserScopeId::from_uuid(owner),
+                    WorkspaceId::from_uuid(home),
+                ) {
+                    Ok((profile, homes)) => workspace::Reply::Result(
+                        serde_json::json!({"workspace":home,"profile":profile,"homes":homes}),
+                    ),
+                    Err(koru_ai_core::bots::BotError::Forbidden) => {
+                        workspace::Reply::Refused(Error::NotAllowed)
+                    }
+                    Err(_) => workspace::Reply::Refused(Error::StorageUnavailable),
+                }
+            }
             workspace::Command::Input {
                 secret,
                 turn,
@@ -168,13 +191,62 @@ impl Boundary {
                 if !same_authority(&authority, &self.engine.authority) {
                     return workspace::Reply::Refused(Error::Unauthenticated);
                 }
+                let limit = self.limit_reason(&sources);
                 load_context(sources, |identity, page| {
                     let arguments = serde_json::json!({"workspace_id":identity.workspace.to_storage(),"document_id":page});
                     let call = Call::parse(Uuid::new_v4(), "read_document".into(), &serde_json::to_vec(&arguments).map_err(|_| Error::InvalidRequest)?)?;
                     self.read(identity, &call)
-                }).map(workspace::Reply::Context).unwrap_or_else(workspace::Reply::Refused)
+                }).and_then(|mut context|{context.limit=limit?; Ok(context)}).map(workspace::Reply::Context).unwrap_or_else(workspace::Reply::Refused)
             }
         }
+    }
+    fn limit_reason(&self, sources: &workspace::Sources) -> Result<Option<String>, Error> {
+        let Some(Launch::Start {
+            task: Some(task), ..
+        }) = sources.launch
+        else {
+            return Ok(None);
+        };
+        if task.wide() {
+            return Ok(None);
+        }
+        let home = serde_json::from_value::<CapturedBotPolicy>(sources.grant.clone())
+            .map_err(|_| Error::NotAllowed)?
+            .workspace;
+        let workspace = WorkspaceId::from_uuid(task.workspace);
+        let owner =
+            UserScopeId::from_uuid(Uuid::parse_str(&sources.scope).map_err(|_| Error::NotAllowed)?);
+        let name = self
+            .store
+            .with_store(move |store| {
+                if store
+                    .local_user_scope()
+                    .map_err(|_| Error::StorageUnavailable)?
+                    != owner
+                {
+                    return Err(Error::NotAllowed);
+                }
+                let profile = store
+                    .current_placement_profile(home)
+                    .map_err(|_| Error::StorageUnavailable)?
+                    .ok_or(Error::NotAllowed)?;
+                if store
+                    .current_placement_profile(workspace)
+                    .map_err(|_| Error::StorageUnavailable)?
+                    != Some(profile)
+                {
+                    return Err(Error::NotAllowed);
+                }
+                Ok(store
+                    .workspace(workspace)
+                    .map_err(|_| Error::NotAllowed)?
+                    .name)
+            })
+            .map_err(|_| Error::StorageUnavailable)??;
+        Ok(Some(match &sources.limit {
+            Some(sender) => format!("This came from {sender} and stays in {name}."),
+            None => format!("This request stays in {name}."),
+        }))
     }
     fn input(
         &self,
@@ -222,6 +294,15 @@ impl Boundary {
                 .unwrap_or_else(workspace::Reply::Refused);
         }
         if request.tool == "read_bot_memory" {
+            let checked = request
+                .call()
+                .and_then(|call| self.engine.resolve(&request.secret, request.binding, &call))
+                .and_then(read_authority)
+                .and_then(ReadAuthority::memory)
+                .and_then(|id| self.store_authority(id));
+            if let Err(e) = checked {
+                return workspace::Reply::Refused(e);
+            }
             return execute_read_bot_memory(&self.engine, request, |identity, page| {
                 let arguments = serde_json::json!({
                     "workspace_id": identity.workspace.to_storage(),
@@ -263,8 +344,15 @@ impl Boundary {
         let resolved = self
             .engine
             .resolve(&request.secret, request.binding, &call)?;
-        let (identity, page_edits) = task_write_authority(resolved)?;
+        let (identity, mut page_edits) = task_write_authority(resolved)?;
+        let identity = identity.target(&call)?;
         let workspace = identity.workspace;
+        if identity.directed.is_some_and(|(home, _)| workspace != home)
+            && let koru_ai_server::NativePageEditScope::Selected(pages) = &mut page_edits
+        {
+            // Existing selected IDs are local to the home grant.
+            pages.clear();
+        }
         let backend = koru_ai_server::native_task_store_backend(
             self.store.clone(),
             self.store_authority(identity)?,
@@ -297,6 +385,10 @@ impl Boundary {
             .map_err(native_error)
     }
     fn read_chat(&self, identity: ReadAuthority, call: &Call) -> Result<Value, Error> {
+        // A profile-wide chat index cannot safely answer a one-workspace query.
+        if identity.directed.is_some_and(|(_, task)| !task.wide()) {
+            return Err(Error::NotAllowed);
+        }
         let pre = self.store_authority(identity)?;
         let chats = self.chats.as_ref().ok_or(Error::StorageUnavailable)?;
         let result = chats
@@ -322,6 +414,9 @@ impl Boundary {
     ) -> Result<koru_ai_server::NativeStoreAuthority, Error> {
         let owner = identity.owner;
         let workspace = identity.workspace;
+        let directed = identity
+            .directed
+            .map(|(home, t)| (home, WorkspaceId::from_uuid(t.workspace)));
         // Pin the current placement, then the native adapter checks it again
         // inside the Store operation. Neither a stale profile nor another local
         // user's scope is inferred from arguments.
@@ -339,6 +434,18 @@ impl Boundary {
                     .current_placement_profile(workspace)
                     .map_err(|_| Error::StorageUnavailable)?
                     .ok_or(Error::NotAllowed)?;
+                if let Some((home, request)) = directed {
+                    for source in [home, request] {
+                        if store
+                            .current_placement_profile(source)
+                            .map_err(|_| Error::StorageUnavailable)?
+                            != Some(profile)
+                        {
+                            return Err(Error::NotAllowed);
+                        }
+                        store.workspace(source).map_err(|_| Error::NotAllowed)?;
+                    }
+                }
                 store.workspace(workspace).map_err(|_| Error::NotAllowed)?;
                 store.profile(profile).map_err(|_| Error::NotAllowed)?;
                 Ok(profile)
@@ -348,6 +455,7 @@ impl Boundary {
             owner_scope: owner,
             expected_profile: profile,
             workspace,
+            directed,
         })
     }
     fn backend(
@@ -398,6 +506,35 @@ fn chat_error(error: koru_ai_core::AiError) -> Error {
 struct ReadAuthority {
     owner: UserScopeId,
     workspace: WorkspaceId,
+    directed: Option<(WorkspaceId, Task)>,
+}
+impl ReadAuthority {
+    fn target(mut self, call: &Call) -> Result<Self, Error> {
+        let target = call
+            .arguments()
+            .get("workspace_id")
+            .map(|value| {
+                serde_json::from_value::<WorkspaceId>(value.clone())
+                    .map_err(|_| Error::InvalidRequest)
+            })
+            .transpose()?
+            .unwrap_or(self.workspace);
+        let home = self.directed.map_or(self.workspace, |(home, _)| home);
+        Task::authorize(
+            self.directed.map(|(_, t)| t),
+            home.as_uuid(),
+            target.as_uuid(),
+        )?;
+        self.workspace = target;
+        Ok(self)
+    }
+    fn memory(mut self) -> Result<Self, Error> {
+        if let Some((home, t)) = self.directed {
+            Task::authorize(Some(t), home.as_uuid(), home.as_uuid())?;
+            self.workspace = home;
+        }
+        Ok(self)
+    }
 }
 
 fn same_authority(supplied: &Secret, expected: &Secret) -> bool {
@@ -427,7 +564,14 @@ fn load_context(
     let identity = ReadAuthority {
         owner: UserScopeId::from_uuid(owner),
         workspace: grant.workspace,
+        directed: match sources.launch {
+            Some(Launch::Start { task: Some(t), .. }) => Some((grant.workspace, t)),
+            _ => None,
+        },
     };
+    if sources.memory.is_some() {
+        identity.memory()?;
+    }
     let mut bytes = 0usize;
     let mut page = |id| {
         let text = read(identity, id)?.to_string();
@@ -438,6 +582,8 @@ fn load_context(
         Ok(workspace::Page { id, text })
     };
     let context = workspace::Context {
+        launch: sources.launch,
+        limit: None,
         role: sources.role.map(&mut page).transpose()?,
         knowledge: sources
             .knowledge
@@ -476,7 +622,7 @@ fn execute(
         return Err(Error::NotAllowed);
     }
     let identity = read_authority(resolved)?;
-    read(identity, &call)
+    read(identity.target(&call)?, &call)
 }
 
 /// Composite Bot self-only `read_bot_memory` handler (TECHNICAL.final Part 2
@@ -506,7 +652,7 @@ fn execute_read_bot_memory(
         return Err(Error::NotAllowed);
     }
     let bot_id = resolved.bot;
-    let identity = read_authority(resolved)?;
+    let identity = read_authority(resolved)?.memory()?;
     let page = match memory_page {
         None => Value::Null,
         Some(doc_id) => read_page(identity, doc_id)?,
@@ -567,7 +713,10 @@ fn task_write_authority(
     Ok((
         ReadAuthority {
             owner: UserScopeId::from_uuid(owner),
-            workspace: current.workspace,
+            workspace: resolved
+                .task
+                .map_or(current.workspace, |t| WorkspaceId::from_uuid(t.workspace)),
+            directed: resolved.task.map(|t| (current.workspace, t)),
         },
         page_edits,
     ))
@@ -585,11 +734,14 @@ fn read_authority(resolved: Resolution) -> Result<ReadAuthority, Error> {
         .ok()
         .filter(|id| !id.is_nil())
         .ok_or(Error::NotAllowed)?;
-    // Default access limits edits. Reads/search use the home workspace, whose
-    // scope the shared executor intersects with the requested resource.
+    // Default access limits edits. A directed request starts in its own
+    // workspace. The shared executor intersects any target with checked scope.
     Ok(ReadAuthority {
         owner: UserScopeId::from_uuid(owner),
-        workspace: current.workspace,
+        workspace: resolved
+            .task
+            .map_or(current.workspace, |t| WorkspaceId::from_uuid(t.workspace)),
+        directed: resolved.task.map(|t| (current.workspace, t)),
     })
 }
 

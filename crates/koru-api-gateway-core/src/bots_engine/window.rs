@@ -112,7 +112,7 @@ impl Gateway {
         }
         snapshot.workspace(workspace).map_err(authority_error)
     }
-    fn window_scope(
+    pub(super) fn window_scope(
         &self,
         owner: BotOwner,
         workspace: WorkspaceId,

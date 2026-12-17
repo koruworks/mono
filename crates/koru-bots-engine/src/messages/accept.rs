@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::membership::bot_workspace;
+use crate::membership::{ProfileWorkspaces, bot_workspace};
 use koru_ai_core::bots::queue::CardSource;
 use rusqlite::OptionalExtension;
 
@@ -11,6 +11,29 @@ fn send_digest(envelope: &Envelope, source: Option<CardSource>) -> Result<[u8; 3
     }
 }
 
+/// Legacy commands omit the workspace and mean home. The old digest stays
+/// unchanged. The accepted payload additionally binds the target workspace.
+fn match_receipt(
+    c: &rusqlite::Connection,
+    envelope: &Envelope,
+    accepted: &Accepted,
+    requested: Option<Uuid>,
+) -> Result<(), Error> {
+    crate::database::compatibility::check_message(c, &accepted.message.to_string())?;
+    let stored: Option<String> = c.query_row(
+        "SELECT json_extract(CAST(payload AS TEXT),'$.workspace') FROM messages WHERE id=?1",
+        [accepted.message.to_string()],
+        |r| r.get(0),
+    )?;
+    if requested.is_some() || stored.is_some() {
+        let home = crate::reach::Bot::read(c, envelope.to)?.home()?;
+        if stored.map(id).transpose()?.unwrap_or(home) != requested.unwrap_or(home) {
+            return Err(Error::Conflict);
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     /// Read the exact receipt before gateway revalidation of new-send effects.
     /// Current message authority still applies; changed/expired ids refuse.
@@ -19,6 +42,16 @@ impl Database {
         person: &Person,
         envelope: &Envelope,
         from_card: Option<CardSource>,
+    ) -> Result<Option<Receipt<Accepted>>, Error> {
+        self.message_receipt_at(person, envelope, from_card, None)
+    }
+
+    pub(crate) fn message_receipt_at(
+        &self,
+        person: &Person,
+        envelope: &Envelope,
+        from_card: Option<CardSource>,
+        workspace: Option<Uuid>,
     ) -> Result<Option<Receipt<Accepted>>, Error> {
         authorize_bot(&self.connection, person, envelope.to)?;
         if let Some(thread) = envelope.thread {
@@ -32,9 +65,11 @@ impl Database {
             &digest,
         )?;
         if let Some(accepted) = &answer {
-            crate::database::compatibility::check_message(
+            match_receipt(
                 &self.connection,
-                &accepted.message.to_string(),
+                envelope,
+                accepted,
+                workspace.or_else(|| from_card.map(|s| s.workspace.as_uuid())),
             )?;
         }
         Ok(answer.map(|answer| Receipt {
@@ -60,6 +95,22 @@ impl Database {
         from_card: Option<CardSource>,
         now: i64,
     ) -> Result<Receipt<Accepted>, Error> {
+        self.accept_at(person, envelope, from_card, now, None, None)
+    }
+
+    pub(crate) fn accept_at(
+        &mut self,
+        person: &Person,
+        envelope: &Envelope,
+        from_card: Option<CardSource>,
+        now: i64,
+        workspace: Option<Uuid>,
+        profile: Option<&ProfileWorkspaces>,
+    ) -> Result<Receipt<Accepted>, Error> {
+        if from_card.is_some_and(|s| workspace.is_some_and(|w| w != s.workspace.as_uuid())) {
+            return Err(Error::NotAllowed);
+        }
+        let workspace = workspace.or_else(|| from_card.map(|s| s.workspace.as_uuid()));
         if envelope.id.is_nil()
             || envelope.to.is_nil()
             || encode(envelope)?.len() > crate::limits::MAX_PAYLOAD_BYTES
@@ -75,7 +126,10 @@ impl Database {
             authorize_thread(&tx, person, thread)?;
         }
         if let Some(answer) = receipts::find::<Accepted>(&tx, &subject, envelope.id, &digest)? {
-            crate::database::compatibility::check_message(&tx, &answer.message.to_string())?;
+            match_receipt(&tx, envelope, &answer, workspace)?;
+            if let Some(ws) = workspace {
+                room::authorize_member(&tx, person, envelope.to, ws, profile)?;
+            }
             return Ok(Receipt {
                 answer,
                 replayed: true,
@@ -85,6 +139,13 @@ impl Database {
         // A fresh send must still name this run's card in the Bot's main
         // chat. enqueue rechecks the reference inside the same transaction.
         if let Some(source) = from_card {
+            room::authorize_member(
+                &tx,
+                person,
+                envelope.to,
+                source.workspace.as_uuid(),
+                profile,
+            )?;
             let card = envelope.in_reply_to.ok_or(Error::InvalidRequest)?;
             let thread = envelope.thread.ok_or(Error::InvalidRequest)?;
             let pending = tx
@@ -105,7 +166,7 @@ impl Database {
                         card.to_string(),
                         thread.to_string(),
                         person.owner,
-                        source.workspace.as_uuid().to_string(),
+                        crate::reach::Bot::read(&tx,envelope.to)?.home()?.to_string(),
                         person.sender
                     ],
                     |r| r.get::<_, Option<bool>>(0),
@@ -117,7 +178,7 @@ impl Database {
                 return Err(Error::AlreadySettled);
             }
         }
-        let answer = enqueue(&tx, person, envelope, now)?;
+        let answer = enqueue(&tx, person, envelope, now, workspace, profile)?;
         receipts::save(&tx, &subject, envelope.id, &digest, &answer, now)?;
         tx.commit()?;
         Ok(Receipt {
@@ -134,6 +195,8 @@ pub(super) fn enqueue(
     person: &Person,
     envelope: &Envelope,
     now: i64,
+    requested: Option<Uuid>,
+    profile: Option<&ProfileWorkspaces>,
 ) -> Result<Accepted, Error> {
     let thread = if let Some(thread) = envelope.thread {
         let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM threads t JOIN participants p ON p.thread=t.id WHERE t.id=?1 AND t.lifecycle='active' AND p.participant=?2 AND p.kind='bot')",rusqlite::params![thread.to_string(),envelope.to.to_string()],|r|r.get(0))?;
@@ -174,9 +237,27 @@ pub(super) fn enqueue(
     if context.is_some() && recipients.iter().any(|recipient| *recipient != envelope.to) {
         return Err(Error::NotAllowed);
     }
+    let actor = crate::reach::Bot::read(tx, envelope.to)?;
+    let fixed: Option<String> = tx.query_row(
+        "SELECT COALESCE(
+        (SELECT workspace_id FROM room_floor WHERE thread=?1),
+        (SELECT workspace_id FROM thread_assignments WHERE thread=?1 AND draft=0))",
+        [thread.to_string()],
+        |r| r.get(0),
+    )?;
+    let fixed = fixed.map(id).transpose()?;
+    if fixed.is_some() && requested.is_some() && fixed != requested {
+        return Err(Error::NotAllowed);
+    }
+    let workspace = fixed.or(requested).or_else(|| actor.home().ok());
+    if let Some(ws) = workspace {
+        room::authorize_member(tx, person, envelope.to, ws, profile)?;
+    }
     for recipient in &recipients {
-        if *recipient != envelope.to {
-            collaboration::permitted(tx, envelope.to, *recipient)?;
+        if let Some(ws) = workspace {
+            room::authorize_member(tx, person, *recipient, ws, profile)?;
+        } else if actor.global || *recipient != envelope.to || profile.is_some() {
+            return Err(Error::NotAllowed);
         }
         collaboration::participant(tx, thread, *recipient)?;
     }
@@ -193,7 +274,7 @@ pub(super) fn enqueue(
         deadline_ms: envelope.deadline_ms,
         reply_to: envelope.reply_to,
     };
-    let payload = encode(&content)?;
+    let payload = crate::reach::directed(tx, encode(&content)?, workspace, &recipients)?;
     // Replacing short attachment ids with durable metadata must not make
     // an acknowledged message impossible to read through the carrier.
     if payload.len() > crate::person::MAX_COMMAND_BYTES {

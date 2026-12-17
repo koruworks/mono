@@ -218,7 +218,12 @@ pub(super) fn query_at(
         proof.selection(&who.owner)?;
     }
     match &query {
-        Query::Bots { .. }
+        Query::AssignmentReceipt { .. }
+        | Query::ChangeReceipt {
+            action: Change::CreateRoom { .. },
+            ..
+        }
+        | Query::Bots { .. }
         | Query::Activity { .. }
         | Query::TrashedConversations { .. }
         | Query::WorkspaceRooms { .. }
@@ -255,7 +260,7 @@ pub(super) fn query_at(
             after,
         } => messages::assignment::origins(c, who, workspace_id, document_id, after),
         Query::AssignmentReceipt { request } => {
-            value(messages::assignment::receipt(c, who, &request)?)
+            value(messages::assignment::receipt(c, who, &request, profile)?)
         }
         Query::ReferenceSummaries { targets } => value(db.reference_summaries(who, &targets)?),
         Query::ThreadArtifacts {
@@ -339,7 +344,7 @@ pub(super) fn query_at(
         }
         Query::PurgeReceipt { purge } => value(purge.receipt(c, who)?),
         Query::ChangeReceipt { id, action } => {
-            change::authorize(c, who, &action)?;
+            change::authorize(c, who, &action, profile)?;
             let digest = messages::receipts::digest("person-change", &action)?;
             let found = messages::receipts::find::<Value>(c, &who.receipt_subject(), id, &digest)?;
             value(found.map(|answer| Receipt {
@@ -424,7 +429,23 @@ pub(super) fn query_at(
                 .flatten()
                 .and_then(|json| serde_json::from_str::<(u64, u64)>(&json).ok())
                 .filter(|&(_, size)| size > 0);
+            // A room with a global participant can route to that Bot even
+            // when its starter is ordinary. Other threads route to the owner.
+            let routing:Option<Option<String>>=c.query_row(
+                "SELECT COALESCE(rf.workspace_id,a.workspace_id) FROM threads t
+                 LEFT JOIN room_floor rf ON rf.thread=t.id
+                 LEFT JOIN thread_assignments a ON a.thread=t.id AND a.draft=0
+                 WHERE t.id=?1 AND EXISTS(SELECT 1 FROM participants p JOIN bots b ON b.id=p.participant
+                    WHERE p.thread=t.id AND p.kind='bot' AND b.scope='profile' AND b.lifecycle='active'
+                    AND (b.id=t.bot OR rf.thread IS NOT NULL))",
+                [key.to_string()],|r|r.get(0)).optional()?;
+            use koru_ai_core::bots::SendWorkspace;
             value(ThreadView {
+                send_workspace:match routing{
+                    Some(Some(ws))=>Some(SendWorkspace::Fixed(koru_ai_core::WorkspaceId::from_uuid(id(ws)?))),
+                    Some(None)=>Some(SendWorkspace::Window),
+                    None=>None,
+                },
                 origin: thread.origin_thread.map(|origin| {
                     let origin= self::thread(c,who,origin)?;
                     let Some(bot)=origin.bot else {return Ok(None)};

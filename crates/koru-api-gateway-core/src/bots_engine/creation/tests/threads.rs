@@ -255,6 +255,7 @@ fn marked_send_rejects_unknown_occurrence_and_wrong_workspace() {
         .unwrap();
     for workspace in [f.store.home, WorkspaceId::new()] {
         let request = C::Send {
+            workspace: None,
             from_card: Some(koru_ai_core::bots::queue::CardSource {
                 workspace,
                 occurrence: Uuid::new_v4(),
@@ -282,6 +283,7 @@ fn typed_chat_uses_actual_message_identity_receipts_and_history() {
         .bot
         .unwrap();
     let command = C::Send {
+        workspace: None,
         from_card: None,
         mentions: Vec::new(),
         id: Uuid::new_v4(),
@@ -691,6 +693,7 @@ fn another_agents_model_hands_the_conversation_off_with_a_file() {
     request(
         &f,
         C::Send {
+            workspace: None,
             from_card: None,
             mentions: Vec::new(),
             id: Uuid::new_v4(),

@@ -640,6 +640,7 @@ struct ResponseTextHit {
 /// A message sent and not yet accepted: everything the composer held —
 /// its text with its chips, quotes and undo, and its attachments.
 struct SentMessage {
+    bot_workspace: Option<WorkspaceId>,
     mini_app_target: mini_apps::QueuedTarget,
     chat: ChatId,
     routine_context: Option<managed_review::Attachment>,
@@ -937,6 +938,8 @@ pub struct ChatSurface {
     /// a new chat and does not want the active tab's document pre-attached.
     suppress_next_document_context: bool,
     context_workspace: Option<WorkspaceId>,
+    /// The window at Send, kept apart from the Bot's home and tool policy.
+    bot_request_workspace: Option<WorkspaceId>,
     recent_documents: Vec<(DocumentId, String)>,
     plus_menu: Option<Menu<composer_plus::PlusItem>>,
     computer_picker_request: Option<ComputerPickerKind>,
@@ -1569,6 +1572,7 @@ impl ChatSurface {
             dismissed_context_document: None,
             suppress_next_document_context: false,
             context_workspace: None,
+            bot_request_workspace: None,
             recent_documents: Vec::new(),
             plus_menu: None,
             computer_picker_request: None,
@@ -1994,6 +1998,7 @@ impl ChatSurface {
     /// The workspace is presented first and becomes the initial grant for each
     /// chat; users may still remove it afterwards.
     pub fn set_context_workspace(&mut self, workspace: Option<WorkspaceId>) -> bool {
+        self.bot_request_workspace = workspace;
         // An owned surface's workspace is its owner's destination, whatever
         // the window shows ([`Self::bind_owned`]).
         if self.owned.is_some() || self.context_workspace == workspace {
@@ -6902,6 +6907,7 @@ impl ChatSurface {
             .as_ref()
             .and_then(|_| self.history_attachment_draft.take());
         self.sent_message = Some(SentMessage {
+            bot_workspace: self.managed_send_workspace(),
             chat: chat_id,
             routine_context: self.attached_review(),
             composer: self.composer.stash(),

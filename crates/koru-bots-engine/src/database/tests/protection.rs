@@ -129,11 +129,11 @@ fn independently_numbered_voice_layout_is_not_this_schema_ten() {
 }
 
 #[test]
-fn global_bot_pending_message_or_interrupted_turn_stops_open_even_after_local_again() {
+fn global_work_opens_but_unknown_workspace_or_reach_still_stops_open() {
     let mut c = populated();
     upgrade(&mut c);
     c.execute("UPDATE bots SET scope='profile'", []).unwrap();
-    refused(&mut c);
+    upgrade(&mut c);
     c.execute("UPDATE bots SET scope='workspace'", []).unwrap();
     c.execute_batch(
         "

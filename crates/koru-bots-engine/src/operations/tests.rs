@@ -54,6 +54,64 @@ fn attention_pages_are_bounded_authorized_and_have_no_execution_payload() {
         Some(Error::NotAllowed)
     );
 }
+
+#[test]
+fn directed_create_rechecks_limits_and_current_scope_at_lease() {
+    use crate::reach::{Reach, Task};
+    for wide in [true, false] {
+        let mut f = Fixture::new();
+        let a = f.prepared.workspace;
+        let b = WorkspaceId::new();
+        let t = Task {
+            workspace: a.as_uuid(),
+            reach: if wide {
+                Reach::Profile
+            } else {
+                Reach::Workspace
+            },
+        };
+        f.db.connection
+            .execute("UPDATE bots SET scope='profile'", [])
+            .unwrap();
+        f.db.connection
+            .execute("UPDATE turns SET details=?1", [encode(&t).unwrap()])
+            .unwrap();
+        f.prepared.workspace = b;
+        let result = f.db.record_operation(
+            f.boundary,
+            Uuid::new_v4(),
+            &f.secret,
+            f.binding.id,
+            f.call.descriptor(),
+            Uuid::new_v4(),
+            f.prepared.clone(),
+            5,
+        );
+        if !wide {
+            assert_eq!(result.err(), Some(Error::NotAllowed));
+            f.prepared.workspace = a;
+            f.leased();
+            continue;
+        }
+        let first = result.unwrap();
+        let leased = f.leased();
+        assert_eq!(leased.store.workspace, b);
+        f.db.connection
+            .execute("UPDATE bots SET scope='workspace'", [])
+            .unwrap();
+        let outcome = f.db.acquire_operation(
+            f.boundary,
+            Uuid::new_v4(),
+            &f.secret,
+            f.binding.id,
+            f.call.descriptor(),
+            &first.key,
+            f.prepared.fingerprint,
+            6,
+        );
+        assert_eq!(outcome.err(), Some(Error::NotAllowed));
+    }
+}
 pub(crate) fn leased_fixture(count: usize) -> (Database, Vec<Record>) {
     let mut fixture = Fixture::new();
     let records = (0..count).map(|_| fixture.leased()).collect();

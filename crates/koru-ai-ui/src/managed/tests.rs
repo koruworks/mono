@@ -84,6 +84,7 @@ pub(crate) fn opened() -> Opened {
     Opened {
         navigation: Default::default(),
         snapshot: wire::Snapshot {
+            send_workspace: None,
             room: None,
             joined: true,
             participants: vec![],

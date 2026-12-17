@@ -128,6 +128,7 @@ fn setup() -> (MemoryStore, NativeStoreAuthority, ProfileId) {
             let workspace = store.create_workspace(profile, "Work", at).unwrap().id;
             (
                 NativeStoreAuthority {
+                    directed: None,
                     owner_scope: store.local_user_scope().unwrap(),
                     expected_profile: profile,
                     workspace,
@@ -232,6 +233,7 @@ fn native_target_visibility_inherits_ancestor_trash_and_denies_other_owner() {
     let stranger = NativeStore {
         client: memory.client(),
         authority: NativeStoreAuthority {
+            directed: None,
             owner_scope: UserScopeId::new(),
             ..authority
         },
@@ -567,6 +569,7 @@ fn native_file_reads_return_metadata_and_bytes_and_refuse_foreign_or_moved_acces
             let foreign = store.create_workspace(other, "Foreign", at).unwrap().id;
             (
                 NativeStoreAuthority {
+                    directed: None,
                     owner_scope: store.local_user_scope().unwrap(),
                     expected_profile: profile,
                     workspace,

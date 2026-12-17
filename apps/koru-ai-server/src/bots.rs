@@ -10,6 +10,45 @@ pub struct BotAuthorityAdapter {
     device: DeviceId,
 }
 impl BotAuthorityAdapter {
+    /// Private engine work and person reads use the same current placement.
+    pub fn profile_snapshot(
+        client: &StoreWorkerClient,
+        owner: koru_store_core::UserScopeId,
+        workspace: WorkspaceId,
+    ) -> Result<(ProfileId, Vec<WorkspaceId>), BotError> {
+        client
+            .with_store(move |store| {
+                if store
+                    .local_user_scope()
+                    .map_err(|_| BotError::Unavailable)?
+                    != owner
+                {
+                    return Err(BotError::Forbidden);
+                }
+                store
+                    .workspace(workspace)
+                    .map_err(|_| BotError::Forbidden)?;
+                let profile = store
+                    .current_placement_profile(workspace)
+                    .map_err(|_| BotError::Unavailable)?
+                    .ok_or(BotError::Forbidden)?;
+                store.profile(profile).map_err(|_| BotError::Forbidden)?;
+                // Workspace.owner is a projection. Consult the current root
+                // placement for each live workspace in this same Store read.
+                let mut ids = Vec::new();
+                for candidate in store.workspaces().map_err(|_| BotError::Unavailable)? {
+                    if store
+                        .current_placement_profile(candidate.id)
+                        .map_err(|_| BotError::Unavailable)?
+                        == Some(profile)
+                    {
+                        ids.push(candidate.id);
+                    }
+                }
+                Ok((profile, ids))
+            })
+            .map_err(|_| BotError::Unavailable)?
+    }
     pub fn from_device(client: StoreWorkerClient, device: &str) -> Option<Self> {
         trusted_device(device).map(|device| Self { client, device })
     }
@@ -99,38 +138,7 @@ impl BotAuthority for BotAuthorityAdapter {
         if owner.device != self.device {
             return Err(BotError::Forbidden);
         }
-        self.client
-            .with_store(move |store| {
-                if store
-                    .local_user_scope()
-                    .map_err(|_| BotError::Unavailable)?
-                    != owner.user_scope
-                {
-                    return Err(BotError::Forbidden);
-                }
-                store
-                    .workspace(workspace)
-                    .map_err(|_| BotError::Forbidden)?;
-                let profile = store
-                    .current_placement_profile(workspace)
-                    .map_err(|_| BotError::Unavailable)?
-                    .ok_or(BotError::Forbidden)?;
-                store.profile(profile).map_err(|_| BotError::Forbidden)?;
-                // Workspace.owner is a projection. Consult the current root
-                // placement for each live workspace in this same Store read.
-                let mut ids = Vec::new();
-                for candidate in store.workspaces().map_err(|_| BotError::Unavailable)? {
-                    if store
-                        .current_placement_profile(candidate.id)
-                        .map_err(|_| BotError::Unavailable)?
-                        == Some(profile)
-                    {
-                        ids.push(candidate.id);
-                    }
-                }
-                Ok((profile, ids))
-            })
-            .map_err(|_| BotError::Unavailable)?
+        Self::profile_snapshot(&self.client, owner.user_scope, workspace)
     }
     fn page_names(
         &self,

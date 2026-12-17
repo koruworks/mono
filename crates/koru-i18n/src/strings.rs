@@ -2038,6 +2038,8 @@ pub enum Key {
     BotsEngineCapacityHint,
     BotsEngineStopped,
     BotsEngineInputTooLarge,
+    BotsWorkspaceUntraced,
+    BotsWorkspaceUnavailable,
     // A Bot's tab (Bots P1.8 S4): its header over its conversation.
     /// A Bot tab's name before the Bot service has said the Bot's: a restored tab, for a moment.
     BotsTabUnnamed,
@@ -6445,7 +6447,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4771] = [
+    pub const ALL: [Key; 4773] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7926,6 +7928,8 @@ impl Key {
         Key::BotsEngineCapacityHint,
         Key::BotsEngineStopped,
         Key::BotsEngineInputTooLarge,
+        Key::BotsWorkspaceUntraced,
+        Key::BotsWorkspaceUnavailable,
         Key::BotsTabUnnamed,
         Key::BotsTabYou,
         Key::BotsReviewConversationWith,
@@ -22123,6 +22127,28 @@ pub const ROWS: &[Row] = &[
         ar: "تتجاوز هذه الرسالة حد إدخال البوت. تم حفظ رسالتك. جرّب إرسال ملفات أو مراجع أقل.",
         zh_hans: "这条消息超过了 Bot 的输入上限。你的消息已保存。请尝试减少文件或引用的数量。",
         ja: "このメッセージは Bot の入力上限を超えています。メッセージは保存されています。ファイルや参照の数を減らしてみてください。",
+    },
+    Row {
+        key: Key::BotsWorkspaceUntraced,
+        en: "This request could not be traced to a workspace you can use, so it was not run.",
+        es: "No se pudo vincular la solicitud a un espacio de trabajo que puedas usar, así que no se ejecutó.",
+        pt_br: "Não foi possível associar a solicitação a um espaço de trabalho que você possa usar, por isso ela não foi executada.",
+        de: "Die Anfrage konnte keinem für dich verfügbaren Arbeitsbereich zugeordnet werden und wurde daher nicht ausgeführt.",
+        fr: "Cette demande n’a pas pu être rattachée à un espace de travail accessible et n’a donc pas été exécutée.",
+        ar: "تعذّر ربط هذا الطلب بمساحة عمل يمكنك استخدامها، لذا لم يُنفَّذ.",
+        zh_hans: "无法确定此请求来自你可用的工作区，因此未执行。",
+        ja: "この依頼の送信元を利用可能なワークスペースとして確認できなかったため、実行しませんでした。",
+    },
+    Row {
+        key: Key::BotsWorkspaceUnavailable,
+        en: "The Bot can no longer work in workspace {}. This request was not run.",
+        es: "El Bot ya no puede trabajar en el espacio de trabajo {}. La solicitud no se ejecutó.",
+        pt_br: "O Bot não pode mais trabalhar no espaço de trabalho {}. A solicitação não foi executada.",
+        de: "Der Bot kann nicht mehr im Arbeitsbereich {} arbeiten. Die Anfrage wurde nicht ausgeführt.",
+        fr: "Le Bot ne peut plus travailler dans l’espace de travail {}. La demande n’a pas été exécutée.",
+        ar: "لم يعد بإمكان البوت العمل في مساحة العمل {}. لم يُنفَّذ الطلب.",
+        zh_hans: "Bot 无法再在工作区 {} 中工作。此请求未执行。",
+        ja: "Bot はワークスペース {} で作業できなくなりました。この依頼は実行されませんでした。",
     },
     Row {
         key: Key::BotsTabUnnamed,

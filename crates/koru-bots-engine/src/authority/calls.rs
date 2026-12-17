@@ -111,6 +111,8 @@ pub struct Binding {
 /// does not authorize a resource without that check. No content in Debug.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Resolution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::reach::Task>,
     pub scope: String,
     pub bot: Uuid,
     pub thread: Uuid,
@@ -135,6 +137,7 @@ pub(super) fn open(
     let (turn, generation, captured) = row.ok_or(Error::NoTurn)?;
     let current = crate::routines::grant(connection, identity.bot, identity.thread)?;
     Ok(Resolution {
+        task: crate::reach::running(connection, identity.bot, id(turn.clone())?)?,
         scope: identity.scope.clone(),
         bot: identity.bot,
         thread: identity.thread,

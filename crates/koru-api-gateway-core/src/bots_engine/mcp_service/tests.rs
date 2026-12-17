@@ -155,6 +155,7 @@ impl McpBotPort for InMemoryPort {
         let backend = koru_ai_server::native_store_backend(
             self.store.client(),
             koru_ai_server::NativeStoreAuthority {
+                directed: None,
                 owner_scope,
                 expected_profile,
                 workspace,

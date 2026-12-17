@@ -516,10 +516,27 @@ fn continue_answer(
         reply_to: messages::ReplyTo::Thread,
     };
     c.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'words',?5,'accepted',?6)",params![message.to_string(),thread.to_string(),messages::next_sequence(c,thread)?,who.sender,bytes(&content)?,now])?;
+    continue_question(c, bot, message, question)?;
     if enqueue {
         enqueue_answer(c, thread, bot, message, now)?;
     }
     Ok(message)
+}
+fn continue_question(
+    c: &Connection,
+    bot: Uuid,
+    message: Uuid,
+    question: Uuid,
+) -> Result<(), Error> {
+    let details: Vec<u8> = c.query_row(
+        "SELECT t.details FROM questions q JOIN turns t ON t.id=q.turn WHERE q.id=?1 AND t.bot=?2",
+        params![question.to_string(), bot.to_string()],
+        |r| r.get(0),
+    )?;
+    if crate::reach::continuation(c, message, bot, &details)?.is_some() {
+        return Err(Error::NotAllowed);
+    }
+    Ok(())
 }
 fn enqueue_answer(
     c: &Connection,
@@ -632,6 +649,7 @@ pub(crate) fn reask(
     )?;
     // A next-message question can outlive its completed turn. Reasking it
     // needs new owed work; changing an answered turn alone cannot wake it.
+    continue_question(c, id(bot.clone())?, message, question)?;
     enqueue_answer(c, thread, id(bot)?, message, now)?;
     c.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM questions WHERE turn=?1 AND state='open' AND (json_extract(CAST(prompt AS TEXT),'$.kind')='approval' OR json_extract(CAST(prompt AS TEXT),'$.blocking')=1))",[turn])?;
     Ok(())

@@ -41,7 +41,7 @@ pub(super) fn enqueue(
         deadline_ms: deadline,
         reply_to: messages::ReplyTo::Thread,
     };
-    c.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,'routine','words',?4,'accepted',?5)",params![message.to_string(),row.thread.to_string(),messages::next_sequence(c,row.thread)?,encode(&content)?,now])?;
+    c.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,'routine','words',?4,'accepted',?5)",params![message.to_string(),row.thread.to_string(),messages::next_sequence(c,row.thread)?,crate::reach::directed(c,encode(&content)?,Some(row.access.workspace.as_uuid()),&[row.bot])?,now])?;
     messages::collaboration::wake(c, row.thread, message, row.bot, false, now)?;
     record(c, row, key, at, manual, "queued", None, Some(message), now)?;
     c.execute(

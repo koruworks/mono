@@ -68,14 +68,19 @@ pub(crate) fn create(
     conversation(c, who, bot, "main", "", now)?;
     value(read::bot(c, who, bot)?)
 }
-pub(super) fn authorize(c: &Connection, who: &Person, action: &Change) -> Result<(), Error> {
+pub(super) fn authorize(
+    c: &Connection,
+    who: &Person,
+    action: &Change,
+    profile: Option<&ProfileWorkspaces>,
+) -> Result<(), Error> {
     match action {
         Change::CreateRoom {
             workspace,
             bots,
             lead,
             ..
-        } => messages::room::authorize_creation(c, who, *workspace, bots, *lead),
+        } => messages::room::authorize_creation(c, who, *workspace, bots, *lead, profile),
         Change::ConversationSettings { bot, thread, .. } => {
             owner(c, who, *bot)?;
             messages::authorize_thread(c, who, *thread)
@@ -180,6 +185,7 @@ pub(super) fn retire(c: &Connection, bot: Option<Uuid>, thread: Option<Uuid>) ->
     c.execute("UPDATE questions SET state='cancelled',delivery_state='sent' WHERE (state='open' OR delivery_state='pending') AND turn IN (SELECT id FROM turns WHERE stopped=1 AND (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR thread=?2))",params![bot,thread])?;
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn apply(
     db: &mut Database,
     who: &Person,
@@ -187,13 +193,23 @@ pub(super) fn apply(
     action: &Change,
     now: i64,
 ) -> Result<Receipt<Value>, Error> {
+    apply_scoped(db, who, command, action, now, None)
+}
+pub(super) fn apply_scoped(
+    db: &mut Database,
+    who: &Person,
+    command: Uuid,
+    action: &Change,
+    now: i64,
+    profile: Option<&ProfileWorkspaces>,
+) -> Result<Receipt<Value>, Error> {
     if command.is_nil() {
         return Err(Error::InvalidRequest);
     }
     let digest = messages::receipts::digest("person-change", action)?;
     let subject = who.receipt_subject();
     let tx = db.connection.transaction()?;
-    authorize(&tx, who, action)?;
+    authorize(&tx, who, action, profile)?;
     if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
         return Ok(Receipt {
             answer,

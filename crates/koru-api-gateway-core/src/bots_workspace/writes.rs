@@ -81,13 +81,24 @@ pub(super) fn outcome(record: &Record, evidence: NativeWriteEvidence) -> Outcome
 
 impl Boundary {
     pub(super) fn write(&self, request: workspace::Request) -> Result<Value, Error> {
+        self.write_with(request, &self.engine, |command| {
+            self.engine.operation(command)
+        })
+    }
+    fn write_with(
+        &self,
+        request: workspace::Request,
+        resolver: &dyn Resolver,
+        mut control: impl FnMut(Command) -> Result<Reply, Error>,
+    ) -> Result<Value, Error> {
         let call = request.call()?;
-        let resolved = self
-            .engine
-            .resolve(&request.secret, request.binding, &call)?;
-        let authority = read_authority(resolved)?;
+        let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
+        let authority = read_authority(resolved)?.target(&call)?;
         let backend = self.backend(authority)?;
         let mut arguments = call.arguments().clone();
+        if authority.directed.is_some() && arguments.get("workspace_id").is_none() {
+            arguments["workspace_id"] = serde_json::json!(authority.workspace);
+        }
         let operation = arguments
             .as_object_mut()
             .and_then(|a| a.remove("operation_id"))
@@ -110,12 +121,12 @@ impl Boundary {
             caller.clone(),
             operation,
             prepared,
-            |command| self.engine.operation(command),
+            &mut control,
             |record| backend.execute_native_write(&native, identity(record)),
         )?;
         // Returning retained page metadata is a fresh resource use even after
         // a successful write. Reports themselves did not confer that authority.
-        let Reply::Record(current) = self.engine.operation(Command::Get {
+        let Reply::Record(current) = control(Command::Get {
             caller,
             key: record.key.clone(),
         })?

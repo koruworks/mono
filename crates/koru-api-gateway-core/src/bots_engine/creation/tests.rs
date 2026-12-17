@@ -52,6 +52,16 @@ impl BotAuthority for Store {
             Err(BotError::Forbidden)
         }
     }
+    fn profile_workspaces(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+    ) -> Result<(ProfileId, Vec<WorkspaceId>), BotError> {
+        if owner != self.owner()? {
+            return Err(BotError::Forbidden);
+        }
+        Ok((self.workspace(workspace)?, vec![workspace]))
+    }
     fn page_names(
         &self,
         owner: BotOwner,
@@ -813,6 +823,7 @@ fn window_reads_the_actual_first_input_freeze_time() {
         owner: scope.clone(),
         sender: format!("person:{scope}"),
         command: Command::Send {
+            workspace: None,
             from_card: None,
             envelope: koru_bots_engine::messages::Envelope {
                 mentions: Vec::new(),

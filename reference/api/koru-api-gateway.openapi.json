@@ -12495,6 +12495,19 @@
               },
               "thread": {
                 "$ref": "#/components/schemas/ChatId"
+              },
+              "workspace": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkspaceId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
               }
             },
             "required": [
@@ -14127,6 +14140,19 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/RoomInfo"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "send_workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SendWorkspace"
               },
               {
                 "enum": [
@@ -17343,6 +17369,11 @@
                 "enum": [
                   "send"
                 ],
+                "type": "string"
+              },
+              "workspace": {
+                "format": "uuid",
+                "nullable": true,
                 "type": "string"
               }
             },
@@ -33761,6 +33792,29 @@
           "markdown"
         ],
         "type": "object"
+      },
+      "SendWorkspace": {
+        "description": "Display-only instruction for a new Send. The gateway and engine\nindependently check the workspace and every actual recipient.",
+        "oneOf": [
+          {
+            "enum": [
+              "window"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "fixed": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "fixed"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SequencedSessionEvent": {
         "properties": {

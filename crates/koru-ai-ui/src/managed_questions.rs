@@ -836,6 +836,11 @@ fn notice_words(lang: koru_i18n::Lang, reference: &serde_json::Value) -> Option<
             &[text(reference, "from"), text(reference, "to")],
         )),
         "input_too_large" => Some(t(lang, Words::BotsEngineInputTooLarge).to_owned()),
+        "workspace_untraced" => Some(t(lang, Words::BotsWorkspaceUntraced).to_owned()),
+        "workspace_unavailable" => Some(koru_i18n::fill(
+            t(lang, Words::BotsWorkspaceUnavailable),
+            &[text(reference, "workspace")],
+        )),
         "waiting_for_capacity" => {
             let names = reference
                 .get("running_bots")

@@ -31,6 +31,16 @@ impl BotAuthority for Authority {
             Err(BotError::Forbidden)
         }
     }
+    fn profile_workspaces(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+    ) -> Result<(ProfileId, Vec<WorkspaceId>), BotError> {
+        if self.owner_moved.load(Ordering::Relaxed) || self.owner != owner {
+            return Err(BotError::Forbidden);
+        }
+        Ok((self.workspace(workspace)?, vec![self.home]))
+    }
     fn page(&self, page: &BotPage) -> Result<(), BotError> {
         if page.workspace == self.home && self.page_live.load(Ordering::Relaxed) {
             Ok(())
@@ -100,6 +110,15 @@ impl Fixture {
             call: Arc::new(move |request| {
                 assert_eq!(request.owner, scope);
                 assert_eq!(request.sender, format!("person:{scope}"));
+                if let Command::Change {
+                    action: Change::CreateRoom { workspace, .. },
+                    ..
+                } = &request.command
+                {
+                    let proof = request.profile.as_ref().expect("current Room profile");
+                    assert_eq!(proof.workspace, *workspace);
+                    assert_eq!(proof.homes, [*workspace]);
+                }
                 match request.command {
                     Command::Read {
                         query: Query::ChangeReceipt { .. },

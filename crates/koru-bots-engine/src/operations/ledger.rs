@@ -61,12 +61,18 @@ fn authorize(
         let grant: CapturedBotPolicy =
             serde_json::from_value(grant.clone()).map_err(|_| Error::NotAllowed)?;
         if !grant.valid()
-            || grant.workspace != prepared.workspace
+            || crate::reach::Task::authorize(
+                identity.task,
+                grant.workspace.as_uuid(),
+                prepared.workspace.as_uuid(),
+            )
+            .is_err()
             || !(prepared.kind == NativeEffectKind::CreateDocument
                 || grant.access == BotAccess::Workspace
-                || prepared
-                    .document
-                    .is_some_and(|document| grant.selected_pages.contains(&document))
+                || prepared.document.is_some_and(|document| {
+                    grant.workspace == prepared.workspace
+                        && grant.selected_pages.contains(&document)
+                })
                 || created)
         {
             return Err(Error::NotAllowed);

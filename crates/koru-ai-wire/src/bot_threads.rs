@@ -209,6 +209,8 @@ pub enum Command {
     },
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<koru_ai_core::WorkspaceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         from_card: Option<koru_ai_core::bots::queue::CardSource>,
         id: Uuid,
         bot: BotId,
@@ -313,6 +315,8 @@ pub struct ActiveTurn {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotThreadSnapshot")]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_workspace: Option<koru_ai_core::bots::SendWorkspace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomInfo>,
     pub conversation: BotConversation,

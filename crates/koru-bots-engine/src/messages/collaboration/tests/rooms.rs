@@ -8,6 +8,7 @@ use crate::person::Command;
 use koru_ai_core::bots::assignment::EntityOrigin;
 
 mod create;
+mod directed;
 
 impl Fixture {
     fn action(&mut self, command: Command) -> Result<Value, Error> {
@@ -50,6 +51,7 @@ impl Fixture {
     }
     fn follow(&mut self, thread: Uuid, to: Uuid, mentions: Vec<Uuid>) -> Result<Uuid, Error> {
         let result = self.action(Command::Send {
+            workspace: None,
             from_card: None,
             envelope: Envelope {
                 id: Uuid::new_v4(),
@@ -244,7 +246,7 @@ fn reservation_freezes_membership_and_explicit_initial_mentions_are_ordered() {
 }
 
 #[test]
-fn profile_listing_does_not_grant_worker_or_cross_workspace_room_admission() {
+fn only_live_profile_proof_grants_cross_workspace_room_admission() {
     let mut f = Fixture::new(1);
     let home = f.workspace;
     f.workspace = koru_delegate_core::WorkspaceId::new();
@@ -292,7 +294,7 @@ fn profile_listing_does_not_grant_worker_or_cross_workspace_room_admission() {
             5
         )
         .err(),
-        Some(Error::NotAllowed)
+        None
     );
     let (worker, secret) = f.session(thread, local);
     let session = f.db.session_head(worker, thread).unwrap().unwrap();

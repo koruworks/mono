@@ -17,6 +17,8 @@ use koru_store_server::{Announcements, WorkerStore};
 pub struct NativeStoreAuthority {
     pub owner_scope: UserScopeId,
     pub expected_profile: ProfileId,
+    /// Home and request placement must still match the target at use.
+    pub directed: Option<(WorkspaceId, WorkspaceId)>,
     pub workspace: WorkspaceId,
 }
 
@@ -135,6 +137,18 @@ impl NativeStoreAuthority {
                 != Some(self.expected_profile)
         {
             return Err(denied());
+        }
+        if let Some((home, request)) = self.directed {
+            for source in [home, request] {
+                if store
+                    .current_placement_profile(source)
+                    .map_err(ToolError::from)?
+                    != Some(self.expected_profile)
+                {
+                    return Err(denied());
+                }
+                store.workspace(source).map_err(ToolError::from)?;
+            }
         }
         store.workspace(workspace).map_err(ToolError::from)?;
         store

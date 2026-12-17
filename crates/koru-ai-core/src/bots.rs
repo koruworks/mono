@@ -856,6 +856,16 @@ pub enum BotScope {
     Profile,
 }
 
+/// Display-only instruction for a new Send. The gateway and engine
+/// independently check the workspace and every actual recipient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum SendWorkspace {
+    Window,
+    Fixed(WorkspaceId),
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotSummary {
