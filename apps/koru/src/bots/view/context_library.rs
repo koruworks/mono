@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+//! Floating Bot chat D15 supersedes the three-tab layout below. With
+//! `bots.threads`, Chats lists threads under their Bot and the panel has
+//! Routines and Artifacts. The Threads tab is for legacy services only.
+//!
 //! **The Bot panel: Threads, Routines and Artifacts** (Steven, 2026-11-24: "the
 //! routines tab and artifacts (not library)"). Artifacts lists what the Bot
 //! has made, newest first, each opening its page; the Library (Role,

@@ -79,6 +79,7 @@ fn reply(thread: u128, position: u64) -> GroupMark {
 /// Model the wire boundary with the same digest format as the service.
 struct Service {
     clock: Clock,
+    question_thread: Option<Uuid>,
     room: Option<koru_ai_core::bots::references::RoomThread>,
     problem: Option<Problem>,
     marks: Vec<GroupMark>,
@@ -140,12 +141,16 @@ impl Service {
                     first: Address {
                         order: Order {
                             level: self.level,
-                            to_read: true,
+                            to_read: matches!(id, CardId::Result(_)),
                             at_ms: self.at_ms,
                             id,
                         },
                         bot: entry.bot,
-                        thread: Uuid::nil(),
+                        thread: match id {
+                            CardId::Question(_) => self.question_thread.unwrap_or_default(),
+                            CardId::Pause { thread, .. } => thread,
+                            _ => Uuid::nil(),
+                        },
                         room: false,
                         routine: None,
                         result_sequence: None,
@@ -265,6 +270,7 @@ impl Fixture {
         };
         let mut service = Service {
             room: None,
+            question_thread: None,
             clock: Clock {
                 features: Default::default(),
                 stamp: None,
@@ -1353,6 +1359,63 @@ impl Fixture {
         for (i, v) in icons.iter_mut().enumerate() {
             v.collect_fixture(i == which, false);
         }
+    }
+}
+
+impl Listener {
+    /// One Hub, one page and the real desktop listeners. Return the same
+    /// snapshot to hydrate the addressed card and advance only on its answer.
+    pub(crate) fn page_question_fixture(
+        scope: Scope,
+        thread: Uuid,
+        split: bool,
+    ) -> (Self, Arc<Snapshot>, impl FnOnce(CardId)) {
+        let mut f = Fixture::new(0);
+        f.scope = scope;
+        let id = CardId::Question(Uuid::new_v4());
+        f.service.question_thread = Some(thread);
+        f.service.marks.push(GroupMark {
+            bot: A,
+            mark: Mark::Card(id),
+        });
+        let page = f.list();
+        let mut icons = if split {
+            // A different wait, with no lead, must stay on the shared bubble.
+            f.service.marks.push(pause(None, 8));
+            f.icons(1)
+        } else {
+            f.service.bots.push(crate::bots::tests::bot(
+                BotId::from_uuid(A.unwrap()),
+                scope.workspace,
+                "Scout",
+                false,
+            ));
+            let mut shared = Bubble::new(scope);
+            shared.connect_fixture(f.list());
+            f.step();
+            shared.collect_fixture(true, false);
+            vec![shared]
+        };
+        for icon in &icons {
+            icon.assert_split(1, false);
+        }
+        let snapshot = icons[0].snapshot_fixture().clone();
+        assert_eq!(f.service.summaries.len(), 1);
+        (page, snapshot, move |answered| {
+            assert_eq!(answered, id);
+            f.service.marks.retain(|m| m.mark != Mark::Card(answered));
+            f.changed();
+            for icon in &mut icons {
+                icon.collect_fixture(true, false);
+            }
+            icons[0].assert_split(u64::from(split), false);
+            if split {
+                icons[1].assert_split(0, false);
+            }
+            assert_eq!(f.shown().total.to_answer, u64::from(split));
+            assert_eq!(f.service.summaries.len(), 2);
+            assert!(f.service.requests.is_empty());
+        })
     }
 }
 

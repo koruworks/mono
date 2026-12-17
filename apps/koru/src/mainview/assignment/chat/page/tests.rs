@@ -544,6 +544,40 @@ fn multiple_threads_have_a_local_picker_and_a_pill_bypasses_it() {
 }
 
 #[test]
+fn page_answer_removes_one_wait_from_the_page_and_the_right_desktop_bubble() {
+    let _theme = crate::tests::lock_theme();
+    for split in [false, true] {
+        let (mut v, mut w, _, mut summary, scope, doc) = document();
+        let thread = summary.target.thread();
+        let (listener, snapshot, settle) =
+            Listener::page_question_fixture(scope, thread.as_uuid(), split);
+        let bot = RosterBot::from(snapshot.bots[0].clone());
+        summary.participants[0].bot_id = bot.id.as_uuid();
+        summary.status = ReferenceStatus::NeedsYou;
+        mount(&mut v, &mut w, &bot, &summary, scope, Some(doc));
+        type_page(&mut v, &mut w, "unsent reply");
+        let page = &mut v.assignment_slot.page;
+        assert_eq!(page.bubble.as_ref().unwrap().waiting, 1);
+        let live = page.visit.as_mut().unwrap().live.as_mut().unwrap();
+        live.cards.listener = Some(listener);
+        assert!(live.cards.maintain(thread, &mut live.view, false));
+        live.view.answer_page_fixture(snapshot, settle);
+        assert!(!live.cards.maintain(thread, &mut live.view, false));
+        assert!(live.cards.next.is_none());
+        assert_eq!(
+            live.view.surface().composer_text_for_host_test(),
+            "unsent reply"
+        );
+        // The page projects its badge from reference summaries. Deliver
+        // that update separately, just as the observer does after a write.
+        summary.status = ReferenceStatus::Working;
+        summary.updated_at_ms += 1;
+        assert!(v.sync_page_chat(Some(scope), Some(doc), Some(&[summary])));
+        assert_eq!(v.assignment_slot.page.bubble.as_ref().unwrap().waiting, 0);
+    }
+}
+
+#[test]
 fn live_page_matches_only_its_own_card_and_preserves_a_draft_through_back() {
     let (_, _, bot, s, scope, _) = document();
     let mut chat = Box::new(ChatSurface::new());

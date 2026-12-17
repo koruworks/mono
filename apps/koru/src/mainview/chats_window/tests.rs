@@ -804,6 +804,125 @@ fn compact_back_expands_main_and_three_and_surfaces_a_reply_beyond_the_three() {
 }
 
 #[test]
+fn compact_all_threads_finds_the_same_assignment_after_it_leaves_in_progress() {
+    use accesskit::{Action, ActionData};
+    use koru_ai_core::bots::threads::State;
+    let _theme = crate::tests::lock_theme();
+    let (w, mut v, row) = compact_fixture();
+    v.set_viewport(380., 614.);
+    let mut bot = crate::bots::tests::bot(row.id, row.home, &row.name, false);
+    bot.main_chat = row.main_chat;
+    v.roster
+        .inbox_fixture(row.home, vec![], vec![], vec![bot.clone()], 0);
+    assert!(v.open(row.clone(), row.main_chat));
+    assert!(v.back_to_list());
+    let assigned = ChatId::new();
+    let ids = [
+        row.main_chat,
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+        assigned,
+    ];
+    let lane = v.lane.as_mut().unwrap();
+    v.roster.compact_threads_fixture(lane, &bot, &ids, 2);
+    let mut thread = lane.thread_list().activity[&assigned].clone();
+    render(&mut v, &w);
+    assert_eq!(
+        v.roster
+            .thread_keys()
+            .iter()
+            .filter(|k| k.part == "thread-open")
+            .count(),
+        4
+    );
+    assert_eq!(v.roster.waiting_count(), Some(0));
+    assert!(v.roster.press_key(roster::ALL_THREADS));
+    assert!(v.requests() && v.in_queue);
+    thread.state = State::Working;
+    v.queue
+        .as_mut()
+        .unwrap()
+        .compact_progress_fixture(&bot, &thread);
+    render(&mut v, &w);
+    let lang = crate::format::lang();
+    let named = |v: &Chats, text: &str| {
+        v.nodes(v.slot)
+            .into_iter()
+            .filter(|n| n.label.as_deref().is_some_and(|s| s.contains(text)))
+            .map(|n| n.occurrence)
+            .collect::<Vec<_>>()
+    };
+    let tab = |v: &Chats, word| {
+        let label = t(lang, word);
+        v.nodes(v.slot)
+            .into_iter()
+            .find(|n| {
+                n.label
+                    .as_deref()
+                    .is_some_and(|s| s == label || s.starts_with(&format!("{label} · ")))
+            })
+            .unwrap()
+            .occurrence
+    };
+    let needs = tab(&v, Words::AssignmentNeedsYou);
+    let busy = tab(&v, Words::ThreadProgress);
+    let all = tab(&v, Words::QueueAll);
+    let order = v
+        .nodes(v.slot)
+        .into_iter()
+        .map(|n| n.occurrence)
+        .filter(|n| [needs, busy, all].contains(n))
+        .collect::<Vec<_>>();
+    assert_eq!(order, [needs, busy, all]);
+    assert!(named(&v, &thread.title).is_empty());
+    assert!(v.perform(busy, Action::Click, None));
+    render(&mut v, &w);
+    let old = named(&v, &thread.title);
+    assert_eq!(old.len(), 1);
+    thread.state = State::Quiet;
+    v.queue
+        .as_mut()
+        .unwrap()
+        .compact_progress_fixture(&bot, &thread);
+    render(&mut v, &w);
+    assert!(named(&v, &thread.title).is_empty());
+    assert!(!v.perform(old[0], Action::Click, None));
+    assert!(v.perform(tab(&v, Words::QueueAll), Action::Click, None));
+    v.queue.as_mut().unwrap().compact_all_fixture(&thread, "");
+    render(&mut v, &w);
+    assert_eq!(named(&v, "Planning room").len(), 1, "one Room");
+    let room = named(&v, "Planning room")[0];
+    let search = tab(&v, Words::ThreadSearch);
+    assert!(v.perform(
+        search,
+        Action::SetValue,
+        Some(&ActionData::Value("research".into()))
+    ));
+    v.queue
+        .as_mut()
+        .unwrap()
+        .compact_all_fixture(&thread, "research");
+    render(&mut v, &w);
+    let hits = named(&v, "Weekly research");
+    assert!(named(&v, "Planning room").is_empty());
+    assert_eq!(hits.len(), 1);
+    assert!(v.perform(hits[0], Action::Click, None));
+    assert!(v.requests());
+    assert_eq!(v.active, Some(assigned));
+    render(&mut v, &w);
+    assert!(
+        v.small()
+            .unwrap()
+            .view
+            .controls()
+            .iter()
+            .any(|(_, label, _, _)| label.contains("Current page title"))
+    );
+    assert!(!v.perform(room, Action::Click, None));
+}
+
+#[test]
 fn compact_card_and_chat_escape_separately_with_a_draft_and_old_controls_retire() {
     let _theme = crate::tests::lock_theme();
     let (mut w, mut v, row) = compact_fixture();

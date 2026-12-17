@@ -662,6 +662,71 @@ fn type_answer(v: &mut QueueView, s: &str) {
     v.input_changed(0);
 }
 
+impl QueueView {
+    pub(super) fn answer_attached_fixture(
+        &mut self,
+        snapshot: Arc<Snapshot>,
+        settle: impl FnOnce(CardId),
+    ) {
+        let (chat, CardId::Question(id)) = self.attached.unwrap() else {
+            panic!("expected the page question")
+        };
+        let waiting = snapshot.waiting.as_ref().unwrap();
+        let mut item = question(id.as_u128(), false);
+        item.card.address = waiting
+            .rows
+            .iter()
+            .map(|r| r.first)
+            .find(|a| a.order.id == item.id())
+            .unwrap();
+        assert_eq!(item.card.address.thread, chat);
+        item.card.item.question.as_mut().unwrap().thread = ChatId::from_uuid(chat);
+        let mut pages = Pages::new(vec![item]);
+        pages.version = waiting.stamp;
+        self.snapshot = Some(snapshot);
+        pages.drive(self);
+        type_answer(self, "Wednesday");
+        let pending = self.request_action(Action::Reply).unwrap();
+        assert_eq!(pending.card, Some(CardId::Question(id)));
+        self.pending = Some(pending.clone());
+
+        struct Answered;
+        impl Service for Answered {
+            fn routine(&self, _: &R) -> Result<RR, Fault> {
+                panic!("a question cannot write a Routine")
+            }
+            fn thread(&self, c: &T) -> Result<TR, Fault> {
+                let T::Answer {
+                    id,
+                    question,
+                    answer: thread::Answer::Questions { answers: Some(a) },
+                } = c
+                else {
+                    panic!("expected a free-text answer")
+                };
+                assert_eq!(a.len(), 1);
+                assert!(
+                    matches!(&a[0].value, koru_session_protocol::QuestionAnswerValue::Text { text } if text == "Wednesday")
+                );
+                Ok(TR::Answered {
+                    request: *id,
+                    question: *question,
+                    continued: true,
+                    replayed: false,
+                })
+            }
+        }
+        let result = pending.run(&Answered);
+        assert!(result.is_ok());
+        let Write::Thread(T::Answer { question, .. }) = &pending.command else {
+            unreachable!()
+        };
+        settle(CardId::Question(*question));
+        self.receive(Reply::Receipt(self.scope, pending, result));
+        assert_eq!(self.session.borrow().answered, 1);
+    }
+}
+
 #[test]
 fn retry_reuses_the_original_send_and_late_receipts_do_not_replace_the_next_card() {
     let _theme = crate::tests::lock_theme();

@@ -3,6 +3,19 @@ use super::*;
 use koru_ai_ui::small_chat::Host;
 use koru_draw::theme::Ink;
 
+impl SmallChatView {
+    pub(crate) fn answer_page_fixture(
+        &mut self,
+        snapshot: Arc<Snapshot>,
+        settle: impl FnOnce(CardId),
+    ) {
+        assert!(self.showing_card());
+        self.queue.answer_attached_fixture(snapshot, settle);
+        assert!(self.take_request().is_none());
+        assert!(!self.showing_card());
+    }
+}
+
 #[test]
 fn a_borrowed_surface_returns_with_its_draft_and_old_controls_retire() {
     let _lock = crate::tests::lock_theme();

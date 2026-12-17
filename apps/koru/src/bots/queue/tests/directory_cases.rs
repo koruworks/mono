@@ -61,6 +61,44 @@ fn deliver(v: &mut QueueView, job: Job, page: Page) {
     v.receive(Reply::Threads(scope, epoch, stamp, Ok(page)));
 }
 
+impl QueueView {
+    // Supply the Hub's shared first page. Keep the real scope, viewport,
+    // controls, sessions and navigation epoch of the compact window.
+    pub(crate) fn compact_progress_fixture(&mut self, bot: &koru_ai_core::bots::Bot, row: &Row) {
+        assert!(self.visible && self.scope.workspace == bot.home_workspace);
+        assert_eq!(row.bot, Some(bot.id.as_uuid()));
+        let mut snapshot = view(0).snapshot.unwrap();
+        Arc::get_mut(&mut snapshot).unwrap().bots = vec![bot.clone()];
+        self.snapshot = Some(snapshot);
+        let busy = row.state == State::Working;
+        progress(self, if busy { 1 } else { 2 }, u64::from(busy));
+        let s = Arc::get_mut(self.snapshot.as_mut().unwrap()).unwrap();
+        if busy {
+            s.progress.as_mut().unwrap().items[0] = row.clone();
+        }
+        self.rows = s.waiting.clone();
+        self.rebase_directory();
+        self.invalidate_read();
+        if self.directory.is_some() {
+            assert!(self.directory_job().is_none(), "the first page is shared");
+        }
+    }
+
+    pub(crate) fn compact_all_fixture(&mut self, row: &Row, search: &str) {
+        let read = self.directory_job().unwrap();
+        assert!(matches!(&read, Job::Threads(_, _, _, ask)
+            if ask.tab == Tab::All && ask.search == search && ask.cursor.is_none()));
+        let mut all = page(2, [1, 3], false);
+        all.items[0] = row.clone();
+        all.items[1].title = "Planning room".into();
+        if !search.is_empty() {
+            all.items.retain(|r| r.title.contains(search));
+            all.total = all.items.len() as u64;
+        }
+        deliver(self, read, all);
+    }
+}
+
 #[test]
 fn no_threads_capability_keeps_only_the_queue_then_tabs_stand_even_at_zero() {
     let _theme = crate::tests::lock_theme();
