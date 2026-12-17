@@ -26,9 +26,9 @@ use crate::panes::explore::NavigatorMode;
 /// What a container-level chord asks for.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Chord {
-    /// Close every tab. What is left is one welcome tab, the same as closing
-    /// the last one by hand — never an empty window.
-    CloseAllTabs,
+    /// Close every tab but the one showing: *Close Other Tabs* in a tab's
+    /// menu, which shows this chord.
+    CloseOtherTabs,
     NewTab,
     /// Another window, on a New Tab of its own.
     NewWindow,
@@ -233,7 +233,7 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
     // not "fix" a failure there by relaxing the assertion.
     if mods.shift_key() {
         return match ctrl_letter(key, text)? {
-            'w' => Some(Chord::CloseAllTabs),
+            'w' => Some(Chord::CloseOtherTabs),
             'e' => Some(Chord::ToggleSidebar),
             'o' => Some(Chord::ManageWorkspaces),
             'f' => Some(Chord::Search),

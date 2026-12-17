@@ -19732,7 +19732,7 @@ impl MainView {
                 Chord::NewWindow => self.ask_new_window(),
                 Chord::CloseTab => self.close_requested(self.tabs().active()),
                 Chord::ReopenClosedTab => self.reopen_closed_tab(),
-                Chord::CloseAllTabs => self.close_all(),
+                Chord::CloseOtherTabs => self.close_others(self.tabs().active()),
                 Chord::Search => self.open_search(),
                 Chord::SelectWorkspace(i) => self
                     .explore

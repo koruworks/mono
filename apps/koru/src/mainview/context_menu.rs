@@ -1740,6 +1740,7 @@ impl MenuAction {
         Some(match self {
             MenuAction::RailView { slot, .. } => return koru_keys::rail_slot(slot),
             MenuAction::Close => ShortcutId::CloseTab,
+            MenuAction::CloseOthers => ShortcutId::CloseOtherTabs,
             MenuAction::SessionTerminate => ShortcutId::TerminateSession,
             MenuAction::Rename | MenuAction::ScheduleRename => ShortcutId::RenameDocument,
             MenuAction::RevealInExplore => ShortcutId::ToggleExplore,

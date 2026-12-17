@@ -83,8 +83,12 @@ struct Waiting {
 impl MainView {
     // ------------------------------------------------------------ opening it
 
-    /// `Ctrl+T`, the strip's `+` and the sidebar's New: another New Tab, even
-    /// from one.
+    /// `Ctrl+T`, the strip's `+` and the sidebar's New: a New Tab, or the one
+    /// this strip already has.
+    ///
+    /// **One New Tab in a strip.** A second is the same page again, so the
+    /// one that is open comes to the front as it is, with what was typed in
+    /// it. Each pane of a split has its own strip and so its own.
     pub(crate) fn open_new_tab(&mut self) -> bool {
         self.dismiss_settings_menus();
         self.nested = None;
@@ -95,11 +99,22 @@ impl MainView {
         self.dismiss_bots_empty();
         self.explore.clear_focus();
         self.ai_focused = false;
-        self.record_jump();
-        self.tabs_mut().push_beside(Tab::new_tab());
-        self.slides_mut().clear();
-        self.mark_tab_widths_stale();
-        self.size_visible_groups();
+        let open = self
+            .tabs()
+            .iter()
+            .position(|tab| matches!(tab.view, TabView::NewTab(_)) && tab.draft.is_none());
+        match open {
+            Some(index) => {
+                let _ = self.select(index);
+            }
+            None => {
+                self.record_jump();
+                self.tabs_mut().push_beside(Tab::new_tab());
+                self.slides_mut().clear();
+                self.mark_tab_widths_stale();
+                self.size_visible_groups();
+            }
+        }
         self.ensure_tab_visible(self.tabs().active());
         self.freshen_launchers();
         self.feed_launchers();

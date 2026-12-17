@@ -118,7 +118,7 @@ pub enum ShortcutId {
     /// this terminal keep swallowing `Ctrl+C`. Every terminal emulator worth
     /// copying reaches for `Ctrl+Shift+…` for its own tabs for the same reason.
     ///
-    /// `Ctrl+Shift+W` is free here (the container's *Close all tabs* has it and
+    /// `Ctrl+Shift+W` is free here (the container's *Close other tabs* has it and
     /// the two layers never coexist); `Ctrl+Shift+T` is **not** — the shell's
     /// [`PinWindow`](Self::PinWindow) owns it, and `Layer::Shell` coexists with
     /// everything. So a pair would have had to be split across two idioms, and
@@ -147,7 +147,8 @@ pub enum ShortcutId {
     /// of this window's tabs or pins.
     NewWindow,
     CloseTab,
-    CloseAllTabs,
+    /// Close every tab but the one showing.
+    CloseOtherTabs,
     /// Global search in this window.
     Search,
     ToggleExplore,
@@ -691,9 +692,9 @@ pub const REGISTRY: &[Shortcut] = &[
         )
     },
     s(
-        ShortcutId::CloseAllTabs,
+        ShortcutId::CloseOtherTabs,
         Layer::Container,
-        "Close all tabs",
+        "Close other tabs",
         Chord::new(On::Letter('w'), PRIMARY_SHIFT),
     ),
     s(

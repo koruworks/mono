@@ -3144,6 +3144,25 @@ fn close_others_keeps_only_the_right_clicked_tab() {
     assert_eq!(labels(&v), ["a"]);
 }
 
+/// `Ctrl+Shift+W` is the same action for the tab that is showing, and the
+/// row in the menu says so.
+#[test]
+fn ctrl_shift_w_closes_the_other_tabs_and_the_row_shows_it() {
+    let (mut v, mut workspace) = four_tabs(); // [Welcome, Notes, a, b]
+    v.select(2); // "a"
+    v.key(
+        &mut workspace.ws,
+        &ch("w"),
+        Some("w"),
+        PRIMARY | ModifiersState::SHIFT,
+    );
+    assert_eq!(labels(&v), ["a"]);
+    assert_eq!(
+        MenuAction::CloseOthers.shortcut(),
+        Some(koru_keys::label_of(koru_keys::ShortcutId::CloseOtherTabs))
+    );
+}
+
 #[test]
 fn close_left_from_the_menu() {
     let (mut v, mut workspace) = four_tabs(); // [Welcome, Notes, a, b]

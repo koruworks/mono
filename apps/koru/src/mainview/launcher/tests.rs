@@ -117,19 +117,40 @@ fn requests(v: &mut MainView) -> Vec<PaneRequest> {
 
 // ------------------------------------------------------------------ the tab
 
-/// Twenty presses make twenty empty pages and not one document: nothing is
-/// written until something is chosen.
+/// Twenty presses make one empty page and not one document: a strip has one
+/// New Tab, and nothing is written until something is chosen.
 #[test]
 fn ctrl_t_makes_no_document_however_often_it_is_pressed() {
     let (mut v, mut w) = placed();
     let before = w.ws.version();
-    for n in 1..=20 {
+    for _ in 1..=20 {
         assert!(press(&mut v, &mut w, &ch("t"), primary()));
-        assert_eq!(new_tabs(&v), n);
+        assert_eq!(new_tabs(&v), 1);
     }
     assert_eq!(w.ws.version(), before);
     assert!(v.tabs().iter().all(|tab| tab.draft.is_none()));
     assert!(requests(&mut v).is_empty());
+}
+
+/// **One New Tab in a strip.** Asking for another from elsewhere brings the
+/// open one to the front, the same tab and not a fresh one in its place.
+#[test]
+fn a_second_new_tab_is_the_one_already_open() {
+    let (mut v, mut w) = placed();
+    v.open_new_tab();
+    let first = v.tabs().active_tab().id;
+    let tabs = v.tabs().len();
+    assert!(tabs > 1, "another tab to go to");
+    let other = (0..tabs)
+        .find(|i| v.tabs().get(*i).is_some_and(|tab| tab.id != first))
+        .expect("a tab that is not the New Tab");
+    v.select(other);
+    assert_ne!(v.tabs().active_tab().id, first);
+
+    assert!(press(&mut v, &mut w, &ch("t"), primary()));
+    assert_eq!(v.tabs().len(), tabs, "no tab was added");
+    assert_eq!(v.tabs().active_tab().id, first, "the open one is in front");
+    assert_eq!(new_tabs(&v), 1);
 }
 
 #[test]

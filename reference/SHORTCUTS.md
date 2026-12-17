@@ -39,7 +39,7 @@ Chords are shown as this platform writes them.
 | `Ctrl+T` | New tab |
 | `Ctrl+N` | New window |
 | `Ctrl+W` | Close tab |
-| `Ctrl+Shift+W` | Close all tabs |
+| `Ctrl+Shift+W` | Close other tabs |
 | `Ctrl+K` | Search |
 | `Ctrl+Shift+E` | Explore |
 | `Alt+H` | Home |

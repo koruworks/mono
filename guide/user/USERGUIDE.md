@@ -1496,8 +1496,9 @@ wrong.
 
 **The `+` and `Ctrl+T` open a new tab**, which is the Launcher: search the
 workspace, start something new, or go back to something recent. What you choose
-takes the new tab's place. Opening one creates nothing, and a new tab is not
-brought back when Koru restarts. **Import…** and **Welcome** are at its bottom.
+takes the new tab's place. A row of tabs has one new tab: when one is already
+open, `+` and `Ctrl+T` bring it to the front as you left it. Opening one creates
+nothing, and a new tab is not brought back when Koru restarts. **Import…** and **Welcome** are at its bottom.
 
 `Enter` on a new tab, or **Document**, gives a blank page ready to type in — the
 caret opens on the first line, which shows a *Title* placeholder until you
@@ -1563,7 +1564,7 @@ tab strip shows a marker where the tab will land, and the drop moves the tab
 there instead of opening a new window. You can also drag a page straight out
 of the library into any of these places.
 
-**Right-click a tab for a menu**: Close, Close Other Tabs, Close Tabs to the
+**Right-click a tab for a menu**: Close, Close Other Tabs (`Ctrl+Shift+W`), Close Tabs to the
 Left, Close Tabs to the Right, Close All Tabs, and — below a divider — **Move to
 split**, with Up, Right, Down and Left, and Move to New Window. The closing verbs are grouped together; the one row that *keeps* the
 tab sits apart from them. *Close All Tabs* means *start again* and leaves you on
@@ -7086,7 +7087,7 @@ paragraph ready for typing. The title remains unchanged.
 | `F6` | move focus into the window's chrome — a standing reminder-recovery pill first, then the caption bell; `Esc` leaves it |
 | `F7` | document only — page layout: Page → Narrow → Full |
 | `Ctrl+Shift+P` `N` `G` | document only — Page, Narrow, Full width |
-| `Ctrl+Shift+W` | close every tab — one new tab is left, never an empty window. Not listed in the tab menu |
+| `Ctrl+Shift+W` | close the other tabs and keep the one you are on. Shown beside *Close Other Tabs* in a tab's menu |
 | `Ctrl+N` | a new window, on a new tab |
 | `Alt+←` / `Alt+→` (macOS: `⌘[` / `⌘]`) | back / forward through the places you have been (or the mouse's thumb buttons) |
 | click a document pill | follow it in this tab |

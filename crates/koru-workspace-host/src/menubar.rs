@@ -185,7 +185,7 @@ mod imp {
                     // is the explore pane's context menu, which needs no chord.
                     &PredefinedMenuItem::separator(),
                     &row(&mut rows, ShortcutId::CloseTab),
-                    &row(&mut rows, ShortcutId::CloseAllTabs),
+                    &row(&mut rows, ShortcutId::CloseOtherTabs),
                 ],
             )
             .ok()?;

@@ -1553,6 +1553,7 @@ fn the_row_chord_and_the_control_chip_name_the_same_registry_entry() {
         MenuAction::HeaderSettings,
         MenuAction::WindowAlwaysOnTop,
         MenuAction::Close,
+        MenuAction::CloseOthers,
         MenuAction::Rename,
         MenuAction::AssignTask,
     ] {
