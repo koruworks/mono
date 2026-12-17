@@ -7,6 +7,7 @@
 mod accessibility;
 mod artifacts;
 mod header;
+mod page;
 mod rooms;
 
 use super::{MainView, Pending, background, poll, work};
@@ -37,6 +38,7 @@ const ATTENTION: f32 = 480.;
 #[derive(Default)]
 pub(crate) struct Slot {
     current: Option<Box<Pane>>,
+    page: Box<page::Page>,
     gallery: artifacts::Gallery,
     // Only unsent work survives closure. Parked surfaces have no reader.
     drafts: HashMap<ChatId, Box<ChatSurface>>,
@@ -211,6 +213,7 @@ impl MainView {
         if !crate::bots::shown() {
             return false;
         }
+        self.finish_page_chat(false, false);
         let tab = self.tabs().active_tab().id;
         let workspace = self.current_workspace();
         if let Some(pane) = self.assignment_slot.current.as_mut()
@@ -310,6 +313,10 @@ impl MainView {
     }
 
     pub(crate) fn dismiss_stale_assignment_pane(&mut self) -> bool {
+        let page = self.dismiss_stale_page_chat();
+        page | self.stale_assignment_pane()
+    }
+    fn stale_assignment_pane(&mut self) -> bool {
         self.assignment_slot.current.as_ref().is_some_and(|p| {
             p.tab != self.tabs().active_tab().id
                 || p.workspace != self.current_workspace()
@@ -375,8 +382,6 @@ impl MainView {
             offers: crate::bots::view::BOT_OFFERS,
             refusals: crate::bots::view::BOT_REFUSALS,
         };
-        let mut borrowed = None;
-        let mut session = None;
         // A second visible split must not draw an empty copy of a borrowed
         // chat. Focus its existing editor instead.
         if self.panes.iter_groups().any(|(_,g)|matches!(&g.active_tab().view,TabView::Bot(v) if v.bot()==Some(bot.id) && v.chat_id()==thread)) {
@@ -393,28 +398,8 @@ impl MainView {
             }
             return true;
         }
-        for (_, group) in self.panes.iter_groups_mut() {
-            if let Some(tab) = group
-                .tabs_mut()
-                .iter_mut()
-                .find(|tab| tab.view.chat_id() == Some(thread))
-                && let TabView::Bot(view) = &mut tab.view
-                && view.bot() == Some(bot.id)
-                && let Some(chat) = view.conversation_mut()
-            {
-                let mut replacement = AiChatView::owned(owned.clone()).into_surface();
-                chat.swap_surface(&mut replacement);
-                session = Some(replacement);
-                borrowed = Some(tab.id);
-                break;
-            }
-        }
-        let mut session = session
-            .or_else(|| self.assignment_slot.drafts.remove(&thread))
-            .unwrap_or_else(|| AiChatView::owned(owned.clone()).into_surface());
-        session.bind_owned(owned);
-        session.set_mention_names(&names);
-        session.set_agent_accounts(accounts);
+        let (mut session, borrowed) = self.borrow_assignment_chat(owned, &bot, &names, accounts);
+        let p = self.assignment_slot.current.as_mut().unwrap();
         let needs_you = !follow_up && summary.status == ReferenceStatus::NeedsYou;
         if follow_up {
             session.focus_assignment_composer();
@@ -508,42 +493,88 @@ impl MainView {
         }) = p.session
             && let Some(thread) = p.thread
         {
-            let mut session = std::mem::replace(&mut self.ai_chat, ordinary);
-            let mut returned = false;
-            if let Some(id) = borrowed {
-                for (_, group) in self.panes.iter_groups_mut() {
-                    if let Some(tab) = group.tabs_mut().iter_mut().find(|t| t.id == id)
-                        && let TabView::Bot(view) = &mut tab.view
-                        && view.bot() == Some(bot.id)
-                        && view.chat_id() == thread
-                        && let Some(chat) = view.conversation_mut()
-                    {
-                        chat.swap_surface(&mut session);
-                        returned = true;
-                        break;
-                    }
-                }
-            }
-            if !returned {
-                if !promote {
-                    session.dismiss_assignment_attention();
-                    session.deactivate();
-                }
-                if promote || session.has_unsent_draft() {
-                    self.assignment_slot.drafts.insert(thread, session);
-                }
-            }
-            if promote {
-                self.open_bot_conversation(bot, thread);
-                // If a second door opened the tab during resolution, keep
-                // its own draft intact and stop the parked session's reader.
-                if let Some(unclaimed) = self.assignment_slot.drafts.get_mut(&thread) {
-                    unclaimed.deactivate();
-                }
-            }
+            let session = std::mem::replace(&mut self.ai_chat, ordinary);
+            self.return_assignment_chat(thread, session, borrowed, bot, promote);
         }
         self.relayout();
         true
+    }
+
+    fn borrow_assignment_chat(
+        &mut self,
+        owned: OwnedConversation,
+        bot: &RosterBot,
+        names: &HashMap<Uuid, String>,
+        accounts: Vec<koru_ai_ui::AgentAccountsView>,
+    ) -> (Box<ChatSurface>, Option<u64>) {
+        let thread = owned.chat;
+        let mut borrowed = None;
+        let mut session = None;
+        for (_, group) in self.panes.iter_groups_mut() {
+            if let Some(tab) = group
+                .tabs_mut()
+                .iter_mut()
+                .find(|tab| tab.view.chat_id() == Some(thread))
+                && let TabView::Bot(view) = &mut tab.view
+                && view.bot() == Some(bot.id)
+                && let Some(chat) = view.conversation_mut()
+            {
+                let mut replacement = AiChatView::owned(owned.clone()).into_surface();
+                chat.swap_surface(&mut replacement);
+                session = Some(replacement);
+                borrowed = Some(tab.id);
+                break;
+            }
+        }
+        let mut session = session
+            .or_else(|| self.assignment_slot.drafts.remove(&thread))
+            .unwrap_or_else(|| AiChatView::owned(owned.clone()).into_surface());
+        session.bind_owned(owned);
+        session.set_mention_names(names);
+        session.set_agent_accounts(accounts);
+        (session, borrowed)
+    }
+
+    fn return_assignment_chat(
+        &mut self,
+        thread: ChatId,
+        mut session: Box<ChatSurface>,
+        borrowed: Option<u64>,
+        bot: RosterBot,
+        promote: bool,
+    ) {
+        let mut returned = false;
+        if let Some(id) = borrowed {
+            for (_, group) in self.panes.iter_groups_mut() {
+                if let Some(tab) = group.tabs_mut().iter_mut().find(|t| t.id == id)
+                    && let TabView::Bot(view) = &mut tab.view
+                    && view.bot() == Some(bot.id)
+                    && view.chat_id() == thread
+                    && let Some(chat) = view.conversation_mut()
+                {
+                    chat.swap_surface(&mut session);
+                    returned = true;
+                    break;
+                }
+            }
+        }
+        if !returned {
+            if !promote {
+                session.dismiss_assignment_attention();
+                session.deactivate();
+            }
+            if promote || session.has_unsent_draft() {
+                self.assignment_slot.drafts.insert(thread, session);
+            }
+        }
+        if promote {
+            self.open_bot_conversation(bot, thread);
+            // If a second door opened the tab during resolution, keep
+            // its own draft intact and stop the parked session's reader.
+            if let Some(unclaimed) = self.assignment_slot.drafts.get_mut(&thread) {
+                unclaimed.deactivate();
+            }
+        }
     }
 
     fn assignment_origin(&self) -> Option<DocumentTarget> {

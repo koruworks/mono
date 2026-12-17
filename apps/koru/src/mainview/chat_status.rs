@@ -50,6 +50,7 @@ struct Book {
     book: SeenBook,
     replies: ReplyBook,
     reply_line: Option<String>,
+    revision: u64,
     line: Option<String>,
 }
 
@@ -61,6 +62,7 @@ fn with<R>(f: impl FnOnce(&mut Book) -> R) -> R {
         book: SeenBook::default(),
         replies: ReplyBook::default(),
         reply_line: None,
+        revision: 0,
         line: None,
     }))
 }
@@ -115,6 +117,7 @@ pub(super) fn restore_replies(line: &str) {
     with(|book| {
         book.replies.merge(incoming);
         book.reply_line = None;
+        book.revision = book.revision.wrapping_add(1);
     });
 }
 
@@ -137,15 +140,22 @@ pub(super) fn reply_unread(thread: ChatId, newest: u64, visible: bool) -> bool {
         };
         if changed {
             book.reply_line = None;
+            book.revision = book.revision.wrapping_add(1);
         }
         book.replies.unread(thread, newest)
     })
+}
+
+/// Page bubbles observe this process record without another service watch.
+pub(super) fn with_replies<T>(read: impl FnOnce(&ReplyBook, u64) -> T) -> T {
+    with(|book| read(&book.replies, book.revision))
 }
 
 fn see_reply(thread: ChatId, position: u64) -> bool {
     with(|book| {
         if book.replies.seen(thread, position) {
             book.reply_line = None;
+            book.revision = book.revision.wrapping_add(1);
             true
         } else {
             false
@@ -159,6 +169,7 @@ pub(super) fn forget(chat: ChatId) {
     with(|book| {
         if book.replies.forget(chat) {
             book.reply_line = None;
+            book.revision = book.revision.wrapping_add(1);
         }
     });
 }
@@ -237,6 +248,11 @@ impl MainView {
                 facts.moved |= view.take_activity();
                 facts.newest = facts.newest.or(view.newest_seen_message());
             }
+        }
+        // Observe only a published reply actually loaded by the visible
+        // page chat. A status refresh can lead the live transcript.
+        if let Some((chat, position)) = self.page_visible_reply() {
+            changed |= see_reply(chat, position);
         }
         // The side pane: looked at while it is open.
         if let Some(chat) = self.ai_chat.current_chat_id() {
@@ -460,6 +476,7 @@ fn rooms(roster: &mut crate::bots::BotsRoster) -> HashSet<ChatId> {
             for &(id, position) in replies {
                 if book.replies.observe(id, position) {
                     book.reply_line = None;
+                    book.revision = book.revision.wrapping_add(1);
                 }
             }
         }

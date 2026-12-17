@@ -25,7 +25,7 @@ pub(super) struct Gallery {
     owner: Option<(u64, Option<WorkspaceId>)>,
     summaries: HashMap<Uuid, ReferenceSummary>,
     popup: Option<Box<Popup>>,
-    split_focus: Option<u64>,
+    pub(super) split_focus: Option<u64>,
 }
 
 struct Popup {
@@ -319,7 +319,8 @@ impl MainView {
     pub(crate) fn assignment_summary(&self, thread: Uuid) -> Option<&ReferenceSummary> {
         let g = &self.assignment_slot.gallery;
         if g.owner != Some(self.artifact_owner()) {
-            return None;
+            // A pinned page can retain a different workspace from Explore.
+            return self.page_summary(thread);
         }
         g.summaries.get(&thread)
     }
@@ -374,7 +375,7 @@ impl MainView {
         self.request_artifact(thread, None)
     }
 
-    fn request_artifact(&mut self, thread: Uuid, anchor: Option<Rect>) -> bool {
+    pub(super) fn request_artifact(&mut self, thread: Uuid, anchor: Option<Rect>) -> bool {
         let Some(summary) = self.assignment_summary(thread) else {
             return false;
         };

@@ -695,6 +695,7 @@ impl MainView {
                 &scene::rect(edge, ai.y, 1.0, ai.h),
             );
         }
+        self.draw_page_chat(scene, workspace, images, root, caret_on, pointer);
         // The rail's numbers come off a worker thread; this is only where the
         // client reaches it, the same seam History uses. No request is made
         // here, and a window with no store simply draws a rail with no numbers.

@@ -323,6 +323,7 @@ impl MainView {
         }
         out.extend(commands::semantics(self, cx));
         out.extend(self.assignment_half_semantics(cx));
+        out.extend(self.page_semantics(cx));
         // Named and empty, so that "the keyboard is in the AI composer" can be
         // published as somewhere that exists. Describing what is in it is
         // `koru-ai-ui`'s surface and another plan's.
@@ -416,6 +417,9 @@ impl MainView {
         // The AI composer, which sits below every chord and above the tab —
         // the same place `MainView::key` routes it and the same pair
         // `editable_target` asks.
+        if let Some(focus) = self.page_focus_node(&cx) {
+            return Some(focus);
+        }
         if self.ai_visible() && self.ai_focused {
             if let Some(focus) = self.assignment_pane_focus(&cx) {
                 return Some(focus);
@@ -590,6 +594,7 @@ impl MainView {
         rev.bool(self.ai_visible()).bool(self.ai_focused);
         rev.bool(self.empty_context_rect().is_some());
         self.revise_assignment_pane(rev);
+        self.revise_page(rev);
         self.revise_artifacts(rev);
         self.explore.revise(rev);
         rev.u64(self.tabs().len() as u64);
@@ -713,6 +718,14 @@ impl MainView {
             && let TabView::BotMetrics(page) = self.active_view()
         {
             return page.accessible_action(id, action);
+        }
+        if !blocking {
+            if let Some(handled) = self.page_action(target, action) {
+                return handled;
+            }
+            if action == Action::Focus {
+                self.blur_page();
+            }
         }
         if self.artifact_action(target, action)
             || self.assignment_pane_action(target, action)

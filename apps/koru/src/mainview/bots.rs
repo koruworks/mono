@@ -477,6 +477,7 @@ impl MainView {
         let chat = bot.main_chat;
         // Focus the tab already on the Bot's main conversation, or open one.
         // Side-conversation tabs of the same Bot stay separate closable tabs.
+
         let showing = self.panes.iter_groups().find_map(|(path, group)| {
             group
                 .tabs()
@@ -622,6 +623,9 @@ impl MainView {
     ) -> bool {
         if !crate::bots::shown() {
             return false;
+        }
+        if self.page_showing(chat) {
+            return self.finish_page_chat(true, false);
         }
         let showing = self.panes.iter_groups().find_map(|(path, group)| {
             group

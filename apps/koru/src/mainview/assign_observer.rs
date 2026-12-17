@@ -214,6 +214,7 @@ pub(super) struct Observer {
     active: Option<(u64, Option<Key>, bool)>,
     stamp: Stamp,
     visible_threads: Vec<Uuid>,
+    page_active: bool,
     revision: Option<Revision>,
     clock: Option<crate::bots_hub::Listener>,
     observed: Option<Result<Revision, Failure>>,
@@ -598,15 +599,13 @@ impl MainView {
         }
         let tab = self.tabs().active_tab();
         let tasks = tab.view.tasks();
-        let key = tab
-            .edits()
-            .or_else(|| tasks?.page_document())
-            .and_then(|d| {
-                let w = workspace.document_sync(d).map(|s| s.0).or_else(|| {
-                    tasks.and_then(|_| tab.home_workspace().or_else(|| self.current_workspace()))
-                })?;
-                Some((w, d))
-            });
+        let document = tab.edits().or_else(|| tasks?.page_document());
+        let key = document.and_then(|d| {
+            let w = workspace.document_sync(d).map(|s| s.0).or_else(|| {
+                tasks.and_then(|_| tab.home_workspace().or_else(|| self.current_workspace()))
+            })?;
+            Some((w, d))
+        });
         let mut sources: HashMap<Key, HashSet<Uuid>> = HashMap::new();
         if visible && let Some(tasks) = tasks {
             for (w, d, id) in tasks.assignment_sources() {
@@ -637,7 +636,22 @@ impl MainView {
                 .or_else(|| self.current_workspace())
                 .and_then(|workspace| self.bots_scope(workspace))
         };
+        let page_scope = scope.filter(|_| {
+            !self.assignment_slot.open()
+                && matches!(
+                    &tab.view,
+                    super::TabView::Leaf(_) | super::TabView::Tasks(_)
+                )
+        });
         let observer = &mut self.assignment_observer;
+        if observer.page_active != page_scope.is_some() {
+            // The right pane can close without changing the set of pills.
+            // The newly active page must receive an authorized summary too.
+            observer.page_active = page_scope.is_some();
+            if observer.page_active {
+                observer.refresh();
+            }
+        }
         observer.listen(scope);
         if observer.header_thread != header_thread || observer.active != active {
             observer.header = None;
@@ -647,13 +661,19 @@ impl MainView {
         threads.extend(header_thread);
         threads.sort_unstable();
         threads.dedup();
+        let recheck = page_scope.is_some()
+            && (observer.visible_threads != threads || observer.task_sources != sources);
         let items = observer.maintain(workspace, active, threads, sources, now);
         if !visible {
-            return false;
+            return self.sync_page_chat(None, None, None);
         }
         if matches!(self.tabs().active_tab().view, super::TabView::Bot(_)) {
-            return self.update_assignment_header();
+            return self.sync_page_chat(None, None, None) | self.update_assignment_header();
         }
-        items.is_some_and(|items| self.set_assignment_summaries(&items))
+        let summaries_changed = items
+            .as_ref()
+            .is_some_and(|items| self.set_assignment_summaries(items));
+        let retired = recheck && items.is_none() && self.recheck_page_sources();
+        self.sync_page_chat(page_scope, document, items.as_deref()) | summaries_changed | retired
     }
 }

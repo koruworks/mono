@@ -275,7 +275,18 @@ impl SmallChatView {
         self.sync();
         self.requests.pop_front()
     }
-    fn body(&self) -> Option<Rect> {
+    pub(crate) fn focus_composer(&mut self) {
+        self.shell.release_keyboard();
+        self.chat.set_host_keyboard(false);
+        self.chat.focus_assignment_composer();
+    }
+    pub(crate) fn surface(&self) -> &ChatSurface {
+        &self.chat
+    }
+    pub(crate) fn surface_mut(&mut self) -> &mut ChatSurface {
+        &mut self.chat
+    }
+    pub(crate) fn body(&self) -> Option<Rect> {
         self.visible.then(|| self.shell.body()).flatten()
     }
     fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {

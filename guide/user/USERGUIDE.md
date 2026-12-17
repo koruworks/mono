@@ -7416,6 +7416,21 @@ Select the link to open the conversation beside your document or task.
 Drag the divider to resize the pane. Use **Open in tab** when you need
 more room. Escape closes the pane and returns focus to the source.
 
+Look for a Bot face in the lower corner of the page or task list. It
+appears while a linked conversation is open, a Bot is working, a reply
+is unread or a decision is waiting. The number counts conversations
+that need you. The green dot means a Bot is working. A new answer adds
+an outline until you read it in any window. A question alone changes
+the count. Copies of links from other pages still open their threads
+but the face tracks work started here, even if the link is out of view.
+
+Select the face to open the conversation with the most urgent work.
+You can also reach it with F6 and press Enter. This small chat keeps
+your AI pane and its draft in place. On a narrow page the chat covers
+the page. Use **Open in tab** for more room or press Escape from the
+conversation to close it. Your unsent reply stays with the thread.
+Use the original link to handle decisions or choose a different thread.
+
 Right-click the link for more actions. **Add follow-up…** puts the
 cursor in the reply field. **Copy thread link** gives you a link to
 the conversation. You can also open the current result or stop active

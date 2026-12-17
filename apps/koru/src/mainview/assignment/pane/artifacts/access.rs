@@ -197,7 +197,9 @@ impl MainView {
         }
     }
 
-    fn assignment_halves(&self) -> Vec<AssignmentControl> {
+    pub(in crate::mainview::assignment::pane) fn assignment_halves(
+        &self,
+    ) -> Vec<AssignmentControl> {
         if !crate::bots::shown() {
             return vec![];
         }
@@ -250,7 +252,11 @@ impl MainView {
         out
     }
 
-    fn half_id(&self, s: &AssignmentControl, artifact: bool) -> u64 {
+    pub(in crate::mainview::assignment::pane) fn half_id(
+        &self,
+        s: &AssignmentControl,
+        artifact: bool,
+    ) -> u64 {
         let mut rev = Revision::new();
         rev.u64(self.tabs().active_tab().id)
             .uuid(s.thread)

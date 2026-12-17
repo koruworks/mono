@@ -203,6 +203,9 @@ impl ChatHost for MainView {
     }
 
     fn active_chat(&mut self) -> Option<&mut ChatSurface> {
+        if self.page_live() {
+            return self.page_surface_mut();
+        }
         self.active_view()
             .chat_view_mut()
             .map(|view| view.dictation_surface_mut())
@@ -216,6 +219,9 @@ impl ChatHost for MainView {
     }
 
     fn first_chat_tab<T>(&mut self, take: fn(&mut ChatSurface) -> Option<T>) -> Option<T> {
+        if let Some(request) = self.page_surface_mut().and_then(take) {
+            return Some(request);
+        }
         self.panes
             .iter_groups_mut()
             .flat_map(|(_, group)| group.iter_tabs_mut())

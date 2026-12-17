@@ -10,7 +10,7 @@ use koru_delegate_core::ScheduleId;
 
 #[derive(Default)]
 pub(super) struct QueueHost {
-    sessions: Sessions,
+    pub(super) sessions: Sessions,
     origin: Option<(Scope, u64)>,
     listener: Option<Listener>,
     interest: Option<Interest>,

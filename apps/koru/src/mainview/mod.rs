@@ -13111,6 +13111,9 @@ impl View for MainView {
         if self.assignments.open() {
             return self.assignment_ime_target();
         }
+        if self.page_has_focus() && !self.blockers().is_blocking() {
+            return self.page_ime_target();
+        }
         if self.blockers().is_blocking()
             || (self.ai_visible() && self.ai_focused)
             || (self.sidebar.is_open() && self.explore.has_focus())
@@ -13152,6 +13155,12 @@ impl View for MainView {
             .is_some_and(|active| active.id == target)
         {
             return self.assignment_ime(event);
+        }
+        if self.page_has_focus()
+            && !self.blockers().is_blocking()
+            && !matches!(event, winit::event::Ime::Disabled)
+        {
+            return self.page_ime(ws, target, event);
         }
         if let TabView::BotQueue(page) = self.active_view() {
             return View::ime(page.as_mut(), ws, target, event);
@@ -13497,7 +13506,7 @@ impl View for MainView {
             self.service_launchers();
             return handled;
         }
-        let handled = MainView::mouse_down(self, ws, x, y, ctrl);
+        let handled = self.page_press(ws, x, y, ctrl) || MainView::mouse_down(self, ws, x, y, ctrl);
         self.service_launchers();
         let attachment_opened = self.open_pending_ai_attachment();
         let before = ws.version();
@@ -13510,11 +13519,14 @@ impl View for MainView {
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
-        let handled = self.mouse_up_over(ws);
+        let handled = self.page_release(ws) || self.mouse_up_over(ws);
         self.let_go() || handled
     }
 
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.page_context(ws, x, y) {
+            return true;
+        }
         // A context press replaces the existing group menu; two menus must
         // never compete for painting, native publication or keyboard input.
         self.mini_app_pins.menu = None;
@@ -13855,6 +13867,10 @@ impl View for MainView {
     /// under the button, so the walk from one to the other is continuous, which
     /// is what makes a hover menu usable at all.
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(changed) = self.page_motion(x, y) {
+            self.pointer = (x, y);
+            return changed;
+        }
         if self.bot_work_pointer(x, y, false) {
             return true;
         }
@@ -13974,6 +13990,9 @@ impl View for MainView {
     }
 
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.page_double_click(ws, x, y) {
+            return true;
+        }
         if self.bot_work_owns_input() {
             return true;
         }
@@ -14129,6 +14148,9 @@ impl View for MainView {
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.page_scroll(delta) {
+            return;
+        }
         if self.bot_work_owns_input() {
             if let Some(surface) = self.bot_work_surface_mut() {
                 surface.bot_work_scroll(delta);
@@ -14486,6 +14508,9 @@ impl View for MainView {
             self.finish_quick_switch();
         }
         self.ai_chat.set_mods(mods);
+        if let Some(chat) = self.page_surface_mut() {
+            chat.set_mods(mods);
+        }
         match self.active_view() {
             TabView::Trash(t) => View::set_mods(t, mods),
             TabView::Tasks(t) => View::set_mods(t, mods),
@@ -14501,6 +14526,9 @@ impl View for MainView {
     }
 
     fn cursor_icon(&self) -> CursorIcon {
+        if let Some(icon) = self.page_cursor() {
+            return icon;
+        }
         if self.bot_work_owns_input() {
             return CursorIcon::Default;
         }
@@ -14958,6 +14986,7 @@ impl View for MainView {
             || self.explore_preview_open.is_some()
             || self.explore_preview_fade.is_some()
             || self.ai_panel.animating()
+            || self.page_surface().is_some_and(|chat| chat.animating())
             || (self.ai_visible() && !self.assignment_slot.waiting() && self.ai_chat.animating())
             || self
                 .file_images
@@ -18427,7 +18456,8 @@ impl View for MainView {
                 .listing_deadline()
                 .map(|at| (at, "view:ai_listing"))
         };
-        let clocks: [Option<(Instant, &'static str)>; 44] = [
+        let clocks: [Option<(Instant, &'static str)>; 45] = [
+            self.page_deadline().map(|at| (at, "view:page_chat")),
             self.queue.deadline.map(|at| (at, "view:waiting_pill")),
             self.files_reader
                 .pending
@@ -18960,7 +18990,7 @@ impl View for MainView {
         }
         drop(sessions_runs_watch);
         let ai_bots_watch = koru_core::timing::Watch::start("views.ai_bots");
-        let pane_changed = self.maintain_assignment_pane();
+        let pane_changed = self.maintain_assignment_pane() | self.maintain_page_chat(ws, now);
         let ai_changed = pane_changed
             | if self.ai_visible() && !self.assignment_slot.waiting() {
                 let changed = self.ai_chat.maintain(now);
@@ -19638,6 +19668,9 @@ impl MainView {
         {
             self.dismiss_explore_preview(false);
             return true;
+        }
+        if let Some(handled) = self.page_key(ws, key, text, mods) {
+            return handled;
         }
         // **A recovery pill that `F6` has landed on**, asked beside the bell
         // because it is the same kind of thing: window chrome that owns no

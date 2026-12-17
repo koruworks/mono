@@ -321,6 +321,7 @@ impl MainView {
         if !koru_features::bots()
             || self.profile_wait_visible()
             || self.bots_empty_visible()
+            || self.page_has_focus()
             || (self.ai_visible() && self.ai_focused)
             || ((self.sidebar.is_open() || self.explore_preview) && self.explore.has_focus())
             || self.assignments.open()
