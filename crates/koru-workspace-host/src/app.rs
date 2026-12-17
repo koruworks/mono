@@ -51,8 +51,9 @@ use crate::profile_runtime::{
     ProfilePersistence, ProfileRuntime, StoreBlobSource, StoreCatalogRefresh,
 };
 use crate::settings::{
-    PreIdentityPreferences, PreIdentitySettings, Settings, Written, fit_window_size_to_monitor,
-    recover_window_size, restorable_position, usable_window_position, usable_window_size,
+    FloatingWindow, PreIdentityPreferences, PreIdentitySettings, Settings, Written,
+    fit_window_size_to_monitor, recover_window_size, restorable_position, usable_window_position,
+    usable_window_size,
 };
 
 use crate::startup;
@@ -2227,6 +2228,9 @@ struct Pane<V> {
     inspector_window: Option<inspector_window::NativeInspector>,
     inspector_geometry: Option<crate::inspector::Geometry>,
     window: Arc<Window>,
+    /// Last successfully installed native clip, including the physical surface
+    /// dimensions and paint scale. Reinstall only when one of them changes.
+    floating_clip: Option<(koru_window::FloatingShape, (u32, u32), f64)>,
     /// Hidden with the rest of Koru in the notification area, and waiting for
     /// [`App::show_from_tray`]. A window opened since is not: it is on screen
     /// while the ones behind it stay where they were.
@@ -2551,6 +2555,35 @@ fn press_ended_unseen(_believed_pressed: bool) -> bool {
 }
 
 impl<V: View> Pane<V> {
+    fn needs_shape(&self) -> bool {
+        self.view
+            .floating_window()
+            .is_some_and(FloatingWindow::needs_shape)
+    }
+
+    fn can_show(&self) -> bool {
+        !self.needs_shape() || self.floating_clip.is_some()
+    }
+
+    fn sync_floating_clip(&mut self, size: (u32, u32), scale: f64) -> bool {
+        let shape = self.view.floating_shape();
+        if let Some(shape) = shape {
+            let next = (shape, size, scale);
+            if self.floating_clip == Some(next) {
+                return true;
+            }
+            if shape.apply(&self.window, scale) {
+                self.floating_clip = Some(next);
+                return true;
+            }
+        }
+        self.floating_clip = None;
+        self.window.set_visible(false);
+        tracing::warn!(target: "koru::bubble", window = ?self.view.floating_window(),
+            supplied = shape.is_some(), "native bubble shape unavailable or refused");
+        false
+    }
+
     /// Set the pointer shape, if it moved onto something different.
     ///
     /// The resize border wins over whatever the view would say, the same way
@@ -8543,19 +8576,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let global_search = view.is_global_search();
         let preferred = view.preferred_window_size();
         let min_window_size = pane_min_logical_size(&view);
-        let monitors: Vec<(i32, i32, i32, i32)> = event_loop
-            .available_monitors()
-            .map(|monitor| {
-                let origin = monitor.position();
-                let size = monitor.size();
-                (
-                    origin.x,
-                    origin.y,
-                    origin.x.saturating_add(size.width as i32),
-                    origin.y.saturating_add(size.height as i32),
-                )
-            })
-            .collect();
+        let monitor_bounds = |monitor: &MonitorHandle| {
+            let origin = monitor.position();
+            let size = monitor.size();
+            (
+                origin.x,
+                origin.y,
+                origin.x.saturating_add(size.width as i32),
+                origin.y.saturating_add(size.height as i32),
+            )
+        };
         let primary_monitor = event_loop.primary_monitor();
         let scale = primary_monitor
             .as_ref()
@@ -8640,19 +8670,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // has it: one saved on a monitor that has since been unplugged, at a
         // resolution since dropped, describes nothing, and restoring it opened
         // the window off-screen where only the taskbar could see it.
-        let first = self.panes.is_empty();
-        let remembered =
-            restorable_position(self.runtime.settings.pos, window_size, scale, &monitors);
-        if let (Some((x, y)), true, false) = (remembered, first, global_search) {
-            attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
-        }
         let floating = view.floating_window();
+        let first = self.panes.is_empty();
+        if first && !global_search && floating.is_none() {
+            let monitors: Vec<_> = event_loop
+                .available_monitors()
+                .map(|monitor| monitor_bounds(&monitor))
+                .collect();
+            if let Some((x, y)) =
+                restorable_position(self.runtime.settings.pos, window_size, scale, &monitors)
+            {
+                attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
+        }
         let fixed_width = view.fixed_width();
         if fixed_width {
             attrs =
                 attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_size.0, 100_000.0));
         }
-        if floating {
+        if let Some(which) = floating {
             attrs = attrs
                 .with_decorations(false)
                 .with_resizable(false)
@@ -8663,20 +8699,38 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 use winit::platform::windows::WindowAttributesExtWindows;
                 attrs = attrs.with_skip_taskbar(true);
             }
-            let remembered = self.runtime.settings.floating_pos;
+            let monitors = event_loop
+                .available_monitors()
+                .map(|monitor| (monitor_bounds(&monitor), monitor.scale_factor()));
+            let remembered = self
+                .runtime
+                .settings
+                .restore_floating(which, window_size, monitors);
             let corner = remembered.or_else(|| {
                 let monitor = self
                     .primary
                     .and_then(|id| self.panes.get(&id))
-                    .and_then(|pane| pane.window.current_monitor())?;
+                    .and_then(|pane| pane.window.current_monitor())
+                    .or(primary_monitor)
+                    .or_else(|| event_loop.available_monitors().next())?;
                 let pos = monitor.position();
                 let size = monitor.size();
                 let scale = monitor.scale_factor();
-                let edge = (window_size.0 as f64 * scale).round() as i32;
-                let margin = (24.0 * scale).round() as i32;
-                Some((
-                    pos.x + size.width as i32 - edge - margin,
-                    pos.y + size.height as i32 - edge - margin - (48.0 * scale) as i32,
+                let support = FloatingWindow::Support
+                    .find_in(
+                        self.panes
+                            .values()
+                            .map(|pane| (pane.view.floating_window(), pane)),
+                    )
+                    .filter(|pane| pane.window.is_visible() != Some(false))
+                    .and_then(|pane| pane.view.preferred_window_size())
+                    .map(|((_, h), _)| h);
+                Some(which.corner(
+                    (pos.x, pos.y),
+                    (size.width, size.height),
+                    scale,
+                    window_size,
+                    support,
                 ))
             });
             if let Some((x, y)) = corner {
@@ -8685,9 +8739,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         // `with_maximized(true)` would defeat `with_visible(false)` — see
         // `maximize_at_reveal`. Remembered on the pane, applied at reveal.
-        let maximize_on_reveal =
-            maximize_at_reveal(first, self.runtime.settings.maximized, global_search);
-        let attrs = frame::with_shadow(attrs);
+        let maximize_on_reveal = maximize_at_reveal(
+            first && floating.is_none(),
+            self.runtime.settings.maximized,
+            global_search,
+        );
+        let shaped = floating.is_some_and(FloatingWindow::needs_shape);
+        let attrs = if shaped {
+            attrs
+        } else {
+            frame::with_shadow(attrs)
+        };
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // **Here, and before anything can reveal it.** Every window this file
         // opens is created hidden and shown later — by `reveal_pane`, by a
@@ -8718,7 +8780,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // Flush is cached for the hairline; frame style (corners + shadow)
         // follows maximised only so a snap keeps its drop shadow.
         let flush = hairline::edges(&window);
-        frame::apply(&window, theme::p().panel_border, window.is_maximized());
+        if shaped {
+            frame::apply_utility_shadow(&window);
+        } else {
+            frame::apply(&window, theme::p().panel_border, window.is_maximized());
+        }
         koru_window::traffic_lights::place(&window, f64::from(theme::CAPTION_H));
         // The tab strip now sits where AppKit's titlebar was; a tab drag must
         // not also move the window (`traffic_lights::shell_owns_drag`).
@@ -8844,6 +8910,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 inspector_window: None,
                 inspector_geometry: None,
                 window,
+                floating_clip: None,
                 stowed: false,
                 title: title.to_string(),
                 surface,
@@ -8857,7 +8924,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 // Only the first window restores a remembered pin; a window
                 // opened later (Ctrl+N, a popped-out document) starts unpinned,
                 // the way it starts un-maximised.
-                pinned: floating || (first && self.runtime.settings.pinned),
+                pinned: floating.is_some() || (first && self.runtime.settings.pinned),
                 fixed_width,
                 size_locked: false,
                 saved_geometry: None,
@@ -9065,14 +9132,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn open_fab(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(window) = self
-            .panes
-            .values()
-            .find(|pane| pane.view.floating_window())
-            .map(|pane| pane.window.clone())
-        {
-            window.set_visible(true);
-            window.request_redraw();
+        if let Some(pane) = FloatingWindow::Support.find_in(
+            self.panes
+                .values()
+                .map(|pane| (pane.view.floating_window(), pane)),
+        ) {
+            pane.window.set_visible(true);
+            pane.window.request_redraw();
             return;
         }
         let Some(view) = self.host.open_fab(&self.runtime.workspace.ws) else {
@@ -9111,7 +9177,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             match intent {
                 crate::native_surface::BackgroundIntent::Close => self.close_pane(event_loop, id),
                 crate::native_surface::BackgroundIntent::SetVisible(visible) => {
-                    if let Some(pane) = self.panes.get(&id) {
+                    if visible && self.panes.get(&id).is_some_and(|pane| pane.needs_shape()) {
+                        self.reveal_pane(id);
+                    } else if let Some(pane) = self.panes.get(&id) {
                         pane.window.set_visible(visible);
                         if visible {
                             pane.window.request_redraw();
@@ -9620,6 +9688,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 );
                 continue;
             };
+            // A bubble cannot host a search result or take foreground focus.
+            if pane.needs_shape() {
+                continue;
+            }
             let accepted = if let Some(tasks) = tasks {
                 pane.view.open_tasks_target(tasks, match_text)
             } else if file {
@@ -14139,6 +14211,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn foreground_pane(&mut self, id: WindowId) {
+        if self.panes.get(&id).is_some_and(|pane| pane.needs_shape()) {
+            self.reveal_pane(id);
+            return;
+        }
         if self.panes.get(&id).is_some_and(|pane| pane.stowed) {
             self.show_from_tray();
         }
@@ -17070,6 +17146,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // Undo `hide_application`. Harmless when macOS already unhid us,
         // which is what a Dock click does by itself.
         hide_application(false);
+        let mut bubbles = Vec::new();
         let mut shown = Vec::new();
         for (&id, pane) in self.panes.iter_mut() {
             let was_stowed = std::mem::take(&mut pane.stowed);
@@ -17077,6 +17154,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 continue;
             }
             child_document::adopt(&mut pane.view, &self.runtime.workspace);
+            if pane.needs_shape() {
+                if pane.window.is_visible() != Some(true) {
+                    bubbles.push(id);
+                }
+                continue;
+            }
             // A window that was on screen all along stays as it is, minimized
             // included: it was never part of what was hidden.
             if was_stowed && pane.window.is_minimized() == Some(true) {
@@ -17100,6 +17183,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         for id in shown {
             self.recover_collapsed_pane(id);
+        }
+        for id in bubbles {
+            self.reveal_pane(id);
+            if let Some(pane) = self.panes.get_mut(&id).filter(|pane| pane.can_show()) {
+                pane.view.window_shown();
+            }
         }
     }
 
@@ -17923,7 +18012,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // The border is a palette colour, so it flips with everything else.
             // The hairline flips with it for free — it is drawn each frame from
             // the live palette. Corners stay on maximised state, not flush.
-            frame::apply(&pane.window, border, pane.window.is_maximized());
+            if pane.needs_shape() {
+                frame::apply_utility_shadow(&pane.window);
+            } else {
+                frame::apply(&pane.window, border, pane.window.is_maximized());
+            }
         }
     }
 
@@ -18771,6 +18864,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn reveal_pane(&mut self, id: WindowId) {
         if let Some(pane) = self.panes.get_mut(&id) {
             pane.occluded = false;
+            if pane.needs_shape() {
+                // A hidden HWND may never receive a queued redraw. Paint it
+                // directly, even when this is a retry after a rejected shape.
+                pane.stowed = false;
+                pane.needs_frame.set(true);
+                pane.ambient_redraw_only.set(false);
+                if pane.window.is_visible() != Some(true) {
+                    pane.floating_clip = None;
+                }
+            }
             if !pane.stowed && !pane.view.is_global_search() && !pane.view.is_auxiliary() {
                 self.show_beside_the_tray();
             }
@@ -18779,6 +18882,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
+        if !pane.can_show() {
+            return;
+        }
         // The provider was installed at creation; this only records that the
         // window has been on screen, which is the boundary a later plan's
         // "was this ever visible" questions are asked against.
@@ -18877,7 +18983,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The maximise command's label is *Maximize* or *Restore*, and its
         // identity is neither — see `accessibility::window_commands`.
         pane.access.invalidate();
-        frame::apply(&pane.window, border, now);
+        if !pane.needs_shape() {
+            frame::apply(&pane.window, border, now);
+        }
     }
 
     /// Recompute which of a window's edges are against the screen's, and say
@@ -19280,13 +19388,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // After the view, because it is the outermost thing; in physical
         // pixels, because it has to be exactly one of them. `flush` is read,
         // never recomputed — see [`hairline::edges`].
-        hairline::draw(
-            &mut self.scene,
-            width,
-            height,
-            pane.flush,
-            theme::p().panel_border,
-        );
+        if !pane.needs_shape() {
+            hairline::draw(
+                &mut self.scene,
+                width,
+                height,
+                pane.flush,
+                theme::p().panel_border,
+            );
+        }
         // Acquire the swapchain frame *before* running the Vello render pass so
         // an unavailable/lost surface never wastes GPU work on a discarded frame
         // and can trigger surface reconfiguration or full device recovery.
@@ -19364,6 +19474,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .create_view(&wgpu::TextureViewDescriptor::default()),
         );
         device.queue.submit([encoder.finish()]);
+        // Only a rendered frame can earn a reveal. If a changed region fails
+        // to install, hide even a previously visible bubble before presenting.
+        if pane.needs_shape() && !pane.sync_floating_clip((width, height), scale_zoom) {
+            return;
+        }
         let t = framestats::Phase::start();
         frame.present();
         self.frames.record(timing.0, timing.1, timing.2, t.stop());
@@ -20949,8 +21064,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             WindowEvent::Moved(position) => {
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.moved_at = Some(Instant::now());
-                    if pane.view.floating_window() {
-                        self.runtime.settings.floating_pos = Some((position.x, position.y));
+                    if let Some(which) = pane.view.floating_window() {
+                        self.runtime
+                            .settings
+                            .remember_floating(which, (position.x, position.y));
                     }
                 }
             }

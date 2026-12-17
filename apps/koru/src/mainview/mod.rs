@@ -15539,8 +15539,9 @@ impl View for MainView {
         self.support_only || self.fab_only
     }
 
-    fn floating_window(&self) -> bool {
+    fn floating_window(&self) -> Option<koru_workspace_host::FloatingWindow> {
         self.fab_only
+            .then_some(koru_workspace_host::FloatingWindow::Support)
     }
 
     fn preferred_window_size(&self) -> Option<((f32, f32), (f32, f32))> {

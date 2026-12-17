@@ -215,6 +215,7 @@ pub struct SaveDocumentImage {
     pub hash: String,
     pub title: String,
 }
+pub use settings::FloatingWindow;
 pub use settings::{
     DocViewPrefs, MAX_RECENTS, PinnedTabRef, PopoutClose, SessionRecovery, Settings, TabRef,
     TasksTabRef, TerminalLook,
@@ -2455,11 +2456,16 @@ pub trait View {
         None
     }
 
-    /// A small always-on-top window with no chrome that never takes focus
-    /// when shown and is not resizable — the floating support icon. Its
-    /// position is remembered as the floating position.
-    fn floating_window(&self) -> bool {
-        false
+    /// A small always-on-top, non-activating, fixed-size window. The identity
+    /// selects both the existing window to reveal and its saved placement.
+    fn floating_window(&self) -> Option<FloatingWindow> {
+        None
+    }
+
+    /// The bounds painted this frame, in view coordinates. Bubbles must supply
+    /// a shape before they can be shown. Support retains its existing frame.
+    fn floating_shape(&self) -> Option<koru_window::FloatingShape> {
+        None
     }
 
     /// A window whose width is fixed at its preferred size and which resizes

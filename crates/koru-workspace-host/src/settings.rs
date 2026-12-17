@@ -20,6 +20,9 @@
 //! none of the new keys still opens. The worst case is one clean first run,
 //! never a failure to start.
 
+mod floating;
+pub use floating::FloatingWindow;
+
 use koru_settings::FontSetting;
 use std::fs;
 use std::ops::{Deref, DerefMut};
@@ -941,6 +944,8 @@ pub struct Settings {
     pub pos: Option<(i32, i32)>,
     /// Where the floating support icon was last left, physical pixels.
     pub floating_pos: Option<(i32, i32)>,
+    /// Profile-local bubble positions, in physical pixels.
+    pub floating_places: std::collections::BTreeMap<FloatingWindow, (i32, i32)>,
     /// Inner (client) size in logical pixels.
     pub size: (f32, f32),
     /// Whether the window was maximised. Kept separately from `pos`/`size`,
@@ -1581,6 +1586,7 @@ impl Default for Settings {
         Self {
             pos: None,
             floating_pos: None,
+            floating_places: Default::default(),
             workspace: None,
             size: DEFAULT_WINDOW_SIZE,
             maximized: false,
@@ -2070,6 +2076,8 @@ impl Settings {
         if self.workspace.is_some_and(|id| !remaining.contains(&id)) {
             self.workspace = None;
         }
+        self.floating_places
+            .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
         self.sessions.retain(|(id, _, _)| remaining.contains(id));
         self.collapsed.retain(|(id, _)| remaining.contains(id));
         self.collapsed_lists
@@ -2481,6 +2489,7 @@ impl Settings {
                         .collect();
                 }
                 "terminal_looks" => s.terminal_looks = read_looks(value),
+                k if k.starts_with("floating.") => s.read_floating_place(k, value),
                 "hide_completed" => s.hide_completed = value == "1" || value == "true",
                 "pinned" => s.pinned = value == "1" || value == "true",
                 "maximized" => s.maximized = value == "1" || value == "true",
@@ -2911,6 +2920,7 @@ impl Settings {
 ",
             );
         }
+        self.write_floating_places(&mut out);
         // When each workspace was last opened here.
         for (workspace, at) in &self.opened {
             out.push_str(&format!(

@@ -1152,10 +1152,10 @@ impl View for ManagerView {
         }
     }
 
-    fn floating_window(&self) -> bool {
+    fn floating_window(&self) -> Option<koru_workspace_host::FloatingWindow> {
         match self {
             Self::Container(view) => view.floating_window(),
-            Self::Document(_) | Self::Task(_) => false,
+            Self::Document(_) | Self::Task(_) => None,
         }
     }
 

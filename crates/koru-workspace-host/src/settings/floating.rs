@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! An auxiliary window carries its own scope, even when a move arrives
+//! after its workspace has stopped being the active one.
+
+use super::{Settings, WorkspaceId, usable_window_position};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum FloatingWindow {
+    Support,
+    /// The shared bubble for a workspace.
+    Workspace(WorkspaceId),
+    /// A separate bubble. A profile-wide item has no workspace.
+    Item {
+        workspace: Option<WorkspaceId>,
+        id: Uuid,
+    },
+}
+
+impl FloatingWindow {
+    pub(super) fn workspace(self) -> Option<WorkspaceId> {
+        match self {
+            Self::Support => None,
+            Self::Workspace(id) => Some(id),
+            Self::Item { workspace, .. } => workspace,
+        }
+    }
+
+    pub(crate) fn find_in<T>(
+        self,
+        mut panes: impl Iterator<Item = (Option<Self>, T)>,
+    ) -> Option<T> {
+        panes.find_map(|(identity, pane)| (identity == Some(self)).then_some(pane))
+    }
+
+    pub(crate) fn needs_shape(self) -> bool {
+        self != Self::Support
+    }
+
+    /// Keep the support icon's original inset above the taskbar. The shared
+    /// bubble leaves room for it when both windows are present.
+    pub(crate) fn corner(
+        self,
+        origin: (i32, i32),
+        screen: (u32, u32),
+        scale: f64,
+        size: (f32, f32),
+        support_height: Option<f32>,
+    ) -> (i32, i32) {
+        let px = |n: f32| (f64::from(n) * scale).round() as i32;
+        let margin = px(24.);
+        let above = match (self, support_height) {
+            (Self::Workspace(_), Some(h)) => px(h) + margin,
+            _ => 0,
+        };
+        (
+            origin.0 + (screen.0 as i32 - px(size.0) - margin).max(0),
+            origin.1
+                + (screen.1 as i32 - px(size.1) - margin - (48.0 * scale) as i32 - above).max(0),
+        )
+    }
+
+    fn parse(key: &str) -> Option<Self> {
+        let suffix = key.strip_prefix("floating.")?;
+        let Some((scope, id)) = suffix.split_once('.') else {
+            return Some(Self::Workspace(WorkspaceId::parse(suffix)?));
+        };
+        let workspace = match scope {
+            "profile" => None,
+            s => Some(WorkspaceId::parse(s)?),
+        };
+        Some(Self::Item {
+            workspace,
+            id: id.parse().ok()?,
+        })
+    }
+}
+
+impl Settings {
+    pub fn floating_position(&self, which: FloatingWindow) -> Option<(i32, i32)> {
+        match which {
+            FloatingWindow::Support => self.floating_pos,
+            key => self.floating_places.get(&key).copied(),
+        }
+    }
+
+    pub fn remember_floating(&mut self, which: FloatingWindow, pos: (i32, i32)) {
+        if !usable_window_position(pos.0, pos.1) {
+            return;
+        }
+        match which {
+            FloatingWindow::Support => self.floating_pos = Some(pos),
+            key => {
+                self.floating_places.insert(key, pos);
+            }
+        }
+    }
+
+    /// A caption-sized grip can be wider than a whole bubble. Require its
+    /// center to be on a monitor so the user can still pick it up.
+    pub(crate) fn restore_floating(
+        &self,
+        which: FloatingWindow,
+        size: (f32, f32),
+        monitors: impl IntoIterator<Item = ((i32, i32, i32, i32), f64)>,
+    ) -> Option<(i32, i32)> {
+        let (x, y) = self.floating_position(which)?;
+        if usable_window_position(x, y)
+            && monitors.into_iter().any(|((l, t, r, b), scale)| {
+                let cx = f64::from(x) + f64::from(size.0) * scale / 2.0;
+                let cy = f64::from(y) + f64::from(size.1) * scale / 2.0;
+                (f64::from(l)..f64::from(r)).contains(&cx)
+                    && (f64::from(t)..f64::from(b)).contains(&cy)
+            })
+        {
+            return Some((x, y));
+        }
+        tracing::warn!(target: "koru::bubble", ?which, "saved position is off screen");
+        None
+    }
+
+    pub(super) fn read_floating_place(&mut self, key: &str, value: &str) {
+        if let Some(which) = FloatingWindow::parse(key)
+            && let Some((x, y)) = value.split_once(',')
+            && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
+        {
+            self.remember_floating(which, (x, y));
+        }
+    }
+
+    pub(super) fn write_floating_places(&self, out: &mut String) {
+        use std::fmt::Write;
+        for (&which, &(x, y)) in &self.floating_places {
+            let key = match which {
+                // Support still belongs exclusively to the window row.
+                FloatingWindow::Support => continue,
+                FloatingWindow::Workspace(ws) => ws.to_storage(),
+                FloatingWindow::Item { workspace, id } => {
+                    let scope =
+                        workspace.map_or_else(|| "profile".to_string(), |ws| ws.to_storage());
+                    format!("{scope}.{id}")
+                }
+            };
+            let _ = writeln!(out, "floating.{key}={x},{y}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
