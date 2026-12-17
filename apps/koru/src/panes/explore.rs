@@ -2247,7 +2247,28 @@ impl ExploreView {
         // The roster claims the arrows, Home/End, Enter/Space and Escape, and
         // no others: it offers nothing to delete or rename yet.
         if self.mode == NavigatorMode::Bots {
-            let press = crate::bots::roster::Press::of(key)?;
+            use crate::bots::roster::Press;
+            use winit::keyboard::{Key, NamedKey};
+            if matches!(key, Key::Named(NamedKey::ContextMenu))
+                || (mods.shift_key() && matches!(key, Key::Named(NamedKey::F10)))
+            {
+                return self
+                    .bots
+                    .keyboard_menu(self.above_footer(area), self.rows_top(area))
+                    .then_some(Outcome::Consumed);
+            }
+            let press = if matches!(key, Key::Named(NamedKey::Tab)) {
+                if mods.control_key() || mods.alt_key() || mods.super_key() {
+                    return None;
+                }
+                if mods.shift_key() {
+                    Press::Up
+                } else {
+                    Press::Down
+                }
+            } else {
+                Press::of(key)?
+            };
             return self.bots.key(press).then_some(Outcome::Consumed);
         }
         if self.showing_tasks() {
@@ -5281,14 +5302,14 @@ impl ExploreView {
         self.mode == NavigatorMode::Bots && area.w > 0.0 && area.w < koru_draw::theme::SIDEBAR_MIN_W
     }
 
-    /// Tooltip target for a hovered Bot avatar in compact Bots rail mode.
+    /// Tooltip target for a filter icon or a compact Bots rail item.
     pub(crate) fn bots_rail_tooltip(
         &self,
         area: Rect,
         x: f32,
         y: f32,
     ) -> Option<(u64, Rect, String)> {
-        if !self.showing_bots_rail(area) {
+        if !self.showing_bots() {
             return None;
         }
         self.bots

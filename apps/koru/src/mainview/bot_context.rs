@@ -104,6 +104,16 @@ impl MainView {
                 )
             })
     }
+    pub(super) fn toggle_chat_context(&mut self) -> bool {
+        self.sync_bot_context();
+        if !self.has_bot_context() {
+            return false;
+        }
+        if !self.context.is_open() {
+            self.context_view.select(Section::Threads);
+        }
+        self.toggle_context()
+    }
     pub(super) fn sync_bot_context(&mut self) -> bool {
         let data = self.active_context_library();
         if data.is_some() {
@@ -151,6 +161,7 @@ impl MainView {
                 TabView::Bot(view) => {
                     let visible = active.is_some()
                         && view.context_subject(tab.id).map(|d| (d.tab, d.instance)) == active;
+                    view.set_chat_context_visible(visible);
                     if visible && section == Section::Threads {
                         view.conversation_list_moved();
                     }
@@ -290,7 +301,7 @@ impl MainView {
             }
         }
     }
-    fn dismiss_bot_context(&mut self) {
+    pub(super) fn dismiss_bot_context(&mut self) {
         self.return_bot_context_focus();
         if self.bot_context.floating {
             self.context.set_immediately(false);
@@ -321,6 +332,31 @@ impl MainView {
         self.apply_bot_context_action(action)
     }
     pub(super) fn apply_bot_context_action(&mut self, action: Action) -> bool {
+        if action == Action::ChatMenu {
+            use crate::bots::view::context_library::CHAT_MENU;
+            let Some(rect) = self
+                .bot_context
+                .with_frame(|f| f.node(CHAT_MENU).map(|n| n.rect))
+                .flatten()
+            else {
+                return false;
+            };
+            let tab = self.tabs().active_tab();
+            let TabView::Bot(view) = &tab.view else {
+                return false;
+            };
+            let Some(bot) = view.bot() else {
+                return false;
+            };
+            return self.open_inbox_menu(
+                super::MenuSubject::BotChat {
+                    bot,
+                    tab: tab.id,
+                    chat: view.chat_id(),
+                },
+                (rect.x, rect.y + rect.h),
+            );
+        }
         if let Action::Section(section) = &action {
             let changed = self.context_view.select(*section);
             self.sync_bot_context();

@@ -134,6 +134,8 @@ impl Reader for Service {
         self.summaries.push(scope);
         self.marks.sort_unstable();
         Ok(Snapshot {
+            room_replies: vec![],
+            rooms: vec![],
             bots: Vec::new(),
             creations: Listing::all(Vec::new()),
             activity: BotActivityPage {
@@ -200,6 +202,7 @@ impl Fixture {
             clock: Clock {
                 stamp: None,
                 supports_queue: true,
+                supports_threads: true,
             },
             problem: None,
             signals: 0,
@@ -407,6 +410,7 @@ fn older_service_can_list_but_cannot_report_an_empty_queue() {
         f.service.clock = Clock {
             stamp,
             supports_queue: false,
+            supports_threads: false,
         };
         f.step();
         let update = list.take().unwrap();
@@ -816,5 +820,124 @@ fn cost_of_4097_marks_in_three_groups() {
     println!(
         "4097 marks, first read {elapsed:?}, mark size {} bytes, peak live mark buffers {peak} bytes, idle 1 signal only, full 3 groups + 1 continuation, changed 1 group + 1 continuation",
         size_of::<GroupMark>()
+    );
+}
+
+#[test]
+fn room_directory_drops_archives_and_rejects_stale_partial_or_foreign_pages() {
+    use koru_ai_core::bots::references::{RoomInfo, RoomThread};
+    let workspace = Uuid::new_v4();
+    let room = |id, lifecycle: &str| RoomThread {
+        thread: Uuid::from_u128(id),
+        bot: None,
+        settings_revision: None,
+        title: "Room".into(),
+        revision: 1,
+        lifecycle: lifecycle.into(),
+        held_by: None,
+        updated_at_ms: 1,
+        room: RoomInfo {
+            workspace_id: workspace,
+            lead_bot: None,
+            last_active_bot: None,
+            hop_count: 0,
+            hop_limit: 4,
+            paused_reason: None,
+            pause_target: None,
+            queue_target: None,
+            participants: vec![],
+        },
+    };
+    let active = room(1, "active");
+    let archived = room(2, "archived");
+    let second = room(3, "active");
+    let first = || {
+        Ok((
+            vec![active.clone(), archived.clone()],
+            Some(archived.thread),
+        ))
+    };
+    let read = |page: Result<(Vec<RoomThread>, Option<Uuid>), Problem>| {
+        worker::room_pages(workspace, |after| {
+            if after.is_none() {
+                return first();
+            }
+            assert_eq!(after, Some(archived.thread));
+            page.clone()
+        })
+    };
+    assert_eq!(
+        read(Ok((vec![second.clone()], None))),
+        Ok(vec![active.clone(), second.clone()])
+    );
+    assert_eq!(read(Err(Problem::Offline)), Err(Problem::Offline));
+    assert_eq!(read(Err(Problem::Update)), Err(Problem::Update));
+    assert_eq!(
+        read(Ok((vec![active.clone()], None))),
+        Err(Problem::Offline)
+    );
+    assert_eq!(
+        read(Ok((vec![], Some(archived.thread)))),
+        Err(Problem::Offline)
+    );
+    let mut foreign = second;
+    foreign.room.workspace_id = Uuid::new_v4();
+    assert_eq!(read(Ok((vec![foreign], None))), Err(Problem::Denied));
+
+    use koru_ai_core::bots::{
+        references::{MAX_REFERENCE_TARGETS, ReferenceStatus, ReferenceSummary},
+        threads::ReplyPosition,
+    };
+    let rooms: Vec<_> = (1..=MAX_REFERENCE_TARGETS + 1)
+        .map(|i| room(i as u128, "active"))
+        .collect();
+    let boot = Uuid::new_v4().to_string();
+    let older = Clock::decode(Some(&boot), Some(5), &[]).unwrap();
+    assert_eq!(
+        worker::room_replies(older, &rooms, |_| unreachable!()),
+        Ok(vec![])
+    );
+    let clock = Clock::decode(
+        Some(&boot),
+        Some(5),
+        &[koru_api_client::THREADS_CAPABILITY.into()],
+    )
+    .unwrap();
+    let mut batches = vec![];
+    let replies = worker::room_replies(clock, &rooms, |targets| {
+        batches.push(targets.len());
+        let items = targets
+            .into_iter()
+            .map(|target| ReferenceSummary {
+                target,
+                status: ReferenceStatus::Idle,
+                duration_ms: None,
+                reply: None,
+                newest_reply: (target.thread().as_uuid() != active.thread).then(|| ReplyPosition {
+                    id: Uuid::new_v4(),
+                    position: 19,
+                }),
+                artifact_count: 0,
+                primary_artifact: None,
+                title: String::new(),
+                participants: vec![],
+                origin: None,
+                link_state: None,
+                updated_at_ms: 42,
+            })
+            .collect();
+        Ok((clock.stamp, items))
+    })
+    .unwrap();
+    assert_eq!(batches, [MAX_REFERENCE_TARGETS, 1]);
+    assert_eq!(replies[0].1, 0);
+    assert_eq!(replies.last().unwrap().1, 19);
+    assert_eq!(
+        worker::room_replies(clock, &rooms, |_| Err(Problem::Denied)),
+        Err(Problem::Denied)
+    );
+    assert_eq!(
+        worker::room_replies(clock, &rooms, |_| Ok((clock.stamp, vec![]))),
+        Err(Problem::Offline)
     );
 }

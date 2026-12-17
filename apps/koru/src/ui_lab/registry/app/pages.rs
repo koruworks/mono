@@ -596,6 +596,10 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             support("koru::ai_chat_view::AiChatView"),
             painter("koru::bots::view::BotView::origin_bar"),
+            painter("koru::bots::view::BotView::chat_name_header"),
+            painter("koru::bots::view::context_library::Surface::profile"),
+            painter("koru::bots::roster::BotsRoster::bot_row"),
+            painter("koru::bots::roster::BotsRoster::chat_filters"),
             painter("koru::bots::queue::QueueView::paint"),
             painter("koru::bots::queue::small::SmallChatView::paint"),
             painter("koru::mainview::MainView::draw_assignment_pane"),

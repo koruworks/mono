@@ -4528,8 +4528,8 @@ uncertain, Retry checks the same request without creating another routine.
 The sidebar shows one row per Bot, with its latest main-chat reply beneath the
 name. An accent dot means an unread main-chat reply, a pending routine result,
 or an open request. An open request replaces the preview with **Needs you**.
-Use **Conversations** inside the Bot tab to open its other conversations or
-manage their names and Trash. Routine history stays in **Routines**; later runs
+Select the Bot’s name above the chat and choose **Threads** to open its
+other conversations. Routine history stays in **Routines**. Later runs
 reuse the same routine conversation.
 
 - **Turn on or pause.** Use the switch. It reads *Turning on…* or *Pausing…*
@@ -7148,7 +7148,8 @@ restart.
 
 ## Bot conversations
 
-To create a Bot, press **+** in the Bots heading, choose **Bot** on a new tab,
+To create a Bot, choose **Bots** in the sidebar and press **+** beside
+**Chats**, choose **Bot** on a new tab,
 or choose **New bot** in the **Assign to Bot** picker. Enter a name, choose an avatar,
 and pick its agent/runtime from the pills below **This device**. The selected
 runtime's readiness appears beneath the choices. **Manage agent providers**
@@ -7165,9 +7166,27 @@ work, you can still open ordinary Bot conversations.
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 
+#### Find a Bot or Room
+
+Choose **Bots** in the sidebar. Under **Chats**, choose **All**, **Bots**
+or **Rooms**. Select the magnifying glass to search by name. Press
+**Enter** to open the first match. **Esc** clears the search.
+
+Select **Only unread** to hide conversations you’ve read on this device.
+The chat you’re looking at stays in the list until you leave it.
+**Show all** brings the read chats back within your current search and
+category. Each window starts with this filter off. In a Room, only a new
+Bot reply counts as unread. Reading a conversation leaves its cards waiting
+in **All threads**.
+
+Select a Bot to open its main chat. Select the name above the conversation
+for **Threads**, **Routines** and **Artifacts**. A Room opens in the side
+pane. Its faces stay in the same order when the lead changes.
+Right-click a chat row or use **…** in the pane to **Find in chat**.
+
 #### Review what needs you
 
-Choose **All threads** at the top of Bots. The number beside **Needs you**
+Choose **All threads** at the top of Chats. The number beside **Needs you**
 counts cards. One conversation can have several. You can answer a question,
 approve or decline a request, retry or stop a failed start, read a routine
 result, or continue or stop a paused Room. A Room appears once, even if it
@@ -7415,7 +7434,7 @@ handoffs waiting in the queue.
 Permanently deleting a Bot leaves the shared history and results in
 the Room. If the lead is gone, pick a replacement or address a
 remaining participant. If no Bots remain, you can still read the
-conversation and open its results. Choose **… → Rooms** in the Bots
+conversation and open its results. Choose **… → Rooms** in the Chats
 heading to find it even if the original link is gone. Add a Bot to
 resume work. Move a Room to Trash to set it aside. From the Rooms
 list, open **Trash** to restore it or confirm **Delete room**. Permanent

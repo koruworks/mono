@@ -361,6 +361,9 @@ pub(crate) struct BotView {
     /// compact**: it takes the conversation's place until a row is chosen
     /// or it is closed.
     list_open: bool,
+    chat_menu: Option<(ChatId, (f32, f32))>,
+    chat_context_request: Option<ChatId>,
+    chat_context_visible: bool,
     conversation_roster_dirty: bool,
     /// The control the keyboard is on: the header's *Settings*, or one of
     /// the region's. `None` gives the keyboard to the conversation.
@@ -576,6 +579,9 @@ impl BotView {
             context_library_visible: false,
             context_instance: context_library::mint_instance(),
             list_open: false,
+            chat_menu: None,
+            chat_context_request: None,
+            chat_context_visible: false,
             conversation_roster_dirty: false,
             focus: None,
             hot: None,
@@ -1868,7 +1874,8 @@ impl BotView {
         {
             return match self.assignment_header() {
                 Some(header) => self.origin_bar(engine, header),
-                None => col("Bot notices").id(HEADER),
+                None if self.settings_open || self.setup_shown() => col("Bot notices").id(HEADER),
+                None => self.chat_name_header(),
             };
         }
         let mut header = col("Bot header")
@@ -2055,6 +2062,8 @@ impl BotView {
             key.part.hash(&mut h);
             (words as usize).hash(&mut h);
         }
+        self.setup_shown().hash(&mut h);
+        self.chat_context_visible.hash(&mut h);
         self.list_covers().hash(&mut h);
         (self.conversations.load() as u8).hash(&mut h);
         self.conversations.has_more().hash(&mut h);
@@ -2301,7 +2310,7 @@ impl BotView {
         // The controls and the keyboard's place among them: opening the
         // settings, an edit, a pending change or a focus move each change
         // what is published. Asked only while a client is attached.
-        rev.bool(self.settings_open);
+        rev.bool(self.settings_open).bool(self.chat_context_visible);
         match self.focus {
             Some(key) => {
                 rev.byte(1).str(key.part);

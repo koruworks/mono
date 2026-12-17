@@ -122,6 +122,8 @@ fn view(n: u64) -> QueueView {
     let mut other = bot(BotId::from_uuid(uuid(2)), scope.workspace, "Growth", false);
     other.main_chat = ChatId::from_uuid(uuid(820));
     let snapshot = Snapshot {
+        room_replies: vec![],
+        rooms: vec![],
         bots: vec![
             bot(BotId::from_uuid(uuid(1)), scope.workspace, "Other", false),
             other,
@@ -271,6 +273,8 @@ impl Pages {
         let baseline = view(1);
         let s = v.snapshot.as_ref().or(baseline.snapshot.as_ref()).unwrap();
         v.snapshot = Some(Arc::new(Snapshot {
+            room_replies: vec![],
+            rooms: vec![],
             bots: s.bots.clone(),
             activity: s.activity.clone(),
             creations: Listing::all(vec![]),

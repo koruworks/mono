@@ -127,11 +127,19 @@ fn chips(rows: &Rows, root: Option<Uuid>, snapshot: &Snapshot) -> Vec<Chip> {
             let count = total(item.count);
             if let Some(id) = item.room {
                 let name = snapshot
-                    .activity
                     .rooms
                     .iter()
-                    .find(|r| r.thread.as_uuid() == id)
+                    .find(|r| r.thread == id)
                     .map(|r| r.title.clone())
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| {
+                        snapshot
+                            .activity
+                            .rooms
+                            .iter()
+                            .find(|r| r.thread.as_uuid() == id)
+                            .map(|r| r.title.clone())
+                    })
                     .filter(|name| !name.trim().is_empty())
                     .or_else(|| {
                         rows.rows

@@ -134,6 +134,12 @@ impl MainView {
         let Some(bot) = view.bot() else {
             return false;
         };
+        if view.take_chat_context() {
+            return self.toggle_chat_context();
+        }
+        if let Some((chat, at)) = view.take_chat_menu() {
+            return self.open_inbox_menu(MenuSubject::BotChat { bot, tab, chat }, to_window(at));
+        }
         let actions = view.take_actions_request();
         let rows = view.lifecycle_rows();
         let row_menu = view

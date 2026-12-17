@@ -36,6 +36,7 @@ pub(super) struct ChipLeaf {
     count: Option<String>,
     selected: bool,
     face: Option<u8>,
+    faces: Option<koru_chats_ui::inbox::RoomAvatar>,
     rtl: bool,
 }
 impl ChipLeaf {
@@ -52,6 +53,7 @@ impl ChipLeaf {
                 .map(|_| t(l, QueueRoom)),
             count: c.map(|c| number(l, c.count)),
             face: c.and_then(|c| c.avatar),
+            faces: None,
             rtl: l.is_rtl(),
             selected,
         }
@@ -74,7 +76,7 @@ impl ChipLeaf {
     pub(super) fn fit(&self, engine: &mut TextEngine, at: Rect) -> (String, f32, Option<Rect>) {
         const MARK: f32 = 20.;
         const SLOT: f32 = MARK + 4.;
-        let face = self.face.map(|_| {
+        let mut face = (self.face.is_some() || self.faces.is_some()).then(|| {
             let mut slot = FilterChip::new("", false).leading(MARK).leading_rect(at);
             if self.rtl {
                 slot.x = at.x + at.w - FilterChip::PAD_X - MARK;
@@ -85,6 +87,14 @@ impl ChipLeaf {
         });
         // The shared leading slot is on the left. In RTL center the text
         // between equal margins and put the face at the right inset.
+        if self.faces.is_some()
+            && FilterChip::new(&self.words(""), false).width(engine)
+                + if self.rtl { 2. * SLOT } else { SLOT }
+                > at.w
+        {
+            // On the narrowest chip keep the Room identifier and count.
+            face = None;
+        }
         let leading = if face.is_some() && !self.rtl {
             SLOT
         } else {
@@ -137,7 +147,9 @@ impl Leaf for ChipLeaf {
         let (label, leading, slot) = self.fit(engine, at);
         let chip = FilterChip::new(&label, self.selected).leading(leading);
         chip.draw(scene, root, engine, at, state.hovered, state.focused);
-        if let (Some(face), Some(slot)) = (self.face, slot) {
+        if let (Some(faces), Some(slot)) = (&self.faces, slot) {
+            faces.draw(scene, root, engine, slot, cx);
+        } else if let (Some(face), Some(slot)) = (self.face, slot) {
             koru_draw::face::Face::new(face, &self.title).draw_in(
                 scene,
                 root,
@@ -328,7 +340,10 @@ impl Page<'_> {
     fn chip(&mut self, c: Option<&Chip>) -> El {
         let filter = c.map(|c| c.filter);
         let a = Action::Filter(filter);
-        let chip = ChipLeaf::new(c, self.lang, self.view.filter == filter);
+        let mut chip = ChipLeaf::new(c, self.lang, self.view.filter == filter);
+        if let Some(Filter::Room(id)) = filter {
+            chip.faces = self.room_faces(id, 20);
+        }
         let label = chip.words(&chip.title);
         let target = leaf("Queue filter", chip).semantic().id(self.id(a));
         let target = match filter {
@@ -499,6 +514,9 @@ impl Page<'_> {
     fn source(&self, a: Address) -> (String, Option<u8>) {
         let s = self.view.snapshot.as_ref();
         if a.room {
+            if let Some(r) = s.and_then(|s| s.rooms.iter().find(|r| r.thread == a.thread)) {
+                return (self.room_label(&r.title), None);
+            }
             let label = s
                 .and_then(|s| {
                     s.activity
@@ -515,7 +533,27 @@ impl Page<'_> {
             .unwrap_or_else(|| (t(self.lang, BotsTitle).to_owned(), None))
     }
 
-    fn avatar(name: &str, face: Option<u8>) -> El {
+    fn room_faces(
+        &self,
+        thread: uuid::Uuid,
+        size: u16,
+    ) -> Option<koru_chats_ui::inbox::RoomAvatar> {
+        let room = self
+            .view
+            .snapshot
+            .as_ref()?
+            .rooms
+            .iter()
+            .find(|r| r.thread == thread)?;
+        koru_chats_ui::inbox::RoomAvatar::new(room, size)
+    }
+
+    fn avatar(&self, a: Address, name: &str, face: Option<u8>) -> El {
+        if a.room
+            && let Some(faces) = self.room_faces(a.thread, 36)
+        {
+            return leaf("Room faces", faces).decorative();
+        }
         if let Some(face) = face {
             leaf("Waiting avatar", FaceLeaf::still(face, name, FACE)).decorative()
         } else {
@@ -535,7 +573,7 @@ impl Page<'_> {
         z: &SystemZone,
     ) -> El {
         let (name, face) = self.source(a);
-        let mark = Self::avatar(&name, face);
+        let mark = self.avatar(a, &name, face);
         let id = a.order.id;
         let key = self.id(if draft {
             Action::Draft(id)
@@ -707,7 +745,7 @@ impl Page<'_> {
         };
         let label = format!("{title} · {meta}");
         let mut parts = vec![
-            Self::avatar(&source, face),
+            self.avatar(address, &source, face),
             col("Card identity")
                 .fill()
                 .gap(Space::S0_5)

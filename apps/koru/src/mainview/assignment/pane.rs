@@ -44,6 +44,7 @@ pub(crate) struct Slot {
 
 struct Pane {
     follow_up: bool,
+    find_on_open: bool,
     tab: u64,
     workspace: Option<WorkspaceId>,
     nonce: Uuid,
@@ -106,6 +107,11 @@ impl Slot {
             p.session.is_none() || p.header.focus.is_some() || p.list.is_some() || p.rooms.overlay()
         })
     }
+    /// Keep the selected room in Only unread while its authorized summary loads.
+    pub(crate) fn opening_thread(&self) -> Option<ChatId> {
+        self.current.as_ref()?.thread
+    }
+
     pub(crate) fn thread(&self) -> Option<Uuid> {
         self.current
             .as_ref()
@@ -231,6 +237,44 @@ impl MainView {
         self.start_assignment_pane(Some(thread), tab, workspace)
     }
 
+    pub(crate) fn room_can_find(&self, chat: ChatId, visit: Option<Uuid>) -> bool {
+        if let Some(nonce) = visit {
+            self.assignment_slot.current.as_ref().is_some_and(|p| {
+                p.nonce == nonce
+                    && p.thread == Some(chat)
+                    && p.rooms.room.is_some()
+                    && p.session.is_some()
+                    && p.list.is_none()
+                    && !p.rooms.overlay()
+                    && self.ai_chat.current_chat_id() == Some(chat)
+            })
+        } else {
+            self.explore.bots().visible_room(chat)
+        }
+    }
+
+    pub(crate) fn find_room(&mut self, chat: ChatId, visit: Option<Uuid>) -> bool {
+        if !self.room_can_find(chat, visit) {
+            return false;
+        }
+        if visit.is_none() && !self.open_assignment_pane(chat) {
+            return false;
+        }
+        let Some(p) = self.assignment_slot.current.as_mut() else {
+            return false;
+        };
+        if p.thread != Some(chat) {
+            return false;
+        }
+        if p.session.is_none() {
+            p.find_on_open = p.job.is_some();
+            return p.find_on_open;
+        }
+        p.header.focus = None;
+        self.ai_focused = true;
+        self.ai_chat.current_chat_id() == Some(chat) && self.ai_chat.open_find()
+    }
+
     fn start_assignment_pane(
         &mut self,
         thread: Option<ChatId>,
@@ -240,6 +284,7 @@ impl MainView {
         self.close_assignment_pane();
         self.assignment_slot.current = Some(Box::new(Pane {
             follow_up: false,
+            find_on_open: false,
             tab,
             workspace,
             nonce: Uuid::new_v4(),
@@ -322,6 +367,7 @@ impl MainView {
             return true;
         };
         let follow_up = p.follow_up;
+        let find = std::mem::take(&mut p.find_on_open);
         let owned = OwnedConversation {
             chat: thread,
             destination: bot.home,
@@ -337,7 +383,9 @@ impl MainView {
             self.close_assignment_pane();
             self.open_bot_conversation(bot,thread);
             if let Some(chat)=self.active_view().chat_view_mut() {
-                if follow_up {
+                if find{
+                    chat.dictation_surface_mut().open_find();
+                }else if follow_up {
                     chat.dictation_surface_mut().focus_assignment_composer();
                 } else if summary.status==ReferenceStatus::NeedsYou {
                     chat.dictation_surface_mut().show_assignment_attention(thread);
@@ -374,6 +422,9 @@ impl MainView {
             session.show_assignment_attention(thread);
         }
         session.activate();
+        if find {
+            session.open_find();
+        }
         p.session = Some(Session {
             ordinary: std::mem::replace(&mut self.ai_chat, session),
             borrowed,

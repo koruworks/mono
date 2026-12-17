@@ -356,7 +356,7 @@ fn the_bots_refusal_words_are_handed_to_the_chat_and_match_the_settings() {
 }
 
 #[test]
-fn the_chat_retains_loading_notices_but_removes_the_identity_header() {
+fn the_chat_keeps_loading_notices_then_exposes_one_name_chip() {
     let mut f = fixture();
     f.view.shown_pass(None);
     assert_eq!(
@@ -382,23 +382,55 @@ fn the_chat_retains_loading_notices_but_removes_the_identity_header() {
         ] {
             assert!(!frame.contains(key), "removed header control {key:?}");
         }
-        assert_eq!(frame.node(HEADER).unwrap().rect.h, 0.0);
+        assert!(frame.node(HEADER).unwrap().rect.h > 0.0);
+        assert!(frame.contains(list::CONVERSATIONS_BUTTON));
         assert!(frame.contains(CONVERSATION));
     });
 }
 
 #[test]
-fn the_chat_uses_the_full_tab_without_header_or_side_columns() {
+fn the_chat_uses_the_full_width_below_the_name_chip_until_opened() {
     let mut f = listed(&[]);
     for width in [320.0, 628.0, 1000.0] {
         f.view.set_viewport(width, 600.0);
         f.view.with_frame(|_, frame| {
             let chat = f.view.conversation_area(frame);
-            assert!(chat.x.abs() < 0.5 && chat.y.abs() < 0.5, "{chat:?}");
+            assert!(
+                chat.x.abs() < 0.5 && chat.y >= frame.node(HEADER).unwrap().rect.h - 0.5,
+                "{chat:?}"
+            );
             assert!((chat.w - width).abs() < 0.5, "{chat:?}");
             assert!(!frame.contains(list::CONVERSATIONS));
-            assert!(!frame.contains(list::CONVERSATIONS_BUTTON));
+            assert!(frame.contains(list::CONVERSATIONS_BUTTON));
         });
+    }
+}
+
+#[test]
+fn name_chip_uses_the_active_chat_for_the_panel_and_its_menu_in_both_directions() {
+    let _theme = crate::tests::lock_theme();
+    for lang in Lang::ALL {
+        for width in [320., 1100.] {
+            let mut f = listed(&[]);
+            f.view.lang = lang;
+            f.view.facts.as_mut().unwrap().name = "Long اسم 長い ".repeat(24);
+            f.view.set_viewport(width, 600.);
+            let chip = f
+                .view
+                .with_frame(|_, frame| frame.node(list::CONVERSATIONS_BUTTON).unwrap().rect);
+            assert!(
+                chip.w > 0. && chip.x >= -0.5 && chip.x + chip.w <= width + 0.5,
+                "{lang:?} {width} {chip:?}"
+            );
+            assert!(f.press(list::CONVERSATIONS_BUTTON));
+            assert!(f.view.take_chat_context());
+            assert!(!f.view.take_chat_context());
+            assert_eq!(f.view.focus(), Some(list::CONVERSATIONS_BUTTON));
+            assert!(!f.view.list_covers());
+            let (x, y) = chip.centre();
+            assert!(f.view.context_menu(x, y));
+            assert_eq!(f.view.take_chat_menu().unwrap().0, f.bot.main_chat);
+        }
     }
 }
 
@@ -1093,14 +1125,15 @@ fn named(named: winit::keyboard::NamedKey) -> WinitKey {
 #[test]
 fn navigator_settings_back_returns_to_the_chat_without_a_hidden_focus_target() {
     let mut f = listed(&[]);
-    assert!(!f.view.header_stop());
-    assert!(!f.view.focus_header());
+    assert!(f.view.header_stop());
+    assert!(f.view.focus_header());
+    assert_eq!(f.view.focus(), Some(list::CONVERSATIONS_BUTTON));
     f.view.set_settings_open(true);
     assert_eq!(f.view.focus(), Some(region::SETTINGS_BUTTON));
     assert!(f.press(region::SETTINGS_BUTTON));
     assert!(!f.view.settings_shown());
     assert_eq!(f.view.focus(), None);
-    assert!(!f.view.header_stop());
+    assert!(f.view.header_stop());
 }
 
 /// **No header stop before the tab knows its Bot**: there is no *Settings*

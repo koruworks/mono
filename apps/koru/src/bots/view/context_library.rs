@@ -24,6 +24,7 @@ use winit::keyboard::{Key as InputKey, ModifiersState, NamedKey};
 
 pub(crate) const SURFACE: &str = "bot-context-library";
 pub(crate) const BODY: Key = Key::surface(SURFACE, "body");
+pub(crate) const CHAT_MENU: Key = Key::surface(SURFACE, "chat-menu");
 pub(crate) const RELOAD: Key = Key::surface(SURFACE, "reload");
 pub(crate) const THREADS_SECTION: Key = Key::surface(SURFACE, "section-threads");
 pub(crate) const ARTIFACTS_SECTION: Key = Key::surface(SURFACE, "section-artifacts");
@@ -63,6 +64,8 @@ pub(crate) struct Data {
     pub instance: u64,
     pub revision: u64,
     pub bot: BotId,
+    name: String,
+    avatar: u8,
     pub lang: Lang,
     pub pages: Vec<Page>,
     threads: Vec<(koru_ai_core::ChatId, String, koru_chats_ui::ChatStatus)>,
@@ -76,6 +79,7 @@ pub(crate) struct Data {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    ChatMenu,
     Section(Section),
     Routine(super::context_routines::Action),
     Open(BotPage),
@@ -101,6 +105,8 @@ impl BotView {
             instance: self.context_instance,
             revision: bot.revision,
             bot: bot.id,
+            name: bot.config.name.clone(),
+            avatar: bot.avatar(),
             lang: self.lang,
             pages: Vec::new(),
             threads: Vec::new(),
@@ -258,7 +264,7 @@ impl BotView {
             return false;
         };
         match action {
-            Action::Section(_) | Action::Routine(_) => false,
+            Action::ChatMenu | Action::Section(_) | Action::Routine(_) => false,
             Action::Thread(chat) => {
                 if !self.conversations.listed().iter().any(|c| c.id == chat) {
                     return false;
@@ -403,7 +409,12 @@ impl Surface {
         let Some(data) = &self.data else {
             return Vec::new();
         };
-        let mut keys = vec![THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION];
+        let mut keys = vec![
+            CHAT_MENU,
+            THREADS_SECTION,
+            ROUTINES_SECTION,
+            ARTIFACTS_SECTION,
+        ];
         if data.section == Section::Threads {
             keys.extend(
                 data.threads
@@ -438,6 +449,9 @@ impl Surface {
     }
     pub(crate) fn action(&self, key: Key) -> Option<Action> {
         let data = self.data.as_ref()?;
+        if key == CHAT_MENU {
+            return Some(Action::ChatMenu);
+        }
         if key == THREADS_SECTION {
             return Some(Action::Section(Section::Threads));
         }
@@ -703,6 +717,55 @@ impl Surface {
         }
     }
 
+    fn profile(data: &Data) -> El {
+        use koru_draw::{
+            el::{Action, icon},
+            theme::{IconSize, Metric, Radius},
+        };
+        let face = leaf(
+            "Chat profile face",
+            crate::bots::faces::FaceLeaf::still(
+                data.avatar,
+                &data.name,
+                Metric::new("CHAT_PROFILE_FACE", 42.),
+            ),
+        )
+        .decorative();
+        let title = text(&data.name)
+            .named("Chat profile name")
+            .role(roles::POPOVER_HEADING)
+            .fill()
+            .truncate();
+        let menu = row("Chat menu")
+            .id(CHAT_MENU)
+            .radius(Radius::M)
+            .items_center()
+            .pad(Space::S1)
+            .states(&ROW_STATES)
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+            .semantics(Role::Button)
+            .name_text(format!(
+                "{} · {}",
+                data.name,
+                t(data.lang, Words::A11yMoreActions)
+            ))
+            .child(icon(koru_draw::icons::DOTS_THREE, IconSize::M).decorative());
+        let parts = if data.lang.is_rtl() {
+            [menu, title, face]
+        } else {
+            [face, title, menu]
+        };
+        row("Chat profile")
+            .items_center()
+            .pad_x(Space::S3)
+            .pad_top(Space::S2_5)
+            .gap(Space::S2)
+            .children(parts)
+    }
+
     fn build_layout(&self, engine: &mut TextEngine, data: &Data) -> (El, Frame) {
         let content = if data.section == Section::Threads {
             self.threads_content(engine, data)
@@ -766,6 +829,7 @@ impl Surface {
             })
             .child(
                 col("Bot context content")
+                    .child(Self::profile(data))
                     // The Bots list's air above its heading (S2_5), and the
                     // content's own sides, so the tabs line up with it
                     // (2026-11-24: "spacing to top should be the same as

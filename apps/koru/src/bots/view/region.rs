@@ -857,7 +857,7 @@ impl BotView {
                 self.set_settings_open(!self.settings_open);
                 return true;
             }
-            Act::ToggleConversations => return self.toggle_conversation_list(),
+            Act::ToggleConversations => return self.request_chat_context(),
             Act::Assignment(key) => return self.activate_assignment(key),
             Act::OpenRole => return self.open_role(),
             Act::AddPage => {

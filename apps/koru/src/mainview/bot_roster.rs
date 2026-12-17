@@ -3,8 +3,17 @@
 //! Navigator actions use the same settings and archive confirmation as a Bot tab.
 use super::*;
 use koru_ai_core::bots::BotId;
+use koru_chats_ui::inbox::ChatCommand;
 
 impl MainView {
+    pub(super) fn open_inbox_menu(&mut self, subject: MenuSubject, at: (f32, f32)) -> bool {
+        let items = ChatCommand::menu(false)
+            .iter()
+            .copied()
+            .map(MenuAction::Inbox)
+            .collect();
+        self.open_subject_menu(subject, items, at)
+    }
     pub(super) fn choose_bot_roster_action(
         &mut self,
         bot: Option<BotId>,
@@ -29,6 +38,7 @@ impl MainView {
         if !matches!(
             action,
             MenuAction::EditBotIdentity
+                | MenuAction::Inbox(ChatCommand::Find)
                 | MenuAction::EditBotRole
                 | MenuAction::MoveBotFolder
                 | MenuAction::SwitchBotModel
@@ -45,6 +55,11 @@ impl MainView {
         let Some(row) = self.explore.bots().menu_row(bot) else {
             return false;
         };
+        if matches!(action, MenuAction::Inbox(_))
+            && (row.archived || !self.explore.bots().visible_bot(&row))
+        {
+            return false;
+        }
         self.open_bot_tab(row);
         let tab = self.tabs().active_tab();
         if !matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot)) {
@@ -59,6 +74,12 @@ impl MainView {
         if let Some((bot, tab, action)) = self.bot_roster_action {
             match self.asking_bot_tab_mut(tab, bot) {
                 None => self.bot_roster_action = None,
+                Some(view) if action == MenuAction::Inbox(ChatCommand::Find) => {
+                    if view.find_in_chat() {
+                        self.bot_roster_action = None;
+                        changed = true;
+                    }
+                }
                 Some(view) if action == MenuAction::EditBotIdentity => {
                     view.edit_identity();
                     self.bot_roster_action = None;
@@ -112,12 +133,22 @@ impl MainView {
                 _ => {}
             }
         }
+        if let Some((chat, at)) = self.explore.bots_mut().take_room_menu()
+            && self.room_can_find(chat, None)
+        {
+            changed |= self.open_inbox_menu(MenuSubject::RoomChat { chat, visit: None }, at);
+        }
         if let Some((bot, at)) = self.explore.bots_mut().take_menu() {
             let items = if let Some(bot) = bot {
                 let row = self.explore.bots().menu_row(bot);
                 let archived = row.as_ref().is_some_and(|row| row.archived);
                 let paused = row.is_some_and(|row| row.paused);
-                context_menu::bot_action_items(archived, paused)
+                let mut items = context_menu::bot_action_items(archived, paused);
+                if !archived {
+                    items.insert(0, MenuAction::Divider);
+                    items.insert(0, MenuAction::Inbox(ChatCommand::Find));
+                }
+                items
             } else {
                 let roster = self.explore.bots();
                 context_menu::bots_menu_items(

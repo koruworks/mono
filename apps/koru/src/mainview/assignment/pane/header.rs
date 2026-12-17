@@ -28,6 +28,7 @@ const SWITCH: Id = Id::surface(SURFACE, "switch");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Control {
     Open,
+    ChatMenu,
     Close,
     Origin,
     Retry,
@@ -60,6 +61,7 @@ impl Control {
             SURFACE,
             match self {
                 Self::Open => "tab",
+                Self::ChatMenu => "chat-menu",
                 Self::Close => "close",
                 Self::Origin => "origin",
                 Self::Retry => "retry",
@@ -86,6 +88,7 @@ impl Control {
             lang,
             match self {
                 Self::Open => Key::AssignmentPaneOpen,
+                Self::ChatMenu => Key::A11yMoreActions,
                 Self::Close => Key::ViewerClose,
                 Self::Origin => Key::AssignmentOriginOpen,
                 Self::Retry => Key::BotsRetry,
@@ -376,6 +379,7 @@ impl Header {
     pub(super) fn controls(&self) -> impl Iterator<Item = (Control, Rect)> + '_ {
         [
             Control::Open,
+            Control::ChatMenu,
             Control::Close,
             Control::Origin,
             Control::Retry,
@@ -460,6 +464,7 @@ impl Pane {
                 Control::Close => Some(icons::WINDOW_CLOSE),
                 Control::Add => Some(icons::PLUS),
                 Control::Open => Some(icons::POP_OUT),
+                Control::ChatMenu => Some(icons::DOTS_THREE),
                 Control::Metrics => Some(icons::ACTIVITY),
                 Control::Trash => Some(icons::TRASH),
                 Control::Previous => Some(if rtl {
@@ -572,7 +577,11 @@ impl Pane {
                 } else if !self.rooms.active() {
                     vec![Control::Restore, Control::Trash]
                 } else if self.session.is_some() {
-                    vec![Control::Lead, Control::Trash]
+                    let mut controls = vec![Control::Lead, Control::Trash];
+                    if self.list.is_none() {
+                        controls.push(Control::ChatMenu);
+                    }
+                    controls
                 } else {
                     vec![Control::Directory, Control::Trash]
                 };
@@ -781,6 +790,23 @@ impl MainView {
 
     pub(super) fn run_assignment_control(&mut self, c: Control) -> bool {
         match c {
+            Control::ChatMenu => {
+                let Some(p) = self.assignment_slot.current.as_ref() else {
+                    return false;
+                };
+                let (Some(chat), Some((_, r))) = (
+                    p.thread,
+                    p.header.controls().find(|(c, _)| *c == Control::ChatMenu),
+                ) else {
+                    return false;
+                };
+                let visit = Some(p.nonce);
+                self.room_can_find(chat, visit)
+                    && self.open_inbox_menu(
+                        crate::mainview::MenuSubject::RoomChat { chat, visit },
+                        (r.x, r.y + r.h),
+                    )
+            }
             Control::Thread => self.show_assignment_thread(),
             Control::Artifacts => self.show_assignment_artifacts(),
             Control::Open => self.finish_assignment_pane(true),

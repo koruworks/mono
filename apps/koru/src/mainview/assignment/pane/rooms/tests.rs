@@ -381,3 +381,137 @@ fn long_multiline_and_non_latin_history_preserves_every_character() {
     assert!(parts.len() > 5);
     assert_eq!(parts.concat(), body);
 }
+
+#[test]
+fn existing_assigned_room_is_searchable_and_reopens_by_id_without_creating_anything() {
+    use crate::bots::roster::inbox;
+    let (mut v, _) = container();
+    let (bot, mut summary) = fixture();
+    summary.title = "Launch planning".into();
+    summary.participants.push(ReferenceParticipant {
+        bot_id: Uuid::new_v4(),
+        name: "Atlas".into(),
+        avatar: Some(12),
+        active: true,
+        deleted: false,
+    });
+    let thread = summary.target.thread();
+    let info = room(&summary);
+    let existing = RoomThread {
+        thread: thread.as_uuid(),
+        bot: Some(bot.id.as_uuid()),
+        settings_revision: Some(1),
+        title: summary.title.clone(),
+        revision: 3,
+        lifecycle: "active".into(),
+        held_by: None,
+        updated_at_ms: 1,
+        room: info.clone(),
+    };
+    let row = inbox::room_key(existing.thread);
+    let mut latest = existing;
+    // Listing an old Room observes its newest published reply once.
+    // Rename, lead changes and a person's message move metadata only.
+    for (at, position, unread) in [
+        (7, 12, false),
+        (8, 12, false),
+        (9, 12, false),
+        (10, 12, false),
+        (10, 13, true),
+    ] {
+        latest.updated_at_ms = at;
+        if at == 8 {
+            latest.title = "Launch planning (renamed)".into();
+        } else if at == 9 {
+            latest.room.lead_bot = Some(bot.id.as_uuid());
+        }
+        v.explore.bots_mut().inbox_fixture(
+            bot.home,
+            vec![latest.clone()],
+            vec![(thread, position)],
+            vec![],
+            3,
+        );
+        v.maintain_chat_status();
+        let roster = v.explore.bots_mut();
+        assert!(roster.press_key(inbox::UNREAD));
+        assert_eq!(roster.keyboard_stops().contains(&row), unread);
+        assert!(roster.press_key(inbox::SHOW));
+    }
+    // A visible reply, including one seen in another window, clears
+    // unread independently of the waiting count.
+    assert!(!crate::mainview::chat_status::reply_unread(
+        thread, 13, true
+    ));
+    v.maintain_chat_status();
+    let roster = v.explore.bots_mut();
+    assert!(roster.press_key(inbox::BOTS));
+    assert!(!roster.press_key(row));
+    assert!(roster.press_key(inbox::ROOMS));
+    assert!(roster.press_key(inbox::SEARCH));
+    let words = "LaUnCh";
+    crate::input_engine::with(|engine| {
+        assert!(roster.search_key(
+            engine,
+            &Input::Character(words.into()),
+            Some(words),
+            ModifiersState::empty()
+        ));
+    });
+    assert_eq!(roster.search_text(), words);
+    let at = Rect::new(0., 0., 290., 620.);
+    let (x, y) = roster.with_input_frame(at, 0., |_, frame| {
+        assert!(frame.nodes.iter().any(|n| n.name == "Room faces"));
+        frame.node(row).unwrap().rect.centre()
+    });
+    assert!(roster.context_menu(at, 0., x, y));
+    assert_eq!(roster.take_room_menu(), Some((thread, (x, y))));
+    let tree = crate::panes::explore::accessibility::roster_tree(roster);
+    crate::bots::tests::assert_publishable("Room search", &tree);
+    assert!(roster.mouse_down(at, 0., x, y));
+    assert_eq!(roster.take_room(), Some(thread));
+    let mut previous = None;
+    for pass in 0..2 {
+        if pass == 1 {
+            let roster = v.explore.bots_mut();
+            assert!(roster.press_key(row));
+            assert_eq!(roster.take_room(), Some(thread));
+        }
+        assert!(v.open_assignment_pane(thread));
+        assert_eq!(v.assignment_slot.opening_thread(), Some(thread));
+        v.assignment_slot.current.as_mut().unwrap().job = channel(Resolved {
+            bot: Some(bot.clone()),
+            summary: summary.clone(),
+            accounts: vec![],
+            names: Default::default(),
+            room: Some(info.clone()),
+            held: None,
+            revision: 3,
+        });
+        assert!(v.maintain_assignment_pane());
+        assert!(v.assignment_slot.mounted());
+        let nonce = v.assignment_slot.current.as_ref().unwrap().nonce;
+        if let Some(was) = previous {
+            assert!(!v.find_room(thread, Some(was)));
+        }
+        previous = Some(nonce);
+        let controls = measure(&mut v, crate::format::lang());
+        assert!(controls.iter().any(|(c, _)| *c == Control::ChatMenu));
+        v.maintain_chat_status();
+        let roster = v.explore.bots_mut();
+        assert!(roster.press_key(inbox::UNREAD));
+        assert!(roster.keyboard_stops().contains(&row));
+        assert_eq!(roster.waiting_count(), Some(3));
+        assert!(v.close_assignment_pane());
+        v.maintain_chat_status();
+        let roster = v.explore.bots_mut();
+        assert!(!roster.press_key(row));
+        // The same chat in a full tab represents the Room, not the Bot
+        // whose session carries it.
+        roster.set_current_conversation(Some((bot.id, thread)));
+        assert!(roster.keyboard_stops().contains(&row));
+        roster.set_current_conversation(None);
+        assert!(!roster.keyboard_stops().contains(&row));
+        assert!(roster.press_key(inbox::SHOW));
+    }
+}

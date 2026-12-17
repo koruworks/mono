@@ -62,12 +62,28 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/bots/queue/worker.rs"),
     ),
     (
+        "apps/koru/src/bots/roster.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster.rs"),
+    ),
+    (
+        "apps/koru/src/bots/roster/inbox.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster/inbox.rs"),
+    ),
+    (
         "apps/koru/src/bots/view.rs",
         include_str!("../../../../../../../apps/koru/src/bots/view.rs"),
     ),
     (
         "apps/koru/src/bots/view/assignment.rs",
         include_str!("../../../../../../../apps/koru/src/bots/view/assignment.rs"),
+    ),
+    (
+        "apps/koru/src/bots/view/context_library.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view/context_library.rs"),
+    ),
+    (
+        "apps/koru/src/bots/view/list.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view/list.rs"),
     ),
     (
         "apps/koru/src/bots_hub.rs",

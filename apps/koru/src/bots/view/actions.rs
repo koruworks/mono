@@ -425,6 +425,10 @@ impl BotView {
             let present = self.with_frame(|_, frame| frame.contains(key));
             self.focus = if present {
                 Some(key)
+            } else if key == ACTIONS_BUTTON {
+                // A removed lifecycle menu returns to the conversation.
+                // Its replacement name chip opens an unrelated side pane.
+                None
             } else {
                 self.focus_order().first().copied()
             };

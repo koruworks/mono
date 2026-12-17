@@ -268,6 +268,24 @@ impl MainView {
         let was_looking = std::mem::take(&mut self.chats_looking);
         let bot_chats: Vec<_> = self.explore.bots().main_message_metadata().collect();
         listed.extend(bot_chats.iter().map(|(_, chat, at)| (*chat, *at)));
+        // Viewing a reply above advances only its visible position. The
+        // Room's metadata clock and generic arrival flags also include
+        // renames, self-authored messages and requests. Never use those
+        // as a reply, or initialize history repeatedly on animation ticks.
+        let (replies, observe) = self.explore.bots_mut().room_replies();
+        let unread_rooms = with(|book| {
+            if observe {
+                for &(id, position) in replies {
+                    if book.replies.observe(id, position) {
+                        book.reply_line = None;
+                    }
+                }
+            }
+            replies
+                .iter()
+                .filter_map(|&(id, position)| book.replies.unread(id, position).then_some(id))
+                .collect()
+        });
         if open.values().any(|facts| facts.moved) {
             self.explore.bots_mut().owe_activity();
         }
@@ -332,6 +350,10 @@ impl MainView {
             ((statuses, unread_bots), moved)
         });
         changed |= self.explore.bots_mut().set_unread(unread_bots);
+        changed |= self
+            .explore
+            .bots_mut()
+            .set_room_status(self.assignment_slot.opening_thread(), unread_rooms);
         self.chats_looking = looking;
         let divider_for = |chat: Option<ChatId>| {
             chat.and_then(|chat| {

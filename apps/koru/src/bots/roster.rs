@@ -73,6 +73,7 @@ use vello::kurbo::Affine;
 use super::link::{Answer, BotsLink, Command, Failure, Reread};
 use crate::bots_hub::{Interest, Listener, Problem, Scope, Update};
 
+pub(crate) mod inbox;
 mod navigation;
 mod summary;
 pub(crate) use navigation::more_key;
@@ -309,6 +310,7 @@ impl Press {
 #[derive(Default)]
 pub(crate) struct BotsRoster {
     navigation: navigation::Navigation,
+    inbox: inbox::Inbox,
     scope: Option<Scope>,
     listener: Option<Listener>,
     suspended: bool,
@@ -581,6 +583,7 @@ impl BotsRoster {
         self.problem = None;
         self.workspace = workspace;
         self.navigation_workspace_changed();
+        self.inbox = Default::default();
         self.bots.clear();
         self.load = Load::Cold;
         self.selected = None;
@@ -736,6 +739,7 @@ impl BotsRoster {
                 self.take_activity(self.activity_seq, workspace, Ok(snapshot.activity.clone()));
             }
             self.snapshot = Some(snapshot);
+            self.inbox.observe_replies = true;
             self.activity_owed = false;
             self.activity_next = None;
             if self.problem == Some(Problem::Offline) {
@@ -1635,10 +1639,9 @@ impl BotsRoster {
         if self.waiting_count().is_some() {
             stops.push(ALL_THREADS);
         }
-        // Global controls belong to the heading menu.
-        for bot in &self.bots {
-            stops.push(row_key(bot.id));
-            stops.push(more_key(bot.id));
+        self.chat_stops(&mut stops);
+        if self.inbox.rail.get() || self.is_filtered() {
+            return stops;
         }
         if self
             .abandoned
@@ -1674,7 +1677,7 @@ impl BotsRoster {
     pub(crate) fn focus_first(&mut self) -> bool {
         let landing = self
             .selected
-            .filter(|id| self.has(*id))
+            .filter(|id| self.row(*id).is_some_and(|b| self.visible_bot(b)))
             .map(row_key)
             .or_else(|| {
                 // The first Bot or list control; the team
@@ -1700,6 +1703,10 @@ impl BotsRoster {
             return false;
         }
         self.reveal_pending = None;
+        if self.row(bot).is_some_and(|b| !self.visible_bot(b)) {
+            self.inbox.input = None;
+            self.inbox.filters = Default::default();
+        }
         self.selected = Some(bot);
         self.focus = Some(row_key(bot));
         self.reveal_owed = true;
@@ -1727,6 +1734,9 @@ impl BotsRoster {
     /// the focused control does, through the same functions the pointer and
     /// an assistive technology use.
     pub(crate) fn key(&mut self, press: Press) -> bool {
+        if press == Press::Escape && self.inbox.input.is_some() {
+            return self.press_chat(inbox::SEARCH);
+        }
         if press == Press::Escape && self.cancel_drag() {
             return true;
         }
@@ -1760,6 +1770,15 @@ impl BotsRoster {
     /// **Enter on a control**: a Bot row opens its tab; the Unfinished and
     /// Archived controls go to their own press functions.
     pub(crate) fn press_key(&mut self, key: Key) -> bool {
+        if self.press_chat(key) {
+            return true;
+        }
+        if self.is_filtered()
+            && matches!(key.part, ROW_PART | "bot-more")
+            && !self.keyboard_stops().contains(&key)
+        {
+            return false;
+        }
         if key == ALL_THREADS && self.waiting_count().is_some() {
             self.wants_queue = true;
             return true;
@@ -1806,6 +1825,19 @@ impl BotsRoster {
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
+        if let Some(key) = hit
+            && self.press_chat(key)
+        {
+            if key == inbox::FIELD
+                && let Some(input) = &self.inbox.input
+            {
+                let rect = self.with_input_frame(area, top, |_, f| f.node(key).map(|n| n.rect));
+                if let Some(r) = rect {
+                    crate::input_engine::with(|e| input.borrow_mut().click(e, r, x, y));
+                }
+            }
+            return true;
+        }
         if hit == Some(ALL_THREADS) {
             return self.press_key(ALL_THREADS);
         }
@@ -1879,7 +1911,13 @@ impl BotsRoster {
         }
         let archived = self
             .unfinished_at(area, top, x, y)
-            .or_else(|| self.archived_at(area, top, x, y));
+            .or_else(|| self.archived_at(area, top, x, y))
+            .or_else(|| {
+                self.with_input_frame(area, top, |_, f| f.hit_at(x, y))
+                    .filter(|k| {
+                        inbox::PARTS.contains(k) || k.part == inbox::ROOM_PART || *k == ALL_THREADS
+                    })
+            });
         let hover = if archived.is_some() {
             None
         } else {
@@ -1969,66 +2007,44 @@ impl BotsRoster {
     fn bot_row(&self, bot: &RosterBot) -> El {
         let key = row_key(bot.id);
         let selected = self.selected == Some(bot.id);
-        let mut primary = row("Bot primary")
-            .id(key)
-            .fill()
-            .min_h(super::faces::ROW_MIN)
-            .pad_x(alias::ROW_PLATE_INSET)
-            .pad_y(Space::S1)
-            .gap(Space::S3)
-            .items_center()
-            .radius(Radius::M)
-            .states(&BOT_ROW_STATES)
-            .hit()
-            .focusable()
-            .action(Action::Click)
-            .action(Action::Focus)
-            .semantics(Role::ListItem)
-            .name_text(self.accessible_name(bot))
-            .selected(selected)
-            // Its face (O155): the one it stores, else the one its id
-            // gives it; moving only while it works.
-            .child(
-                koru_draw::el::leaf(
-                    "Bot face",
-                    super::faces::FaceLeaf {
-                        face: bot.avatar,
-                        name: bot.name.clone(),
-                        pose: self.face_pose(bot),
-                        live: Some(self.live_face(bot.id)),
-                        size: super::faces::LIST_FACE,
-                    },
-                )
-                .decorative(),
-            )
-            .child(summary::labels(
-                bot,
-                selected,
-                self.lang,
-                self.writes_blocked(),
-            ));
-        if bot.paused {
-            primary = primary.child(
-                text(t(self.lang, Words::BotsPaused))
-                    .named("Bot paused")
-                    .role(roles::META)
-                    .ink(Ink::Hint),
-            );
+        let preview = if bot.paused {
+            t(self.lang, Words::BotsPaused).into()
         } else if self.held_with_team(bot) {
-            primary = primary.child(
-                text(t(self.lang, Words::BotsPausedWithTeam))
-                    .named("Bot paused with the team")
-                    .role(roles::META)
-                    .ink(Ink::Hint),
-            );
-        }
-        primary = primary.child(self.more_button(bot.id));
+            t(self.lang, Words::BotsPausedWithTeam).into()
+        } else {
+            summary::caption(bot, self.lang)
+        };
+        let avatar = koru_draw::el::leaf(
+            "Bot face",
+            super::faces::FaceLeaf {
+                face: bot.avatar,
+                name: bot.name.clone(),
+                pose: self.face_pose(bot),
+                live: Some(self.live_face(bot.id)),
+                size: super::faces::LIST_FACE,
+            },
+        )
+        .decorative();
+        let mut tail = vec![self.more_button(bot.id)];
         if self.has_unread(bot.id) {
-            primary = primary.child(self.unread_mark());
+            tail.push(self.unread_mark());
         }
+        let primary = koru_chats_ui::inbox::ChatRow {
+            key,
+            kind: koru_chats_ui::inbox::Kind::Bots,
+            name: &bot.name,
+            preview,
+            label: self.accessible_name(bot),
+            selected,
+            stale: self.writes_blocked(),
+            rtl: self.lang.is_rtl(),
+        }
+        .element(avatar, tail)
+        .fill();
         // The margins press the row's primary, so the whole band is the row.
         col("Bot block").child(
             row("Bot row")
+                .min_h(super::faces::ROW_MIN)
                 .pad_x(alias::ROW_PLATE_INSET)
                 .hit_as(key)
                 .child(primary),
@@ -2056,7 +2072,7 @@ impl BotsRoster {
         area.w > 0.0 && area.w < 180.0
     }
 
-    /// Tooltip target for the hovered avatar or `+` add button in compact Bots rail mode.
+    /// Explain the chat filter icons, or an avatar and add button in the rail.
     pub(crate) fn rail_tooltip(
         &self,
         area: Rect,
@@ -2064,14 +2080,36 @@ impl BotsRoster {
         x: f32,
         y: f32,
     ) -> Option<(u64, Rect, String)> {
-        if !Self::is_rail(area) {
+        if !area.contains(x, y) || y < top {
             return None;
         }
         self.with_input_frame(area, top, |_, frame| {
             let key = frame.hit_at(x, y)?;
+            if !Self::is_rail(area) {
+                let id = match key {
+                    inbox::SEARCH => (1u64 << 61) + 1,
+                    inbox::UNREAD => (1u64 << 61) + 2,
+                    _ => return None,
+                };
+                let node = frame.node(key)?;
+                let koru_draw::el::Name::Text(label) = node.label.as_ref()? else {
+                    return None;
+                };
+                return Some((id, node.rect, label.clone()));
+            }
             if key == CREATE {
                 let rect = frame.node(key)?.rect;
                 return Some((1u64 << 61, rect, t(self.lang, Words::BotsCreate).to_owned()));
+            }
+            if key.part == inbox::ROOM_PART {
+                let node = frame.node(key)?;
+                let koru_draw::el::Name::Text(label) = node.label.as_ref()? else {
+                    return None;
+                };
+                let koru_draw::el::Object::Model(id) = key.object else {
+                    return None;
+                };
+                return Some((id as u64, node.rect, label.clone()));
             }
             let bot = self.bots.iter().find(|bot| row_key(bot.id) == key)?;
             let rect = frame.node(key)?.rect;
@@ -2208,7 +2246,7 @@ impl BotsRoster {
                         .gap(Space::S1)
                         .semantics(Role::List)
                         .name(Words::BotsTitle)
-                        .children(self.bots.iter().map(|bot| self.bot_rail_row(bot))),
+                        .children(self.rail_chats()),
                 )
                 .child(self.bot_rail_add_row());
         }
@@ -2220,9 +2258,14 @@ impl BotsRoster {
             root = root.child(Self::sentence("Bots notice", NOTICE, t(self.lang, notice)));
         }
         root = root
+            .children(self.chat_filters())
             .children(self.all_threads(false))
             .children(self.team_section());
-        if self.load == Load::Ready && self.bots.is_empty() {
+        if self.load == Load::Ready
+            && self.bots.is_empty()
+            && self.rooms().is_empty()
+            && !self.is_filtered()
+        {
             // No active Bot: one short line (O155: the pitch and *New bot*
             // are the main area's, and the heading keeps its `+`), what has
             // not finished, and the Archived filter (S14).
@@ -2251,9 +2294,13 @@ impl BotsRoster {
                 .gap(Space::S0_5)
                 .semantics(Role::List)
                 .name(Words::BotsTitle)
-                .children(self.bots.iter().map(|bot| self.bot_row(bot)))
-                .children(self.unfinished_section())
-                .child(self.archived_section()),
+                .children(self.chat_rows())
+                .children(
+                    (!self.is_filtered())
+                        .then(|| self.unfinished_section())
+                        .flatten(),
+                )
+                .children((!self.is_filtered()).then(|| self.archived_section())),
         )
     }
 
@@ -2874,6 +2921,7 @@ impl BotsRoster {
         self.notice().map(|key| key as usize).hash(&mut h);
         self.selected.map(|id| id.as_uuid()).hash(&mut h);
         self.waiting_count().hash(&mut h);
+        self.inbox_revision().hash(&mut h);
         self.activity_truncated.hash(&mut h);
         self.reduced_motion.hash(&mut h);
         self.team.holds_bots().hash(&mut h);
@@ -2975,6 +3023,7 @@ impl BotsRoster {
         read: impl FnOnce(&El, &Frame, &mut TextEngine) -> R,
     ) -> R {
         let key = self.layout_key(area, top);
+        self.inbox.rail.set(key.rail);
         {
             let mut slot = self.cached_frame.borrow_mut();
             let miss = slot.as_ref().is_none_or(|cached| cached.key != key);
@@ -3077,7 +3126,9 @@ impl BotsRoster {
                 continue;
             }
             let rkey = row_key(bot.id);
-            let row_idx = frame.nodes.iter().position(|n| n.key == Some(rkey))?;
+            let Some(row_idx) = frame.nodes.iter().position(|n| n.key == Some(rkey)) else {
+                continue;
+            };
             let row_node = &frame.nodes[row_idx];
             if row_node.ring.is_some() {
                 return None;

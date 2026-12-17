@@ -246,12 +246,12 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 403 |
-| domain crate lib.rs modules | 305 |
-| domain crate lib.rs public modules | 129 |
-| domain crate modules excluded | 103 |
+| domain crate source files | 405 |
+| domain crate lib.rs modules | 306 |
+| domain crate lib.rs public modules | 130 |
+| domain crate modules excluded | 102 |
 | app crates baselined | 5 |
-| app source files | 401 |
+| app source files | 405 |
 | app files baselined | 24 |
 | app modules classified | 319 |
 | app modules excluded | 177 |
@@ -263,38 +263,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 339 |
+| records | 340 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 188 |
-| records: domain crates | 115 |
+| records: application compositions | 189 |
+| records: domain crates | 116 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 58 |
+| kind: domain composition | 59 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2488 |
+| symbols | 2508 |
 | symbols with typed recipes | 23 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
 | disposition: story exists | 22 |
-| disposition: no story yet | 195 |
+| disposition: no story yet | 196 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 22 |
-| symbol story: no story yet | 443 |
-| symbol story: nonvisual | 1725 |
+| symbol story: no story yet | 452 |
+| symbol story: nonvisual | 1736 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2436 |
+| A2UI: not supported | 2456 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -303,11 +303,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 22 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 290 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 290 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 197 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 37 | 6 | 1 |
+| Windows | 22 | 271 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 291 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 291 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 198 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 214 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -448,12 +448,12 @@ being private.
 
 | Crate | Non-test files | `lib.rs` modules | Excluded | Records | Symbols | Component identities | Dispositions |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `koru-ai-ui` | 59 | 35 | 3 | 16 | 113 | `ComposerQueue` | 12 no story yet, 3 nonvisual, 1 boundary |
+| `koru-ai-ui` | 60 | 35 | 3 | 16 | 114 | `ComposerQueue` | 12 no story yet, 3 nonvisual, 1 boundary |
 | `koru-agents-ui` | 4 | 3 | 0 | 2 | 20 | — | 2 no story yet |
 | `koru-appearance-ui` | 1 | 0 | 0 | 1 | 13 | `EmojiColorPanel` | 1 no story yet |
 | `koru-artifacts-ui` | 12 | 9 | 3 | 2 | 40 | — | 2 no story yet |
 | `koru-canvas-ui` | 11 | 10 | 1 | 3 | 31 | — | 1 no story yet, 1 nonvisual, 1 boundary |
-| `koru-chats-ui` | 10 | 9 | 4 | 2 | 28 | — | 1 no story yet, 1 nonvisual |
+| `koru-chats-ui` | 11 | 10 | 4 | 3 | 43 | — | 2 no story yet, 1 nonvisual |
 | `koru-runs-ui` | 11 | 10 | 3 | 2 | 47 | — | 1 no story yet, 1 nonvisual |
 | `koru-search-ui` | 12 | 11 | 6 | 3 | 54 | `SearchModal` | 2 no story yet, 1 nonvisual |
 | `koru-settings-ui` | 9 | 8 | 2 | 1 | 40 | — | 1 no story yet |
@@ -461,7 +461,7 @@ being private.
 | `koru-socials-ui` | 5 | 4 | 2 | 2 | 30 | — | 2 no story yet |
 | `koru-voice-ui` | 2 | 1 | 0 | 2 | 19 | — | 2 no story yet |
 | `koru-workspaces-ui` | 10 | 6 | 6 | 0 | 0 | — | — |
-| **13 crates** | **157** | **116** | **30** | **46** | **494** | **4** | |
+| **13 crates** | **159** | **117** | **30** | **47** | **510** | **4** | |
 
 The records, by crate (IDs marked * are minted here, in batch 1's style:
 `C-` and the component's name for a surface or widget, `H-` for support,
@@ -482,7 +482,7 @@ cannot collide with another crate's):
 - `koru-canvas-ui`: `C-CANVAS-SURFACE`*, `H-CANVAS-CAMERA`*,
   `C-CANVAS-OBJECTS`* (a boundary: the cards, images, workflow nodes and
   arrows the surface draws as its own content).
-- `koru-chats-ui`: `C-CHATS-LIST`*, `H-CHAT-STATUS`*.
+- `koru-chats-ui`: `C-CHATS-LIST`*, `C-CHAT-INBOX`*, `H-CHAT-STATUS`*.
 - `koru-runs-ui`: `C-RUNS-SURFACE`*, `H-RUN-SUMMARY`*.
 - `koru-search-ui`: `C-SEARCH-MODAL` (COMPONENTS.md's ID, family
   `C-OVERLAY`), `C-SEARCH-SURFACE`*, `H-ENTITY-SEARCH`*.

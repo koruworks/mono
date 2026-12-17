@@ -88,6 +88,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_ai_ui::ChatSurface::activate"),
             support("koru_ai_ui::ChatSurface::set_viewport"),
             support("koru_ai_ui::ChatSurface::key"),
+            support("koru_ai_ui::ChatSurface::open_find"),
             support("koru_ai_ui::ChatSurface::mouse_down"),
             support("koru_ai_ui::ChatSurface::mouse_move"),
             support("koru_ai_ui::ChatSurface::mouse_up"),

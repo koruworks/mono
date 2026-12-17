@@ -64,11 +64,16 @@ pub(crate) enum Problem {
 struct Clock {
     stamp: Option<Stamp>,
     supports_queue: bool,
+    supports_threads: bool,
 }
 
 pub(crate) struct Snapshot {
     pub bots: Vec<Bot>,
     pub activity: BotActivityPage,
+    pub rooms: Vec<koru_ai_core::bots::references::RoomThread>,
+    /// Only published Bot replies advance these positions. A Room's own
+    /// updated_at_ms may also advance on a rename or a person's message.
+    pub room_replies: Vec<(koru_ai_core::ChatId, u64)>,
     pub creations: Listing<BotCreation>,
     /// An old gateway can still list ordinary Bots, but cannot say that
     /// there is no waiting work.

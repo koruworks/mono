@@ -2,7 +2,11 @@
 
 use super::*;
 use crate::bots::link;
-use koru_api_client::{Client, QUEUE_CAPABILITY, bot_routines};
+use koru_ai_core::{
+    ChatId,
+    bots::references::{MAX_REFERENCE_TARGETS, ReferenceSummary, ReferenceTarget, RoomThread},
+};
+use koru_api_client::{Client, QUEUE_CAPABILITY, THREADS_CAPABILITY, bot_routines};
 
 pub(super) fn start() -> Option<mpsc::Sender<Command>> {
     let (tx, rx) = mpsc::channel();
@@ -120,7 +124,100 @@ impl Clock {
         Ok(Self {
             stamp,
             supports_queue,
+            supports_threads: capabilities.iter().any(|name| name == THREADS_CAPABILITY),
         })
+    }
+}
+
+// Activity names idle Rooms only. A working Room can have one entry per
+// member and no RoomActivity at all. Read the authorized workspace directory
+// once per changed snapshot. RoomAvatar handles the lead-first ordering.
+fn room_directory(
+    client: &Client,
+    workspace: Uuid,
+) -> Result<Vec<koru_ai_core::bots::references::RoomThread>, Problem> {
+    use koru_api_client::bot_threads::{Command, Response};
+    room_pages(workspace, |after| {
+        let Response::WorkspaceRooms { items, next, .. } = client
+            .ai()
+            .bot_thread(&Command::WorkspaceRooms {
+                include_global: false,
+                membership: None,
+                workspace,
+                after,
+                limit: 100,
+            })
+            .map_err(|e| Problem::from(link::Failure::Refused(e.code)))?
+        else {
+            return Err(Problem::Offline);
+        };
+        Ok((items, next))
+    })
+}
+
+// Ask only for Rooms, not every other thread in the workspace. Reuse the
+// same stamped projection as thread lists, once per changed Hub snapshot.
+// An old gateway without reply positions leaves the read filter neutral.
+pub(super) fn room_replies(
+    clock: Clock,
+    rooms: &[RoomThread],
+    mut read: impl FnMut(
+        Vec<ReferenceTarget>,
+    ) -> Result<(Option<Stamp>, Vec<ReferenceSummary>), Problem>,
+) -> Result<Vec<(ChatId, u64)>, Problem> {
+    if !clock.supports_threads || clock.stamp.is_none() {
+        return Ok(vec![]);
+    }
+    let mut replies = Vec::with_capacity(rooms.len());
+    for batch in rooms.chunks(MAX_REFERENCE_TARGETS) {
+        let target = |r: &RoomThread| ReferenceTarget::Conversation {
+            thread: ChatId::from_uuid(r.thread),
+        };
+        let (stamp, items) = read(batch.iter().map(target).collect())?;
+        if stamp != clock.stamp || items.len() != batch.len() {
+            return Err(Problem::Offline);
+        }
+        for (item, room) in items.into_iter().zip(batch) {
+            if item.target != target(room) {
+                return Err(Problem::Offline);
+            }
+            replies.push((
+                item.target.thread(),
+                item.newest_reply.map_or(0, |p| p.position),
+            ));
+        }
+    }
+    Ok(replies)
+}
+
+pub(super) fn room_pages(
+    workspace: Uuid,
+    mut read: impl FnMut(Option<Uuid>) -> Result<(Vec<RoomThread>, Option<Uuid>), Problem>,
+) -> Result<Vec<RoomThread>, Problem> {
+    let mut rooms = vec![];
+    let mut after = None;
+    loop {
+        let (items, next) = read(after)?;
+        let mut previous = after;
+        for room in items {
+            if room.room.workspace_id != workspace {
+                return Err(Problem::Denied);
+            }
+            if Some(room.thread) <= previous {
+                return Err(Problem::Offline);
+            }
+            previous = Some(room.thread);
+            if room.lifecycle == "active" {
+                rooms.push(room);
+            }
+        }
+        if next.is_none() {
+            return Ok(rooms);
+        }
+        if next != previous || next <= after {
+            return Err(Problem::Offline);
+        }
+        after = next;
     }
 }
 
@@ -142,6 +239,30 @@ impl Reader for Gateway {
             let bots = link::roster(client, workspace)?;
             let creations = link::creations(client, workspace)?;
             let activity = link::activities(client, workspace)?;
+            // A pre-queue gateway may not know WorkspaceRooms. Never
+            // reject a usable Bot list just because it has work in flight.
+            let rooms = if activity.rooms.is_empty()
+                && (!clock.supports_queue || activity.entries.is_empty())
+            {
+                vec![]
+            } else {
+                room_directory(client, workspace.as_uuid())?
+            };
+            let room_replies = room_replies(clock, &rooms, |targets| {
+                use koru_api_client::bot_threads::{Command, Response};
+                let Response::ReferenceSummaries { stamp, items } = client
+                    .ai()
+                    .bot_thread(&Command::ReferenceSummaries {
+                        include_global: false,
+                        workspace: Some(workspace),
+                        targets,
+                    })
+                    .map_err(|e| Problem::from(link::Failure::Refused(e.code)))?
+                else {
+                    return Err(Problem::Offline);
+                };
+                Ok((stamp, items))
+            })?;
             let waiting = if clock.supports_queue {
                 let request = queue::Waiting {
                     include_global: false,
@@ -163,6 +284,8 @@ impl Reader for Gateway {
             Ok(Snapshot {
                 bots,
                 activity,
+                rooms,
+                room_replies,
                 creations,
                 waiting,
             })

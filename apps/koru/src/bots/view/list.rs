@@ -62,6 +62,69 @@ pub(crate) fn conversation_key(chat: ChatId) -> Key {
 }
 
 impl BotView {
+    pub(super) fn chat_name_header(&self) -> El {
+        use koru_draw::{
+            el::{leaf, spacer},
+            theme::Metric,
+        };
+        let facts = self.facts.as_ref().expect("settled Bot");
+        let face = leaf(
+            "Bot face",
+            crate::bots::faces::FaceLeaf::still(
+                facts.avatar,
+                &facts.name,
+                Metric::new("CHAT_FACE", 22.),
+            ),
+        )
+        .decorative();
+        let label = koru_i18n::fill(t(self.lang, Words::BotsConversationsA11y), &[&facts.name]);
+        let chip = koru_chats_ui::inbox::name_chip(
+            CONVERSATIONS_BUTTON,
+            face,
+            &facts.name,
+            label,
+            self.chat_context_visible || self.list_covers(),
+            self.lang.is_rtl(),
+        );
+        row("Chat header")
+            .id(super::HEADER)
+            .pad_y(Space::S1)
+            .items_center()
+            .child(spacer())
+            .child(chip)
+            .child(spacer())
+    }
+
+    /// The full panel needs a loaded Bot. Before then the existing local
+    /// conversation picker can still show the cached conversation list.
+    pub(super) fn request_chat_context(&mut self) -> bool {
+        if self.list_covers() || self.context_subject(0).is_none() {
+            return self.toggle_conversation_list();
+        }
+        self.focus = Some(CONVERSATIONS_BUTTON);
+        self.chat_context_request = Some(self.chat);
+        true
+    }
+    pub(crate) fn take_chat_context(&mut self) -> bool {
+        self.chat_context_request.take() == Some(self.chat) && self.context_subject(0).is_some()
+    }
+    pub(crate) fn set_chat_context_visible(&mut self, visible: bool) {
+        self.chat_context_visible = visible;
+    }
+    pub(crate) fn take_chat_menu(&mut self) -> Option<(ChatId, (f32, f32))> {
+        self.chat_menu.take().filter(|(chat, _)| *chat == self.chat)
+    }
+    pub(crate) fn find_in_chat(&mut self) -> bool {
+        if self.conversation().is_none() {
+            return false;
+        }
+        self.set_settings_open(false);
+        self.close_compact_list();
+        self.focus = None;
+        self.conversation_mut()
+            .is_some_and(|v| v.dictation_surface_mut().open_find())
+    }
+
     /// **Opened from the header**: the list takes
     /// the conversation's place, which takes no keys or presses meanwhile.
     pub(super) fn list_covers(&self) -> bool {
@@ -512,6 +575,10 @@ impl BotView {
     /// A right-click on the Bot tab: a conversation row's menu when on the
     /// list, or the active conversation's composer/selection menu otherwise.
     pub(crate) fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.with_frame(|_, f| f.hit_at(x, y) == Some(CONVERSATIONS_BUTTON)) {
+            self.chat_menu = Some((self.chat, (x, y)));
+            return true;
+        }
         if self.list_context_menu(x, y) {
             return true;
         }

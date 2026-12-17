@@ -42,6 +42,11 @@ impl ExploreView {
         if self.mode == NavigatorMode::Bots && width < koru_draw::theme::SIDEBAR_MIN_W - 32.0 {
             return row("Navigator heading");
         }
+        let title = if self.mode == NavigatorMode::Bots {
+            koru_i18n::t(crate::format::lang(), koru_i18n::Key::ChatsTitle)
+        } else {
+            self.mode.label()
+        };
         let mut heading = row("Navigator heading")
             .pad_start(theme::Tagged::new(
                 "NAV_TITLE_PAD",
@@ -49,14 +54,14 @@ impl ExploreView {
             ))
             .gap(Space::S2)
             .child(
-                text(self.mode.label())
+                text(title)
                     .id(TITLE)
                     .role(roles::PANE_TITLE)
                     .ink(Ink::Secondary)
                     .fill()
                     .truncate()
                     .semantics(Role::Heading)
-                    .name_text(self.mode.label()),
+                    .name_text(title),
             );
         // In Code mode, `+` (New project) sits immediately left of `…`
         // (matching Bots' `[+] […]` layout), replacing the old "Projects +"

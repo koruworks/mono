@@ -5286,7 +5286,27 @@ impl MainView {
             // Archive and Move to Trash dim, not hide, while a change of
             // the Bot is still being delivered: the owner would refuse them
             // (`bot_operation_pending`), and the tab says which change.
+            MenuSubject::RoomChat { chat, visit } => {
+                matches!(
+                    action,
+                    MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
+                ) && self.room_can_find(*chat, *visit)
+            }
+            MenuSubject::BotChat { bot, tab, chat } => {
+                matches!(
+                    action,
+                    MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
+                ) && self.tabs().active_tab().id == *tab
+                    && self.asking_bot_tab(*tab, *bot).is_some_and(|view| {
+                        view.chat_id() == *chat && view.conversation().is_some()
+                    })
+            }
             MenuSubject::BotRoster { bot } => match (bot, action) {
+                (Some(bot), MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)) => self
+                    .explore
+                    .bots()
+                    .row(*bot)
+                    .is_some_and(|b| self.explore.bots().visible_bot(b)),
                 (_, MenuAction::BotMetrics) => true,
                 (None, MenuAction::BotTeamPause(_)) => self
                     .explore
@@ -5868,6 +5888,28 @@ impl MainView {
                 MenuAction::DeleteRun => self.queue_run_trash(runs),
                 _ => false,
             },
+            MenuSubject::RoomChat { chat, visit } => {
+                matches!(
+                    action,
+                    MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
+                ) && self.find_room(chat, visit)
+            }
+            MenuSubject::BotChat { bot, tab, chat } => {
+                matches!(
+                    action,
+                    MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
+                ) && self.tabs().active_tab().id == tab
+                    && self
+                        .asking_bot_tab(tab, bot)
+                        .is_some_and(|view| view.chat_id() == chat)
+                    && {
+                        if self.bot_context_stands() {
+                            self.dismiss_bot_context();
+                        }
+                        self.asking_bot_tab_mut(tab, bot)
+                            .is_some_and(|view| view.find_in_chat())
+                    }
+            }
             MenuSubject::BotRoster { bot } => self.choose_bot_roster_action(bot, action),
             MenuSubject::Routine { schedule } => {
                 use crate::bots::view::context_routines::Action as Routine;
@@ -7277,6 +7319,9 @@ impl MainView {
         let mut changed = self.explore.bots_mut().maintain();
         if self.explore.bots_mut().take_queue() {
             changed |= self.open_queue(Default::default());
+        }
+        if let Some(thread) = self.explore.bots_mut().take_room() {
+            changed |= self.open_assignment_pane(thread);
         }
         // **An Unarchive from the Archived filter** (S14): the Bot's tab
         // and the Trash read what holds it now.

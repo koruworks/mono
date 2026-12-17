@@ -132,6 +132,15 @@ pub enum MenuSubject {
     BotRoster {
         bot: Option<koru_ai_core::bots::BotId>,
     },
+    RoomChat {
+        chat: koru_ai_core::ChatId,
+        visit: Option<uuid::Uuid>,
+    },
+    BotChat {
+        bot: koru_ai_core::bots::BotId,
+        tab: u64,
+        chat: koru_ai_core::ChatId,
+    },
     /// **A Routine row's menu** in a Bot's Routines panel (Steven,
     /// 2026-11-26: "Allow me to right click and run"): Run now, its
     /// Instructions, Delete. By id: the list is a cache of the owner's.
@@ -381,6 +390,7 @@ pub enum MenuAction {
     PauseBot,
     ResumeBot,
     BotNewConversation,
+    Inbox(koru_chats_ui::inbox::ChatCommand),
     BotTeamPause(koru_i18n::Key),
     BotMetrics,
     BotArchived(bool),
@@ -1314,6 +1324,9 @@ impl MenuAction {
                     koru_i18n::Key::BotsMenuResume,
                 ));
             }
+            MenuAction::Inbox(command) => {
+                return Cow::Borrowed(koru_i18n::t(crate::format::lang(), command.label()));
+            }
             MenuAction::BotNewConversation => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1773,6 +1786,9 @@ impl MenuAction {
             ),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
+            MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find) => {
+                Some(koru_draw::icons::SEARCH)
+            }
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
             MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),

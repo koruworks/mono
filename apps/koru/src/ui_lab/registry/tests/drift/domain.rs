@@ -45,6 +45,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/managed_review/waiting.rs"),
     ),
     (
+        "crates/koru-ai-ui/src/chat_find.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/chat_find.rs"),
+    ),
+    (
         "crates/koru-ai-ui/src/chat_status.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/chat_status.rs"),
     ),
@@ -383,6 +387,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-chats-ui/src/gateway.rs",
         include_str!("../../../../../../../crates/koru-chats-ui/src/gateway.rs"),
+    ),
+    (
+        "crates/koru-chats-ui/src/inbox.rs",
+        include_str!("../../../../../../../crates/koru-chats-ui/src/inbox.rs"),
     ),
     (
         "crates/koru-chats-ui/src/input.rs",
@@ -1706,12 +1714,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "Bots branch: a Bot reply's retained work in its modal reader; UI Lab record pending",
                 ),
             ),
-            (
-                "chat_find",
-                Module::Excluded(
-                    "Bots branch: find in the chat (Ctrl+F), its bar and its marks on the transcript; UI Lab record pending",
-                ),
-            ),
+            ("chat_find", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "reply_actions",
                 Module::Excluded(
@@ -1933,6 +1936,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "io: the gateway client the list's reader threads share, with its rediscovery and backoff",
                 ),
             ),
+            ("inbox", Module::Records(&["C-CHAT-INBOX"])),
             ("input", Module::Records(&["C-CHATS-LIST"])),
             (
                 "reader",

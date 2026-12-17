@@ -27,35 +27,6 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
         .unwrap_or_default()
 }
 
-/// A semibold Bot name above its last message, both at the UI's 14 px.
-pub(super) fn labels(bot: &RosterBot, selected: bool, lang: koru_i18n::Lang, stale: bool) -> El {
-    let mut labels = col("Bot labels").fill().gap(Space::S1).child(
-        text(&bot.name)
-            .named("Bot name")
-            .role(roles::UI)
-            .ink(if stale {
-                Ink::Hint
-            } else if selected {
-                Ink::Primary
-            } else {
-                Ink::Secondary
-            })
-            .weight(koru_draw::theme::FontWeight::SemiBold)
-            .truncate(),
-    );
-    let preview = caption(bot, lang);
-    if !preview.is_empty() {
-        labels = labels.child(
-            text(preview)
-                .named("Bot last message")
-                .role(roles::UI)
-                .ink(Ink::Hint)
-                .truncate(),
-        );
-    }
-    labels
-}
-
 impl BotsRoster {
     pub(crate) fn main_message_metadata(
         &self,

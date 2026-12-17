@@ -76,6 +76,7 @@ use koru_i18n::Lang;
 
 mod draw;
 mod gateway;
+pub mod inbox;
 mod input;
 mod reader;
 mod replies;

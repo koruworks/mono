@@ -30,10 +30,15 @@ pub(crate) fn more_key(bot: BotId) -> Key {
 impl BotsRoster {
     pub(crate) fn set_current_conversation(&mut self, current: Option<(BotId, ChatId)>) -> bool {
         let chat = current.map(|(_, chat)| chat);
-        let bot = current.map(|(bot, _)| bot);
+        let bot = current
+            .filter(|(_, chat)| !self.rooms().iter().any(|r| r.thread == chat.as_uuid()))
+            .map(|(bot, _)| bot);
         let changed = self.navigation.current != chat || self.selected != bot;
         self.navigation.current = chat;
         self.selected = bot;
+        if changed {
+            self.keep_focus();
+        }
         changed
     }
 
@@ -56,6 +61,9 @@ impl BotsRoster {
         let Some(key) = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y)) else {
             return false;
         };
+        if self.room_menu(key, (x, y)) {
+            return true;
+        }
         let bot = self
             .bots
             .iter()
@@ -223,6 +231,7 @@ impl BotsRoster {
             return false;
         }
         self.navigation.unread = unread;
+        self.keep_focus();
         true
     }
 }

@@ -44,12 +44,13 @@ use koru_workspace_host::accessibility::{
 
 use super::Context;
 use crate::bots::BotsRoster;
+use crate::bots::roster::inbox;
 use crate::bots::roster::{
     ABANDONED_LINES, ALL_THREADS, ARCHIVED_HEADING, ARCHIVED_NOTICE, ARCHIVED_PART,
     ARCHIVED_TOGGLE, CREATE, CREATION_ABANDON_PART, CREATION_PART, CREATION_RETRY_PART, EMPTY,
     LIST, MORE_WORK, NOTICE, OPEN_LEFT_PAGE, TEAM_CONTROL, TEAM_LINE, UNARCHIVE_PART,
     UNFINISHED_HEADING, UNFINISHED_MORE, UNFINISHED_NOTICE, archived_key, creation_abandon_key,
-    creation_key, creation_retry_key, creation_state_key, row_key, unarchive_key,
+    creation_key, creation_retry_key, creation_state_key, unarchive_key,
 };
 use crate::panes::Outcome;
 
@@ -118,6 +119,35 @@ pub(super) fn semantics(roster: &BotsRoster, cx: &Context, top: f32) -> Vec<Sema
         // at the viewport's edge, and Scroll into view still reveals it.
         let rect_of = |key| frame.node(key).map(|node| shown_part(node.rect, node.clip));
         let mut out = Vec::new();
+        for node in &frame.nodes {
+            let Some(key) = node.key.filter(|k| inbox::PARTS.contains(k)) else {
+                continue;
+            };
+            let Some(koru_draw::el::Name::Text(label)) = node.label.as_ref() else {
+                continue;
+            };
+            let role = match key {
+                inbox::FIELD => Role::TextInput,
+                inbox::INFO => Role::Label,
+                _ => Role::Button,
+            };
+            let mut control = SemanticNode::new(
+                Occurrence::surface(cx.window, cx.view, BOTS, ControlPart::new(key.part)),
+                role,
+            )
+            .with_label(label.clone())
+            .with_bounds(shown_part(node.rect, node.clip));
+            if key != inbox::INFO {
+                control = control.with_actions([Action::Focus, Action::Click]);
+            }
+            if key == inbox::FIELD {
+                control = control.with_value(roster.search_text());
+            }
+            if let Some(selected) = node.selected {
+                control = control.with_toggled(selected);
+            }
+            out.push(control);
+        }
         if let Some(rect) = rect_of(ALL_THREADS)
             && let Some(koru_draw::el::Name::Text(label)) =
                 frame.node(ALL_THREADS).and_then(|n| n.label.as_ref())
@@ -202,13 +232,53 @@ pub(super) fn semantics(roster: &BotsRoster, cx: &Context, top: f32) -> Vec<Sema
             );
         }
         if let Some(band) = rect_of(LIST) {
-            let total = roster.bots().len();
-            let children = roster
-                .bots()
+            let rows: Vec<_> = frame
+                .nodes
                 .iter()
+                .filter_map(|node| {
+                    let key = node.key?;
+                    if !matches!(key.part, crate::bots::roster::ROW_PART | inbox::ROOM_PART) {
+                        return None;
+                    }
+                    let koru_draw::el::Object::Model(id) = key.object else {
+                        return None;
+                    };
+                    Some((key, uuid::Uuid::from_u128(id), node))
+                })
+                .collect();
+            let total = rows.len();
+            let children = rows
+                .into_iter()
                 .enumerate()
-                .filter_map(|(index, bot)| {
-                    let rect = rect_of(row_key(bot.id))?;
+                .filter_map(|(index, (key, id, node))| {
+                    let rect = shown_part(node.rect, node.clip);
+                    if key.part == inbox::ROOM_PART {
+                        let koru_draw::el::Name::Text(label) = node.label.as_ref()? else {
+                            return None;
+                        };
+                        return Some(
+                            SemanticNode::new(
+                                Occurrence::model(
+                                    cx.window,
+                                    cx.view,
+                                    id,
+                                    ControlPart::new(inbox::ROOM_PART),
+                                ),
+                                Role::ListItem,
+                            )
+                            .with_label(label.clone())
+                            .with_bounds(rect)
+                            .with_selected(node.selected.unwrap_or_default())
+                            .with_position(index)
+                            .with_size_of_set(total)
+                            .with_actions([
+                                Action::Focus,
+                                Action::Click,
+                                Action::ScrollIntoView,
+                            ]),
+                        );
+                    }
+                    let bot = roster.row(koru_ai_core::bots::BotId::from_uuid(id))?;
                     let mut work = Vec::new();
                     if let Some(bounds) = rect_of(crate::bots::roster::more_key(bot.id)) {
                         work.push(
@@ -243,7 +313,14 @@ pub(super) fn semantics(roster: &BotsRoster, cx: &Context, top: f32) -> Vec<Sema
                     Occurrence::surface(cx.window, cx.view, BOTS, ControlPart::ROOT),
                     Role::List,
                 )
-                .with_label(t(cx.lang, Key::BotsTitle))
+                .with_label(t(
+                    cx.lang,
+                    if frame.node(inbox::ALL).is_some() {
+                        Key::ChatsTitle
+                    } else {
+                        Key::BotsTitle
+                    },
+                ))
                 .with_bounds(band)
                 .with_size_of_set(total)
                 .with_children(children),
@@ -496,6 +573,13 @@ pub(super) fn focus_occurrence(roster: &BotsRoster, cx: &Context) -> Option<Occu
         _ => None,
     };
     match key.part {
+        inbox::ROOM_PART => model(ControlPart::new(inbox::ROOM_PART)),
+        _ if inbox::PARTS.contains(&key) => Some(Occurrence::surface(
+            cx.window,
+            cx.view,
+            BOTS,
+            ControlPart::new(key.part),
+        )),
         _ if key == ALL_THREADS => Some(Occurrence::surface(
             cx.window,
             cx.view,
@@ -528,7 +612,7 @@ pub(super) fn focus_occurrence(roster: &BotsRoster, cx: &Context) -> Option<Occu
 
 /// Everything the published tree is built from.
 pub(super) fn revise(roster: &BotsRoster, rev: &mut Revision) {
-    rev.byte(roster.load() as u8);
+    rev.byte(roster.load() as u8).u64(roster.inbox_revision());
     rev.bool(roster.waiting_count().is_some())
         .u64(roster.waiting_count().unwrap_or_default());
     // A scroll moves every row's clipped bounds and nothing else.
@@ -600,6 +684,28 @@ pub(super) fn action(
     if area.w <= 0.0 {
         return None;
     }
+    let chat_key = match target.object {
+        ObjectKey::Model(id) if target.part == ControlPart::new(inbox::ROOM_PART) => {
+            Some(inbox::room_key(id))
+        }
+        ObjectKey::Surface(BOTS) => inbox::PARTS
+            .into_iter()
+            .find(|k| target.part == ControlPart::new(k.part)),
+        _ => None,
+    };
+    if let Some(key) = chat_key {
+        if BotsRoster::is_rail(area) && key.part != inbox::ROOM_PART {
+            return None;
+        }
+        if !roster.focus_chat_control(key) {
+            return None;
+        }
+        return match action {
+            Action::Click if roster.press_key(key) => Some(Outcome::Consumed),
+            Action::Focus | Action::ScrollIntoView => Some(Outcome::Consumed),
+            _ => None,
+        };
+    }
     if target.part == ALL_THREADS_PART && matches!(target.object, ObjectKey::Surface(BOTS)) {
         return match action {
             Action::Focus if roster.focus_queue() => Some(Outcome::Consumed),
@@ -615,6 +721,7 @@ pub(super) fn action(
             .bots()
             .iter()
             .map(|bot| bot.id)
+            .filter(|id| roster.row(*id).is_some_and(|bot| roster.visible_bot(bot)))
             .chain(roster.archived().iter().map(|bot| bot.id))
             .find(|bot| bot.as_uuid() == id)?;
         roster.press_key(crate::bots::roster::more_key(bot));
@@ -691,9 +798,13 @@ pub(super) fn action(
         return Some(Outcome::Consumed);
     }
     // A Bot of this computer's, or one another computer runs (M8): its row.
+    if target.part != ControlPart::ROOT {
+        return None;
+    }
     let bot = roster
         .bots()
         .iter()
+        .filter(|bot| roster.visible_bot(bot))
         .map(|bot| bot.id)
         .find(|bot| bot.as_uuid() == id)?;
     match action {

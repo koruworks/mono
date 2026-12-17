@@ -115,6 +115,51 @@ fn press(v: &mut MainView, ws: &mut koru_core::schema::WorkspaceDoc, key: NamedK
 }
 
 #[test]
+fn chat_chip_uses_the_existing_three_section_pane_and_a_menu_bound_to_the_tab() {
+    use crate::bots::view::{
+        context_library::{CHAT_MENU, THREADS_SECTION},
+        list::CONVERSATIONS_BUTTON,
+    };
+    use crate::mainview::{MenuAction, MenuSubject};
+    let (mut v, _) = on_document();
+    let bot = bot();
+    let _link = install(&mut v, &bot, vec![], None);
+    v.context.set_immediately(false);
+    v.relayout();
+    v.sync_bot_context();
+    let TabView::Bot(view) = v.active_view() else {
+        unreachable!()
+    };
+    assert!(view.accessibility_action(CONVERSATIONS_BUTTON, true));
+    assert!(v.drain_bot_lifecycle_asks());
+    assert!(v.context.is_open());
+    assert_eq!(v.context_view.section(), Section::Threads);
+    assert_eq!(v.bot_context.focus, Some(THREADS_SECTION));
+    assert!(rect(&v, CHAT_MENU).w > 0.);
+    assert!(v.bot_context_action(CHAT_MENU));
+    assert!(v.menu.take().is_some());
+    let tab = v.tabs().active_tab().id;
+    let action = MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find);
+    assert!(!v.run_menu_action(
+        MenuSubject::BotChat {
+            bot: bot.id,
+            chat: koru_ai_core::ChatId::new(),
+            tab
+        },
+        action
+    ));
+    assert!(v.run_menu_action(
+        MenuSubject::BotChat {
+            bot: bot.id,
+            chat: bot.main_chat,
+            tab
+        },
+        action
+    ));
+    assert!(v.bot_context.focus.is_none());
+}
+
+#[test]
 fn threads_tab_uses_its_own_segment_and_keeps_bot_main_open() {
     use crate::bots::view::context_library::{ROUTINES_SECTION, THREADS_SECTION};
     let (mut v, mut w) = on_document();
@@ -503,8 +548,8 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
     let semantic = v.bot_context_semantics(&cx).unwrap();
     assert_eq!(
         semantic.children.len(),
-        5,
-        "three selectors and one row per artifact"
+        6,
+        "three selectors, the chat menu and one row per artifact"
     );
     for (index, key, selected) in [
         (
