@@ -13,15 +13,19 @@ pub(super) struct QueueHost {
     sessions: Sessions,
     origin: Option<(Scope, u64)>,
     listener: Option<Listener>,
+    interest: Option<Interest>,
+    importance: bool,
     snapshot: Option<std::sync::Arc<Snapshot>>,
     pub(super) deadline: Option<Instant>,
 }
 
 impl QueueHost {
-    fn poll(&mut self, scope: Option<Scope>) -> bool {
+    fn poll(&mut self, scope: Option<Scope>, interest: Interest) -> bool {
         let mut changed = false;
-        if self.listener.as_ref().map(|l| l.scope) != scope {
-            self.listener = scope.and_then(|s| Listener::listen(s, Interest::List));
+        if self.listener.as_ref().map(|l| l.scope) != scope || self.interest != Some(interest) {
+            self.listener = scope.and_then(|s| Listener::listen(s, interest));
+            self.interest = Some(interest);
+            self.importance = false;
             self.snapshot = None;
             changed = true;
         }
@@ -30,6 +34,9 @@ impl QueueHost {
             .as_ref()
             .map(|_| Instant::now() + Duration::from_millis(400));
         if let Some(update) = self.listener.as_ref().and_then(Listener::take) {
+            if update.problem != Some(crate::bots_hub::Problem::Offline) {
+                self.importance = update.features.importance;
+            }
             self.snapshot = update.snapshot;
             changed = true;
         }
@@ -122,7 +129,21 @@ impl MainView {
                         .is_some_and(|c| c.dictation_surface().queue_bot().is_some());
             }
         }
-        self.queue.poll(scope.filter(|_| shows_pill));
+        let form = self
+            .delegation
+            .as_mut()
+            .and_then(|m| m.routine_creation.as_mut());
+        self.queue.poll(
+            scope.filter(|_| shows_pill || form.is_some()),
+            if shows_pill {
+                Interest::List
+            } else {
+                Interest::Clock
+            },
+        );
+        if let Some(form) = form {
+            changed |= form.set_support(self.queue.importance);
+        }
         let mut opening = None;
         if shows_pill {
             for (_, group) in self.panes.iter_groups_mut() {
@@ -165,6 +186,7 @@ impl MainView {
                 }
                 false
             }
+            Some(Target::Room(chat)) => self.open_assignment_pane(chat),
             Some(Target::Thread(row, chat)) => self.open_bot_conversation(row, chat),
             Some(Target::Edit(bot, id, name)) => self.open_routine_note(
                 bot,

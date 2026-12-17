@@ -193,6 +193,43 @@ fn every_widget_story_is_drawn_pressed_and_published_from_one_geometry() {
 }
 
 #[test]
+fn importance_and_sparse_calendar_samples_use_shared_controls_in_both_themes() {
+    let _theme = crate::tests::lock_theme();
+    use koru_draw::theme::themes;
+    struct Restore(&'static themes::Theme);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            themes::set_active(self.0);
+        }
+    }
+    let _original = Restore(themes::active());
+    english(|| {
+        for theme in [&themes::LIGHT_THEME, &themes::DARK_THEME] {
+            themes::set_active(theme);
+            let (mut lab, mut engine) = staged(registry::IMPORTANCE_STORY);
+            let parts = &lab.laid.as_ref().unwrap().parts;
+            assert!(parts[0].name.contains("First in your queue."));
+            assert!(parts[2].name.contains("Last in your queue."));
+            assert!(click_part(&mut lab, &mut engine, "High"));
+            assert!(result(&lab).contains("High"));
+            assert!(click_part(&mut lab, &mut engine, "Low"));
+            assert!(result(&lab).contains("Low"));
+            assert!(lab.story.as_mut().unwrap().step(Control::Size, false));
+            draw(&mut lab, &mut engine, SIZE);
+            assert_sound(&lab, "Compact levels");
+            let (mut lab, mut engine) = staged(registry::CALENDAR_STORY);
+            assert!(click_part(&mut lab, &mut engine, "Previous"));
+            assert!(click_part(&mut lab, &mut engine, "EarlierTuesday"));
+            assert_eq!(widget(&lab).held.note.as_deref(), Some("2026-10-13"));
+            assert!(click_part(&mut lab, &mut engine, "Next"));
+            assert!(click_part(&mut lab, &mut engine, "Today"));
+            assert_eq!(widget(&lab).held.note.as_deref(), Some("2026-12-16"));
+            assert_sound(&lab, "Sparse calendar");
+        }
+    });
+}
+
+#[test]
 fn small_chat_uses_both_headers_and_the_addressed_approval_in_each_theme() {
     let _theme = crate::tests::lock_theme();
     use koru_draw::theme::themes;

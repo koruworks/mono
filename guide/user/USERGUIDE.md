@@ -7223,6 +7223,31 @@ when the menu opened. A routine row's **…** menu can also clear its own
 results, pause the routine, open its instructions or show its metrics.
 A deleted routine keeps its earlier results but has no settings to change.
 
+Choose **High**, **Normal** or **Low** when creating or editing a routine,
+or open the level on one of its cards. High puts its cards first in the
+queue. Low puts them last. All three levels count. Changing the level
+leaves the card you are reading in place and reorders the others. New
+routines default to Normal. A Bot cannot choose a level for you.
+
+If you change a routine's instructions and level together, Koru saves
+them separately. If only one change succeeds, **Retry** sends the part
+that still needs saving. A level you change in another window stays in
+effect when you save only the title here.
+
+When nothing is waiting, choose **View history**. **Handled** shows
+accepted answers, approvals, declines, replies and results you marked
+done. Expand **Cleared** to see dismissed results. Each list has its own
+pages. Open a card to read it or follow its conversation link.
+
+Choose the date to see another day in your local time. The arrows skip
+empty months. **Today** returns to today even if nothing happened yet.
+The counts on the empty queue stay with this window's session. A result
+appears once, on the day of its latest outcome. If you clear a result
+on Monday and reply in the conversation on Tuesday, it appears under
+Tuesday's Handled. A late send from the old card leaves it under
+Monday's Cleared. Answers from before Koru began recording their time
+are absent.
+
 Each Bot has its own **Main** chat with you. A shared Room has its
 own conversation. Only the Bots you add to that Room participate.
 

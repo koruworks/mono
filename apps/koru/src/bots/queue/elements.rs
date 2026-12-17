@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! A single element tree supplies the list, card, menu and recovery views.
 use super::*;
+use koru_ai_ui::importance;
+mod history_view;
 use crate::bots::{faces::FaceLeaf, view::controls::ButtonLeaf};
 use Key::*;
 use chrono::{Datelike, Timelike};
@@ -408,6 +410,44 @@ impl Page<'_> {
             .semantics(Role::Menu)
             .name(QueueActions);
         match menu {
+            Menu::Importance => {
+                if let Some(card) = &v.current
+                    && !card.settled
+                    && v.supports_importance()
+                    && let Some(routine) = card.card.address.routine
+                {
+                    page = page.child(title(w(ImportancePrompt)));
+                    for level in importance::LEVELS {
+                        let action = Action::SetImportance(level);
+                        let (choice, label) = importance::option(
+                            l,
+                            level,
+                            level == card.card.address.order.level,
+                            v.focus == Some(action),
+                            v.hot == Some(action),
+                            true,
+                        );
+                        page = page.child(
+                            choice
+                                .id(self.id(action))
+                                .hit()
+                                .focusable()
+                                .semantics(Role::Button)
+                                .action(koru_draw::el::Action::Click)
+                                .action(koru_draw::el::Action::Focus)
+                                .name_text(label),
+                        );
+                    }
+                    if v.catalog
+                        .iter()
+                        .any(|r| r.share.routine == routine && !r.deleted)
+                    {
+                        page = page
+                            .child(divider(Line::Divider))
+                            .child(self.button(Action::Edit(routine), w(AiActivityEditRoutine)));
+                    }
+                }
+            }
             Menu::Confirm(clear) => {
                 let n = number(l, clear.count);
                 let confirm = if clear.pause.is_some() {
@@ -608,6 +648,15 @@ impl Page<'_> {
                 w(QueueSession),
                 &[&number(l, s.answered), &number(l, s.read)],
             )));
+            if v.supports_history() {
+                page = page.child(self.actions(
+                    "Empty queue actions",
+                    vec![
+                        (Action::Return, w(QueueBackChat).into()),
+                        (Action::ViewHistory, w(QueueHistory).into()),
+                    ],
+                ));
+            }
         } else {
             if v.ended {
                 page = page.child(title(fill(w(QueueRemaining), &[&number(l, n)])));
@@ -633,7 +682,20 @@ impl Page<'_> {
                     row("Earlier rows").h(Metric::new("WAITING_ABOVE", pitch * start as f32)),
                 );
             }
+            let mut level = None;
             for r in &rows.rows[start..end] {
+                if v.supports_importance() && level != Some(r.first.order.level) {
+                    let next = r.first.order.level;
+                    level = Some(next);
+                    let label = importance::label(l, next);
+                    body = body.child(
+                        title(label.clone())
+                            .pad_y(Space::S2)
+                            .id(Id::model(next as u128, "importance-heading"))
+                            .semantics(Role::Heading)
+                            .name_text(label),
+                    );
+                }
                 let label = if r.title.is_empty()
                     || (matches!(r.first.order.id, CardId::Question(_)) && !r.preview.is_empty())
                 {
@@ -795,10 +857,29 @@ impl Page<'_> {
             && !retry
             && v.seek.is_none()
             && !opened.settled;
+        let mut header = self.card_header(address, &item.name);
+        if can_send
+            && v.supports_importance()
+            && address.bot.is_some()
+            && address
+                .routine
+                .is_some_and(|id| !v.catalog.iter().any(|r| r.share.routine == id && r.deleted))
+        {
+            let label = format!("{} ⌄", importance::label(l, address.order.level));
+            let (button, width) = self.action(Action::Importance, label);
+            header = if self.width >= width + 180. {
+                across(l, "Card with importance", vec![header.fill(), button])
+            } else {
+                col("Card with importance")
+                    .gap(Space::S1)
+                    .child(header)
+                    .child(button)
+            };
+        }
         let mut body = col("Waiting card")
             .gap(Space::S3)
             .pad_top(Space::S3)
-            .child(self.card_header(address, &item.name));
+            .child(header);
         let mut footer = vec![];
         let pause = item.room_hop_pause.as_ref().filter(|p| {
             matches!(opened.id(), CardId::Pause{thread,target} if p.thread==thread && p.target==target)
@@ -1070,6 +1151,9 @@ impl Page<'_> {
             if problem != Problem::Offline {
                 return page;
             }
+        }
+        if let Some(history) = &v.history {
+            return page.child(self.history(history));
         }
         if let Some(menu) = v.menu {
             return page.child(self.menu(menu));

@@ -217,6 +217,8 @@ mod pickers;
 
 /// Every widget story the Lab can run.
 pub(crate) const ALL: &[&dyn Widget] = &[
+    &actions::ImportanceStory,
+    &actions::DateStory,
     &actions::SmallChatStory,
     &actions::IconButtonStory,
     &actions::ButtonGroupStory,

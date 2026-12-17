@@ -109,6 +109,10 @@ impl Pending {
             },
             Write::Routine(command) => match (command, api.routine(command)?) {
                 (
+                    r::Command::SetImportance { routine, level, .. },
+                    r::Response::ImportanceSet { request, item, .. },
+                ) if item.schedule_id.as_uuid() == *routine && item.importance == *level => request,
+                (
                     r::Command::SkipReview { occurrence, .. },
                     r::Response::SkippedReview { request, item, .. },
                 ) if item.occurrence == *occurrence => {
@@ -213,6 +217,7 @@ pub(super) struct Answer {
     pub chips: Vec<Chip>,
     pub catalog: Vec<RoutineCount>,
     pub missing: HashSet<CardId>,
+    pub levels: HashMap<CardId, Level>,
     pub found: Option<Opened>,
     pub ended: bool,
     pub more: bool,
@@ -320,35 +325,45 @@ impl Read {
         Ok((result.unwrap(), more))
     }
 
-    fn open(&self, api: &impl Service, card: Card<r::ReviewItem>) -> Result<Opened> {
-        let mut text = card.item.preview.clone();
-        if let CardId::Result(occurrence) = card.address.order.id {
-            let bot = BotId::from_uuid(card.address.bot.ok_or(Fault::Refused)?);
-            let mut offset = 0;
-            text.clear();
-            loop {
-                let r::Response::Review { detail } = api.routine(&r::Command::Review {
-                    bot,
-                    occurrence,
-                    offset,
-                })?
-                else {
-                    return Err(Fault::Refused);
-                };
-                if detail.bot != bot.as_uuid()
-                    || detail.item.occurrence != occurrence
-                    || detail.offset != offset
-                {
-                    return Err(Fault::Refused);
-                }
-                text.push_str(&detail.text);
-                let Some(next) = detail.next else { break };
-                if next <= offset {
-                    return Err(Fault::Refused);
-                }
-                offset = next;
+    pub(super) fn result_text(api: &impl Service, address: Address) -> Result<String> {
+        let CardId::Result(occurrence) = address.order.id else {
+            return Err(Fault::Refused);
+        };
+        let mut text = String::new();
+        let bot = BotId::from_uuid(address.bot.ok_or(Fault::Refused)?);
+        let mut offset = 0;
+        loop {
+            let r::Response::Review { detail } = api.routine(&r::Command::Review {
+                bot,
+                occurrence,
+                offset,
+            })?
+            else {
+                return Err(Fault::Refused);
+            };
+            if detail.bot != bot.as_uuid()
+                || detail.item.occurrence != occurrence
+                || detail.offset != offset
+            {
+                return Err(Fault::Refused);
             }
+            text.push_str(&detail.text);
+            let Some(next) = detail.next else { break };
+            if next <= offset {
+                return Err(Fault::Refused);
+            }
+            offset = next;
         }
+
+        Ok(text)
+    }
+
+    fn open(&self, api: &impl Service, card: Card<r::ReviewItem>) -> Result<Opened> {
+        let text = if matches!(card.address.order.id, CardId::Result(_)) {
+            Self::result_text(api, card.address)?
+        } else {
+            card.item.preview.clone()
+        };
         Ok(Opened {
             card,
             text,
@@ -365,6 +380,11 @@ impl Read {
                 !page.gone && card.address.thread == thread && card.address.order.id == id
             });
             let gone = card.is_none();
+            let levels = card
+                .as_ref()
+                .map(|c| (id, c.address.order.level))
+                .into_iter()
+                .collect();
             let found = if self.seek.is_some() {
                 card.map(|c| self.open(api, c)).transpose()?
             } else {
@@ -372,6 +392,7 @@ impl Read {
             };
             return Ok(Answer {
                 rows: self.snapshot.waiting.as_ref().ok_or(Fault::Stale)?.clone(),
+                levels,
                 chips: vec![],
                 catalog: vec![],
                 // A valid id for another thread is still waiting there.
@@ -405,11 +426,14 @@ impl Read {
                 catalog.push(r.clone());
             }
         }
+        let mut levels = HashMap::new();
         let mut missing = HashSet::new();
         for id in &self.check {
             let page = self.cards(api, None, Some(*id), None)?;
             if page.gone {
                 missing.insert(*id);
+            } else if let Some(card) = page.cards.iter().find(|c| c.address.order.id == *id) {
+                levels.insert(*id, card.address.order.level);
             }
         }
         let mut answer = Answer {
@@ -417,6 +441,7 @@ impl Read {
             chips,
             catalog,
             missing,
+            levels,
             found: None,
             ended: false,
             more,
@@ -453,10 +478,12 @@ fn progress(stamp: Stamp, previous: Option<Cursor>, next: Option<Cursor>) -> boo
 
 pub(super) enum Job {
     Read(Read),
+    History(history::Ask),
     Write(Scope, Pending),
     Copy(Scope, CardId, String),
 }
 pub(super) enum Reply {
+    History(Scope, u64, Stamp, Result<history::Data>),
     List(Scope, u64, Stamp, Result<Answer>),
     Receipt(Scope, Pending, Result<()>),
     Copied(Scope, CardId, bool),
@@ -489,6 +516,12 @@ impl Worker {
                         });
                         let api = service.as_ref().map_err(|error| *error);
                         let reply = match job {
+                            Job::History(ask) => Reply::History(
+                                ask.scope,
+                                ask.epoch,
+                                ask.stamp,
+                                api.and_then(|s| ask.run(s)),
+                            ),
                             Job::Read(read) => Reply::List(
                                 read.scope,
                                 read.epoch,
@@ -503,7 +536,9 @@ impl Worker {
                         };
                         if matches!(
                             &reply,
-                            Reply::List(_, _, _, Ok(_)) | Reply::Receipt(_, _, Ok(()))
+                            Reply::History(_, _, _, Ok(_))
+                                | Reply::List(_, _, _, Ok(_))
+                                | Reply::Receipt(_, _, Ok(()))
                         ) {
                             client = service.ok();
                         }

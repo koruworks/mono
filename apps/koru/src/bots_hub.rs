@@ -60,14 +60,22 @@ pub(crate) enum Problem {
     Update,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Features {
+    pub importance: bool,
+    pub history: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Clock {
     stamp: Option<Stamp>,
     supports_queue: bool,
     supports_threads: bool,
+    features: Features,
 }
 
 pub(crate) struct Snapshot {
+    pub features: Features,
     pub bots: Vec<Bot>,
     pub activity: BotActivityPage,
     pub rooms: Vec<koru_ai_core::bots::references::RoomThread>,
@@ -82,6 +90,7 @@ pub(crate) struct Snapshot {
 
 #[derive(Clone, Default)]
 pub(crate) struct Update {
+    pub features: Features,
     pub revision: Option<Stamp>,
     pub snapshot: Option<Arc<Snapshot>>,
     pub problem: Option<Problem>,
@@ -219,6 +228,7 @@ impl Visit {
         }
         let mut slot = mail.lock().unwrap_or_else(|e| e.into_inner());
         *slot = Some(Update {
+            features: self.clock.map(|c| c.features).unwrap_or_default(),
             revision: self.clock.and_then(|clock| clock.stamp),
             snapshot: if *interest == Interest::List {
                 self.snapshot.clone()

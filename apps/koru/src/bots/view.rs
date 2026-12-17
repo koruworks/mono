@@ -2912,6 +2912,7 @@ impl View for BotView {
         // window asks this. The list's page on its way too (S8).
         let read = in_flight.or_else(|| {
             (self.conversations.awaiting()
+                || self.routine_creation.busy || self.routine_creation.level_pending.is_some()
                 || self.trash_awaiting()
                 || (!self.stale
                     && (self.settings_open || self.context_library_visible)

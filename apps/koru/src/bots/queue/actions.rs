@@ -230,6 +230,24 @@ impl QueueView {
         let thread = ChatId::from_uuid(address.thread);
         let draft = self.draft();
         let command = match (opened.id(), action) {
+            (_, Action::SetImportance(level))
+                if self.supports_importance() && self.menu == Some(Menu::Importance) =>
+            {
+                let routine = address.routine?;
+                if self
+                    .catalog
+                    .iter()
+                    .any(|r| r.share.routine == routine && r.deleted)
+                {
+                    return None;
+                }
+                Write::Routine(R::SetImportance {
+                    id,
+                    bot: bot?,
+                    routine,
+                    level,
+                })
+            }
             (CardId::Question(question), Action::Decide(_) | Action::Reply) => {
                 let q = item.question.as_ref()?;
                 if q.id != question || q.thread != thread || !answerable(q) {
@@ -365,7 +383,7 @@ impl QueueView {
             command,
             opening: self.opening,
             card: Some(opened.id()),
-            settles: true,
+            settles: !matches!(action, Action::SetImportance(_)),
             read: matches!(opened.id(), CardId::Result(_)),
             first_done: Default::default(),
         })
@@ -406,7 +424,21 @@ impl QueueView {
         if !matches!(result, Err(Fault::Problem(Problem::Offline))) {
             session.borrow_mut().retries.remove(&pending.card);
         }
+        let importance = matches!(pending.command, Write::Routine(R::SetImportance { .. }));
         match result {
+            Ok(()) if importance => {
+                // A replayed receipt may predate another window's change.
+                // Only the new stamped read can supply the current level.
+                if same {
+                    self.focus = Some(Action::Importance);
+                    self.scroll = self.menu_scroll;
+                    self.first = 0;
+                    self.invalidate_read();
+                }
+            }
+            Err(Fault::Refused) if importance && same => {
+                self.notice = Some(Key::ImportanceRejected)
+            }
             Ok(()) => {
                 if let Some(id) = pending.card.filter(|_| pending.settles) {
                     let mut s = session.borrow_mut();
@@ -505,6 +537,18 @@ impl QueueView {
     }
 
     pub(super) fn activate(&mut self, action: Action) -> bool {
+        if self.history.is_some() {
+            match action {
+                Action::History(m)
+                    if self.problem.is_none()
+                        || matches!(m, history::Move::Back | history::Move::Return) =>
+                {
+                    return self.navigate(m);
+                }
+                Action::Reload => {}
+                _ => return false,
+            }
+        }
         if self.problem.is_some()
             && !matches!(
                 action,
@@ -514,6 +558,17 @@ impl QueueView {
             return false;
         }
         match action {
+            Action::Return => self.target = Some(Target::Return),
+            Action::ViewHistory => return self.view_history(),
+            Action::Importance
+                if self.supports_importance()
+                    && self
+                        .current
+                        .as_ref()
+                        .is_some_and(|o| !o.settled && o.card.address.routine.is_some()) =>
+            {
+                self.menu(Menu::Importance);
+            }
             Action::View(id) => {
                 let Some(row) = self
                     .rows

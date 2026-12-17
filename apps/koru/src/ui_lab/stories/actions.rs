@@ -39,6 +39,198 @@ use crate::ui_lab::story::{OptionLabel, StoryOption, Value};
 use koru_ai_ui::small_chat::{Control as Nav, Header, Host, KoruSmallChat, Specimen};
 use koru_i18n::Lang;
 
+// Both samples call the production element builders and derive hits from
+// their measured frames. They never start the Bot service.
+pub(super) struct ImportanceStory;
+pub(super) struct DateStory;
+
+use koru_draw::el::{self, El, Frame, FrameCx};
+use koru_ui::date_grid::{Control as DateControl, DateGrid, Options};
+
+fn sample_id(index: usize) -> el::Key {
+    el::Key::model(index as u128, "sample-control")
+}
+
+impl ImportanceStory {
+    fn layout(
+        story: &WidgetStory,
+        engine: &mut TextEngine,
+        rect: Rect,
+        pointed: Pointed,
+    ) -> (El, Frame, Vec<String>) {
+        let compact = story.choice(Control::Size) == 0;
+        let mut tree = el::col("Routine importance").gap(theme::Space::S2);
+        let mut names = vec![];
+        for (i, level) in koru_ai_ui::importance::LEVELS.into_iter().enumerate() {
+            let (option, name) = koru_ai_ui::importance::option(
+                koru_i18n::current(),
+                level,
+                story.held.chosen.unwrap_or(1) == i,
+                pointed.focused == Some(i),
+                pointed.hovered == Some(i),
+                compact,
+            );
+            tree = tree.child(option.id(sample_id(i)).hit());
+            names.push(name);
+        }
+        let frame = tree.layout(engine, &mut Default::default(), rect, FrameCx::root());
+        (tree, frame, names)
+    }
+}
+
+impl Widget for ImportanceStory {
+    fn id(&self) -> &'static str {
+        registry::IMPORTANCE_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        SmallChatStory.options(c)
+    }
+    fn opens_at(&self, _: Control) -> usize {
+        1
+    }
+    fn size(&self, story: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        if story.choice(Control::Size) == 0 {
+            (room.min(240.), 180.)
+        } else {
+            (room.min(460.), 300.)
+        }
+    }
+    fn parts(&self, story: &WidgetStory, engine: &mut TextEngine, rect: Rect) -> Vec<Part> {
+        let (_, frame, names) = Self::layout(story, engine, rect, Pointed::default());
+        names
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, name)| {
+                Some(
+                    Part::button(
+                        ["High", "Normal", "Low"][i],
+                        frame.node(sample_id(i))?.rect,
+                        name,
+                    )
+                    .role(PartRole::Radio(story.held.chosen.unwrap_or(1) == i)),
+                )
+            })
+            .collect()
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let (tree, frame, _) = Self::layout(story, canvas.engine, rect, pointed);
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        if part >= 3 {
+            return false;
+        }
+        story.held.chosen = Some(part);
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        Some(koru_ai_ui::importance::label(
+            koru_i18n::current(),
+            koru_ai_ui::importance::LEVELS[story.held.chosen.unwrap_or(1)],
+        ))
+    }
+}
+
+impl DateStory {
+    fn days() -> [chrono::NaiveDate; 4] {
+        [(10, 13), (10, 14), (12, 15), (12, 16)]
+            .map(|(m, d)| chrono::NaiveDate::from_ymd_opt(2026, m, d).unwrap())
+    }
+    fn tree(story: &WidgetStory, pointed: Pointed) -> (El, Vec<(DateControl, usize)>) {
+        let days = Self::days();
+        let grid = DateGrid::bare(days[story.held.chosen.unwrap_or(3)]).with_options(Options {
+            earliest: Some(days[0]),
+            latest: Some(days[3]),
+            arrows: true,
+            days: Some(days.into_iter().collect()),
+        });
+        let mut controls = vec![];
+        let mut tree = |focus, hot| {
+            controls.clear();
+            let el = grid.elements(koru_i18n::current(), focus, hot, |control| {
+                let k = sample_id(controls.len());
+                let target = grid.target(control).unwrap();
+                controls.push((control, days.iter().position(|d| *d == target).unwrap()));
+                k
+            });
+            (el, controls.clone())
+        };
+        let (el, parts) = tree(None, None);
+        let control = |i: Option<usize>| i.and_then(|i| parts.get(i).map(|p| p.0));
+        if pointed.focused.is_some() || pointed.hovered.is_some() {
+            tree(control(pointed.focused), control(pointed.hovered))
+        } else {
+            (el, parts)
+        }
+    }
+}
+impl Widget for DateStory {
+    fn id(&self) -> &'static str {
+        registry::CALENDAR_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        SmallChatStory.options(c)
+    }
+    fn size(&self, story: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        (
+            room.min(if story.choice(Control::Size) == 0 {
+                235.
+            } else {
+                295.
+            }),
+            265.,
+        )
+    }
+    fn parts(&self, story: &WidgetStory, engine: &mut TextEngine, rect: Rect) -> Vec<Part> {
+        let (el, parts) = Self::tree(story, Pointed::default());
+        let frame = el.layout(engine, &mut Default::default(), rect, FrameCx::root());
+        parts
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, (control, d))| {
+                let node = frame.node(sample_id(i))?;
+                let el::Name::Text(label) = node.label.as_ref()? else {
+                    return None;
+                };
+                let name = match control {
+                    DateControl::Previous => "Previous",
+                    DateControl::Next => "Next",
+                    DateControl::Day(_) => {
+                        ["EarlierTuesday", "EarlierWednesday", "Tuesday", "Today"][d]
+                    }
+                };
+                Some(Part::button(name, node.rect, label.clone()))
+            })
+            .collect()
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let (tree, _) = Self::tree(story, pointed);
+        let frame = tree.layout(
+            canvas.engine,
+            &mut Default::default(),
+            rect,
+            FrameCx::root(),
+        );
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        let (_, parts) = Self::tree(story, Pointed::default());
+        let Some((control, d)) = parts.get(part) else {
+            return false;
+        };
+        story.held.chosen = Some(*d);
+        if let DateControl::Day(date) = control {
+            story.held.note = Some(date.to_string());
+        } else {
+            story.set_cursor(0);
+        }
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        story.held.note.clone()
+    }
+}
+
 pub(super) struct SmallChatStory;
 
 pub(crate) struct ChatCache {

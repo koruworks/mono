@@ -89,6 +89,11 @@ impl QueueView {
     }
     fn move_focus(&mut self, key: Id, a: Action) {
         self.focus = Some(a);
+        if let Action::History(history::Move::Pick(koru_ui::date_grid::Control::Day(d))) = a
+            && let Some(h) = &mut self.history
+        {
+            h.calendar = Some(d);
+        }
         if let Some((_, offset)) = self.frame.as_ref().and_then(|f| f.reveal(key)) {
             self.scroll = offset.max(0.);
         }
@@ -162,6 +167,16 @@ impl QueueView {
     }
     pub(super) fn paint(&mut self, scene: &mut Scene, root: Affine, l: Lang) {
         let (mut tree, mut f) = self.layout(l);
+        // A returned history row, or the day reached with a month key,
+        // may be outside a short viewport. Reveal once after navigation.
+        if self.history.is_some()
+            && self.frame.is_none()
+            && let Some(a) = self.focus
+            && let Some((_, offset)) = f.reveal(self.key_for(a))
+        {
+            self.scroll = offset;
+            (tree, f) = self.layout(l);
+        }
         if let Some((id, y)) = self.anchor
             && !self.reading
             && !self.dirty
@@ -204,6 +219,29 @@ impl View for QueueView {
                 .key(&mut self.engine, key, text, mods);
             if matches!(handled, koru_ui::text_field::Typed::Handled) {
                 self.input_changed(i);
+                return true;
+            }
+        }
+        if let Some(h) = &self.history {
+            if matches!(key, Input::Named(NamedKey::Escape)) {
+                return self.navigate(history::Move::Back);
+            }
+            if let Input::Named(
+                n @ (NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::ArrowUp
+                | NamedKey::ArrowDown
+                | NamedKey::PageUp
+                | NamedKey::PageDown),
+            ) = key
+                && h.calendar.is_some()
+            {
+                if let Some(day) = h
+                    .grid(&self.zone)
+                    .and_then(|g| g.navigation(*n, crate::format::lang().is_rtl()))
+                {
+                    self.calendar_focus(day);
+                }
                 return true;
             }
         }

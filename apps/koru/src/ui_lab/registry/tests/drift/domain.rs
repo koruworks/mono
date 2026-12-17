@@ -101,6 +101,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/footer.rs"),
     ),
     (
+        "crates/koru-ai-ui/src/importance.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/importance.rs"),
+    ),
+    (
         "crates/koru-ai-ui/src/layout_cache.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/layout_cache.rs"),
     ),
@@ -1794,6 +1798,7 @@ pub(super) const CRATES: &[Crate] = &[
                 "managed_review",
                 Module::Records(&["C-AI-COMPOSER", "C-AI-WAITING-ROW"]),
             ),
+            ("importance", Module::Records(&["C-AI-IMPORTANCE"])),
             (
                 "managed_save",
                 Module::Excluded(

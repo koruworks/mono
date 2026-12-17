@@ -125,6 +125,14 @@ impl Clock {
             stamp,
             supports_queue,
             supports_threads: capabilities.iter().any(|name| name == THREADS_CAPABILITY),
+            features: Features {
+                importance: capabilities
+                    .iter()
+                    .any(|name| name == koru_ai_core::bots::IMPORTANCE_CAPABILITY),
+                history: capabilities
+                    .iter()
+                    .any(|name| name == koru_ai_core::bots::HISTORY_CAPABILITY),
+            },
         })
     }
 }
@@ -282,6 +290,7 @@ impl Reader for Gateway {
                 None
             };
             Ok(Snapshot {
+                features: clock.features,
                 bots,
                 activity,
                 rooms,

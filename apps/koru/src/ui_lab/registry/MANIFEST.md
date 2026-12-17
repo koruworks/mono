@@ -58,6 +58,8 @@ column offers, and the option sets the symbol takes. Its Windows cell is
 | `C-BUTTON-GROUP/cluster` | Button group | `koru_ui::button_group::ButtonGroup`: the caption's three, the button pressed last; disabled |
 | `C-SPLIT-BUTTON/split` | Split button | `koru_ui::split_button::SplitButton`: tone, disabled action; each half's presses |
 | `C-COPY/confirm` | Copy affordance | `koru_ui::copy_affordance::CopyAffordance`: the icon confirms; what it would have copied |
+| `C-AI-IMPORTANCE/levels` | Routine importance | `koru_ai_ui::importance::option` as a form or compact menu |
+| `C-DATE-GRID/available` | Date grid | `koru_ui::date_grid::Calendar::elements` with two separated months |
 | `C-AI-SMALL-CHAT/chat` | Small chat | `koru_ai_ui::small_chat::KoruSmallChat::paint` with desktop or page controls and an optional approval |
 
 The text input's story drives three of `InputStyle`'s four constructors;
@@ -246,12 +248,12 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 405 |
-| domain crate lib.rs modules | 306 |
-| domain crate lib.rs public modules | 130 |
+| domain crate source files | 406 |
+| domain crate lib.rs modules | 307 |
+| domain crate lib.rs public modules | 131 |
 | domain crate modules excluded | 102 |
 | app crates baselined | 5 |
-| app source files | 405 |
+| app source files | 407 |
 | app files baselined | 24 |
 | app modules classified | 319 |
 | app modules excluded | 177 |
@@ -263,38 +265,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 340 |
+| records | 341 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 189 |
-| records: domain crates | 116 |
+| records: application compositions | 190 |
+| records: domain crates | 117 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 59 |
+| kind: domain composition | 60 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2508 |
-| symbols with typed recipes | 23 |
+| symbols | 2519 |
+| symbols with typed recipes | 25 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
-| disposition: story exists | 22 |
-| disposition: no story yet | 196 |
+| disposition: story exists | 24 |
+| disposition: no story yet | 195 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
-| symbol story: available | 22 |
+| symbol story: available | 24 |
 | symbol story: no story yet | 452 |
-| symbol story: nonvisual | 1736 |
+| symbol story: nonvisual | 1745 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2456 |
+| A2UI: not supported | 2467 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -303,11 +305,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 22 | 271 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 291 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 291 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 198 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 214 | 37 | 6 | 1 |
+| Windows | 24 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 292 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 292 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 199 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 215 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -2217,6 +2219,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-AI-NEW-DIVIDER` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-WAITING-ROW` | unavailable | unavailable | the shared desktop queue has no mobile adapter |
+| `C-AI-IMPORTANCE` | unavailable | unavailable | Routine queue order has no mobile adapter |
 | `C-AI-SMALL-CHAT` | unavailable | unavailable | The desktop bubble and page overlay have no mobile host |
 | `C-AI-COMPOSER-DOCUMENT` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER-PLUS-MENU` | unavailable | unavailable | no AI chat in either phone's UI source |
@@ -2741,3 +2744,18 @@ The fixture never sends, subscribes to a workspace or opens a window.
 Receipt, scope, draft and stale-action cases live beside the queue.
 Windows has the gallery, macOS and Linux share the sources and need
 native verification. Neither phone has the host.
+
+## Routine importance and queue history
+
+`C-AI-IMPORTANCE/levels` uses the same `Importance option` elements as
+the Routine form and card menu. Size switches between the full and compact
+variants. Press any choice to select its level. In `C-DATE-GRID/available`,
+go back from December to October, across an empty November. Only the
+offered days have press targets. Size changes the available width.
+Reset restores the initial values in both stories. Both run in memory.
+
+The source inventory adds `crates/koru-ai-ui/src/importance.rs`, the
+history state in `apps/koru/src/bots/queue/history.rs` and its elements
+in `apps/koru/src/bots/queue/elements/history_view.rs`.
+Windows has the Lab stories. Linux and macOS share source and need native
+verification. Neither phone has an adapter. No new A2UI declaration.

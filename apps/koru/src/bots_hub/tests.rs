@@ -1,6 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+
+#[test]
+fn independently_advertised_queue_features_are_part_of_the_clock() {
+    let boot = Uuid::new_v4().to_string();
+    let queue = koru_api_client::QUEUE_CAPABILITY.to_owned();
+    let old = Clock::decode(Some(&boot), Some(1), std::slice::from_ref(&queue)).unwrap();
+    assert_eq!(old.features, Features::default());
+    let importance = Clock::decode(
+        Some(&boot),
+        Some(1),
+        &[
+            queue.clone(),
+            koru_ai_core::bots::IMPORTANCE_CAPABILITY.into(),
+        ],
+    )
+    .unwrap();
+    assert!(importance.features.importance && !importance.features.history);
+    let history = Clock::decode(
+        Some(&boot),
+        Some(1),
+        &[queue, koru_ai_core::bots::HISTORY_CAPABILITY.into()],
+    )
+    .unwrap();
+    assert!(history.features.history && !history.features.importance);
+    assert_ne!(importance, history);
+}
 use queue::*;
 
 const A: Option<Uuid> = Some(Uuid::from_u128(1));
@@ -136,6 +162,7 @@ impl Reader for Service {
         Ok(Snapshot {
             room_replies: vec![],
             rooms: vec![],
+            features: Default::default(),
             bots: Vec::new(),
             creations: Listing::all(Vec::new()),
             activity: BotActivityPage {
@@ -200,6 +227,7 @@ impl Fixture {
         };
         let mut service = Service {
             clock: Clock {
+                features: Default::default(),
                 stamp: None,
                 supports_queue: true,
                 supports_threads: true,
@@ -408,6 +436,7 @@ fn older_service_can_list_but_cannot_report_an_empty_queue() {
     let list = f.list();
     for stamp in [None, f.service.clock.stamp] {
         f.service.clock = Clock {
+            features: Default::default(),
             stamp,
             supports_queue: false,
             supports_threads: false,

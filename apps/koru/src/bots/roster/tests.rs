@@ -55,6 +55,7 @@ fn shared_roster_shows_restart_dims_cached_rows_and_retires_denied_snapshots() {
     let snapshot = std::sync::Arc::new(crate::bots_hub::Snapshot {
         room_replies: vec![],
         rooms: vec![],
+        features: Default::default(),
         bots: vec![bot(BotId::mint(), home, "fixture", true)],
         activity: koru_ai_core::bots::BotActivityPage {
             entries: vec![],
@@ -2485,6 +2486,7 @@ fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
     let snapshot = crate::bots_hub::Snapshot {
         room_replies: vec![],
         rooms: vec![],
+        features: Default::default(),
         bots: vec![bot(id, home, "Growth", false)],
         creations: Listing::all(vec![]),
         activity: koru_ai_core::bots::BotActivityPage {
@@ -2547,6 +2549,7 @@ impl BotsRoster {
         }));
         self.receive_snapshot(Update {
             snapshot: Some(std::sync::Arc::new(crate::bots_hub::Snapshot {
+                features: Default::default(),
                 room_replies,
                 rooms,
                 bots,

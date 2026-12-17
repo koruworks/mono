@@ -479,6 +479,116 @@ fn routine_control_access_edit_is_unavailable_while_on_and_says_why() {
 }
 
 #[test]
+fn routine_level_form_accessibility_and_an_independent_retry() {
+    use crate::mainview::delegate::{Hit, Phase};
+    use koru_ai_core::bots::queue::Level;
+    use koru_api_client::bot_routines as wire;
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let mut row = routine("Morning", true, RoutineNextObservation::OwnerLocal {});
+    let id = row.schedule_id;
+    let listed = listing(&bot, vec![row.clone()]);
+    let (commands, tx) = setup(&mut v, &bot, listed.clone());
+    assert!(v.bot_context_action(details_key(id)));
+    let (seq, ..) = detail_request(&mut v, &commands);
+    let mut detail = detail_page(&bot, &listed, id);
+    detail.objective = Some("Summarize the morning".into());
+    detail.importance = Level::Low;
+    detail_answer(&mut v, &tx, &bot, seq, id, Ok(detail));
+    assert!(v.bot_context_action(EDIT_TIMING));
+    let modal = v.delegation.as_mut().unwrap();
+    assert!(!modal.controls().contains(&Hit::Importance(Level::Low)));
+    let host = modal.routine_creation.as_mut().unwrap();
+    assert_eq!(host.importance, Level::Low);
+    assert!(host.set_support(true));
+    let options =
+        crate::bots::view::routine_modal::form::published(&mut v.engine, modal, v.viewport);
+    let low = options
+        .iter()
+        .find(|o| o.hit == Hit::Importance(Level::Low))
+        .unwrap();
+    assert_eq!(low.selected, Some(true));
+    assert!(low.label.contains("Last in your queue"));
+    assert!(modal.controls().contains(&Hit::Importance(Level::High)));
+    modal.activate_with_engine(&mut v.engine, Hit::Importance(Level::High));
+    modal.schedule_name.set_text(&mut v.engine, "New morning");
+    let chord = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    assert!(v.delegation_key(&InputKey::Named(NamedKey::Enter), None, chord));
+    let mut level = None;
+    let mut definition = None;
+    for cmd in commands.try_iter() {
+        match cmd {
+            Command::RoutineControl { seq, .. } => definition = Some(seq),
+            Command::CreateRoutine {
+                request, command, ..
+            } => {
+                assert!(
+                    matches!(*command,wire::Command::SetImportance{routine,level:Level::High,..} if routine==id.as_uuid())
+                );
+                level = Some(request);
+            }
+            _ => {}
+        }
+    }
+    reply(
+        &mut v,
+        &tx,
+        &bot,
+        definition.unwrap(),
+        id,
+        Ok(confirmed(id, BotRoutineControlAction::Edit, true)),
+    );
+    assert!(!v.maintain_routine_timing());
+    tx.send(Answer::CreatedRoutine {
+        bot: bot.id,
+        request: level.unwrap(),
+        result: Err(Refusal::code("invalid_request")),
+    })
+    .unwrap();
+    held(&mut v).shown_pass(None);
+    assert!(v.maintain_routine_timing());
+    let modal = v.delegation.as_ref().unwrap();
+    assert_eq!(
+        modal.phase,
+        Phase::Editing {
+            problem: Some(koru_i18n::Key::ImportanceRejected)
+        }
+    );
+    assert_eq!(
+        modal.routine_creation.as_ref().unwrap().importance,
+        Level::High
+    );
+    assert!(v.delegation_key(&InputKey::Named(NamedKey::Enter), None, chord));
+    let mut retry = None;
+    for cmd in commands.try_iter() {
+        match cmd {
+            Command::RoutineControl { .. } => panic!("the confirmed definition was repeated"),
+            Command::CreateRoutine { request, .. } => retry = Some(request),
+            _ => {}
+        }
+    }
+    let request = retry.unwrap();
+    row.importance = Level::High;
+    tx.send(Answer::CreatedRoutine {
+        bot: bot.id,
+        request,
+        result: Ok(wire::Response::ImportanceSet {
+            request,
+            item: row,
+            replayed: false,
+        }),
+    })
+    .unwrap();
+    held(&mut v).shown_pass(None);
+    assert!(v.maintain_routine_timing());
+    assert!(v.delegation.is_none());
+}
+
+#[test]
 fn routine_control_edit_timing_saves_name_and_time_in_one_command() {
     use crate::mainview::delegate::{Hit, Phase};
     let (mut v, _w) = on_document();

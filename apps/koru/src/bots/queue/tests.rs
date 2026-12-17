@@ -8,6 +8,8 @@ use thread::{Command as T, Response as TR};
 use vello::{Scene, kurbo::Affine};
 use worker::Service;
 
+mod history_cases;
+
 fn uuid(n: u128) -> Uuid {
     Uuid::from_u128(n)
 }
@@ -124,6 +126,7 @@ fn view(n: u64) -> QueueView {
     let snapshot = Snapshot {
         room_replies: vec![],
         rooms: vec![],
+        features: Default::default(),
         bots: vec![
             bot(BotId::from_uuid(uuid(1)), scope.workspace, "Other", false),
             other,
@@ -275,6 +278,7 @@ impl Pages {
         v.snapshot = Some(Arc::new(Snapshot {
             room_replies: vec![],
             rooms: vec![],
+            features: Default::default(),
             bots: s.bots.clone(),
             activity: s.activity.clone(),
             creations: Listing::all(vec![]),

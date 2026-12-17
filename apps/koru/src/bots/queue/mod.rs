@@ -5,6 +5,7 @@
 //! belongs to an exact card opening and may outlive it.
 mod actions;
 mod elements;
+mod history;
 pub(crate) mod small;
 #[cfg(test)]
 mod tests;
@@ -224,11 +225,17 @@ pub(crate) enum Target {
     Edit(BotId, Uuid, String),
     Metrics(Uuid),
     Thread(super::roster::RosterBot, ChatId),
+    Room(ChatId),
     Document(Uuid),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    ViewHistory,
+    Return,
+    History(history::Move),
+    Importance,
+    SetImportance(Level),
     Filter(Option<Filter>),
     Overflow,
     Start,
@@ -266,6 +273,7 @@ enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Importance,
     Chips,
     Bot(Uuid),
     Row(CardId),
@@ -273,6 +281,7 @@ enum Menu {
 }
 
 pub(crate) struct QueueView {
+    history: Option<history::History>,
     owner: Uuid,
     zone: koru_time_zone::SystemZone,
     frozen: Option<(u64, Vec<RoutineCount>, Option<Clear>)>,
@@ -344,6 +353,7 @@ impl QueueView {
     ) -> Self {
         let session = sessions.get(scope);
         Self {
+            history: None,
             owner: Uuid::new_v4(),
             zone,
             frozen: None,
@@ -442,6 +452,7 @@ impl QueueView {
             self.listener = None;
             self.deadline = None;
             if scope.is_none() {
+                self.history = None;
                 self.snapshot = None;
                 self.current = None;
                 self.rows = None;
@@ -465,6 +476,16 @@ impl QueueView {
         self.epoch += 1;
         self.dirty = true;
         self.reset_controls();
+    }
+
+    fn supports_importance(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|s| s.features.importance)
+    }
+
+    fn supports_history(&self) -> bool {
+        self.attached.is_none() && self.snapshot.as_ref().is_some_and(|s| s.features.history)
     }
 
     fn stamp(&self) -> Option<Stamp> {
@@ -529,6 +550,7 @@ impl QueueView {
             Fault::Problem(problem) => {
                 self.problem = Some(problem);
                 if matches!(problem, Problem::Denied | Problem::Update) {
+                    self.history = None;
                     self.current = None;
                     self.inputs.clear();
                     self.rows = None;
@@ -579,17 +601,45 @@ impl QueueView {
                 self.epoch += 1;
                 self.fail(Fault::Problem(problem));
             } else {
-                self.capture_anchor();
+                if !self.supports_history() {
+                    self.history = None;
+                }
+                if let Some(history) = &mut self.history {
+                    history.refresh();
+                    self.opening += 1;
+                } else {
+                    self.capture_anchor();
+                    if self.supports_importance() {
+                        // Rebase on page one. The worker follows cursors from
+                        // this revision only, including when page two was in flight.
+                        self.first = 0;
+                    }
+                    if self.menu == Some(Menu::Importance) && !self.supports_importance() {
+                        self.menu = None;
+                    }
+                }
                 self.invalidate_read();
             }
+        }
+        if let Some(history) = &mut self.history
+            && history.rollover(&self.zone)
+        {
+            self.opening += 1;
+            self.invalidate_read();
         }
         self.drain_replies();
         if self.dirty
             && !self.reading
             && self.problem.is_none()
-            && let Some(read) = self.request()
+            && let Some(job) = if let Some(history) = &self.history {
+                self.stamp().map(|stamp| {
+                    Job::History(history.ask(self.scope, self.epoch, stamp, &self.zone))
+                })
+            } else {
+                self.request().map(Job::Read)
+            }
         {
-            if self.send(Job::Read(read)) {
+            if self.send(job) {
                 self.dirty = false;
                 self.reading = true;
             } else {
@@ -609,6 +659,17 @@ impl QueueView {
 
     fn receive(&mut self, reply: Reply) {
         match reply {
+            Reply::History(scope, epoch, stamp, result) => {
+                self.reading = false;
+                if scope != self.scope || self.epoch != epoch || self.stamp() != Some(stamp) {
+                    return;
+                }
+                match result {
+                    Ok(data) => self.history_received(data),
+                    Err(Fault::Refused) => self.fail(Fault::Problem(Problem::Offline)),
+                    Err(error) => self.fail(error),
+                }
+            }
             Reply::List(scope, epoch, stamp, result) => {
                 self.reading = false;
                 if scope != self.scope || self.epoch != epoch || self.stamp() != Some(stamp) {
@@ -667,6 +728,16 @@ impl QueueView {
                 *prior = chip;
             } else {
                 self.chips.push(chip);
+            }
+        }
+        if let Some(current) = &mut self.current
+            && let Some(level) = answer.levels.get(&current.id())
+        {
+            current.card.address.order.level = *level;
+        }
+        for (id, (card, _)) in &mut self.session.borrow_mut().drafts {
+            if let Some(level) = answer.levels.get(id) {
+                card.card.address.order.level = *level;
             }
         }
         for id in answer.missing {

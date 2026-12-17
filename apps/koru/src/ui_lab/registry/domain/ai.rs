@@ -30,6 +30,34 @@ const TOOL_OUTPUT: &str = "crates/koru-ai-ui/src/tool_output.rs";
 pub(super) const RECORDS: &[Entry] = &[
     storied(
         record(
+            "C-AI-IMPORTANCE",
+            "KoruImportanceOption",
+            Key::ImportanceName,
+            Key::ImportancePrompt,
+            Family::Compositions,
+            Kind::DomainComposition,
+            None,
+            &[],
+            source(
+                OWNER,
+                "koru_ai_ui::importance",
+                "crates/koru-ai-ui/src/importance.rs",
+            ),
+            DESKTOP_NOT_ON_PHONES,
+            &[
+                support("koru_ai_ui::importance::label"),
+                support("koru_ai_ui::importance::LEVELS"),
+            ],
+        ),
+        &[staged(
+            "koru_ai_ui::importance::option",
+            &[Control::Size],
+            &[],
+            IMPORTANCE_STORY,
+        )],
+    ),
+    storied(
+        record(
             "C-AI-SMALL-CHAT",
             "KoruSmallChat",
             Key::SmallChatName,
