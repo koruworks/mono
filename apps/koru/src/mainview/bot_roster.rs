@@ -7,11 +7,16 @@ use koru_chats_ui::inbox::ChatCommand;
 
 impl MainView {
     pub(super) fn open_inbox_menu(&mut self, subject: MenuSubject, at: (f32, f32)) -> bool {
-        let items = ChatCommand::menu(false)
+        let mut items: Vec<_> = ChatCommand::menu(false)
             .iter()
             .copied()
             .map(MenuAction::Inbox)
             .collect();
+        if let MenuSubject::BotChat { bot, .. } = &subject
+            && let Some(word) = self.explore.bots().float_action(*bot)
+        {
+            items.push(MenuAction::FloatChat(word));
+        }
         self.open_subject_menu(subject, items, at)
     }
     pub(super) fn window_commands(&self) -> Vec<MenuAction> {
@@ -35,6 +40,16 @@ impl MainView {
         bot: Option<BotId>,
         action: MenuAction,
     ) -> bool {
+        if let Some(id) = bot
+            && let MenuAction::FloatChat(word) = action
+        {
+            return self
+                .explore
+                .bots()
+                .row(id)
+                .is_some_and(|row| self.explore.bots().visible_bot(row))
+                && self.explore.bots_mut().request_float(id, word, None);
+        }
         if bot.is_none()
             && let MenuAction::FloatChat(word) = action
         {
@@ -186,6 +201,9 @@ impl MainView {
                 if !archived {
                     items.insert(0, MenuAction::Divider);
                     items.insert(0, MenuAction::Inbox(ChatCommand::Find));
+                    if let Some(word) = self.explore.bots().float_action(bot) {
+                        items.insert(1, MenuAction::FloatChat(word));
+                    }
                 }
                 items
             } else {

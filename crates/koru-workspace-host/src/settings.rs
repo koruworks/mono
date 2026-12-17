@@ -951,6 +951,8 @@ pub struct Settings {
     /// Explicit workspace choices override the last choice for new workspaces.
     pub floating_enabled: std::collections::BTreeMap<WorkspaceId, bool>,
     pub floating_default: bool,
+    /// Membership is independent of position. Docking retains the last place.
+    pub floating_items: std::collections::BTreeSet<FloatingWindow>,
     /// Inner (client) size in logical pixels.
     pub size: (f32, f32),
     /// Whether the window was maximised. Kept separately from `pos`/`size`,
@@ -1598,6 +1600,7 @@ impl Default for Settings {
             floating_places: Default::default(),
             floating_enabled: Default::default(),
             floating_default: false,
+            floating_items: Default::default(),
             workspace: None,
             size: DEFAULT_WINDOW_SIZE,
             maximized: false,
@@ -2091,6 +2094,8 @@ impl Settings {
         self.floating_places
             .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
         self.floating_enabled.retain(|id, _| remaining.contains(id));
+        self.floating_items
+            .retain(|item| item.workspace().is_none_or(|id| remaining.contains(&id)));
         self.sessions.retain(|(id, _, _)| remaining.contains(id));
         self.collapsed.retain(|(id, _)| remaining.contains(id));
         self.collapsed_lists
@@ -2476,6 +2481,18 @@ impl Settings {
             let value = value.trim();
             match key.trim() {
                 "floating_default" => s.floating_default = value == "1",
+                "floating_item" => {
+                    if let Some((scope, id)) = value.split_once(',')
+                        && let Some(workspace) = WorkspaceId::parse(scope)
+                        && let Ok(id) = uuid::Uuid::parse_str(id)
+                        && !id.is_nil()
+                    {
+                        s.floating_items.insert(FloatingWindow::Item {
+                            workspace: Some(workspace),
+                            id,
+                        });
+                    }
+                }
                 "floating_enabled" => {
                     if let Some((workspace, on @ ("0" | "1"))) = value.split_once(',')
                         && let Ok(id) = uuid::Uuid::parse_str(workspace)
@@ -2971,6 +2988,19 @@ impl Settings {
                 id.as_uuid(),
                 u8::from(*on)
             ));
+        }
+        for item in &self.floating_items {
+            if let FloatingWindow::Item {
+                workspace: Some(workspace),
+                id,
+            } = item
+            {
+                out.push_str(&format!(
+                    "floating_item={},{}\n",
+                    workspace.to_storage(),
+                    id
+                ));
+            }
         }
         self.write_floating_places(&mut out);
         // When each workspace was last opened here.

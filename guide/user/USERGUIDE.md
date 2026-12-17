@@ -7277,6 +7277,28 @@ unaddressed message. If the Bots pause after four handoffs, open
 **All threads**. There’s one card for the Room under the lead.
 Choose **Continue 4 more rounds** or **Stop here**.
 
+#### Keep one Bot in its own bubble
+
+On Windows, hover over a Bot in Chats and click the pop-out icon.
+You can also choose **Float on its own** from the Bot’s menu or drag
+its row out of the window and release it on the desktop. Dragging
+onto a pane inside Koru still opens the Bot in that pane.
+
+Click the Bot’s face to open its chat. You can float several Bots.
+Each row says **Floating on its own**. To put one back, choose
+**Put back with the others** from the face or row menu, or drop the
+face onto the shared Bots bubble.
+
+Each face counts its own cards. The shared bubble counts the rest.
+A paused Room counts once, on its lead. If the lead is archived or
+the Room has no lead, the shared bubble counts the pause. **All
+threads** always shows the full list.
+
+A Bot’s bubble stays with its workspace. Switch back to see it in
+the same place. If you hide it until a card or reply arrives, only
+new work for that Bot brings it back. Koru checks for arrivals when
+you return. Quitting Koru ends a temporary hide.
+
 #### Review what needs you
 
 Choose **All threads** at the top of Chats. The number beside **Needs you**

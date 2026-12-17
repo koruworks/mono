@@ -177,6 +177,7 @@ impl Host for Manager {
         workspace: koru_core::WorkspaceId,
         profile: koru_core::ProfileId,
         companion: bool,
+        item: Option<uuid::Uuid>,
     ) -> Option<ManagerView> {
         if !bots::shown() || !koru_window::non_activating::is_supported() {
             return None;
@@ -187,9 +188,17 @@ impl Host for Manager {
             workspace: koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid()),
         };
         Some(if companion {
-            ManagerView::Chats(Box::new(mainview::chats_window::Chats::compact(scope)))
+            let mut chat = mainview::chats_window::Chats::compact(scope);
+            if let Some(id) = item {
+                chat.attach_item(id);
+            }
+            ManagerView::Chats(Box::new(chat))
         } else {
-            ManagerView::Bubble(Box::new(bubble::Bubble::new(scope)))
+            let mut icon = bubble::Bubble::new(scope);
+            if let Some(id) = item {
+                icon.attach_item(id);
+            }
+            ManagerView::Bubble(Box::new(icon))
         })
     }
 

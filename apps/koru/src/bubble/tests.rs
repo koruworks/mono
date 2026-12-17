@@ -36,6 +36,33 @@ impl Bubble {
             self.painted = self.snapshot.clone();
         }
     }
+    pub(crate) fn assert_split(&self, count: u64, read_only: bool) {
+        let number =
+            koru_i18n::time::LocaleFormat::for_system(Some(crate::format::lang().tag()), None)
+                .whole_number_input(count as u32);
+        assert_eq!(self.icon.count, (count > 0).then_some(number));
+        assert_eq!(self.icon.read_only_badge, read_only);
+        assert_eq!(self.icon.face.is_some(), self.item.is_some());
+    }
+    pub(crate) fn park_fixture(&mut self, away: bool) {
+        assert!(self.switch_item(away));
+        assert!(!self.visible_after_restore());
+        assert!(self.snapshot.is_none() && self.icon.face.is_none() && self.icon.count.is_none());
+    }
+    pub(crate) fn idle_fixture(&mut self) {
+        self.background_maintain(self.due, false);
+    }
+    pub(crate) fn snapshot_fixture(&self) -> &Arc<Snapshot> {
+        self.snapshot.as_ref().unwrap()
+    }
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.workspace.capacity()
+            + self.label.capacity()
+            + self.peers.capacity() * size_of::<uuid::Uuid>()
+            + self.icon.face.as_ref().map_or(0, |(_, n)| n.capacity())
+            + self.icon.count.as_ref().map_or(0, String::capacity)
+    }
     pub(crate) fn assert_reply_dot(&self, thread: u128, position: u64) {
         assert_eq!(
             self.reply,

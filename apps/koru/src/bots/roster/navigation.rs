@@ -14,6 +14,8 @@ pub(super) struct Navigation {
     pub drag: Option<Drag>,
     pub unread: HashSet<BotId>,
     pub current: Option<ChatId>,
+    floating: Vec<uuid::Uuid>,
+    float_request: Option<(BotId, Words, Option<(i32, i32)>)>,
 }
 
 pub(super) struct Drag {
@@ -23,11 +25,122 @@ pub(super) struct Drag {
     armed: bool,
 }
 
+pub(crate) fn float_key(bot: BotId, on: bool) -> Key {
+    Key::model(
+        bot.as_uuid().as_u128(),
+        if on { "bot-put-back" } else { "bot-float" },
+    )
+}
 pub(crate) fn more_key(bot: BotId) -> Key {
     Key::model(bot.as_uuid().as_u128(), "bot-more")
 }
 
 impl BotsRoster {
+    pub(crate) fn set_floating(&mut self, ids: &[uuid::Uuid]) -> bool {
+        if self.navigation.floating == ids {
+            return false;
+        }
+        self.navigation.floating = ids.to_vec();
+        true
+    }
+    pub(crate) fn floating(&self, bot: BotId) -> bool {
+        self.navigation.floating.contains(&bot.as_uuid())
+    }
+    pub(crate) fn float_action(&self, bot: BotId) -> Option<Words> {
+        let row = self.row(bot)?;
+        (koru_window::non_activating::is_supported()
+            && self.workspace == Some(row.home)
+            && !self.writes_blocked()
+            && !row.archived)
+            .then(|| {
+                if self.floating(bot) {
+                    Words::FloatBotBack
+                } else {
+                    Words::SmallChatFloat
+                }
+            })
+    }
+    pub(crate) fn float_label(&self, bot: &RosterBot) -> String {
+        if self.floating(bot.id) {
+            t(self.lang, Words::FloatBotBack).to_owned()
+        } else {
+            koru_i18n::fill(t(self.lang, Words::FloatBotName), &[&bot.name])
+        }
+    }
+    pub(crate) fn request_float(
+        &mut self,
+        bot: BotId,
+        action: Words,
+        at: Option<(i32, i32)>,
+    ) -> bool {
+        if self.float_action(bot) != Some(action) {
+            return false;
+        }
+        self.navigation.float_request = Some((bot, action, at));
+        true
+    }
+    pub(crate) fn take_float(&mut self) -> Option<koru_workspace_host::FloatCommand> {
+        use koru_workspace_host::{FloatCommand, ItemAction};
+        let (bot, word, at) = self.navigation.float_request.take()?;
+        if self.float_action(bot) != Some(word) {
+            return None;
+        }
+        let workspace = koru_core::WorkspaceId::from_uuid(self.workspace?.as_uuid());
+        let action = if word == Words::FloatBotBack {
+            ItemAction::Dock
+        } else {
+            ItemAction::Pin(at)
+        };
+        Some(FloatCommand::Item {
+            workspace,
+            id: bot.as_uuid(),
+            action,
+        })
+    }
+    pub(crate) fn drop_outside(&mut self, (x, y): (f32, f32), viewport: (f32, f32)) -> bool {
+        let Some(bot) = self.carried_bot() else {
+            return false;
+        };
+        if x >= 0. && y >= 0. && x < viewport.0 && y < viewport.1 {
+            return false;
+        }
+        self.cancel_drag();
+        self.request_float(
+            bot,
+            Words::SmallChatFloat,
+            Some((x.round() as i32, y.round() as i32)),
+        )
+    }
+    pub(super) fn float_button(&self, bot: &RosterBot) -> Option<El> {
+        self.float_action(bot.id)?;
+        let on = self.floating(bot.id);
+        if !on && self.hover != Some(bot.id) {
+            return None;
+        }
+        Some(
+            koru_draw::el::boxed("Float Bot")
+                .id(float_key(bot.id, on))
+                .w(metrics::TRAILING_LANE_W)
+                .h(metrics::NAV_ROW_MIN)
+                .hit()
+                .states(&BOT_ROW_STATES)
+                .action(Action::Click)
+                .semantics(Role::Button)
+                .name_text(self.float_label(bot))
+                .radius(Radius::S)
+                .child(
+                    icon(
+                        if on {
+                            icons::WINDOW_RESTORE
+                        } else {
+                            icons::POP_OUT
+                        },
+                        IconSize::S,
+                    )
+                    .decorative(),
+                ),
+        )
+    }
     pub(crate) fn set_current_conversation(&mut self, current: Option<(BotId, ChatId)>) -> bool {
         let chat = current.map(|(_, chat)| chat);
         let bot = current
@@ -72,7 +185,12 @@ impl BotsRoster {
             .iter()
             .map(|bot| bot.id)
             .chain(self.archived.iter().map(|bot| bot.id))
-            .find(|bot| key == row_key(*bot) || key == more_key(*bot) || key == archived_key(*bot));
+            .find(|bot| {
+                key == row_key(*bot)
+                    || key == more_key(*bot)
+                    || key == archived_key(*bot)
+                    || key == float_key(*bot, self.floating(*bot))
+            });
         let Some(bot) = bot else {
             return false;
         };
@@ -212,6 +330,8 @@ impl BotsRoster {
     pub(super) fn navigation_workspace_changed(&mut self) {
         self.navigation.drag = None;
         self.navigation.menu = None;
+        self.navigation.floating.clear();
+        self.navigation.float_request = None;
         self.navigation.unread.clear();
         self.navigation.current = None;
     }

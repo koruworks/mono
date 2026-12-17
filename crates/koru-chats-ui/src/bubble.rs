@@ -40,6 +40,9 @@ impl Shape {
 #[derive(Clone, Debug, Default)]
 pub struct Bubble {
     pub count: Option<String>,
+    /// Personal bubbles show their Bot's chosen face even while open.
+    pub face: Option<(u8, String)>,
+    pub read_only_badge: bool,
     pub working: bool,
     pub unread: bool,
     pub stale: bool,
@@ -97,7 +100,7 @@ impl Leaf for Bubble {
         root: Affine,
         engine: &mut TextEngine,
         at: Rect,
-        _: &FrameCx,
+        cx: &FrameCx,
         _: ElState,
     ) {
         let root = root * Affine::translate((at.x as f64, at.y as f64));
@@ -108,36 +111,52 @@ impl Leaf for Bubble {
         } = self.shape((at.w, at.h));
         let p = theme::p();
         let mut panel = scene::Panel::popover(radius);
-        if self.open {
+        if self.open && self.face.is_none() {
             panel.fill = p.text;
         }
-        if self.hover {
+        if self.hover || self.open {
             panel.border = Some(p.text);
         }
         scene::floating_panel(scene, root, body.x, body.y, body.w, body.h, &panel);
-        let glyph = engine.icon_layout(
-            if self.open {
-                icons::WINDOW_CLOSE
-            } else {
-                icons::ROBOT
-            },
-            body.w * 0.46,
-        );
-        let (x, y) = body.centre();
-        scene::draw_layout(
-            scene,
-            root,
-            &glyph,
-            x - glyph.width() / 2.,
-            y - glyph.height() / 2.,
-            Some(if self.open {
-                p.panel_bg
-            } else if self.stale {
-                p.text_dim
-            } else {
-                p.text
-            }),
-        );
+        if let Some((face, name)) = &self.face {
+            let inset = if self.open || self.hover { 2. } else { 0. };
+            koru_draw::face::Face::new(*face, name).draw_in(
+                scene,
+                root,
+                engine,
+                Rect::new(
+                    body.x + inset,
+                    body.y + inset,
+                    body.w - 2. * inset,
+                    body.h - 2. * inset,
+                ),
+                cx.palette(),
+            );
+        } else {
+            let glyph = engine.icon_layout(
+                if self.open {
+                    icons::WINDOW_CLOSE
+                } else {
+                    icons::ROBOT
+                },
+                body.w * 0.46,
+            );
+            let (x, y) = body.centre();
+            scene::draw_layout(
+                scene,
+                root,
+                &glyph,
+                x - glyph.width() / 2.,
+                y - glyph.height() / 2.,
+                Some(if self.open {
+                    p.panel_bg
+                } else if self.stale {
+                    p.text_dim
+                } else {
+                    p.text
+                }),
+            );
+        }
         if self.working && !self.open {
             let r = f64::from(body.w / 10.);
             let center = (
@@ -158,7 +177,13 @@ impl Leaf for Bubble {
         }
         if let Some(badge) = badge {
             let mut panel = scene::Panel::popover(badge.h / 2.);
-            panel.fill = if self.stale { p.text_dim } else { p.accent };
+            panel.fill = if self.stale {
+                p.text_dim
+            } else if self.read_only_badge {
+                p.panel_bg
+            } else {
+                p.accent
+            };
             panel.border = Some(p.panel_bg);
             scene::floating_panel(scene, root, badge.x, badge.y, badge.w, badge.h, &panel);
             if let Some(count) = &self.count {
@@ -175,7 +200,11 @@ impl Leaf for Bubble {
                     &text,
                     -text.width() / 2.,
                     -text.height() / 2.,
-                    Some(p.on_accent),
+                    Some(if self.read_only_badge && !self.stale {
+                        p.text
+                    } else {
+                        p.on_accent
+                    }),
                 );
             }
         }

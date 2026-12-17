@@ -290,9 +290,10 @@ impl Chats {
             return self.consent(answer);
         }
         if let Some(m) = self.menu.as_mut() {
+            let enabled = vec![true; m.popup.items().len()];
             match key {
-                Key::Named(NamedKey::ArrowUp) => m.popup.step(&[true, true], -1),
-                Key::Named(NamedKey::ArrowDown) => m.popup.step(&[true, true], 1),
+                Key::Named(NamedKey::ArrowUp) => m.popup.step(&enabled, -1),
+                Key::Named(NamedKey::ArrowDown) => m.popup.step(&enabled, 1),
                 Key::Named(NamedKey::Enter | NamedKey::Space) => {
                     let i = m.popup.hover;
                     return self.choose(i);
@@ -413,6 +414,37 @@ impl View for Chats {
     fn window_family(&self) -> Option<&'static str> {
         (!self.compact).then_some("chats")
     }
+    fn companion_item(&self) -> Option<koru_workspace_host::FloatingWindow> {
+        let (scope, bot) = self.item?;
+        Some(koru_workspace_host::FloatingWindow::Item {
+            workspace: Some(koru_core::WorkspaceId::from_uuid(scope.workspace.as_uuid())),
+            id: bot.as_uuid(),
+        })
+    }
+    fn is_auxiliary(&self) -> bool {
+        // A parked companion exists only for draft recovery and cannot
+        // keep the process alive after the last ordinary window closes.
+        self.item.is_some() && !self.visible_after_restore()
+    }
+    fn visible_after_restore(&self) -> bool {
+        self.item
+            .is_none_or(|(home, _)| self.item_ready && self.scope == Some(home))
+    }
+    fn sync_workspace_float(&mut self, enabled: bool, _: bool, _: bool) -> bool {
+        let Some((home, _)) = self.item else {
+            return false;
+        };
+        let ready = enabled && self.scope == Some(home);
+        std::mem::replace(&mut self.item_ready, ready) != ready
+    }
+    fn sync_floating_items(&mut self, ids: &[uuid::Uuid]) -> bool {
+        if self.scope.is_none() || !self.roster.set_floating(ids) {
+            return false;
+        }
+        self.list_tip.clear();
+        self.refresh_small();
+        true
+    }
     fn floating_companion(&self) -> bool {
         self.compact
     }
@@ -426,7 +458,27 @@ impl View for Chats {
         Some(Box::new(self.pop_out.take()?))
     }
     fn take_float_command(&mut self) -> Option<koru_workspace_host::FloatCommand> {
-        self.compact_command.take()
+        use koru_workspace_host::{FloatCommand, ItemAction};
+        if let Some(cmd) = self.roster.take_float() {
+            return Some(cmd);
+        }
+        let cmd = self.compact_command.take()?;
+        if let Some((home, bot)) = self.item {
+            if self.scope != Some(home) {
+                return None;
+            }
+            let action = match cmd {
+                FloatCommand::Dock => ItemAction::Dock,
+                FloatCommand::CloseCompanion => ItemAction::Close,
+                _ => return Some(cmd),
+            };
+            return Some(FloatCommand::Item {
+                workspace: koru_core::WorkspaceId::from_uuid(home.workspace.as_uuid()),
+                id: bot.as_uuid(),
+                action,
+            });
+        }
+        Some(cmd)
     }
     fn take_window_request(&mut self) -> Option<WindowRequest> {
         self.outgoing.take()
@@ -437,6 +489,7 @@ impl View for Chats {
     fn set_window_focused(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
+            self.list_tip.clear();
             self.menu = None;
             self.capture = None;
         }
@@ -456,11 +509,12 @@ impl View for Chats {
         _: Vec<koru_core::WorkspaceEntry>,
         current: Option<koru_core::WorkspaceId>,
     ) -> bool {
-        self.bind(current.map(|workspace| Scope {
+        let next = current.map(|workspace| Scope {
             owner: self.owner,
             profile: profile.as_uuid(),
             workspace: koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid()),
-        }))
+        });
+        self.bind(next.filter(|s| self.item.is_none_or(|(home, _)| home == *s)))
     }
     fn set_account_state(&mut self, state: koru_agent_wire::AccountState) -> bool {
         let changed = self.owner != state.active_scope
@@ -477,6 +531,9 @@ impl View for Chats {
         self.parked.clear();
         self.sessions = Default::default();
         self.owner = state.active_scope;
+        if let Some((scope, _)) = &mut self.item {
+            scope.owner = self.owner;
+        }
         self.bind(previous.map(|scope| Scope {
             owner: self.owner,
             ..scope
@@ -504,6 +561,7 @@ impl View for Chats {
         [
             self.deadline,
             self.roster.activity_deadline(),
+            self.list_tip.maintenance_deadline(),
             self.body_view().and_then(|v| v.maintenance_deadline()),
         ]
         .into_iter()
@@ -511,7 +569,7 @@ impl View for Chats {
         .min()
     }
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
-        let mut changed = self.tick(ws, now);
+        let mut changed = self.tick(ws, now) | self.list_tip.maintain(now);
         if self.voice.notice.is_some_and(|(_, at)| at <= now) {
             self.voice.notice = None;
             self.layout();
@@ -563,6 +621,7 @@ impl View for Chats {
                 .is_some_and(|v| v.ime(ws, target, event))
     }
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        self.list_tip.clear();
         self.pointer = (x, y);
         if let Some(form) = self.roster.room_form_mut() {
             return form.press(&mut self.engine, x, y);
@@ -649,6 +708,14 @@ impl View for Chats {
         {
             changed |= v.mouse_move(x - body.x, y - body.y);
         }
+        let tip = if zone == Focus::List && self.capture.is_none() {
+            self.roster
+                .rail_tooltip(self.list, self.list.y, x, y)
+                .map(|(id, r, label)| koru_ui::TooltipContent::new(id, r, label).wrapped())
+        } else {
+            None
+        };
+        changed |= self.list_tip.set_hover(tip, Instant::now());
         changed || self.header().contains(x, y)
     }
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
@@ -660,7 +727,9 @@ impl View for Chats {
             return true;
         }
         let handled = match self.capture.take() {
-            Some(Focus::List) => self.roster.mouse_up(),
+            Some(Focus::List) => {
+                self.roster.drop_outside(self.pointer, self.viewport) || self.roster.mouse_up()
+            }
             Some(Focus::Chat) => self.body_view_mut().is_some_and(|v| v.mouse_up(ws)),
             Some(Focus::Pane) => {
                 self.panel.drag = None;
@@ -870,8 +939,16 @@ impl View for Chats {
                 root,
                 &mut self.engine,
                 self.viewport,
-                &[true, true],
+                &vec![true; menu.popup.items().len()],
                 None,
+            );
+        } else if self.roster.room_form().is_none() && (!self.compact || self.on_list()) {
+            self.list_tip.draw(
+                scene,
+                root,
+                &mut self.engine,
+                Rect::new(0., 0., self.viewport.0, self.viewport.1),
+                Instant::now(),
             );
         }
     }

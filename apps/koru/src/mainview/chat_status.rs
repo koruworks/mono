@@ -519,26 +519,40 @@ pub(crate) fn observe_bubble(snapshot: &crate::bots_hub::Snapshot, arrival: Opti
     });
 }
 
-pub(crate) fn bubble_unread(
+#[cfg(test)]
+fn bubble_unread(snapshot: &crate::bots_hub::Snapshot, arrival: Option<(ChatId, u64)>) -> bool {
+    bubble_unread_for(
+        snapshot,
+        arrival,
+        &crate::bots_hub::Groups::SharedExcept(vec![]),
+    )
+}
+pub(crate) fn bubble_unread_for(
     snapshot: &crate::bots_hub::Snapshot,
     arrival: Option<(ChatId, u64)>,
+    groups: &crate::bots_hub::Groups,
 ) -> bool {
     with(|book| {
         arrival.is_some_and(|(thread, position)| book.replies.unread(thread, position))
+            || (groups.includes(None)
+                && snapshot
+                    .room_replies
+                    .iter()
+                    .any(|&(id, position)| book.replies.unread(id, position)))
             || snapshot
-                .room_replies
+                .bots
                 .iter()
-                .any(|&(id, position)| book.replies.unread(id, position))
-            || snapshot.bots.iter().any(|bot| {
-                bot.summary
-                    .as_ref()
-                    .and_then(|s| s.latest.as_ref())
-                    .is_some_and(|m| {
-                        book.book
-                            .mark(bot.main_chat)
-                            .is_some_and(|seen| seen.at_ms < m.at_ms)
-                    })
-            })
+                .filter(|bot| groups.includes(Some(bot.id.as_uuid())))
+                .any(|bot| {
+                    bot.summary
+                        .as_ref()
+                        .and_then(|s| s.latest.as_ref())
+                        .is_some_and(|m| {
+                            book.book
+                                .mark(bot.main_chat)
+                                .is_some_and(|seen| seen.at_ms < m.at_ms)
+                        })
+                })
     })
 }
 

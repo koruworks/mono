@@ -980,6 +980,12 @@ impl ManagerView {
 }
 
 impl View for ManagerView {
+    fn companion_item(&self) -> Option<koru_workspace_host::FloatingWindow> {
+        match self {
+            Self::Chats(v) => v.companion_item(),
+            _ => None,
+        }
+    }
     fn floating_companion(&self) -> bool {
         matches!(self,Self::Chats(view) if view.floating_companion())
     }
@@ -991,6 +997,7 @@ impl View for ManagerView {
     }
     forward_to_the_window! {
         fn take_float_command(&mut self) -> Option<koru_workspace_host::FloatCommand>;
+        fn sync_floating_items(&mut self, ids:&[uuid::Uuid]) -> bool;
         fn sync_workspace_float(&mut self, enabled:bool, open:bool, reveal:bool) -> bool;
     }
     fn window_family(&self) -> Option<&'static str> {
@@ -1211,7 +1218,8 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.is_auxiliary(),
             Self::Bubble(view) => view.is_auxiliary(),
-            Self::Document(_) | Self::Task(_) | Self::Chats(_) => false,
+            Self::Chats(view) => view.is_auxiliary(),
+            Self::Document(_) | Self::Task(_) => false,
         }
     }
 
@@ -1323,7 +1331,8 @@ impl View for ManagerView {
         match self {
             Self::Container(view) => view.visible_after_restore(),
             Self::Bubble(view) => view.visible_after_restore(),
-            Self::Document(_) | Self::Task(_) | Self::Chats(_) => true,
+            Self::Chats(view) => view.visible_after_restore(),
+            Self::Document(_) | Self::Task(_) => true,
         }
     }
 

@@ -133,7 +133,9 @@ impl Chats {
             )
         };
         Header {
-            host: Host::Desktop { can_float: false },
+            host: Host::Desktop {
+                can_float: !room && self.roster.float_action(bot.id) == Some(Words::SmallChatFloat),
+            },
             title,
             bot: bot.name.clone(),
             avatar: bot.avatar,
@@ -273,7 +275,11 @@ impl Chats {
                     node: Some(source.node),
                 }))
             }
-            Some(Request::Header(Control::Float)) | None => false,
+            Some(Request::Header(Control::Float)) => {
+                let bot = s.bot.id;
+                !s.room && self.roster.request_float(bot, Words::SmallChatFloat, None)
+            }
+            None => false,
             Some(Request::Queue(request)) => self.queue_target(Some(request)),
             Some(Request::Chat(request)) => self.handle_chat_request(request),
         }
@@ -299,6 +305,13 @@ impl Chats {
     pub(super) fn close_compact(&mut self) -> bool {
         self.compact_command = Some(FloatCommand::CloseCompanion);
         true
+    }
+    pub(super) fn compact_label(&self, b: Button) -> Words {
+        if b == Button::Dock && self.item.is_some() {
+            Words::FloatBotBack
+        } else {
+            b.label(self.in_queue)
+        }
     }
     pub(super) fn buttons(&self) -> &'static [Button] {
         if !self.compact || self.active.is_some() {
@@ -339,7 +352,7 @@ impl Chats {
                         .focusable()
                         .hit()
                         .semantics(el::Role::Button)
-                        .name_text(t(l, b.label(self.in_queue)))
+                        .name_text(t(l, self.compact_label(b)))
                         .action(el::Action::Click),
                 );
             }

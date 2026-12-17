@@ -876,3 +876,97 @@ fn rail_exposes_float_only_on_passive_hosts_and_refuses_stale_actions() {
     assert!(main.sync_workspace_float(false, false, false));
     assert!(!main.choose_bot_roster_action(None, dock));
 }
+
+#[test]
+fn personal_window_keeps_drafts_independent_and_its_close_addresses_one_bot() {
+    use koru_workspace_host::{FloatCommand, ItemAction};
+    let _theme = crate::tests::lock_theme();
+    let (mut w, mut shared, row) = compact_fixture();
+    let home = shared.scope.unwrap();
+    let mut own = Chats::compact(home);
+    own.attach_item(row.id.as_uuid());
+    own.set_window_focused(true);
+    assert_eq!(own.selected, Some(row.id));
+    assert_ne!(own.companion_item(), shared.companion_item());
+    own.roster.listed_for_test(vec![row.clone()]);
+    for (chat, text) in [(&mut own, "single"), (&mut shared, "shared")] {
+        assert!(chat.open(row.clone(), row.main_chat));
+        render(chat, &w);
+        type_words(chat, &mut w, text);
+    }
+    assert!(!own.is_auxiliary());
+    assert!(own.bind(None));
+    assert!(own.is_auxiliary());
+    assert!(!own.visible_after_restore());
+    assert!(own.active.is_none() && own.small().is_none());
+    assert!(!own.sync_workspace_float(true, true, false));
+    assert!(own.bind(Some(home)));
+    // Even an immediate tray restore waits for the icon's fresh roster.
+    assert!(own.is_auxiliary());
+    assert!(!own.visible_after_restore());
+    assert!(own.sync_workspace_float(true, true, false));
+    assert!(own.visible_after_restore());
+    assert!(!own.is_auxiliary());
+    assert!(own.sync_workspace_float(false, true, false));
+    assert!(!own.visible_after_restore());
+    assert!(own.is_auxiliary());
+    assert!(own.sync_workspace_float(true, true, false));
+    own.roster.listed_for_test(vec![row.clone()]);
+    assert_eq!(own.selected, Some(row.id));
+    assert!(own.open(row.clone(), row.main_chat));
+    render(&mut own, &w);
+    for (chat, text) in [(&own, "single"), (&shared, "shared")] {
+        assert_eq!(
+            chat.small()
+                .unwrap()
+                .view
+                .surface()
+                .composer_text_for_host_test(),
+            text
+        );
+    }
+    assert!(own.close_compact());
+    assert!(
+        matches!(own.take_float_command(),Some(FloatCommand::Item{id,action:ItemAction::Close,..}) if id==row.id.as_uuid())
+    );
+    assert_eq!(shared.active, Some(row.main_chat));
+}
+
+#[test]
+fn personal_menu_from_the_current_chat_and_list_revalidates_a_dock() {
+    use koru_workspace_host::{FloatCommand, ItemAction};
+    let _theme = crate::tests::lock_theme();
+    let (w, mut v, row) = compact_fixture();
+    assert!(v.open(row.clone(), row.main_chat));
+    render(&mut v, &w);
+    assert!(v.current_menu((24., 45.)));
+    let action = |v: &Chats, word| {
+        v.menu
+            .as_ref()
+            .unwrap()
+            .popup
+            .items()
+            .iter()
+            .position(|item| *item == MenuAction::FloatChat(word))
+    };
+    let pin = action(&v, Words::SmallChatFloat);
+    if !koru_window::non_activating::is_supported() {
+        assert!(pin.is_none());
+        return;
+    }
+    assert!(pin.is_some());
+    assert!(v.choose(pin));
+    assert!(
+        matches!(v.take_float_command(),Some(FloatCommand::Item{id,action:ItemAction::Pin(None),..}) if id==row.id.as_uuid())
+    );
+    assert!(v.sync_floating_items(&[row.id.as_uuid()]));
+    assert!(v.back_to_list());
+    render(&mut v, &w);
+    assert!(v.roster.press_key(roster::more_key(row.id)));
+    assert!(v.requests());
+    let back = action(&v, Words::FloatBotBack);
+    assert!(back.is_some());
+    assert!(v.sync_floating_items(&[]));
+    assert!(v.choose(back));
+    assert!(v.take_float_command().is_none());
+}

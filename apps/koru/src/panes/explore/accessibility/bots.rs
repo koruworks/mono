@@ -322,6 +322,23 @@ pub(crate) fn semantics(roster: &BotsRoster, cx: &Context, top: f32) -> Vec<Sema
                     }
                     let bot = roster.row(koru_ai_core::bots::BotId::from_uuid(id))?;
                     let mut work = Vec::new();
+                    let float = crate::bots::roster::float_key(bot.id, roster.floating(bot.id));
+                    if let Some(bounds) = rect_of(float) {
+                        work.push(
+                            SemanticNode::new(
+                                Occurrence::model(
+                                    cx.window,
+                                    cx.view,
+                                    bot.id.as_uuid(),
+                                    ControlPart::new(float.part),
+                                ),
+                                Role::Button,
+                            )
+                            .with_label(roster.float_label(bot))
+                            .with_bounds(bounds)
+                            .with_actions([Action::Click]),
+                        );
+                    }
                     if let Some(bounds) = rect_of(crate::bots::roster::more_key(bot.id)) {
                         work.push(
                             SemanticNode::new(
@@ -781,6 +798,24 @@ pub(crate) fn action(
             Action::Click if roster.press_key(ALL_THREADS) => Some(Outcome::Consumed),
             _ => None,
         };
+    }
+    if let ObjectKey::Model(id) = target.object
+        && (target.part == ControlPart::new("bot-float")
+            || target.part == ControlPart::new("bot-put-back"))
+        && action == Action::Click
+    {
+        let row = roster.row(koru_ai_core::bots::BotId::from_uuid(id))?;
+        let bot = row.id;
+        if !roster.visible_bot(row)
+            || target.part
+                != ControlPart::new(crate::bots::roster::float_key(bot, roster.floating(bot)).part)
+        {
+            return None;
+        }
+        let word = roster.float_action(bot)?;
+        return roster
+            .request_float(bot, word, None)
+            .then_some(Outcome::Consumed);
     }
     if let ObjectKey::Model(id) = target.object
         && target.part == ControlPart::new("bot-more")

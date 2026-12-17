@@ -168,13 +168,24 @@ impl Listener {
     /// from a later answer on the reader. Used by the floating hosts.
     #[allow(dead_code)]
     pub(crate) fn hide(&self, groups: Groups, shown: &queue::Rows) {
-        let observed = marks::digests(&shown.groups, |bot| groups.includes(bot));
+        let observed = marks::digests(&shown.groups, |_| true);
         let _ = self
             .tx
             .send(Command::Hide(self.scope, self.id, groups, observed));
     }
 
-    #[allow(dead_code)]
+    pub(crate) fn park(&mut self, away: bool) {
+        // A fresh mailbox on return excludes queued snapshots from the old
+        // visit. Only the wake decision may cross this boundary.
+        let next = (!away).then(|| {
+            self.mail = Mail::default();
+            self.mail.clone()
+        });
+        let _ = self.tx.send(Command::Park(self.scope, self.id, next));
+    }
+    pub(crate) fn regroup(&self, groups: Groups) {
+        let _ = self.tx.send(Command::Regroup(self.scope, self.id, groups));
+    }
     pub(crate) fn show(&self) {
         let _ = self.tx.send(Command::Show(self.scope, self.id));
     }
@@ -195,7 +206,7 @@ pub(crate) enum Groups {
 }
 
 impl Groups {
-    fn includes(&self, bot: Option<Uuid>) -> bool {
+    pub(crate) fn includes(&self, bot: Option<Uuid>) -> bool {
         match self {
             Self::One(wanted) => *wanted == bot,
             Self::SharedExcept(own) => bot.is_none_or(|id| !own.contains(&id)),
@@ -207,6 +218,8 @@ enum Command {
     Join(Scope, Id, Interest, Mail),
     Refresh(Scope, Id),
     Hide(Scope, Id, Groups, marks::Digests),
+    Regroup(Scope, Id, Groups),
+    Park(Scope, Id, Option<Mail>),
     Show(Scope, Id),
     Leave(Scope, Id),
 }
@@ -221,6 +234,7 @@ trait Reader {
 #[derive(Default)]
 struct Visit {
     listeners: HashMap<Id, (Interest, Mail)>,
+    parked: std::collections::HashSet<Id>,
     clock: Option<Clock>,
     snapshot: Option<Arc<Snapshot>>,
     problem: Option<Problem>,
@@ -229,18 +243,34 @@ struct Visit {
 }
 
 impl Visit {
+    fn active(&self) -> bool {
+        self.listeners.len() > self.parked.len()
+    }
+
     fn listening(&self) -> bool {
-        self.listeners
-            .values()
-            .any(|(interest, _)| *interest != Interest::Clock)
+        self.active()
+            && self
+                .listeners
+                .values()
+                .any(|(interest, _)| *interest != Interest::Clock)
     }
 
     fn publish(&self, id: Id, wake: Option<Wake>) {
         let Some((interest, mail)) = self.listeners.get(&id) else {
             return;
         };
-        if Arc::strong_count(mail) == 1 {
-            hub_debug!(id, "discarded late answer for a retired visit");
+        // Returning from another workspace replaces the consumer's mailbox
+        // before the reader can finish an in-flight read. Save its wake for
+        // Park to forward, but never retain an old snapshot across that switch.
+        if self.parked.contains(&id) || Arc::strong_count(mail) == 1 {
+            if wake.is_some() {
+                *mail.lock().unwrap_or_else(|e| e.into_inner()) = Some(Update {
+                    wake,
+                    ..Default::default()
+                });
+            } else {
+                hub_debug!(id, "discarded late answer for a retired visit");
+            }
             return;
         }
         let mut slot = mail.lock().unwrap_or_else(|e| e.into_inner());
@@ -389,6 +419,7 @@ impl BotsHub {
             Command::Leave(scope, id) => {
                 if let Some(visit) = self.visits.get_mut(&scope) {
                     visit.listeners.remove(&id);
+                    visit.parked.remove(&id);
                     visit.book.show(id);
                     if !visit.listening() {
                         visit.snapshot = None;
@@ -423,6 +454,48 @@ impl BotsHub {
                 }
                 false
             }
+            Command::Regroup(scope, id, groups) => {
+                if let Some(visit) = self.visits.get_mut(&scope) {
+                    visit.book.regroup(id, groups);
+                }
+                false
+            }
+            Command::Park(scope, id, next) => {
+                if let Some(visit) = self.visits.get_mut(&scope)
+                    && let Some((_, slot)) = visit.listeners.get_mut(&id)
+                {
+                    if let Some(mail) = next {
+                        if let Some(wake) = slot
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .as_ref()
+                            .and_then(|u| u.wake)
+                        {
+                            *mail.lock().unwrap_or_else(|p| p.into_inner()) = Some(Update {
+                                wake: Some(wake),
+                                ..Default::default()
+                            });
+                        }
+                        *slot = mail;
+                        visit.parked.remove(&id);
+                        visit.dirty = true;
+                        return true;
+                    }
+                    {
+                        let mut pending = slot.lock().unwrap_or_else(|e| e.into_inner());
+                        *pending = pending.take().and_then(|u| u.wake).map(|wake| Update {
+                            wake: Some(wake),
+                            ..Default::default()
+                        });
+                    }
+                    visit.parked.insert(id);
+                    if !visit.active() {
+                        visit.snapshot = None;
+                        visit.dirty = true;
+                    }
+                }
+                false
+            }
             Command::Show(scope, id) => {
                 if let Some(visit) = self.visits.get_mut(&scope) {
                     visit.book.show(id);
@@ -432,13 +505,20 @@ impl BotsHub {
         }
     }
 
+    fn awake(&self) -> bool {
+        self.visits.values().any(Visit::active)
+    }
+
     fn tick(&mut self, reader: &mut impl Reader) {
-        if self.visits.is_empty() {
+        if !self.awake() {
             return;
         }
         let signal = reader.signal();
         hub_debug!(?signal, visits = self.visits.len(), "read assignment clock");
         for (&scope, visit) in &mut self.visits {
+            if !visit.active() {
+                continue;
+            }
             match signal {
                 Ok(clock) => visit.read(scope, clock, reader),
                 Err(problem) => visit.fail(problem),

@@ -5295,15 +5295,24 @@ impl MainView {
                 ) && self.room_can_find(*chat, *visit)
             }
             MenuSubject::BotChat { bot, tab, chat } => {
-                matches!(
+                (matches!(
                     action,
                     MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
-                ) && self.tabs().active_tab().id == *tab
+                ) || matches!(action,MenuAction::FloatChat(word) if self.explore.bots().float_action(*bot)==Some(word)))
+                    && self.tabs().active_tab().id == *tab
                     && self.asking_bot_tab(*tab, *bot).is_some_and(|view| {
                         view.chat_id() == *chat && view.conversation().is_some()
                     })
             }
             MenuSubject::BotRoster { bot } => match (bot, action) {
+                (Some(bot), MenuAction::FloatChat(word)) => {
+                    self.explore.bots().float_action(*bot) == Some(word)
+                        && self
+                            .explore
+                            .bots()
+                            .row(*bot)
+                            .is_some_and(|b| self.explore.bots().visible_bot(b))
+                }
                 (Some(bot), MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)) => self
                     .explore
                     .bots()
@@ -5903,6 +5912,13 @@ impl MainView {
                 ) && self.find_room(chat, visit)
             }
             MenuSubject::BotChat { bot, tab, chat } => {
+                if let MenuAction::FloatChat(word) = action {
+                    return self.tabs().active_tab().id == tab
+                        && self
+                            .asking_bot_tab(tab, bot)
+                            .is_some_and(|v| v.chat_id() == chat)
+                        && self.explore.bots_mut().request_float(bot, word, None);
+                }
                 matches!(
                     action,
                     MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
@@ -12907,6 +12923,11 @@ impl MainView {
             // there: the slot, the split, or the group (2026-11-24).
             if let Some(bot) = self.explore.bots().carried_bot() {
                 let (x, y) = self.pointer;
+                if self.explore.bots_mut().drop_outside((x, y), self.viewport) {
+                    self.drop_slot = None;
+                    self.split_intent = None;
+                    return true;
+                }
                 if self.pane_at(x, y).is_some()
                     && (self.content().contains(x, y) || self.drop_slot.is_some())
                 {
@@ -17290,7 +17311,13 @@ impl View for MainView {
     }
 
     /// Another window, and what it opens on.
+    fn sync_floating_items(&mut self, ids: &[uuid::Uuid]) -> bool {
+        self.explore.bots_mut().set_floating(ids)
+    }
     fn take_float_command(&mut self) -> Option<koru_workspace_host::FloatCommand> {
+        if let Some(cmd) = self.explore.bots_mut().take_float() {
+            return Some(cmd);
+        }
         self.launched
             .float_request
             .take()

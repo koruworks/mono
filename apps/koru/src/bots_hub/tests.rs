@@ -82,6 +82,7 @@ struct Service {
     room: Option<koru_ai_core::bots::references::RoomThread>,
     problem: Option<Problem>,
     marks: Vec<GroupMark>,
+    bots: Vec<Bot>,
     at_ms: i64,
     level: Level,
     signals: usize,
@@ -194,7 +195,7 @@ impl Reader for Service {
             room_replies: vec![],
             rooms: self.room.clone().into_iter().collect(),
             features: clock.features,
-            bots: Vec::new(),
+            bots: self.bots.clone(),
             creations: Listing::all(Vec::new()),
             activity: BotActivityPage {
                 entries: vec![],
@@ -271,6 +272,7 @@ impl Fixture {
             at_ms: 1000,
             level: Level::Normal,
             marks: (1..=n).map(result).collect(),
+            bots: Vec::new(),
             reverse: false,
             failures: 0,
             cut: false,
@@ -1267,4 +1269,436 @@ fn only_hidden_icon_early_arrival_or_settlement_and_five_failed_mark_reads() {
     b.collect_fixture(true, true);
     f.step();
     b.collect_fixture(true, false);
+}
+use koru_ai_core::bots::BotId;
+use koru_workspace_host::{FloatCommand, ItemAction, View};
+
+impl Fixture {
+    fn icons(&mut self, n: u128) -> Vec<Bubble> {
+        let ids: Vec<_> = (1..=n).map(Uuid::from_u128).collect();
+        self.service.bots = ids
+            .iter()
+            .map(|&id| {
+                crate::bots::tests::bot(BotId::from_uuid(id), self.scope.workspace, "Scout", false)
+            })
+            .collect();
+        let mut icons: Vec<_> = std::iter::once(None)
+            .chain(ids.iter().copied().map(Some))
+            .map(|id| {
+                let mut v = Bubble::new(self.scope);
+                if let Some(item) = id {
+                    v.attach_item(item);
+                }
+                v.sync_floating_items(&ids);
+                v.connect_fixture(self.list());
+                v
+            })
+            .collect();
+        self.step();
+        for v in &mut icons {
+            v.collect_fixture(true, false);
+        }
+        assert_eq!(self.service.summaries.len(), 1);
+        icons
+    }
+
+    fn all_hidden(&mut self, values: [u64; 3]) -> Vec<Bubble> {
+        let mut icons = self.icons(2);
+        for (v, count) in icons.iter_mut().zip(values) {
+            v.hide_fixture(count);
+        }
+        self.step();
+        for v in &mut icons {
+            v.collect_fixture(false, false);
+        }
+        icons
+    }
+    fn sole_return(&mut self, icons: &mut [Bubble], which: usize) {
+        self.changed();
+        for (i, v) in icons.iter_mut().enumerate() {
+            v.collect_fixture(i == which, i == which);
+        }
+        self.step();
+        for (i, v) in icons.iter_mut().enumerate() {
+            v.collect_fixture(i == which, false);
+        }
+    }
+}
+
+#[test]
+fn personal_icons_split_all_pages_and_return_only_for_the_new_owners_cards() {
+    for restart in [false, true] {
+        let mut f = Fixture::new(201);
+        f.service.marks.push(pause(B, 1));
+        f.service.marks.push(pause(None, 2));
+        let mut icons = f.all_hidden([1, 201, 1]);
+        f.service.marks[200] = result(5000);
+        if restart {
+            f.service.restart(0);
+        }
+        f.sole_return(&mut icons, 1);
+        icons[1].hide_fixture(201);
+        f.step();
+        f.service.marks.push(pause(None, 3));
+        f.sole_return(&mut icons, 0);
+        assert_eq!(f.shown().total.to_read, 201);
+        assert_eq!(f.shown().total.to_answer, 3);
+        f.service.marks.push(pause(B, 4));
+        f.changed();
+        icons[2].collect_fixture(true, true);
+        f.service.marks.push(result(5001));
+        f.changed();
+        icons[1].collect_fixture(true, true);
+        assert_eq!(f.book().held(), None);
+        let calls = f.service.requests.len();
+        f.service.marks.push(result(5002));
+        f.changed();
+        assert_eq!(f.service.requests.len(), calls);
+    }
+}
+
+#[test]
+fn personal_tied_cards_and_unassigned_pauses_ignore_either_settlement() {
+    for owner in [0, 1] {
+        for drop_first in [false, true] {
+            let mut f = Fixture::new(2);
+            f.service.marks.extend([pause(None, 1), pause(None, 2)]);
+            let mut icons = f.all_hidden([2, 2, 0]);
+            let n = if drop_first { 1 } else { 2 };
+            let mark = |i| {
+                if owner == 0 {
+                    pause(None, i)
+                } else {
+                    result(i as usize)
+                }
+            };
+            f.service.marks.retain(|m| *m != mark(n));
+            f.changed();
+            for icon in &mut icons {
+                icon.collect_fixture(false, false);
+            }
+            f.service.marks.push(mark(3));
+            f.sole_return(&mut icons, owner);
+        }
+    }
+}
+
+#[test]
+fn personal_late_pause_moves_between_two_leads_and_no_lead_without_a_second_wake() {
+    let mut f = Fixture::new(1);
+    f.service.at_ms = 5000;
+    let mut icons = f.all_hidden([0, 1, 0]);
+    f.service.at_ms = 100;
+    f.service.marks.push(pause(A, 101));
+    f.service.restart(0);
+    f.sole_return(&mut icons, 1);
+    icons[1].hide_fixture(2);
+    f.step();
+    for owner in [B, None, A, None] {
+        let paused = f
+            .service
+            .marks
+            .iter_mut()
+            .find(|m| matches!(m.mark, Mark::Card(CardId::Pause { .. })))
+            .unwrap();
+        paused.bot = owner;
+        f.changed();
+        for v in &mut icons {
+            v.collect_fixture(false, false);
+        }
+    }
+    f.service.marks.retain(|m| m != &pause(None, 101));
+    f.changed();
+    for v in &mut icons {
+        v.collect_fixture(false, false);
+    }
+    f.service.marks.push(pause(B, 102));
+    f.sole_return(&mut icons, 2);
+    icons[2].hide_fixture(1);
+    f.step();
+    f.service.marks.retain(|m| m != &result(1));
+    f.changed();
+    for v in &mut icons {
+        v.collect_fixture(false, false);
+    }
+}
+
+#[test]
+fn personal_archive_and_removal_drop_only_the_missing_icon_and_count_its_room_once() {
+    for archived in [false, true] {
+        let mut f = Fixture::new(2);
+        f.service.marks.push(pause(B, 3));
+        let mut icons = f.icons(2);
+        icons[0].assert_split(0, false);
+        icons[1].assert_split(2, true);
+        icons[2].assert_split(1, false);
+        icons[0].hide_fixture(0);
+        f.step();
+        if archived {
+            f.service.bots[1].lifecycle = koru_ai_core::bots::BotLifecycle::Archived;
+        } else {
+            f.service.bots.pop();
+        }
+        f.service.marks.retain(|m| m != &pause(B, 3));
+        f.service.marks.push(pause(None, 3));
+        f.changed();
+        icons[0].collect_fixture(false, false);
+        icons[1].collect_fixture(true, false);
+        icons[2].collect_fixture(false, false);
+        assert!(
+            matches!(icons[2].take_float_command(),Some(FloatCommand::Item{id,action:ItemAction::Forget,..}) if Some(id)==B)
+        );
+        icons[0].sync_floating_items(&[A.unwrap()]);
+        icons[0].assert_split(1, false);
+        icons[1].assert_split(2, true);
+        assert!(icons[1].take_float_command().is_none());
+        f.step();
+        icons[0].collect_fixture(false, false);
+    }
+}
+
+#[test]
+fn personal_hidden_workspace_is_dormant_and_requires_fresh_access_on_return() {
+    for problem in [None, Some(Problem::Denied)] {
+        let mut f = Fixture::new(1);
+        let mut b = f.icons(1).pop().unwrap();
+        b.hide_fixture(1);
+        f.step();
+        b.park_fixture(true);
+        let before = f.service.signals;
+        f.service.marks.push(result(3));
+        f.changed();
+        assert_eq!(f.service.signals, before);
+        assert_eq!(f.book().held(), Some(1));
+        b.collect_fixture(false, false);
+        b.park_fixture(false);
+        f.service.problem = problem;
+        f.step();
+        b.collect_fixture(problem.is_none(), problem.is_none());
+        assert_eq!(f.book().held(), None);
+        if problem.is_some() {
+            assert!(b.take_float_command().is_none());
+        }
+    }
+}
+#[test]
+fn personal_hidden_workspace_settlement_and_repartition_do_not_reveal() {
+    let mut f = Fixture::new(2);
+    let mut icons = f.all_hidden([0, 2, 0]);
+    for icon in &mut icons[1..] {
+        icon.park_fixture(true);
+    }
+    drop(icons.pop());
+    icons[0].sync_floating_items(&[A.unwrap()]);
+    f.service.marks.pop();
+    f.changed();
+    for icon in &mut icons[1..] {
+        icon.park_fixture(false);
+    }
+    f.step();
+    for icon in &mut icons {
+        icon.collect_fixture(false, false);
+    }
+    f.service.marks.push(pause(B, 3));
+    f.changed();
+    // B was docked, so only the workspace icon remains responsible.
+    icons[0].collect_fixture(true, true);
+    icons[1].collect_fixture(false, false);
+}
+
+#[cfg(windows)]
+fn cpu_time() -> std::time::Duration {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentThread, GetThreadTimes},
+    };
+    let (mut start, mut end, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: the pseudo-handle is local to this test thread. All four
+    // out pointers are separate, initialized FILETIMEs valid for the call.
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut start,
+            &mut end,
+            &mut kernel,
+            &mut user,
+        )
+        .unwrap();
+    }
+    let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
+    std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+#[test]
+fn ten_floating_bots_share_a_single_idle_clock_and_release_the_mark_set() {
+    let mut f = Fixture::new(4097);
+    let mut icons = f.icons(10);
+    let count = icons.len();
+    let shared = icons[0].snapshot_fixture().clone();
+    assert!(
+        icons
+            .iter()
+            .all(|v| Arc::ptr_eq(v.snapshot_fixture(), &shared))
+    );
+    assert_eq!(f.hub.visits[&f.scope].listeners.len(), 11);
+    let bytes: usize = icons.iter().map(Bubble::retained_bytes).sum();
+    let report = |icons: &mut Vec<Bubble>, f: &mut Fixture, hidden: bool| {
+        let before = (
+            f.service.signals,
+            f.service.summaries.len(),
+            f.service.requests.len(),
+        );
+        let seconds = 60000;
+        #[cfg(windows)]
+        let cpu = cpu_time();
+        let at = Instant::now();
+        // Logical two-second rounds. The reader runs once a second and
+        // each mailbox every 400 ms. No sleeping or live service traffic.
+        for _ in 0..seconds / 2 {
+            f.step();
+            f.step();
+            for _ in 0..5 {
+                for icon in &mut *icons {
+                    icon.idle_fixture();
+                }
+            }
+        }
+        let elapsed = at.elapsed();
+        #[cfg(windows)]
+        let cpu = cpu_time() - cpu;
+        #[cfg(not(windows))]
+        let cpu = "unavailable";
+        assert_eq!(f.service.signals - before.0, seconds);
+        assert_eq!(f.service.summaries.len(), before.1);
+        assert_eq!(f.service.requests.len(), before.2);
+        eprintln!(
+            "ten_floating_bots icons={count} hidden={hidden} inline_and_label_bytes={bytes} shared_peak_mark_bytes={} simulated_seconds={seconds} elapsed={elapsed:?} thread_cpu={cpu:?}",
+            f.book().peak_mark_bytes
+        );
+    };
+    report(&mut icons, &mut f, false);
+    for (n, v) in icons.iter_mut().enumerate() {
+        v.hide_fixture(if n == 1 { 4097 } else { 0 });
+    }
+    f.step();
+    assert_eq!(f.book().held(), Some(4097));
+    assert_eq!(f.service.requests.len(), 2);
+    report(&mut icons, &mut f, true);
+    for v in &mut icons {
+        v.sync_workspace_float(true, false, true);
+    }
+    f.step();
+    assert_eq!(f.book().held(), None);
+    f.changed();
+    assert_eq!(f.service.requests.len(), 2);
+}
+
+#[test]
+fn personal_drop_profile_while_away_releases_hidden_marks_and_ignores_late_wakes() {
+    let mut f = Fixture::new(1);
+    let mut icon = f.icons(1).pop().unwrap();
+    icon.hide_fixture(1);
+    f.step();
+    icon.park_fixture(true);
+    f.step();
+    assert_eq!(f.book().held(), Some(1));
+    icon.set_pane_context(
+        vec![],
+        koru_core::ProfileId::new(),
+        vec![],
+        Some(koru_core::WorkspaceId::new()),
+    );
+    f.service.marks.push(result(2));
+    f.changed();
+    assert!(f.hub.visits.is_empty());
+    assert!(!icon.visible_after_restore());
+    assert!(icon.take_background_intent().is_none());
+    assert!(icon.take_float_command().is_none());
+}
+
+#[test]
+fn personal_second_hide_inside_a_marks_read_does_not_consume_the_first_bots_arrival() {
+    let mut f = Fixture::new(4097);
+    let mut icons = f.icons(2);
+    let second = std::rc::Rc::new(std::cell::RefCell::new(icons.pop().unwrap()));
+    icons[0].hide_fixture(0);
+    icons[1].hide_fixture(4097);
+    let during = second.clone();
+    f.service.during = Some(Box::new(move |service| {
+        during.borrow_mut().hide_fixture(0);
+        service.marks.push(result(4098));
+        service.advance();
+    }));
+    f.step();
+    f.step();
+    icons[0].collect_fixture(false, false);
+    icons[1].collect_fixture(true, true);
+    second.borrow_mut().collect_fixture(false, false);
+    assert_eq!(f.book().held(), Some(4098));
+    icons[1].hide_fixture(4098);
+    f.step();
+    f.service.marks.pop();
+    f.changed();
+    icons[0].collect_fixture(false, false);
+    icons[1].collect_fixture(false, false);
+    second.borrow_mut().collect_fixture(false, false);
+}
+
+#[test]
+fn personal_side_reply_after_restart_goes_only_to_the_speaker() {
+    let mut f = Fixture::new(0);
+    let side = Uuid::new_v4().as_u128();
+    f.service.marks.push(reply(side, 5));
+    let mut icons = f.all_hidden([0, 0, 0]);
+    f.service.restart(0);
+    f.service.marks = vec![reply(side, 6)];
+    f.sole_return(&mut icons, 1);
+    icons[1].assert_reply_dot(side, 6);
+    icons[0].assert_split(0, false);
+    icons[2].assert_split(0, false);
+}
+
+#[test]
+fn personal_hide_and_immediate_split_before_baseline_does_not_manufacture_an_arrival() {
+    let mut f = Fixture::new(201);
+    let mut icons = f.icons(2);
+    icons[0].sync_floating_items(&[]);
+    icons[0].hide_fixture(201);
+    icons[0].sync_floating_items(&[A.unwrap(), B.unwrap()]);
+    f.step();
+    icons[0].collect_fixture(false, false);
+    f.service.marks.push(result(202));
+    f.changed();
+    icons[0].collect_fixture(false, false);
+    f.service.marks.push(pause(None, 3));
+    f.changed();
+    icons[0].collect_fixture(true, true);
+}
+
+#[test]
+fn personal_fast_workspace_round_trip_during_marks_preserves_only_the_wake() {
+    let mut f = Fixture::new(1);
+    let mut icon = f.icons(1).pop().unwrap();
+    icon.hide_fixture(1);
+    f.step();
+    let icon = std::rc::Rc::new(std::cell::RefCell::new(icon));
+    let mid = icon.clone();
+    f.service.during = Some(Box::new(move |_| {
+        let mut icon = mid.borrow_mut();
+        icon.park_fixture(true);
+        icon.park_fixture(false);
+    }));
+    f.service.marks.push(result(2));
+    f.changed();
+    // No reveal from an old visit until a new authorized summary arrives.
+    icon.borrow_mut().collect_fixture(false, false);
+    f.step();
+    icon.borrow_mut().collect_fixture(true, true);
+    icon.borrow_mut().collect_fixture(true, false);
+    assert_eq!(f.book().held(), None);
 }

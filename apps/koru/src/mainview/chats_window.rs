@@ -190,6 +190,9 @@ impl Visit {
 pub(crate) struct Chats {
     scope: Option<Scope>,
     compact: bool,
+    item: Option<(Scope, BotId)>,
+    // A returning companion must wait for its own icon's fresh access check.
+    item_ready: bool,
     in_queue: bool,
     // Only the selected Bot has a lane. In the companion its list is
     // visible on Back, while the actual conversation stays parked.
@@ -216,6 +219,7 @@ pub(crate) struct Chats {
     panel: library::Surface,
     section: Option<Section>,
     menu: Option<Menu>,
+    list_tip: koru_ui::Tooltip,
     focus: Focus,
     room_chip: bool,
     focused: bool,
@@ -237,6 +241,14 @@ pub(crate) struct Chats {
 }
 
 impl Chats {
+    pub(crate) fn attach_item(&mut self, id: uuid::Uuid) {
+        if let Some(scope) = self.scope {
+            let bot = BotId::from_uuid(id);
+            self.item = Some((scope, bot));
+            self.item_ready = true;
+            self.selected = Some(bot);
+        }
+    }
     pub(crate) fn compact(scope: Scope) -> Self {
         let mut view = Self::new(Open {
             scope,
@@ -250,6 +262,8 @@ impl Chats {
         let mut view = Self {
             scope: None,
             compact: false,
+            item: None,
+            item_ready: false,
             in_queue: false,
             lane: None,
             compact_focus: None,
@@ -273,6 +287,7 @@ impl Chats {
             panel: library::Surface::default(),
             section: None,
             menu: None,
+            list_tip: Default::default(),
             focus: Focus::List,
             room_chip: false,
             focused: false,
@@ -337,10 +352,14 @@ impl Chats {
         self.pop_out = None;
         self.origin = None;
         self.active = None;
-        self.selected = None;
+        self.selected = self
+            .item
+            .filter(|(home, _)| Some(*home) == scope)
+            .map(|(_, bot)| bot);
         self.opening_room = None;
         self.outbox.clear();
         self.scope = scope;
+        self.item_ready = false;
         self.focus = Focus::List;
         self.pill = QueueHost::default();
         self.roster = BotsRoster::default();
@@ -375,6 +394,7 @@ impl Chats {
     }
 
     fn leave(&mut self) {
+        self.list_tip.clear();
         self.menu = None;
         self.capture = None;
         self.visit = self.visit.wrapping_add(1);

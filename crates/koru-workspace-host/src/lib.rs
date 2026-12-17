@@ -225,6 +225,23 @@ pub enum FloatCommand {
     Focus,
     Dock,
     CloseCompanion,
+    /// Local floating commands carry the workspace of the originating control.
+    Item {
+        workspace: koru_core::WorkspaceId,
+        id: uuid::Uuid,
+        action: ItemAction,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemAction {
+    /// Optional drop point in the source window's logical coordinates.
+    Pin(Option<(i32, i32)>),
+    Focus,
+    Close,
+    Dock,
+    /// A complete roster no longer has this item.
+    Forget,
 }
 
 pub mod hover_label;
@@ -2491,6 +2508,12 @@ pub trait View {
     fn sync_workspace_float(&mut self, _enabled: bool, _open: bool, _reveal: bool) -> bool {
         false
     }
+    fn sync_floating_items(&mut self, _ids: &[uuid::Uuid]) -> bool {
+        false
+    }
+    fn companion_item(&self) -> Option<FloatingWindow> {
+        None
+    }
     fn floating_companion(&self) -> bool {
         false
     }
@@ -4398,6 +4421,7 @@ pub trait Host {
         _workspace: koru_core::WorkspaceId,
         _profile: koru_core::ProfileId,
         _companion: bool,
+        _item: Option<uuid::Uuid>,
     ) -> Option<Self::V> {
         None
     }

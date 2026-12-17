@@ -23,7 +23,7 @@ pub(super) fn run(rx: mpsc::Receiver<Command>, mut reader: impl Reader) {
     let mut hub = BotsHub::default();
     let mut next = Instant::now();
     loop {
-        let first = if hub.visits.is_empty() {
+        let first = if !hub.awake() {
             match rx.recv() {
                 Ok(command) => Some(command),
                 Err(_) => break,

@@ -2727,3 +2727,55 @@ fn paused_and_empty_names_stay_visible_beside_the_face_in_both_directions() {
         }
     }
 }
+
+#[test]
+fn floating_row_uses_actual_hit_areas_and_stale_actions_do_not_repin() {
+    use koru_workspace_host::{FloatCommand, ItemAction};
+    let mut f = fixture();
+    let bot = f.bot(&"λ أطلس 見本 ".repeat(20));
+    let id = bot.id;
+    f.roster.inbox_fixture(f.home, vec![], vec![], vec![bot], 2);
+    let (x, y) = frame_of(&f.roster).node(row_key(id)).unwrap().rect.centre();
+    f.roster.mouse_move(area(), top(), x, y);
+    let frame = frame_of(&f.roster);
+    if !koru_window::non_activating::is_supported() {
+        assert!(!frame.contains(float_key(id, false)));
+        return;
+    }
+    let button = frame.node(float_key(id, false)).unwrap().rect;
+    let (ax, ay) = button.centre();
+    assert_eq!(frame.hit_at(ax, ay), Some(float_key(id, false)));
+    assert!(f.roster.mouse_down(area(), top(), ax, ay));
+    assert!(
+        matches!(f.roster.take_float(), Some(FloatCommand::Item{id:uuid,action:ItemAction::Pin(None),..}) if uuid==id.as_uuid())
+    );
+    assert!(f.roster.set_floating(&[id.as_uuid()]));
+    assert!(!f.roster.request_float(id, Words::SmallChatFloat, None));
+    let current = frame_of(&f.roster);
+    assert!(!current.contains(float_key(id, false)));
+    assert!(current.contains(float_key(id, true)));
+    assert!(
+        f.roster
+            .accessible_name(f.roster.row(id).unwrap())
+            .contains(t(f.roster.lang, Words::FloatBotActive))
+    );
+    assert!(f.roster.request_float(id, Words::FloatBotBack, None));
+    f.roster.set_floating(&[]);
+    assert!(f.roster.take_float().is_none());
+    f.roster.begin_drag(id, area(), top(), x, y);
+    f.roster.move_drag(area(), top(), -80., y);
+    assert!(f.roster.drop_outside((-80., y), (800., 600.)));
+    assert!(matches!(
+        f.roster.take_float(),
+        Some(FloatCommand::Item {
+            action: ItemAction::Pin(Some((-80, _))),
+            ..
+        })
+    ));
+    assert!(!f.roster.pointer_active());
+    f.roster.begin_drag(id, area(), top(), x, y);
+    f.roster.move_drag(area(), top(), 420., y);
+    assert!(!f.roster.drop_outside((420., y), (800., 600.)));
+    f.roster.mouse_up();
+    assert!(f.roster.take_float().is_none());
+}

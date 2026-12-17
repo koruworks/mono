@@ -136,6 +136,11 @@ impl Book {
         );
     }
 
+    pub(super) fn regroup(&mut self, id: Id, groups: Groups) {
+        if let Some(hidden) = self.hidden.get_mut(&id) {
+            hidden.groups = groups;
+        }
+    }
     pub(super) fn show(&mut self, id: Id) {
         self.hidden.remove(&id);
         if self.hidden.is_empty() {
@@ -261,9 +266,13 @@ impl Book {
         for (&id, hidden) in &mut self.hidden {
             hidden.failures = 0;
             let new = match hidden.observed.take() {
-                Some(observed) => (observed
-                    != digests(&rows.groups, |bot| hidden.groups.includes(bot)))
-                .then_some(Wake::DuringBaseline),
+                Some(mut observed) => {
+                    // The shared bubble may have gained or lost a Bot while
+                    // reading. Compare the same selection on both sides.
+                    observed.retain(|bot, _| hidden.groups.includes(*bot));
+                    (observed != digests(&rows.groups, |bot| hidden.groups.includes(bot)))
+                        .then_some(Wake::DuringBaseline)
+                }
                 None => arrivals
                     .iter()
                     .filter(|(bot, _)| hidden.groups.includes(**bot))

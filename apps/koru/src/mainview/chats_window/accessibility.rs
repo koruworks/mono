@@ -215,7 +215,7 @@ impl Chats {
                                 ),
                                 Role::Button,
                             )
-                            .with_label(t(cx.lang, b.label(self.in_queue)))
+                            .with_label(t(cx.lang, self.compact_label(b)))
                             .with_bounds(rect)
                             .with_actions([Action::Focus, Action::Click]),
                         );

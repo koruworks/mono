@@ -19,7 +19,7 @@ pub enum FloatingWindow {
 }
 
 impl FloatingWindow {
-    pub(super) fn workspace(self) -> Option<WorkspaceId> {
+    pub(crate) fn workspace(self) -> Option<WorkspaceId> {
         match self {
             Self::Support => None,
             Self::Workspace(id) => Some(id),

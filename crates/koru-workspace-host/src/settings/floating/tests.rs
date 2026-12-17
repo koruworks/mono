@@ -124,3 +124,35 @@ fn small_window_on_a_removed_monitor_falls_back_above_support() {
     assert_eq!(corner(ws, None), corner(support, None));
     assert!(corner(ws, Some(48.)).1 + 72 <= corner(support, None).1);
 }
+
+#[test]
+fn ten_personal_bubbles_round_trip_separately_and_prune_only_the_lost_workspace() {
+    let mut s = Settings::default();
+    let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+    let mut items = Vec::new();
+    for i in 0..10 {
+        let key = FloatingWindow::Item {
+            workspace: Some(if i < 5 { a } else { b }),
+            id: Uuid::new_v4(),
+        };
+        s.floating_items.insert(key);
+        s.remember_floating(key, (-100, 100 + i * 60));
+        items.push(key);
+    }
+    let mut restored = Settings::from_text(&s.profile_body());
+    assert_eq!(restored.floating_items, s.floating_items);
+    assert_eq!(restored.floating_places, s.floating_places);
+    for key in &items {
+        assert_eq!(
+            restored.restore_floating(*key, (64., 64.), [((0, 0, 1440, 960), 1.)]),
+            None
+        );
+    }
+    restored.floating_items.remove(&items[9]);
+    let mut docked = Settings::from_text(&restored.profile_body());
+    assert!(!docked.floating_items.contains(&items[9]));
+    assert_eq!(docked.floating_position(items[9]), Some((-100, 640)));
+    docked.retain_workspace_state(&[b].into_iter().collect());
+    assert_eq!(docked.floating_items.len(), 4);
+    assert_eq!(docked.floating_places.len(), 5);
+}

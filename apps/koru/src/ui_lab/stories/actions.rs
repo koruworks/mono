@@ -393,11 +393,17 @@ impl Widget for BubbleStory {
                 ("Waiting", Key::ChatsStatusNeedsYou),
                 ("Working", Key::ChatsStatusWorking),
                 ("Offline", Key::SyncOffline),
+                ("Read", Key::QueueRead),
+                ("Answer", Key::QueueAnswer),
             ]
             .into_iter()
             .map(|(part, key)| StoryOption {
                 part,
-                label: OptionLabel::Key(key),
+                label: if matches!(key, Key::QueueRead | Key::QueueAnswer) {
+                    OptionLabel::Literal(koru_i18n::fill(text(key), &["3"]))
+                } else {
+                    OptionLabel::Key(key)
+                },
                 selected: false,
             })
             .collect()
@@ -414,7 +420,13 @@ impl Widget for BubbleStory {
         let state = story.choice(Control::Style);
         let tree = koru_chats_ui::bubble::Bubble {
             rtl: koru_i18n::current().is_rtl(),
-            count: (state == 2).then(|| "17".to_string()),
+            count: match state {
+                2 => Some("17".into()),
+                5 | 6 => Some("3".into()),
+                _ => None,
+            },
+            face: (state == 5 || state == 6).then(|| (3, text(Key::BotsTitle).to_string())),
+            read_only_badge: state == 5,
             working: state == 3,
             unread: state == 1,
             stale: state == 4,

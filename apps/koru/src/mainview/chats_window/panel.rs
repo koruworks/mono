@@ -97,14 +97,18 @@ impl Chats {
         at: (f32, f32),
         from_list: bool,
     ) -> bool {
-        let items = ChatCommand::menu(true)
+        let mut items: Vec<_> = ChatCommand::menu(true)
             .iter()
             .copied()
             .map(MenuAction::Inbox)
             .collect();
+        if let Some(word) = bot.and_then(|b| self.roster.float_action(b)) {
+            items.push(MenuAction::FloatChat(word));
+        }
         let mut popup =
             ContextMenu::new(&mut self.engine, MenuSubject::BotRoster { bot }, at, items);
-        popup.step(&[true, true], 1);
+        let enabled = vec![true; popup.items().len()];
+        popup.step(&enabled, 1);
         self.menu = Some(Menu {
             popup,
             bot,
@@ -143,9 +147,7 @@ impl Chats {
         let Some(menu) = self.menu.take() else {
             return false;
         };
-        let Some(MenuAction::Inbox(action)) =
-            index.and_then(|i| menu.popup.items().get(i)).copied()
-        else {
+        let Some(action) = index.and_then(|i| menu.popup.items().get(i)).copied() else {
             return true;
         };
         let id = menu.chat;
@@ -161,6 +163,18 @@ impl Chats {
         {
             return true;
         }
+        if !menu.from_list && self.active != Some(id) {
+            return true;
+        }
+        if let MenuAction::FloatChat(word) = action
+            && let Some(row) = row.as_ref()
+        {
+            self.roster.request_float(row.id, word, None);
+            return true;
+        }
+        let MenuAction::Inbox(action) = action else {
+            return true;
+        };
         match action {
             ChatCommand::Find => {
                 if room {

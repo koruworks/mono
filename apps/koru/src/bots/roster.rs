@@ -78,7 +78,7 @@ mod navigation;
 pub(crate) mod new_room;
 mod summary;
 pub(crate) mod threads;
-pub(crate) use navigation::more_key;
+pub(crate) use navigation::{float_key, more_key};
 
 /// The surface every key below that names no Bot belongs to.
 pub(crate) const SURFACE: &str = "bots";
@@ -1845,6 +1845,18 @@ impl BotsRoster {
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
+        if let Some(key) = hit.filter(|k| matches!(k.part, "bot-float" | "bot-put-back")) {
+            if let Some(bot) = self
+                .bots
+                .iter()
+                .find(|b| float_key(b.id, self.floating(b.id)) == key && self.visible_bot(b))
+                .map(|b| b.id)
+                && let Some(word) = self.float_action(bot)
+            {
+                self.request_float(bot, word, None);
+            }
+            return true;
+        }
         if let Some(key) = hit.filter(|k| k.part.starts_with("thread-")) {
             if let Some(rect) = self.with_input_frame(area, top, |_, f| f.node(key).map(|n| n.rect))
                 && self.press_thread(key)
@@ -1982,9 +1994,11 @@ impl BotsRoster {
             return None;
         }
         let key = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y))?;
-        self.rows()
-            .map(|bot| bot.id)
-            .find(|bot| row_key(*bot) == key || more_key(*bot) == key)
+        self.rows().map(|bot| bot.id).find(|bot| {
+            row_key(*bot) == key
+                || more_key(*bot) == key
+                || float_key(*bot, self.floating(*bot)) == key
+        })
     }
 
     // ------------------------------------------------------------ frame
@@ -2025,7 +2039,11 @@ impl BotsRoster {
         } else {
             bot.name.clone()
         };
-        let preview = summary::caption(bot, self.lang);
+        let preview = if self.floating(bot.id) {
+            t(self.lang, Words::FloatBotActive).to_owned()
+        } else {
+            summary::caption(bot, self.lang)
+        };
         let name = if preview.is_empty() {
             name
         } else {
@@ -2041,7 +2059,9 @@ impl BotsRoster {
     fn bot_row(&self, bot: &RosterBot) -> El {
         let key = row_key(bot.id);
         let selected = self.selected == Some(bot.id);
-        let preview = if bot.paused {
+        let preview = if self.floating(bot.id) {
+            t(self.lang, Words::FloatBotActive).into()
+        } else if bot.paused {
             t(self.lang, Words::BotsPaused).into()
         } else if self.held_with_team(bot) {
             t(self.lang, Words::BotsPausedWithTeam).into()
@@ -2060,6 +2080,9 @@ impl BotsRoster {
         )
         .decorative();
         let mut tail = vec![self.more_button(bot.id)];
+        if let Some(button) = self.float_button(bot) {
+            tail.push(button);
+        }
         if self.has_unread(bot.id) {
             tail.push(self.unread_mark());
         }
@@ -2123,6 +2146,12 @@ impl BotsRoster {
                 let id = match key {
                     inbox::SEARCH => (1u64 << 61) + 1,
                     inbox::UNREAD => (1u64 << 61) + 2,
+                    _ if matches!(key.part, "bot-float" | "bot-put-back") => {
+                        let koru_draw::el::Object::Model(id) = key.object else {
+                            return None;
+                        };
+                        (1u64 << 62) ^ id as u64
+                    }
                     _ => return None,
                 };
                 let node = frame.node(key)?;

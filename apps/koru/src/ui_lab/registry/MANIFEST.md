@@ -62,7 +62,7 @@ column offers, and the option sets the symbol takes. Its Windows cell is
 | `C-DATE-GRID/available` | Date grid | `koru_ui::date_grid::Calendar::elements` with two separated months |
 | `C-AI-SMALL-CHAT/chat` | Small chat | `koru_ai_ui::small_chat::KoruSmallChat::paint` with desktop or page controls and an optional approval |
 | `C-CHAT-THREAD-ROW/rows` | Thread row | `koru_chats_ui::inbox::ThreadRow::element` with six states, narrow and wide |
-| `C-CHAT-BUBBLE/icon` | Floating chat | `koru_chats_ui::bubble::Bubble::element` in five states, press to open and close |
+| `C-CHAT-BUBBLE/icon` | Floating chat | `koru_chats_ui::bubble::Bubble::element` in five shared states plus a Bot face with a result or an answer waiting. Press to open and close |
 
 The text input's story drives three of `InputStyle`'s four constructors;
 `bare` draws no box and waits for a story of its own, as do `invalid` and the
@@ -280,7 +280,7 @@ batch's counts.
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2536 |
+| symbols | 2537 |
 | symbols with typed recipes | 27 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
@@ -291,14 +291,14 @@ batch's counts.
 | disposition: boundary | 25 |
 | symbol story: available | 26 |
 | symbol story: no story yet | 457 |
-| symbol story: nonvisual | 1753 |
+| symbol story: nonvisual | 1754 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 166 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2484 |
+| A2UI: not supported | 2485 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing

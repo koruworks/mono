@@ -7,7 +7,7 @@ use koru_core::schema::WorkspaceDoc;
 use koru_draw::{ImageCache, el, text::TextEngine};
 use koru_i18n::{Key as Word, fill, t};
 use koru_workspace_host::{
-    FloatCommand, FloatingWindow, View,
+    FloatCommand, FloatingWindow, ItemAction, View,
     accessibility::{ControlPart, Occurrence, SemanticNode, ViewSlot, WindowSlot},
     hover_label::HoverLabel,
     menus::Popup,
@@ -41,6 +41,9 @@ enum Visibility {
 pub(crate) struct Bubble {
     scope: Scope,
     workspace: String,
+    item: Option<uuid::Uuid>,
+    away: bool,
+    peers: Vec<uuid::Uuid>,
     listener: Option<Listener>,
     snapshot: Option<Arc<Snapshot>>,
     painted: Option<Arc<Snapshot>>,
@@ -72,6 +75,9 @@ impl Bubble {
         let mut b = Self {
             scope,
             workspace: String::new(),
+            item: None,
+            away: false,
+            peers: vec![],
             listener: None,
             snapshot: None,
             painted: None,
@@ -101,6 +107,58 @@ impl Bubble {
         b
     }
 
+    pub(crate) fn attach_item(&mut self, id: uuid::Uuid) {
+        self.item = Some(id);
+    }
+    fn local(&self) -> koru_core::WorkspaceId {
+        koru_core::WorkspaceId::from_uuid(self.scope.workspace.as_uuid())
+    }
+    fn groups(&self) -> Groups {
+        match self.item {
+            Some(id) => Groups::One(Some(id)),
+            None => Groups::SharedExcept(self.peers.clone()),
+        }
+    }
+    fn route(&self, cmd: FloatCommand) -> FloatCommand {
+        let Some(id) = self.item else { return cmd };
+        let action = match cmd {
+            FloatCommand::CloseCompanion => ItemAction::Close,
+            FloatCommand::Dock => ItemAction::Dock,
+            FloatCommand::Focus | FloatCommand::Show => ItemAction::Focus,
+            FloatCommand::Item { .. } => return cmd,
+        };
+        FloatCommand::Item {
+            workspace: self.local(),
+            id,
+            action,
+        }
+    }
+    fn switch_item(&mut self, away: bool) -> bool {
+        if self.away == away {
+            return false;
+        }
+        self.away = away;
+        self.intent = None;
+        self.command = None;
+        self.snapshot = None;
+        self.painted = None;
+        self.popup = None;
+        self.press = None;
+        self.drag = false;
+        self.reply = None;
+        self.problem = None;
+        self.generation = self.generation.wrapping_add(1);
+        if self.visibility == Visibility::Hidden {
+            if let Some(listener) = self.listener.as_mut() {
+                listener.park(away);
+            }
+        } else {
+            self.listener = None;
+        }
+        self.due = Instant::now();
+        self.describe();
+        true
+    }
     fn bind(&mut self, scope: Scope) {
         if self.visibility != Visibility::Shown {
             // A switch itself is quiet. Freeze the new workspace's first
@@ -122,6 +180,7 @@ impl Bubble {
         self.painted = None;
         self.reply = None;
         self.problem = None;
+        self.peers.clear();
         self.scope = scope;
         self.due = Instant::now();
         self.generation = self.generation.wrapping_add(1);
@@ -136,9 +195,31 @@ impl Bubble {
             fill(t(lang, Word::FloatChatWorkspace), &[&self.workspace])
         }];
         let snapshot = self.snapshot.as_deref();
-        let waiting = snapshot
-            .and_then(|s| s.waiting.as_ref())
-            .map(|r| r.total.to_answer.saturating_add(r.total.to_read));
+        let groups = self.groups();
+        self.icon.face = self.item.and_then(|id| {
+            snapshot?
+                .bots
+                .iter()
+                .find(|b| b.id.as_uuid() == id)
+                .map(|bot| (bot.avatar(), bot.config.name.clone()))
+        });
+        if let Some((_, name)) = &self.icon.face {
+            words.insert(0, name.clone());
+        }
+        let waiting = snapshot.and_then(|s| s.waiting.as_ref()).map(|r| {
+            if self.item.is_none() && self.peers.is_empty() {
+                return r.total;
+            }
+            let mut total = koru_ai_core::bots::queue::Count::default();
+            for group in r.groups.iter().filter(|g| groups.includes(g.bot)) {
+                total.to_answer = total.to_answer.saturating_add(group.count.to_answer);
+                total.to_read = total.to_read.saturating_add(group.count.to_read);
+            }
+            total
+        });
+        self.icon.read_only_badge =
+            self.item.is_some() && waiting.is_some_and(|c| c.to_answer == 0 && c.to_read > 0);
+        let waiting = waiting.map(|c| c.to_answer.saturating_add(c.to_read));
         let count = waiting.map(|n| {
             koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None)
                 .whole_number_input(n.min(u32::MAX as u64) as u32)
@@ -150,8 +231,9 @@ impl Bubble {
         self.icon.stale = self.problem.is_some();
         self.icon.rtl = lang.is_rtl();
         self.observed = crate::mainview::chat_status::read_revision();
-        self.icon.unread =
-            snapshot.is_some_and(|s| crate::mainview::chat_status::bubble_unread(s, self.reply));
+        self.icon.unread = snapshot.is_some_and(|s| {
+            crate::mainview::chat_status::bubble_unread_for(s, self.reply, &groups)
+        });
         if self.icon.unread {
             words.push(t(lang, Word::ChatsStatusUnread).into());
         }
@@ -170,12 +252,10 @@ impl Bubble {
                 .into(),
             );
         } else if let Some(s) = snapshot {
-            if let Some(active) = s
-                .activity
-                .entries
-                .iter()
-                .find(|e| e.state == koru_ai_core::bots::BotActivityState::Running)
-            {
+            if let Some(active) = s.activity.entries.iter().find(|e| {
+                groups.includes(Some(e.bot_id.as_uuid()))
+                    && e.state == koru_ai_core::bots::BotActivityState::Running
+            }) {
                 self.icon.working = true;
                 if let Some(bot) = s.bots.iter().find(|b| b.id == active.bot_id) {
                     words.push(fill(t(lang, Word::BotsChildWorking), &[&bot.config.name]));
@@ -205,7 +285,7 @@ impl Bubble {
         else {
             return false;
         };
-        listener.hide(Groups::SharedExcept(Vec::new()), rows);
+        listener.hide(self.groups(), rows);
         self.visibility = Visibility::Hidden;
         true
     }
@@ -233,7 +313,28 @@ impl Bubble {
         tracing::debug!(target:"koru::bubble",workspace=%self.scope.workspace.as_uuid(),"workspace icon returned");
     }
     fn receive(&mut self, update: Update) {
+        if self.away {
+            return;
+        }
         let delivered = update.snapshot.is_some();
+        if let Some(id) = self.item
+            && update.problem.is_none()
+            && update.snapshot.as_ref().is_some_and(|s| {
+                !s.bots.iter().any(|b| {
+                    b.id.as_uuid() == id
+                        && b.lifecycle.is_active()
+                        && b.home_workspace == self.scope.workspace
+                })
+            })
+        {
+            self.bind(self.scope);
+            self.command = Some(FloatCommand::Item {
+                workspace: self.local(),
+                id,
+                action: ItemAction::Forget,
+            });
+            return;
+        }
         self.problem = update.problem;
         let invalid = matches!(
             self.problem,
@@ -247,14 +348,14 @@ impl Bubble {
         } else if update.snapshot.is_some() {
             self.snapshot = update.snapshot;
         }
-        if self.visibility != Visibility::Shown && (update.wake.is_some() || invalid) {
+        let wake = self.visibility != Visibility::Shown && (update.wake.is_some() || invalid);
+        if wake {
             if !invalid && let Some(crate::bots_hub::Wake::Reply { thread, position }) = update.wake
             {
                 self.reply = Some((koru_ai_core::ChatId::from_uuid(thread), position));
             }
             tracing::debug!(target:"koru::bubble",reason=?update.wake, "returning workspace icon");
             self.show();
-            self.intent = Some(BackgroundIntent::SetVisible(true));
         } else if self.visibility == Visibility::Baseline && self.problem.is_none() {
             let snapshot = self.snapshot.clone();
             self.arm(snapshot.as_deref());
@@ -265,6 +366,9 @@ impl Bubble {
             crate::mainview::chat_status::observe_bubble(snapshot, self.reply);
         }
         self.describe();
+        if wake && self.visible_after_restore() {
+            self.intent = Some(BackgroundIntent::SetVisible(true));
+        }
     }
     fn toggle(&mut self) -> bool {
         self.command = Some(if self.icon.open {
@@ -277,9 +381,24 @@ impl Bubble {
     fn menu(&mut self) -> bool {
         let Some(host) = &self.host else { return false };
         let l = crate::format::lang();
+        let open = self
+            .icon
+            .face
+            .as_ref()
+            .map(|(_, name)| fill(t(l, Word::FloatBotOpen), &[name]));
         let mut rows = vec![
-            (t(l, Word::FloatChatBots), OPEN),
-            (t(l, Word::FloatChatDock), DOCK),
+            (open.as_deref().unwrap_or(t(l, Word::FloatChatBots)), OPEN),
+            (
+                t(
+                    l,
+                    if self.item.is_some() {
+                        Word::FloatBotBack
+                    } else {
+                        Word::FloatChatDock
+                    },
+                ),
+                DOCK,
+            ),
         ];
         if self.problem.is_none() && self.painted.as_ref().is_some_and(|s| s.waiting.is_some()) {
             rows.push((t(l, Word::FloatChatHide), HIDE));
@@ -308,9 +427,14 @@ impl View for Bubble {
         Some(((SIZE, SIZE), (SIZE, SIZE)))
     }
     fn floating_window(&self) -> Option<FloatingWindow> {
-        Some(FloatingWindow::Workspace(
-            koru_core::WorkspaceId::from_uuid(self.scope.workspace.as_uuid()),
-        ))
+        Some(if let Some(id) = self.item {
+            FloatingWindow::Item {
+                workspace: Some(self.local()),
+                id,
+            }
+        } else {
+            FloatingWindow::Workspace(self.local())
+        })
     }
     fn floating_shape(&self) -> Option<koru_window::FloatingShape> {
         let s = self.icon.shape(self.viewport);
@@ -337,6 +461,18 @@ impl View for Bubble {
         workspaces: Vec<koru_core::WorkspaceEntry>,
         current: Option<koru_core::WorkspaceId>,
     ) -> bool {
+        let mut resumed = false;
+        if self.item.is_some() {
+            let foreign = profile.as_uuid() != self.scope.profile;
+            if foreign && (!self.away || self.listener.is_some()) {
+                self.bind(self.scope);
+                self.visibility = Visibility::Shown;
+            }
+            if foreign || current != Some(self.local()) {
+                return self.switch_item(true);
+            }
+            resumed = self.switch_item(false);
+        }
         let Some(current) = current else {
             self.listener = None;
             return false;
@@ -352,7 +488,7 @@ impl View for Bubble {
             .map(|w| w.name)
             .unwrap_or_default();
         if scope == self.scope && self.workspace == name {
-            return false;
+            return resumed;
         }
         self.workspace = name;
         if self.scope != scope {
@@ -367,10 +503,10 @@ impl View for Bubble {
         self.host = Some(host);
     }
     fn background_deadline(&self) -> Option<Instant> {
-        Some(self.due)
+        (!self.away).then_some(self.due)
     }
     fn background_maintain(&mut self, now: Instant, _: bool) -> bool {
-        if now < self.due {
+        if self.away || now < self.due {
             return false;
         }
         self.due = now + COLLECT;
@@ -388,10 +524,9 @@ impl View for Bubble {
             return false;
         }
         self.observed = observed;
-        let unread = self
-            .snapshot
-            .as_deref()
-            .is_some_and(|s| crate::mainview::chat_status::bubble_unread(s, self.reply));
+        let unread = self.snapshot.as_deref().is_some_and(|s| {
+            crate::mainview::chat_status::bubble_unread_for(s, self.reply, &self.groups())
+        });
         if unread != self.icon.unread {
             self.describe();
             return true;
@@ -399,7 +534,22 @@ impl View for Bubble {
         false
     }
     fn visible_after_restore(&self) -> bool {
-        self.visibility == Visibility::Shown
+        !self.away
+            && self.visibility == Visibility::Shown
+            && (self.item.is_none() || self.icon.face.is_some())
+    }
+    fn sync_floating_items(&mut self, ids: &[uuid::Uuid]) -> bool {
+        if self.item.is_some() || self.peers == ids {
+            return false;
+        }
+        self.peers = ids.to_vec();
+        if self.visibility == Visibility::Hidden
+            && let Some(l) = &self.listener
+        {
+            l.regroup(self.groups());
+        }
+        self.describe();
+        true
     }
     fn take_background_intent(&mut self) -> Option<BackgroundIntent> {
         self.intent.take()
@@ -418,7 +568,7 @@ impl View for Bubble {
         true
     }
     fn take_float_command(&mut self) -> Option<FloatCommand> {
-        self.command.take()
+        self.command.take().map(|cmd| self.route(cmd))
     }
     fn take_window_request(&mut self) -> Option<koru_window::WindowRequest> {
         std::mem::take(&mut self.drag).then_some(koru_window::WindowRequest::Drag)

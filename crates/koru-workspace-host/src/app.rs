@@ -2233,6 +2233,9 @@ struct Pane<V> {
     /// dimensions and paint scale. Reinstall only when one of them changes.
     floating_clip: Option<(koru_window::FloatingShape, (u32, u32), f64)>,
     floating_place: Option<FloatingWindow>,
+    // Win32 runs a modal move loop, so the initiating view need not
+    // receive a final button-up. Only an actual drag arms a drop.
+    item_drag: bool,
     /// Hidden with the rest of Koru in the notification area, and waiting for
     /// [`App::show_from_tray`]. A window opened since is not: it is on screen
     /// while the ones behind it stay where they were.
@@ -8904,6 +8907,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 window,
                 floating_clip: None,
                 floating_place: floating,
+                item_drag: false,
                 stowed: false,
                 title: title.to_string(),
                 surface,
@@ -21176,7 +21180,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             WindowEvent::Moved(position) => {
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.moved_at = Some(Instant::now());
-                    if let Some(which) = pane.floating_place {
+                    // Save a dragged Bot only on release. A drop on Bots
+                    // docks it and must leave the previous position intact.
+                    if !pane.item_drag
+                        && let Some(which) = pane.floating_place
+                    {
                         self.runtime
                             .settings
                             .remember_floating(which, (position.x, position.y));
@@ -21724,7 +21732,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let changed = pane.view.mouse_move(x / self.zoom, y / self.zoom);
                 pane.sync_cursor_icon();
                 if let Some(WindowRequest::Drag) = pane.view.take_window_request() {
-                    let _ = pane.window.drag_window();
+                    pane.item_drag =
+                        matches!(pane.floating_place, Some(FloatingWindow::Item { .. }));
+                    if pane.window.drag_window().is_err() {
+                        pane.item_drag = false;
+                    }
                 }
                 if self.show_appearance_change(&was_shown) {
                 } else if changed {
