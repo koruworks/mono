@@ -687,6 +687,7 @@ fn existing_form_creates_role_and_bot_without_legacy_database_and_retry_survives
     let BotResponse::List { bots } = f
         .gateway
         .window_command(BotCommand::List {
+            include_global: false,
             workspace: f.store.home,
         })
         .unwrap()
@@ -808,6 +809,7 @@ fn window_reads_the_actual_first_input_freeze_time() {
     assert!(bot.folder_frozen_at_ms.is_none());
     let scope = f.store.owner.user_scope.to_storage();
     (f.gateway.call)(person::Request {
+        profile: None,
         owner: scope.clone(),
         sender: format!("person:{scope}"),
         command: Command::Send {

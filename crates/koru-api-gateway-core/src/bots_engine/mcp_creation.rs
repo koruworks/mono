@@ -445,6 +445,7 @@ impl Gateway {
             reply_to: koru_bots_engine::messages::ReplyTo::Thread,
         };
         if let Err(error) = (self.call)(person::Request {
+            profile: None,
             owner: scope.clone(),
             sender: format!("person:{scope}"),
             command: person::Command::Send {

@@ -2491,6 +2491,7 @@ fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
         },
         waiting: Some(Rows {
             stamp: Stamp {
+                membership: None,
                 engine_boot: uuid::Uuid::new_v4(),
                 assign_summary_rev: 14,
             },

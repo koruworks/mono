@@ -116,6 +116,7 @@ fn importance_and_history_share_workspace_checks_including_replays() {
     }
     let workspace = f.store.home;
     let handled = C::Handled(Handled {
+        include_global: false,
         workspace,
         start_ms: 0,
         end_ms: 1,
@@ -123,6 +124,7 @@ fn importance_and_history_share_workspace_checks_including_replays() {
         cursor: None,
     });
     let days = C::HistoryDays(HistoryDays {
+        include_global: false,
         workspace,
         boundaries_ms: vec![0, 1],
     });

@@ -638,6 +638,7 @@ fn create_with_role_seeds_opening_message_idempotently_and_empty_role_does_not()
     let read_words = |thread: Uuid| -> Vec<(Uuid, String)> {
         let scope = h.authority.owner.user_scope.to_storage();
         let reply = (gw.call)(person::Request {
+            profile: None,
             owner: scope.clone(),
             sender: format!("person:{scope}"),
             command: person::Command::Read {

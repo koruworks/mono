@@ -319,6 +319,7 @@ impl Room {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: self.who.owner.clone(),
                 sender: self.who.sender.clone(),
                 command: person::Command::Change {

@@ -297,6 +297,7 @@ fn queue_wire_accepts_full_marks_and_escaped_waiting_pages() {
     let mut f = Fixture::new();
     let workspace = f.authority.home;
     let stamp = Stamp {
+        membership: None,
         engine_boot: Uuid::new_v4(),
         assign_summary_rev: 17,
     };
@@ -408,6 +409,7 @@ fn queue_wire_accepts_full_marks_and_escaped_waiting_pages() {
         serde_json::from_slice::<Response>(&serde_json::to_vec(&answer).unwrap()).unwrap()
     };
     let Response::Marks { page } = call(Request::Marks(Marks {
+        include_global: false,
         workspace,
         groups: vec![bot],
         cursor: None,
@@ -417,6 +419,7 @@ fn queue_wire_accepts_full_marks_and_escaped_waiting_pages() {
     assert_eq!(page.marks.len(), 4096);
     assert_eq!(page.next.unwrap().after, mark(4096));
     let Response::Waiting { page } = call(Request::Waiting(Waiting {
+        include_global: false,
         workspace,
         filter: None,
         cursor: None,
@@ -427,6 +430,7 @@ fn queue_wire_accepts_full_marks_and_escaped_waiting_pages() {
     assert_eq!(page.rows[199].preview.len(), 180);
     assert_eq!(page.stamp, stamp);
     let Response::WaitingCards { page } = call(Request::WaitingCards(WaitingCards {
+        include_global: false,
         workspace,
         filter: None,
         start: None,

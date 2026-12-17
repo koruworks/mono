@@ -85,6 +85,7 @@ fn conversation_list_preserves_main_and_byte_limited_cursor_without_losing_rows(
                 limit: 100,
                 cursor: None,
                 view: Some(View {
+                    include_global: false,
                     workspace: f.store.home,
                     filter,
                     search: String::new(),
@@ -180,6 +181,7 @@ fn trash_list_keeps_conversation_and_bot_restore_identities_distinct() {
     let BotResponse::List { bots } = f
         .gateway
         .window_command(BotCommand::ListLifecycle {
+            include_global: false,
             workspace: f.store.home,
             lifecycle: koru_ai_core::bots::BotLifecycle::Trashed,
         })
@@ -200,6 +202,7 @@ fn trash_list_keeps_conversation_and_bot_restore_identities_distinct() {
         let BotResponse::TrashedChats { page } = f
             .gateway
             .window_command(BotCommand::ListTrashedBotChats {
+                include_global: false,
                 workspace: f.store.home,
                 cursor,
                 limit: 1,
@@ -241,6 +244,7 @@ fn trash_list_keeps_conversation_and_bot_restore_identities_distinct() {
     let BotResponse::TrashedChats { page } = f
         .gateway
         .window_command(BotCommand::ListTrashedBotChats {
+            include_global: false,
             workspace: f.store.home,
             cursor: None,
             limit: 100,

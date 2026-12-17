@@ -53,6 +53,8 @@ pub struct HistoryCursor {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotHandled"))]
 pub struct Handled {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_global: bool,
     pub workspace: WorkspaceId,
     pub start_ms: i64,
     pub end_ms: i64,
@@ -86,6 +88,8 @@ pub struct HistoryPage<Q> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotHistoryDays"))]
 pub struct HistoryDays {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_global: bool,
     pub workspace: WorkspaceId,
     /// Midnight at the start of the month and each next midnight, up to
     /// and including the first boundary of the following month.

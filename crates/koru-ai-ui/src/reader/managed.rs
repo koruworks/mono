@@ -132,6 +132,7 @@ fn refreshed(
             |targets| match client
                 .ai()
                 .bot_thread(&C::ReferenceSummaries {
+                    include_global: false,
                     targets,
                     workspace: None,
                 })

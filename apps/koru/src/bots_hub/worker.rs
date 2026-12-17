@@ -106,6 +106,7 @@ impl Clock {
             .and_then(|id| Uuid::parse_str(id).ok())
             .zip(revision)
             .map(|(engine_boot, assign_summary_rev)| Stamp {
+                membership: None,
                 engine_boot,
                 assign_summary_rev,
             });
@@ -143,6 +144,7 @@ impl Reader for Gateway {
             let activity = link::activities(client, workspace)?;
             let waiting = if clock.supports_queue {
                 let request = queue::Waiting {
+                    include_global: false,
                     workspace,
                     filter: None,
                     cursor: None,

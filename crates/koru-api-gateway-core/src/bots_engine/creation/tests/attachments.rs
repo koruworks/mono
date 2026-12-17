@@ -534,6 +534,7 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
         items,
         stamp: Some(stamp),
     }) = call(C::ReferenceSummaries {
+        include_global: false,
         workspace: Some(f.store.home),
         targets: vec![ReferenceTarget::Conversation { thread }],
     })
@@ -548,6 +549,7 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
     assert!(newest.position > 0);
     use koru_ai_core::bots::{BotCommand, BotResponse, threads as model};
     let Ok(R::Threads { page }) = call(C::Threads(model::Threads {
+        include_global: false,
         workspace: f.store.home,
         tab: model::Tab::All,
         search: String::new(),
@@ -567,6 +569,7 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
             limit: 50,
             cursor: None,
             view: Some(model::View {
+                include_global: false,
                 workspace: f.store.home,
                 filter: model::Filter::Assigned,
                 search: String::new(),

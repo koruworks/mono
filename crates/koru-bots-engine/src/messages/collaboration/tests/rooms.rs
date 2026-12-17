@@ -16,6 +16,7 @@ impl Fixture {
             &crate::observations::LiveEvents::default(),
             &mut crate::questions::Transient::default(),
             person::Request {
+                profile: None,
                 owner: self.person.owner.clone(),
                 sender: self.person.sender.clone(),
                 command,
@@ -240,6 +241,68 @@ fn reservation_freezes_membership_and_explicit_initial_mentions_are_ordered() {
         f.count("SELECT count(*) FROM messages WHERE kind='setup_note'"),
         6
     );
+}
+
+#[test]
+fn profile_listing_does_not_grant_worker_or_cross_workspace_room_admission() {
+    let mut f = Fixture::new(1);
+    let home = f.workspace;
+    f.workspace = koru_delegate_core::WorkspaceId::new();
+    f.add();
+    let other = f.workspace;
+    f.workspace = home;
+    let (local, global) = (f.bots[0].0, f.bots[1].0);
+    f.db.connection
+        .execute(
+            "UPDATE bots SET scope='profile' WHERE id=?1",
+            [global.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        permitted(&f.db.connection, local, global),
+        Err(Error::NotAllowed)
+    );
+    assert_eq!(
+        permitted(&f.db.connection, global, local),
+        Err(Error::NotAllowed)
+    );
+    let thread = f.submit(f.assignment(1));
+    let addition = Command::AddParticipant {
+        id: Uuid::new_v4(),
+        thread,
+        bot: global,
+    };
+    assert_eq!(f.action(addition.clone()).err(), Some(Error::NotAllowed));
+    let command = person::Request {
+        profile: Some(person::ProfileWorkspaces {
+            profile: Uuid::new_v4(),
+            workspace: home.as_uuid(),
+            homes: vec![home.as_uuid(), other.as_uuid()],
+        }),
+        owner: f.person.owner.clone(),
+        sender: f.person.sender.clone(),
+        command: addition,
+    };
+    assert_eq!(
+        person::handle(
+            &mut f.db,
+            &crate::observations::LiveEvents::default(),
+            &mut crate::questions::Transient::default(),
+            command,
+            5
+        )
+        .err(),
+        Some(Error::NotAllowed)
+    );
+    let (worker, secret) = f.session(thread, local);
+    let session = f.db.session_head(worker, thread).unwrap().unwrap();
+    let delivery =
+        f.db.claim_session_messages(worker, session, Resume::Rebuilt, 65536, 3)
+            .unwrap()
+            .unwrap();
+    f.db.delivery_accepted(delivery.turn, delivery.id).unwrap();
+    let visible = f.invoke(worker, &secret, "list_bots", &json!({})).unwrap();
+    assert!(visible["items"].as_array().unwrap().is_empty());
 }
 
 #[test]

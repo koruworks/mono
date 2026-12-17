@@ -144,6 +144,7 @@ fn lost_begin_reply_keeps_exact_seed_and_reserves_bot_before_effects() {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: who.owner,
                 sender: who.sender,
                 command: person::Command::Change {

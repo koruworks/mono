@@ -20,6 +20,7 @@ fn scope() -> Scope {
 }
 fn stamp(n: u64) -> Stamp {
     Stamp {
+        membership: None,
         engine_boot: uuid(1002),
         assign_summary_rev: n,
     }

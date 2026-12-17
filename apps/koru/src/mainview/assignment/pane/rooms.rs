@@ -122,8 +122,10 @@ impl State {
                 let BotResponse::TrashedChats { page } = client
                     .ai()
                     .bots(&BotCommand::ListTrashedBotChats {
+                        include_global: false,
                         workspace: koru_ai_core::WorkspaceId::from_uuid(workspace),
                         cursor: after.map(|id| BotTrashedChatCursor {
+                            membership: None,
                             chat_id: ChatId::from_uuid(id),
                         }),
                         limit: PAGE as u16,
@@ -134,9 +136,11 @@ impl State {
                 };
                 (page.rooms, page.next_cursor.map(|c| c.chat_id.as_uuid()))
             } else {
-                let Response::WorkspaceRooms { items, next } = client
+                let Response::WorkspaceRooms { items, next, .. } = client
                     .ai()
                     .bot_thread(&Command::WorkspaceRooms {
+                        include_global: false,
+                        membership: None,
                         workspace,
                         after,
                         limit: PAGE as u16,

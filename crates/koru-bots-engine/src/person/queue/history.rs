@@ -16,7 +16,7 @@ const EVENTS: &str = ", outcomes AS (
  FROM questions q JOIN turns t ON t.id=q.turn
  JOIN visible v ON v.id=t.thread JOIN active b ON b.id=t.bot
  LEFT JOIN routines r ON r.thread=t.thread AND r.bot=t.bot
- WHERE q.answered_at_ms IS NOT NULL AND q.state='answered'
+ WHERE (v.local OR b.scope='profile') AND q.answered_at_ms IS NOT NULL AND q.state='answered'
  UNION ALL
  SELECT o.reviewed_at_ms, o.id, r.bot, r.thread, v.room, r.id, r.importance,
         card.sequence, 1, CASE WHEN o.review='skipped' THEN 'cleared'
@@ -31,10 +31,10 @@ const EVENTS: &str = ", outcomes AS (
    AND m.state='published' AND m.kind='words'
 )";
 
-pub(in crate::person) fn days(
+pub(in crate::person) fn days<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     request: HistoryDays,
 ) -> Result<HistoryMonth, Error> {
     let ends = request.boundaries_ms;
@@ -67,10 +67,10 @@ pub(in crate::person) fn days(
     Ok(month)
 }
 
-pub(in crate::person) fn handled(
+pub(in crate::person) fn handled<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     request: Handled,
 ) -> Result<HistoryPage<Question>, Error> {
     if request.start_ms >= request.end_ms {

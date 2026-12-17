@@ -71,6 +71,8 @@ pub struct RankCursor {
 #[cfg_attr(feature = "schema", schemars(rename = "BotThreadsView"))]
 #[serde(deny_unknown_fields)]
 pub struct View {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_global: bool,
     pub workspace: WorkspaceId,
     pub filter: Filter,
     pub search: String,
@@ -93,6 +95,8 @@ pub struct Cursor {
 #[cfg_attr(feature = "schema", schemars(rename = "BotThreadsThreads"))]
 #[serde(deny_unknown_fields)]
 pub struct Threads {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_global: bool,
     pub workspace: WorkspaceId,
     pub tab: Tab,
     pub search: String,

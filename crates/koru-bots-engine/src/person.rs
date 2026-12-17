@@ -24,6 +24,7 @@ pub(crate) mod queue;
 mod read;
 mod summary;
 mod threads;
+pub use crate::membership::ProfileWorkspaces;
 pub use threads::RankedConversations;
 
 use crate::{
@@ -40,6 +41,9 @@ pub const MAX_COMMAND_BYTES: usize = crate::limits::MAX_PAYLOAD_BYTES / 2;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
+    /// Supplied only by the authenticated gateway on opted-in reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileWorkspaces>,
     pub owner: String,
     pub sender: String,
     pub command: Command,
@@ -399,6 +403,21 @@ pub enum Query {
 }
 impl Query {
     /// The gateway and the worker must recognize the same off-actor reads.
+    /// Only the public selection travels with these typed reads. Proof of
+    /// placement comes separately from the authenticated gateway.
+    pub fn global_workspace(&self) -> Option<koru_ai_core::WorkspaceId> {
+        match self {
+            Self::Waiting(r) if r.include_global => Some(r.workspace),
+            Self::WaitingCards(r) if r.include_global => Some(r.workspace),
+            Self::Marks(r) if r.include_global => Some(r.workspace),
+            Self::Handled(r) if r.include_global => Some(r.workspace),
+            Self::HistoryDays(r) if r.include_global => Some(r.workspace),
+            Self::WorkspaceThreads(r) if r.include_global => Some(r.workspace),
+            Self::RankedConversations { view, .. } if view.include_global => Some(view.workspace),
+            _ => None,
+        }
+    }
+
     pub fn metrics_workspace(&self) -> Option<koru_ai_core::WorkspaceId> {
         match self {
             Self::MetricsOverview(r) => Some(r.workspace),
@@ -769,6 +788,9 @@ fn owner(connection: &rusqlite::Connection, who: &Person, bot: Uuid) -> Result<(
 }
 impl Request {
     pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.profile.is_some() && !matches!(self.command, Command::Read { .. }) {
+            return Err(Error::NotAllowed);
+        }
         if self.owner.is_empty()
             || self.sender.is_empty()
             || self.owner.len() > 256
@@ -893,7 +915,9 @@ pub fn handle(
         Command::Routine { id, action } => {
             value(crate::routines::change(db, &who, id, &action, now)?)
         }
-        Command::Read { query } => read::query_at(db, &who, query, events.boot()),
+        Command::Read { query } => {
+            read::query_at(db, &who, query, events.boot(), request.profile.as_ref())
+        }
         Command::Change { id, action } => value(change::apply(db, &who, id, &action, now)?),
         Command::Send {
             envelope,

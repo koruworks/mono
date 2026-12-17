@@ -36,7 +36,7 @@ use koru_ai_wire::{
 #[cfg(feature = "ai")]
 pub use koru_ai_core::bots::{
     CREATE_ROOM_CAPABILITY, HISTORY_CAPABILITY, IMPORTANCE_CAPABILITY, QUEUE_CAPABILITY,
-    THREADS_CAPABILITY, queue, threads,
+    SCOPE_CAPABILITY, THREADS_CAPABILITY, queue, threads,
 };
 #[cfg(feature = "ai")]
 pub use koru_ai_wire::{bot_routines, bot_threads};

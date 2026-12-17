@@ -16,10 +16,10 @@ pub struct RankedConversations {
     pub items: Vec<(Thread, Row)>,
 }
 
-pub(super) fn references(
+pub(super) fn references<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     workspace: WorkspaceId,
     targets: &[ReferenceTarget],
 ) -> Result<serde_json::Value, Error> {
@@ -45,14 +45,15 @@ const ROWS: &str = "
      COALESCE((SELECT m.accepted_at_ms FROM messages m
           WHERE m.thread=t.id AND m.kind<>'thread_reference'
           ORDER BY m.sequence DESC LIMIT 1), t.created_at_ms),
-     (EXISTS(SELECT 1 FROM inbox i WHERE i.thread=t.id AND i.bot IN active)
-        OR EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot IN active
+     (EXISTS(SELECT 1 FROM inbox i WHERE i.thread=t.id AND i.bot IN (SELECT id FROM active))
+        OR EXISTS(SELECT 1 FROM turns x WHERE x.thread=t.id AND x.bot IN (SELECT id FROM active)
              AND x.state IN ('queued','running') AND x.stopped=0
              AND NOT EXISTS(SELECT 1 FROM turns n WHERE n.thread=x.thread
                    AND n.bot=x.bot AND n.generation>x.generation))),
      a.entity_kind,a.workspace_id,a.document_id,a.node_id,substr(a.title_snapshot,1,120)
  FROM visible v JOIN threads t ON t.id=v.id
- LEFT JOIN thread_assignments a ON a.thread=t.id AND a.owner=?1 AND a.workspace_id=?2
+ LEFT JOIN thread_assignments a ON a.thread=t.id AND a.owner=?1 AND
+    (a.workspace_id=json_extract(?2,'$[0]') OR a.workspace_id IN (SELECT value FROM json_each(?2,'$[1]')))
  WHERE (?4 IS NULL OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id
             AND p.kind='bot' AND p.participant=?4))
    AND (t.kind<>'routine' OR EXISTS(SELECT 1 FROM messages m WHERE m.thread=t.id))
@@ -62,7 +63,6 @@ fn rows(
     db: &Database,
     who: &Person,
     scope: &queue::Scope<'_>,
-    workspace: WorkspaceId,
     bot: Option<Uuid>,
     filter: Filter,
     search: &str,
@@ -88,7 +88,7 @@ fn rows(
     let mut query = c.prepare_cached(&format!("{}{ROWS}", queue::VISIBLE))?;
     let mut matches = query.query(params![
         who.owner,
-        workspace.as_uuid().to_string(),
+        scope.workspace,
         who.sender,
         bot.map(|b| b.to_string()),
         filter
@@ -150,10 +150,10 @@ fn rank(key: Rank) -> (bool, State, Reverse<i64>, Uuid) {
 // Account for commas, wrapper, counts, stamp and largest possible cursor.
 const ENVELOPE: usize = 512;
 
-pub(super) fn ranked(
+pub(super) fn ranked<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     bot: Uuid,
     limit: u16,
     view: View,
@@ -164,15 +164,7 @@ pub(super) fn ranked(
     let scope = queue::Scope::new(db, who, boot, view.workspace, view.cursor.map(|c| c.stamp))?;
     let search = view.search.trim().to_lowercase();
     let selection = selection((view.workspace, bot, view.filter, &search))?;
-    let mut all = rows(
-        db,
-        who,
-        &scope,
-        view.workspace,
-        Some(bot),
-        view.filter,
-        &search,
-    )?;
+    let mut all = rows(db, who, &scope, Some(bot), view.filter, &search)?;
     let total = all.len() as u64;
     all.sort_unstable_by_key(|r| rank(r.rank()));
     let start = view
@@ -220,10 +212,10 @@ pub(super) fn ranked(
     })
 }
 
-pub(super) fn workspace(
+pub(super) fn workspace<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     request: Threads,
 ) -> Result<Page, Error> {
     let scope = queue::Scope::new(
@@ -235,15 +227,7 @@ pub(super) fn workspace(
     )?;
     let search = request.search.trim().to_lowercase();
     let selection = selection((request.workspace, request.tab, &search))?;
-    let mut all = rows(
-        db,
-        who,
-        &scope,
-        request.workspace,
-        None,
-        Filter::All,
-        &search,
-    )?;
+    let mut all = rows(db, who, &scope, None, Filter::All, &search)?;
     let in_progress = all.iter().filter(|r| r.state == State::Working).count() as u64;
     if request.tab == Tab::InProgress {
         all.retain(|r| r.state == State::Working);

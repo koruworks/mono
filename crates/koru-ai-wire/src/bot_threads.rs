@@ -121,12 +121,18 @@ pub enum Command {
     },
     Threads(koru_ai_core::bots::threads::Threads),
     ReferenceSummaries {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
         /// Opt in to a stamped read scoped to this workspace.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<koru_ai_core::WorkspaceId>,
         targets: Vec<ReferenceTarget>,
     },
     WorkspaceRooms {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        membership: Option<Uuid>,
         workspace: Uuid,
         after: Option<Uuid>,
         limit: u16,
@@ -522,6 +528,8 @@ pub enum Response {
         items: Vec<ReferenceSummary>,
     },
     WorkspaceRooms {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        membership: Option<Uuid>,
         items: Vec<RoomThread>,
         next: Option<Uuid>,
     },

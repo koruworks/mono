@@ -204,7 +204,7 @@ fn page<T: Serialize>(
 }
 #[cfg(test)]
 pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, Error> {
-    query_at(db, who, query, Uuid::nil())
+    query_at(db, who, query, Uuid::nil(), None)
 }
 
 pub(super) fn query_at(
@@ -212,7 +212,23 @@ pub(super) fn query_at(
     who: &Person,
     query: Query,
     boot: Uuid,
+    profile: Option<&ProfileWorkspaces>,
 ) -> Result<Value, Error> {
+    if let Some(proof) = profile {
+        proof.selection(&who.owner)?;
+    }
+    match &query {
+        Query::Bots { .. }
+        | Query::Activity { .. }
+        | Query::TrashedConversations { .. }
+        | Query::WorkspaceRooms { .. }
+        | Query::ThreadSummaries { .. } => {}
+        _ if query.global_workspace().map(|id| id.as_uuid()) != profile.map(|p| p.workspace) => {
+            return Err(Error::NotAllowed);
+        }
+        _ => {}
+    }
+    let boot = crate::membership::ReadAccess { boot, profile };
     let c = &db.connection;
     match query {
         Query::WorkspaceThreads(r) => value(threads::workspace(db, who, boot, r)?),
@@ -337,23 +353,24 @@ pub(super) fn query_at(
             after,
             lifecycle,
         } => {
+            let workspace = boot.bind(workspace)?;
             let keys = c
                 .prepare(concat!(
                     "SELECT id FROM bots WHERE owner=?1 AND ",
-                    bot_workspace!(available "access", "?2"),
+                    bot_workspace!(listed "access", "scope"),
                     " AND lifecycle=?3 AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT 65"
                 ))?
                 .query_map(
                     params![
                         who.owner,
-                        workspace.to_string(),
+                        workspace,
                         lifecycle.token(),
                         after.map(|x| x.to_string())
                     ],
                     |r| r.get(0),
                 )?
                 .collect::<Result<Vec<String>, _>>()?;
-            let mut summaries = summary::page(c, who, workspace, &keys)?;
+            let mut summaries = summary::page(c, who, &workspace, &keys)?;
             page(keys, |key| {
                 let mut item = bot(c, who, key)?;
                 item.summary = summaries.remove(&key);
@@ -477,13 +494,15 @@ pub(super) fn query_at(
             workspace,
             after,
             limit,
-        } => lists::rooms(c, who, workspace, after, limit),
+        } => lists::rooms(c, who, &boot.bind(workspace)?, after, limit),
         Query::TrashedConversations {
             workspace,
             after,
             limit,
-        } => lists::trashed(c, who, workspace, after, limit),
-        Query::Activity { workspace, after } => lists::activity_page(c, who, workspace, after),
+        } => lists::trashed(c, who, &boot.bind(workspace)?, after, limit),
+        Query::Activity { workspace, after } => {
+            lists::activity_page(c, who, &boot.bind(workspace)?, after)
+        }
         Query::LifecycleOperation { bot, request } => {
             value(lifecycle_ops::read(c, who, bot, request)?)
         }

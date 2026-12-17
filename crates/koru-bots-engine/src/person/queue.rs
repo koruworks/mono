@@ -19,20 +19,26 @@ mod tests;
 // A room survives the loss of its lead, including an archived original Bot.
 pub(super) const VISIBLE: &str = concat!(
     "WITH active AS MATERIALIZED (
- SELECT id FROM bots WHERE owner=?1 AND lifecycle='active'
+ SELECT id,scope FROM bots WHERE owner=?1 AND lifecycle='active'
  AND ",
-    bot_workspace!(available "access", "?2"),
+    bot_workspace!(listed "access", "scope"),
     "
 ), visible AS (
- SELECT th.id,rf.thread IS NOT NULL AS room
+ SELECT th.id,rf.thread IS NOT NULL AS room,
+        rf.thread IS NULL OR rf.workspace_id=json_extract(?2,'$[0]') AS local
  FROM threads th LEFT JOIN bots b ON b.id=th.bot
  LEFT JOIN room_floor rf ON rf.thread=th.id
  WHERE th.lifecycle='active' AND COALESCE(b.owner,rf.owner)=?1
- AND ((rf.thread IS NULL AND th.bot IN active)
-      OR (rf.owner=?1 AND rf.workspace_id=?2))
+ AND ((rf.thread IS NULL AND th.bot IN (SELECT id FROM active))
+      OR (rf.owner=?1 AND (rf.workspace_id=json_extract(?2,'$[0]')
+          OR (rf.workspace_id IN (SELECT value FROM json_each(?2,'$[1]')) AND EXISTS(
+              SELECT 1 FROM participants pm JOIN active a ON a.id=pm.participant
+              WHERE pm.thread=th.id AND pm.kind='bot' AND a.scope='profile')))))
  AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p
       WHERE p.thread=th.id AND p.kind='person' AND p.participant=?3))
- AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=th.id AND a.draft=1)
+ AND ",
+    bot_workspace!(assignment "th.id"),
+    "
 )"
 );
 
@@ -44,7 +50,7 @@ const SET: &str = ", latest AS MATERIALIZED (
  JOIN visible v ON v.id=t.thread JOIN active b ON b.id=t.bot
  JOIN participants p ON p.thread=t.thread AND p.participant=t.bot AND p.kind='bot'
  LEFT JOIN routines r ON r.thread=t.thread AND r.bot=t.bot
- WHERE t.state='needs_you' AND t.stopped=0 AND NOT EXISTS(
+ WHERE (v.local OR b.scope='profile') AND t.state='needs_you' AND t.stopped=0 AND NOT EXISTS(
      SELECT 1 FROM turns n WHERE n.thread=t.thread AND n.bot=t.bot AND n.generation>t.generation)
 )
 SELECT 'question',q.id,t.thread,t.bot,t.room,t.routine,t.created_at_ms,t.generation,COALESCE(t.importance,'normal')
@@ -63,7 +69,7 @@ SELECT 'pause',(SELECT i.id FROM inbox i JOIN messages m ON m.id=i.message
  rf.thread,b.id,1,NULL,rf.updated_at_ms,NULL,'normal'
  FROM room_floor rf JOIN visible v ON v.id=rf.thread
  LEFT JOIN participants p ON p.thread=rf.thread AND p.participant=rf.lead_bot AND p.kind='bot'
- LEFT JOIN active b ON b.id=p.participant WHERE rf.paused_reason='hop_limit'
+ LEFT JOIN active b ON b.id=p.participant WHERE rf.paused_reason='hop_limit' AND (v.local OR b.scope='profile')
 UNION ALL
 SELECT 'result',o.id,r.thread,r.bot,0,r.id,m.accepted_at_ms,card.sequence,r.importance";
 
@@ -101,12 +107,10 @@ pub(super) fn clear(
     let subject = who.receipt_subject();
     let tx = db.connection.transaction()?;
     authorize_bot(&tx, who, bot)?;
-    let workspace = super::read::bot(&tx, who, bot)?
-        .definition
-        .access
-        .workspace
-        .as_uuid()
-        .to_string();
+    // A profile listing never grants permission to clear. Bind only the
+    // Bot's home in both the boundary check and the update.
+    let home = super::read::bot(&tx, who, bot)?.definition.access.workspace;
+    let workspace = crate::membership::ReadAccess::from(Uuid::nil()).bind(home.as_uuid())?;
     let bot_id = bot.to_string();
     let routine_id = routine.map(|id| id.to_string());
     let selection = " AND r.bot=?4 AND (?5 IS NULL OR r.id=?5)";
@@ -162,27 +166,35 @@ pub(super) fn authorize_result(
 pub(super) struct Scope<'a> {
     c: &'a Connection,
     who: &'a Person,
-    workspace: String,
+    pub(super) workspace: String,
     pub(super) stamp: Stamp,
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn new(
+    pub(super) fn new<'access>(
         db: &'a Database,
         who: &'a Person,
-        boot: Uuid,
+        boot: impl Into<crate::membership::ReadAccess<'access>>,
         workspace: WorkspaceId,
         cursor: Option<Stamp>,
     ) -> Result<Self, Error> {
-        if workspace.as_uuid().is_nil() || cursor.is_some_and(|s| s.engine_boot != boot) {
+        let access = boot.into();
+        let membership = access
+            .profile
+            .map(|p| p.selection(&who.owner))
+            .transpose()?;
+        if workspace.as_uuid().is_nil()
+            || cursor.is_some_and(|s| s.engine_boot != access.boot || s.membership != membership)
+        {
             return Err(Error::InvalidRequest);
         }
         Ok(Self {
             c: &db.connection,
             who,
-            workspace: workspace.as_uuid().to_string(),
+            workspace: access.bind(workspace.as_uuid())?,
             stamp: Stamp {
-                engine_boot: boot,
+                engine_boot: access.boot,
+                membership,
                 assign_summary_rev: db.assign_summary_rev(),
             },
         })
@@ -229,16 +241,23 @@ impl<'a> Scope<'a> {
         match key {
             CardId::Question(q) => self.allowed(
                 "SELECT 1 FROM questions q JOIN turns t ON t.id=q.turn
-                JOIN visible v ON v.id=t.thread WHERE t.bot IN active AND q.id=?4",
+                JOIN visible v ON v.id=t.thread JOIN active b ON b.id=t.bot
+                WHERE (v.local OR b.scope='profile') AND q.id=?4",
                 q,
             ),
             CardId::FailedStart { turn, .. } => self.allowed(
                 "SELECT 1 FROM turns t JOIN visible v ON v.id=t.thread
-                WHERE t.bot IN active AND t.id=?4",
+                JOIN active b ON b.id=t.bot WHERE (v.local OR b.scope='profile') AND t.id=?4",
                 turn,
             ),
             CardId::Pause { thread, target } => {
-                self.filter(Filter::Room(thread))?;
+                self.allowed(
+                    "SELECT 1 FROM visible v JOIN room_floor rf ON rf.thread=v.id
+                    WHERE v.id=?4 AND (v.local OR EXISTS(SELECT 1 FROM active a JOIN participants p
+                    ON p.participant=a.id AND p.kind='bot' AND p.thread=v.id
+                    WHERE a.id=rf.lead_bot AND a.scope='profile'))",
+                    thread,
+                )?;
                 if !self.c.query_row(
                     "SELECT EXISTS(SELECT 1 FROM obligations WHERE thread=?1 AND id=?2)",
                     params![thread.to_string(), target.to_string()],
@@ -356,7 +375,7 @@ impl<'a> Scope<'a> {
               (SELECT m.sequence FROM messages m WHERE m.thread=v.id AND m.sender=b.id
                AND m.kind='words' AND m.state='published' ORDER BY m.sequence DESC LIMIT 1)
             FROM visible v JOIN participants p ON p.thread=v.id AND p.kind='bot'
-            JOIN active b ON b.id=p.participant"
+            JOIN active b ON b.id=p.participant WHERE v.local OR b.scope='profile'"
         ))?;
         let mut rows = query.query(params![self.who.owner, self.workspace, self.who.sender])?;
         while let Some(row) = rows.next()? {
@@ -454,10 +473,10 @@ fn row(c: &Connection, first: Address, count: u64) -> Result<Row, Error> {
     })?)
 }
 
-pub(super) fn waiting(
+pub(super) fn waiting<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     request: Waiting,
 ) -> Result<Rows, Error> {
     let started = Instant::now();
@@ -584,10 +603,10 @@ pub(super) fn waiting(
     Ok(page)
 }
 
-pub(super) fn cards(
+pub(super) fn cards<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     request: WaitingCards,
 ) -> Result<Cards<review::Item>, Error> {
     if request.start.is_some() && request.cursor.is_some() {
@@ -646,10 +665,10 @@ pub(super) fn cards(
     Ok(page)
 }
 
-pub(super) fn marks(
+pub(super) fn marks<'access>(
     db: &Database,
     who: &Person,
-    boot: Uuid,
+    boot: impl Into<crate::membership::ReadAccess<'access>>,
     request: Marks,
 ) -> Result<MarksPage, Error> {
     let scope = Scope::new(

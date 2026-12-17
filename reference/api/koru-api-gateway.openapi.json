@@ -3851,6 +3851,11 @@
             "nullable": true,
             "type": "string"
           },
+          "membership": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
           "thread": {
             "format": "uuid",
             "type": "string"
@@ -5013,6 +5018,9 @@
                 ],
                 "type": "string"
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "workspace": {
                 "$ref": "#/components/schemas/WorkspaceId"
               }
@@ -5408,6 +5416,9 @@
                 ],
                 "type": "string"
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "lifecycle": {
                 "$ref": "#/components/schemas/BotLifecycle"
               },
@@ -5539,6 +5550,9 @@
                   }
                 ]
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "limit": {
                 "format": "uint16",
                 "maximum": 65535,
@@ -5579,6 +5593,9 @@
                   }
                 ],
                 "default": null
+              },
+              "include_global": {
+                "type": "boolean"
               },
               "workspace": {
                 "$ref": "#/components/schemas/WorkspaceId"
@@ -7836,6 +7853,11 @@
           "engine_boot": {
             "format": "uuid",
             "type": "string"
+          },
+          "membership": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -8792,6 +8814,9 @@
                   }
                 ]
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "waiting"
@@ -8836,6 +8861,9 @@
                     "nullable": true
                   }
                 ]
+              },
+              "include_global": {
+                "type": "boolean"
               },
               "kind": {
                 "enum": [
@@ -8890,6 +8918,9 @@
                 },
                 "type": "array"
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "marks"
@@ -8927,6 +8958,9 @@
                 "format": "int64",
                 "type": "integer"
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "handled"
@@ -8963,6 +8997,9 @@
                   "type": "integer"
                 },
                 "type": "array"
+              },
+              "include_global": {
+                "type": "boolean"
               },
               "kind": {
                 "enum": [
@@ -11193,6 +11230,13 @@
         ],
         "type": "object"
       },
+      "BotScope": {
+        "enum": [
+          "workspace",
+          "profile"
+        ],
+        "type": "string"
+      },
       "BotSeenList": {
         "description": "One of a Bot's seen lists.",
         "properties": {
@@ -11252,6 +11296,14 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "scope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BotScope"
+              }
+            ],
+            "default": "workspace"
           }
         },
         "required": [
@@ -11863,6 +11915,9 @@
                   }
                 ]
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "threads"
@@ -11890,6 +11945,9 @@
           {
             "additionalProperties": false,
             "properties": {
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "reference_summaries"
@@ -11931,6 +11989,9 @@
                 "nullable": true,
                 "type": "string"
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "workspace_rooms"
@@ -11942,6 +12003,11 @@
                 "maximum": 65535,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "membership": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
               },
               "workspace": {
                 "format": "uuid",
@@ -13367,6 +13433,11 @@
                 ],
                 "type": "string"
               },
+              "membership": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
               "next": {
                 "format": "uuid",
                 "nullable": true,
@@ -14420,6 +14491,9 @@
           "filter": {
             "$ref": "#/components/schemas/BotThreadsFilter"
           },
+          "include_global": {
+            "type": "boolean"
+          },
           "search": {
             "type": "string"
           },
@@ -14500,6 +14574,11 @@
         "properties": {
           "chat_id": {
             "$ref": "#/components/schemas/ChatId"
+          },
+          "membership": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -26703,6 +26782,9 @@
                   }
                 ]
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "waiting"
@@ -26747,6 +26829,9 @@
                     "nullable": true
                   }
                 ]
+              },
+              "include_global": {
+                "type": "boolean"
               },
               "kind": {
                 "enum": [
@@ -26801,6 +26886,9 @@
                 },
                 "type": "array"
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "marks"
@@ -26838,6 +26926,9 @@
                 "format": "int64",
                 "type": "integer"
               },
+              "include_global": {
+                "type": "boolean"
+              },
               "kind": {
                 "enum": [
                   "handled"
@@ -26874,6 +26965,9 @@
                   "type": "integer"
                 },
                 "type": "array"
+              },
+              "include_global": {
+                "type": "boolean"
               },
               "kind": {
                 "enum": [
@@ -27155,6 +27249,9 @@
                     "nullable": true
                   }
                 ]
+              },
+              "include_global": {
+                "type": "boolean"
               },
               "kind": {
                 "enum": [

@@ -15,6 +15,7 @@ fn dot_is_main_unread_or_pending_result_or_open_request_and_request_overrides_pr
             for requests in [0, 1] {
                 for failed in [0, 1] {
                     bot.summary = Some(BotSummary {
+                        scope: Default::default(),
                         latest: Some(BotMainPreview {
                             message: koru_ai_core::MessageId::new(),
                             at_ms: 1,
@@ -49,6 +50,7 @@ fn dot_is_main_unread_or_pending_result_or_open_request_and_request_overrides_pr
 fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
     let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "Scout", false);
     bot.summary = Some(BotSummary {
+        scope: Default::default(),
         latest: Some(BotMainPreview {
             message: koru_ai_core::MessageId::new(),
             at_ms: 1,
@@ -100,6 +102,7 @@ fn the_most_recently_active_bot_is_listed_first() {
     let active = |name: &str, at: i64| {
         let mut bot = crate::bots::tests::bot(BotId::mint(), workspace, name, false);
         bot.summary = Some(BotSummary {
+            scope: Default::default(),
             latest: None,
             pending_results: 0,
             open_requests: 0,

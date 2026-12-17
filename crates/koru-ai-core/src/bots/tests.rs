@@ -120,6 +120,7 @@ fn a_conversation_page_request_is_closed_and_its_reply_is_additive() {
 fn the_activity_read_names_only_a_workspace_and_two_states() {
     let workspace = WorkspaceId::new();
     let request = BotCommand::ListActivity {
+        include_global: false,
         workspace,
         cursor: None,
     };
@@ -147,6 +148,7 @@ fn the_activity_read_names_only_a_workspace_and_two_states() {
     }))
     .unwrap();
     assert_eq!(summary.failed_starts, 0);
+    assert_eq!(summary.scope, BotScope::Workspace);
     assert!(
         serde_json::to_value(&summary)
             .unwrap()
@@ -368,8 +370,10 @@ fn the_operation_holding_an_archived_bot_is_additive_and_closed() {
 #[test]
 fn a_trash_page_request_is_closed_and_names_the_restore_each_entry_needs() {
     let request = BotCommand::ListTrashedBotChats {
+        include_global: false,
         workspace: WorkspaceId::new(),
         cursor: Some(BotTrashedChatCursor {
+            membership: None,
             chat_id: ChatId::new(),
         }),
         limit: 20,

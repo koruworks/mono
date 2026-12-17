@@ -129,6 +129,7 @@ fn failed_turn_keeps_the_launch_account_and_records_usage_while_retry_is_pending
         &Default::default(),
         &mut Default::default(),
         crate::person::Request {
+            profile: None,
             owner: "owner".into(),
             sender: "person".into(),
             command: crate::person::Command::Change {

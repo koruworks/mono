@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::local_workspace;
 use crate::person::lists;
 mod ranked;
 
@@ -184,13 +185,18 @@ fn workspace_membership_limits_roster_summaries_activity_and_trash() {
             },
         )
         .unwrap();
-        let summaries =
-            crate::person::summary::page(c, &f.who, workspace, &[f.bot.id.to_string()]).unwrap();
+        let summaries = crate::person::summary::page(
+            c,
+            &f.who,
+            &local_workspace(workspace),
+            &[f.bot.id.to_string()],
+        )
+        .unwrap();
         assert_eq!(summaries.len(), expected);
         for page in [
             bots,
             lists::activity(c, &f.who, workspace).unwrap(),
-            lists::trashed(c, &f.who, workspace, None, 10).unwrap(),
+            lists::trashed(c, &f.who, &local_workspace(workspace), None, 10).unwrap(),
         ] {
             assert_eq!(page["items"].as_array().unwrap().len(), expected);
         }
@@ -243,7 +249,7 @@ fn activity_is_owner_scoped_includes_paused_queue_and_ignores_old_attention() {
             .is_empty()
     );
     assert_eq!(
-        lists::trashed(&f.db.connection, &f.who, home, None, 100).unwrap()["items"]
+        lists::trashed(&f.db.connection, &f.who, &local_workspace(home), None, 100).unwrap()["items"]
             .as_array()
             .unwrap()
             .len(),

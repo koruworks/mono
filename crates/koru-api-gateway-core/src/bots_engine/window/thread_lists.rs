@@ -2,18 +2,23 @@
 //! The engine ranks before cutting a page. Store labels and the window's
 //! Chat projection can make it larger, so cut again using the same key.
 use super::*;
-use koru_ai_core::{ProfileId, bots::threads as listing};
+use koru_ai_core::bots::threads as listing;
 use std::collections::{BTreeMap, BTreeSet};
 
-struct Names(BTreeMap<DocumentId, String>);
+struct Names(BTreeMap<(WorkspaceId, DocumentId), String>);
 
 impl Names {
     fn apply(&self, row: &mut listing::Row) {
         row.page_name = row
             .origin
             .as_ref()
-            .and_then(|o| o.document_id)
-            .and_then(|id| self.0.get(&DocumentId::from_uuid(id)).cloned());
+            .and_then(|o| {
+                Some((
+                    WorkspaceId::from_uuid(o.workspace_id),
+                    DocumentId::from_uuid(o.document_id?),
+                ))
+            })
+            .and_then(|key| self.0.get(&key).cloned());
     }
 }
 
@@ -33,40 +38,73 @@ impl Gateway {
         &self,
         owner: BotOwner,
         workspace: WorkspaceId,
+        proof: Option<&person::ProfileWorkspaces>,
         rows: impl Iterator<Item = &'a listing::Row>,
     ) -> Result<Names, Error> {
-        let documents = rows
-            .filter_map(|row| row.origin.as_ref())
-            .filter(|origin| origin.workspace_id == workspace.as_uuid())
-            .filter_map(|origin| origin.document_id.map(DocumentId::from_uuid))
-            .collect::<BTreeSet<_>>();
-        if documents.is_empty() {
-            return Ok(Names(BTreeMap::new()));
+        let mut batches = BTreeMap::<WorkspaceId, BTreeSet<DocumentId>>::new();
+        for origin in rows.filter_map(|row| row.origin.as_ref()) {
+            let Some(document) = origin.document_id else {
+                continue;
+            };
+            if origin.workspace_id != workspace.as_uuid()
+                && !proof.is_some_and(|p| p.homes.contains(&origin.workspace_id))
+            {
+                return Err(Error::NotAllowed);
+            }
+            batches
+                .entry(WorkspaceId::from_uuid(origin.workspace_id))
+                .or_default()
+                .insert(DocumentId::from_uuid(document));
         }
-        let documents = documents.into_iter().collect::<Vec<_>>();
-        self.authority
-            .page_names(owner, workspace, &documents)
-            .map(Names)
-            .map_err(authority_error)
+        let mut names = BTreeMap::new();
+        for (source, ids) in batches {
+            if let Some(proof) = proof
+                && self.window_profile(owner, source)?.as_uuid() != proof.profile
+            {
+                return Err(Error::NotAllowed);
+            }
+            let ids = ids.into_iter().collect::<Vec<_>>();
+            for (document, name) in self
+                .authority
+                .page_names(owner, source, &ids)
+                .map_err(authority_error)?
+            {
+                names.insert((source, document), name);
+            }
+        }
+        Ok(Names(names))
     }
 
     pub(super) fn ranked_chats(
         &self,
         owner: BotOwner,
         bot: &Bot,
-        profile: ProfileId,
         view: listing::View,
         limit: u16,
     ) -> Result<BotResponse, Error> {
-        let person::RankedConversations { items, mut view } = self.person_read(
+        let workspace = view.workspace;
+        let (profile, proof) = self.window_scope(owner, workspace, view.include_global)?;
+        if proof
+            .as_ref()
+            .is_some_and(|p| !p.homes.contains(&bot.home_workspace.as_uuid()))
+        {
+            return Err(Error::NotAllowed);
+        }
+        let person::RankedConversations { items, mut view } = self.scoped_read(
             owner,
             Query::RankedConversations {
                 bot: bot.id.as_uuid(),
                 view,
                 limit,
             },
+            proof.clone(),
         )?;
-        let names = self.names(owner, bot.home_workspace, items.iter().map(|(_, row)| row))?;
+        let names = self.names(
+            owner,
+            workspace,
+            proof.as_ref(),
+            items.iter().map(|(_, row)| row),
+        )?;
         let mut chats = Vec::<BotConversation>::new();
         let mut bytes = ENVELOPE;
         for (thread, mut activity) in items {
@@ -103,9 +141,10 @@ impl Gateway {
         request: listing::Threads,
     ) -> Result<listing::Page, Error> {
         let workspace = request.workspace;
-        self.window_workspace(owner, workspace)?;
-        let mut page: listing::Page = self.person_read(owner, Query::WorkspaceThreads(request))?;
-        let names = self.names(owner, workspace, page.items.iter())?;
+        let (_, proof) = self.window_scope(owner, workspace, request.include_global)?;
+        let mut page: listing::Page =
+            self.scoped_read(owner, Query::WorkspaceThreads(request), proof.clone())?;
+        let names = self.names(owner, workspace, proof.as_ref(), page.items.iter())?;
         let mut bytes = ENVELOPE;
         for mut row in std::mem::take(&mut page.items) {
             names.apply(&mut row);

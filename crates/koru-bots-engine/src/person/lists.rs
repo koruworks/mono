@@ -67,7 +67,7 @@ pub(super) fn conversations(
 pub(super) fn rooms(
     c: &Connection,
     who: &Person,
-    workspace: Uuid,
+    workspace: &str,
     after: Option<Uuid>,
     count: u16,
 ) -> Result<Value, Error> {
@@ -77,16 +77,19 @@ pub(super) fn rooms(
             "SELECT t.id FROM room_floor rf JOIN threads t ON t.id=rf.thread
          LEFT JOIN bots b ON b.id=t.bot JOIN participants p ON p.thread=t.id
          WHERE COALESCE(b.owner,rf.owner)=?1 AND ",
-            bot_workspace!(available_or_room "?2"),
+            bot_workspace!(listed_or_room),
             "
-           AND rf.owner=?1 AND rf.workspace_id=?2 AND t.lifecycle<>'trashed'
+           AND rf.owner=?1 AND rf.workspace_id=json_extract(?2,'$[0]') AND t.lifecycle<>'trashed'
+           AND ",
+            bot_workspace!(assignment "t.id"),
+            "
            AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4)
          ORDER BY t.id LIMIT ?5"
         ))?
         .query_map(
             params![
                 who.owner,
-                workspace.to_string(),
+                workspace,
                 who.sender,
                 after.map(|id| id.to_string()),
                 count + 1
@@ -101,18 +104,19 @@ pub(super) fn rooms(
 pub(super) fn trashed(
     c: &Connection,
     who: &Person,
-    workspace: Uuid,
+    workspace: &str,
     after: Option<Uuid>,
     count: u16,
 ) -> Result<Value, Error> {
     let count = limit(count)?;
     let keys = c.prepare(concat!("SELECT t.id FROM threads t LEFT JOIN bots b ON b.id=t.bot
          LEFT JOIN room_floor rf ON rf.thread=t.id JOIN participants p ON p.thread=t.id
-         WHERE COALESCE(b.owner,rf.owner)=?1 AND ", bot_workspace!(available_or_room "?2"), "
-         AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
+         WHERE COALESCE(b.owner,rf.owner)=?1 AND ", bot_workspace!(listed_or_room), "
+         AND (rf.thread IS NULL OR (rf.owner=?1 AND rf.workspace_id=json_extract(?2,'$[0]')))
+         AND ", bot_workspace!(assignment "t.id"), "
          AND (t.lifecycle='trashed' OR (rf.thread IS NULL AND b.lifecycle='trashed'))
          AND p.kind='person' AND p.participant=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT ?5"))?
-        .query_map(params![who.owner, workspace.to_string(), who.sender, after.map(|id|id.to_string()), count+1], |r| r.get(0))?
+        .query_map(params![who.owner, workspace, who.sender, after.map(|id|id.to_string()), count+1], |r| r.get(0))?
         .collect::<Result<Vec<String>,_>>()?;
     let (items, more) = threads(c, who, keys, count)?;
     let next = if more {
@@ -137,19 +141,27 @@ pub(super) const ELIGIBLE: &str = concat!("WITH eligible AS (
    AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=x.thread AND newer.bot=x.bot AND newer.generation>x.generation))) AS working
  FROM threads t JOIN participants pb ON pb.thread=t.id AND pb.kind='bot'
  JOIN bots b ON b.id=pb.participant WHERE b.owner=?1
- AND ", bot_workspace!(available "b.access", "?2"), "
+ AND ", bot_workspace!(listed "b.access", "b.scope"), "
  AND b.lifecycle='active' AND t.lifecycle='active'
- AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
+ AND NOT EXISTS (SELECT 1 FROM room_floor rf WHERE rf.thread=t.id
+    AND (rf.owner<>?1 OR (rf.workspace_id<>json_extract(?2,'$[0]')
+    AND (b.scope<>'profile' OR rf.workspace_id NOT IN (SELECT value FROM json_each(?2,'$[1]'))))))
+ AND ", bot_workspace!(assignment "t.id"), "
  AND (t.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?3)))");
 
 #[cfg(test)]
 pub(super) fn activity(c: &Connection, who: &Person, workspace: Uuid) -> Result<Value, Error> {
-    activity_page(c, who, workspace, None)
+    activity_page(
+        c,
+        who,
+        &crate::membership::ReadAccess::from(Uuid::nil()).bind(workspace)?,
+        None,
+    )
 }
 pub(super) fn activity_page(
     c: &Connection,
     who: &Person,
-    workspace: Uuid,
+    workspace: &str,
     after: Option<koru_ai_core::bots::BotActivityCursor>,
 ) -> Result<Value, Error> {
     let sql = format!(
@@ -158,21 +170,21 @@ pub(super) fn activity_page(
          UNION ALL
          SELECT NULL,t.id,0,0,substr(t.title,1,160) FROM threads t
          LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
-         WHERE rf.thread IS NOT NULL AND t.lifecycle='active'
-           AND COALESCE(b.owner,rf.owner)=?1 AND {}
+         WHERE rf.thread IS NOT NULL AND rf.owner=?1 AND rf.workspace_id=json_extract(?2,'$[0]') AND t.lifecycle='active'
+           AND COALESCE(b.owner,rf.owner)=?1 AND {} AND {}
            AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant=?3)
            AND NOT EXISTS(SELECT 1 FROM eligible e WHERE e.thread=t.id AND e.working))
          SELECT bot,thread,needs_you,failed_start,room_title FROM activity
          WHERE ?5 IS NULL OR COALESCE(bot,'')>COALESCE(?4,'')
             OR (bot IS ?4 AND thread>?5)
-         ORDER BY bot,thread LIMIT 201", bot_workspace!(available_or_room "?2")
+         ORDER BY bot,thread LIMIT 201", bot_workspace!(listed_or_room), bot_workspace!(assignment "t.id")
     );
     let mut statement = c.prepare(&sql)?;
     let mut rows = statement
         .query_map(
             params![
                 who.owner,
-                workspace.to_string(),
+                workspace,
                 who.sender,
                 after.and_then(|v| v.bot.map(|b|b.to_string())),
                 after.map(|v| v.thread.to_string())

@@ -68,6 +68,7 @@ impl InMemoryPort {
             &self.events,
             &mut answers,
             person::Request {
+                profile: None,
                 owner: owner.to_owned(),
                 sender: sender.to_owned(),
                 command,

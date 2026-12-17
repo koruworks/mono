@@ -9,6 +9,7 @@ fn activity_reader_reaches_requests_after_two_hundred_and_rejects_repeating_curs
     use koru_ai_core::bots::{BotActivity, BotActivityCursor, BotActivityState};
     let bot = BotId::mint();
     let cursor = BotActivityCursor {
+        membership: None,
         bot: Some(bot.as_uuid()),
         thread: uuid::Uuid::from_u128(200),
     };
@@ -258,7 +259,10 @@ fn a_listing_that_stops_at_its_page_limit_says_more_are_left() {
                     (BotRequestId::mint(), BotLifecycleKind::TrashChat),
                     BotChatRestore::Conversation,
                 )],
-                next_cursor: (!last).then_some(BotTrashedChatCursor { chat_id: chat }),
+                next_cursor: (!last).then_some(BotTrashedChatCursor {
+                    membership: None,
+                    chat_id: chat,
+                }),
             },
         })
     };

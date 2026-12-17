@@ -8,10 +8,12 @@ fn workspace_thread_reads_keep_the_search_and_full_cursor() {
         threads::{Cursor, Tab, Threads},
     };
     let stamp = Stamp {
+        membership: None,
         engine_boot: Uuid::new_v4(),
         assign_summary_rev: 128,
     };
     let request = Threads {
+        include_global: false,
         workspace: koru_ai_core::WorkspaceId::new(),
         tab: Tab::InProgress,
         search: "Research".into(),

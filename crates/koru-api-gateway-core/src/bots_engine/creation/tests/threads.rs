@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod profile;
 mod retained;
 use crate::bots_engine::window::readiness::Refusal;
 use koru_ai_wire::bot_threads::{Command as C, Response as R};
@@ -80,8 +81,8 @@ fn create_room_round_trips_an_unassigned_room_and_checks_current_authority() {
         request, room: same, replayed: true
     } if request == id && same == room));
     assert!(
-        matches!(call(C::WorkspaceRooms { workspace, after: None, limit: 8 }),
-        R::WorkspaceRooms { items, next: None } if items == [room])
+        matches!(call(C::WorkspaceRooms { include_global: false, membership: None, workspace, after: None, limit: 8 }),
+        R::WorkspaceRooms { items, next: None, .. } if items == [room])
     );
     let mut other_lead = command.clone();
     if let C::CreateRoom { id, lead, .. } = &mut other_lead {
@@ -170,6 +171,7 @@ fn queue_reads_recheck_workspace_and_keep_the_workers_stamp() {
     let workspace = f.store.home;
     let call = |cmd| f.gateway.routine_command(&principal(), cmd);
     let request = Waiting {
+        include_global: false,
         workspace,
         filter: Some(Filter::Bot(bot)),
         cursor: None,
@@ -180,6 +182,7 @@ fn queue_reads_recheck_workspace_and_keep_the_workers_stamp() {
     assert_eq!(rows.total, Count::default());
     assert!(rows.groups.iter().any(|g| g.bot == Some(bot)));
     let Response::WaitingCards { page: cards } = call(Command::WaitingCards(WaitingCards {
+        include_global: false,
         workspace,
         filter: None,
         cursor: None,
@@ -190,6 +193,7 @@ fn queue_reads_recheck_workspace_and_keep_the_workers_stamp() {
     };
     assert_eq!(rows.stamp, cards.stamp);
     let Response::Marks { page } = call(Command::Marks(Marks {
+        include_global: false,
         workspace,
         groups: vec![Some(bot), None],
         cursor: None,
@@ -201,6 +205,7 @@ fn queue_reads_recheck_workspace_and_keep_the_workers_stamp() {
     let other = WorkspaceId::new();
     assert_eq!(
         call(Command::Waiting(Waiting {
+            include_global: false,
             workspace: other,
             ..request
         }))
@@ -209,6 +214,7 @@ fn queue_reads_recheck_workspace_and_keep_the_workers_stamp() {
     );
     assert_eq!(
         call(Command::Marks(Marks {
+            include_global: false,
             workspace: other,
             groups: vec![],
             cursor: None
@@ -218,6 +224,7 @@ fn queue_reads_recheck_workspace_and_keep_the_workers_stamp() {
     );
     assert_eq!(
         call(Command::WaitingCards(WaitingCards {
+            include_global: false,
             workspace: other,
             filter: None,
             cursor: None,

@@ -1273,6 +1273,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         connected
                             .ai()
                             .bots(&BotCommand::ListLifecycle {
+                                include_global: false,
                                 workspace,
                                 lifecycle,
                             })
@@ -1309,6 +1310,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         connected
                             .ai()
                             .bots(&BotCommand::ListTrashedBotChats {
+                                include_global: false,
                                 workspace,
                                 cursor,
                                 limit: BOT_CHAT_PAGE_LIMIT,
@@ -1505,7 +1507,10 @@ pub(crate) fn roster(
     listed(
         connected
             .ai()
-            .bots(&BotCommand::List { workspace })
+            .bots(&BotCommand::List {
+                include_global: false,
+                workspace,
+            })
             .map_err(|failure| said(failure.code, failure.retryable)),
     )
 }
@@ -1534,7 +1539,11 @@ pub(crate) fn activities(
         activity(
             connected
                 .ai()
-                .bots(&BotCommand::ListActivity { workspace, cursor })
+                .bots(&BotCommand::ListActivity {
+                    include_global: false,
+                    workspace,
+                    cursor,
+                })
                 .map_err(|failure| said(failure.code, failure.retryable)),
         )
     })

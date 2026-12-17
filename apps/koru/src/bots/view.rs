@@ -335,8 +335,9 @@ pub(crate) struct BotView {
     settings: Box<Settings>,
     library: Box<super::library::Library>,
     pub(crate) routines: Box<super::routines::Routines>,
-    /// The Routine whose timing dialog was asked for: the window opens it.
-    routine_timing_request: Option<super::routines::control::TimingSeed>,
+    /// Only Edit Timing needs the full schedule. Keep it off the window
+    /// thread's stack when moving tabs, like the other Routine requests.
+    routine_timing_request: Option<Box<super::routines::control::TimingSeed>>,
     /// A Routine's *Delete* or *Instructions* pressed, with its name: the
     /// window asks, or opens the note. One field, boxed: a tab is moved by
     /// value and stays under its size (see

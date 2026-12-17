@@ -8,6 +8,7 @@ use koru_session_protocol::ApprovalDecision;
 
 fn range(f: &Fixture, start_ms: i64, end_ms: i64, section: HistorySection) -> Handled {
     Handled {
+        include_global: false,
         workspace: workspace(f),
         start_ms,
         end_ms,
@@ -27,6 +28,7 @@ fn month(f: &Fixture, bounds: &[i64]) -> HistoryMonth {
             &f.who,
             Uuid::nil(),
             HistoryDays {
+                include_global: false,
                 workspace: workspace(f),
                 boundaries_ms: bounds.to_vec(),
             },
@@ -188,7 +190,7 @@ fn one_outcome_moves_days_only_on_a_real_conversation_reply() {
     }
 }
 
-fn answer(f: &mut Fixture, at: i64, decision: Option<ApprovalDecision>) {
+pub(super) fn pending_answer(f: &Fixture, decision: Option<ApprovalDecision>) -> (Uuid, Answer) {
     let t = turns(f, f.main, 1, false);
     f.db.connection
         .execute(
@@ -224,6 +226,11 @@ fn answer(f: &mut Fixture, at: i64, decision: Option<ApprovalDecision>) {
             params![serde_json::to_vec(&prompt).unwrap(), id.to_string()],
         )
         .unwrap();
+    (id, answer)
+}
+
+fn answer(f: &mut Fixture, at: i64, decision: Option<ApprovalDecision>) {
+    let (id, answer) = pending_answer(f, decision);
     let command = Uuid::new_v4();
     for (time, replay) in [(at, false), (at + 100, true)] {
         assert_eq!(
@@ -325,6 +332,7 @@ fn variable_midnights_gaps_and_authority_apply_to_counts_and_nearest_times_too()
     request.end_ms = next;
     assert_eq!(day(&f, request).counts.cleared, 1);
     let days = HistoryDays {
+        include_global: false,
         workspace: workspace(&f),
         boundaries_ms: vec![0, t, next],
     };
@@ -349,6 +357,7 @@ fn variable_midnights_gaps_and_authority_apply_to_counts_and_nearest_times_too()
             &f.who,
             Uuid::nil(),
             HistoryDays {
+                include_global: false,
                 workspace: WorkspaceId::new(),
                 ..days.clone()
             }

@@ -247,6 +247,7 @@ impl Fixture {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: who.owner.clone(),
                 sender: who.sender.clone(),
                 command: person::Command::Change {
@@ -858,6 +859,7 @@ fn cards_name_the_exact_occurrence_and_its_own_reply() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Read {

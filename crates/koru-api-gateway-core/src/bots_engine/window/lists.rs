@@ -95,16 +95,16 @@ impl Gateway {
                         },
                     )?,
                 )?;
-                let profile = self.window_profile(owner, bot.home_workspace)?;
                 if let Some(view) = view {
                     if after.is_some() {
                         return Err(Error::InvalidRequest);
                     }
-                    if view.workspace != bot.home_workspace {
+                    if view.workspace != bot.home_workspace && !view.include_global {
                         return Err(Error::NotAllowed);
                     }
-                    return self.ranked_chats(owner, &bot, profile, view, limit);
+                    return self.ranked_chats(owner, &bot, view, limit);
                 }
+                let profile = self.window_profile(owner, bot.home_workspace)?;
                 let page: Page<person::ConversationCursor> = self.person_read(
                     owner,
                     Query::Conversations {
@@ -194,17 +194,21 @@ impl Gateway {
             }
             BotCommand::ListTrashedBotChats {
                 workspace,
+                include_global,
                 cursor: after,
                 limit,
             } => {
-                let profile = self.window_profile(owner, workspace)?;
-                let page: Page<Uuid> = self.person_read(
+                let (profile, proof) = self.window_scope(owner, workspace, include_global)?;
+                let membership =
+                    Self::membership(owner, proof.as_ref(), after.as_ref().map(|c| c.membership))?;
+                let page: Page<Uuid> = self.scoped_read(
                     owner,
                     Query::TrashedConversations {
                         workspace: workspace.as_uuid(),
                         after: after.map(|cursor| cursor.chat_id.as_uuid()),
                         limit,
                     },
+                    proof,
                 )?;
                 let mut bots = std::collections::BTreeMap::new();
                 let mut chats = vec![];
@@ -274,7 +278,10 @@ impl Gateway {
                     chats.push(item);
                 }
                 let next_cursor = if more {
-                    last.map(|chat_id| BotTrashedChatCursor { chat_id })
+                    last.map(|chat_id| BotTrashedChatCursor {
+                        chat_id,
+                        membership,
+                    })
                 } else {
                     None
                 };
@@ -289,8 +296,14 @@ impl Gateway {
                     },
                 })
             }
-            BotCommand::ListActivity { workspace, cursor } => {
-                self.window_workspace(owner, workspace)?;
+            BotCommand::ListActivity {
+                workspace,
+                cursor,
+                include_global,
+            } => {
+                let (_, proof) = self.window_scope(owner, workspace, include_global)?;
+                let membership =
+                    Self::membership(owner, proof.as_ref(), cursor.as_ref().map(|c| c.membership))?;
                 #[derive(serde::Deserialize)]
                 struct Item {
                     bot: Option<Uuid>,
@@ -306,12 +319,13 @@ impl Gateway {
                     truncated: bool,
                     next: Option<BotActivityCursor>,
                 }
-                let activity: Activity = self.person_read(
+                let activity: Activity = self.scoped_read(
                     owner,
                     Query::Activity {
                         workspace: workspace.as_uuid(),
                         after: cursor,
                     },
+                    proof,
                 )?;
                 Ok(BotResponse::Activity {
                     activity: BotActivityPage {
@@ -325,7 +339,10 @@ impl Gateway {
                                 })
                             })
                             .collect(),
-                        next_cursor: activity.next,
+                        next_cursor: activity.next.map(|cursor| BotActivityCursor {
+                            membership,
+                            ..cursor
+                        }),
                         truncated: activity.truncated,
                         entries: activity
                             .items

@@ -717,6 +717,7 @@ fn a_routine_output_in_main_is_placed_by_when_it_was_saved() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Read {
@@ -828,6 +829,7 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: f.who.owner.clone(),
                 sender: f.who.sender.clone(),
                 command: person::Command::Read {
@@ -861,6 +863,7 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Read {
@@ -894,6 +897,7 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Read {

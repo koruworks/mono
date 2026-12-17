@@ -7,6 +7,7 @@ fn rows(f: &mut Fixture) -> Rows {
     serde_json::from_value(
         f.action(Command::Read {
             query: Query::Waiting(Waiting {
+                include_global: false,
                 workspace: f.workspace,
                 filter: None,
                 cursor: None,
@@ -21,6 +22,7 @@ fn marked(f: &mut Fixture, bot: Option<Uuid>) -> Vec<Mark> {
     let page: MarksPage = serde_json::from_value(
         f.action(Command::Read {
             query: Query::Marks(Marks {
+                include_global: false,
                 workspace: f.workspace,
                 groups: vec![bot],
                 cursor: None,
@@ -71,6 +73,7 @@ fn check(f: &mut Fixture, thread: Uuid, bot: Option<Uuid>, card: CardId) {
     );
     assert!(marked(f, bot).contains(&Mark::Card(card)));
     let req = WaitingCards {
+        include_global: false,
         workspace: f.workspace,
         filter: None,
         cursor: None,
@@ -92,6 +95,7 @@ fn check(f: &mut Fixture, thread: Uuid, bot: Option<Uuid>, card: CardId) {
         assert_eq!(
             f.action(Command::Read {
                 query: Query::Marks(Marks {
+                    include_global: false,
                     workspace: f.workspace,
                     groups: vec![bot],
                     cursor: None
@@ -112,6 +116,7 @@ fn check(f: &mut Fixture, thread: Uuid, bot: Option<Uuid>, card: CardId) {
         assert_eq!(
             f.action(Command::Read {
                 query: Query::Waiting(Waiting {
+                    include_global: false,
                     workspace: f.workspace,
                     filter: Some(Filter::Room(thread)),
                     cursor: None
@@ -276,6 +281,7 @@ fn paused(lead: bool, archived: bool) {
         let raw = f
             .action(Command::Read {
                 query: Query::WorkspaceThreads(model::Threads {
+                    include_global: false,
                     workspace: f.workspace,
                     tab: model::Tab::All,
                     search: String::new(),
@@ -306,6 +312,7 @@ fn paused(lead: bool, archived: bool) {
                         bot,
                         limit: 50,
                         view: model::View {
+                            include_global: false,
                             workspace: f.workspace,
                             filter: model::Filter::Assigned,
                             search: String::new(),
@@ -353,6 +360,208 @@ fn paused(lead: bool, archived: bool) {
             target: later,
         },
     );
+}
+
+#[test]
+fn profile_mixed_room_requires_live_room_access_and_only_carries_global_cards() {
+    use koru_ai_core::bots::threads as model;
+    let mut f = Fixture::new(2);
+    let (a, b) = (f.bots[0].0, f.bots[1].0);
+    let room = f.submit(f.assignment(2));
+    let here = koru_ai_core::WorkspaceId::new();
+    let proof = person::ProfileWorkspaces {
+        workspace: here.as_uuid(),
+        profile: Uuid::new_v4(),
+        homes: vec![f.workspace.as_uuid(), here.as_uuid()],
+    };
+    let read = |f: &mut Fixture, query| {
+        person::handle(
+            &mut f.db,
+            &crate::observations::LiveEvents::default(),
+            &mut crate::questions::Transient::default(),
+            person::Request {
+                owner: f.person.owner.clone(),
+                sender: f.person.sender.clone(),
+                profile: Some(proof.clone()),
+                command: Command::Read { query },
+            },
+            5,
+        )
+        .map(|r| r.0)
+    };
+    let pending = |f: &mut Fixture| -> Rows {
+        serde_json::from_value(
+            read(
+                f,
+                Query::Waiting(Waiting {
+                    include_global: true,
+                    workspace: here,
+                    filter: None,
+                    cursor: None,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let rooms = |f: &mut Fixture| -> usize {
+        let page: model::Page = serde_json::from_value(
+            read(
+                f,
+                Query::WorkspaceThreads(model::Threads {
+                    include_global: true,
+                    workspace: here,
+                    tab: model::Tab::All,
+                    search: String::new(),
+                    cursor: None,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        page.items.iter().filter(|row| row.thread == room).count()
+    };
+    // A real assignment supplies the Room, participants and obligations.
+    // Hold one handover and vary the current lead without executing work.
+    f.db.connection
+        .execute(
+            "UPDATE inbox SET priority=1 WHERE thread=?1",
+            [room.to_string()],
+        )
+        .unwrap();
+    f.db.connection
+        .execute(
+            "UPDATE room_floor SET paused_reason='hop_limit' WHERE thread=?1",
+            [room.to_string()],
+        )
+        .unwrap();
+    let target = crate::messages::room::pause_target(&f.db.connection, room)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows(&mut f).total.to_answer, 1);
+    assert_eq!(rooms(&mut f), 0);
+    assert!(pending(&mut f).rows.is_empty());
+    f.db.connection
+        .execute(
+            "UPDATE bots SET scope='profile' WHERE id=?1",
+            [b.to_string()],
+        )
+        .unwrap();
+    assert_eq!(rooms(&mut f), 1);
+    for lead in [Some(a), None, Some(b)] {
+        f.db.connection
+            .execute(
+                "UPDATE room_floor SET lead_bot=?1 WHERE thread=?2",
+                params![lead.map(|id| id.to_string()), room.to_string()],
+            )
+            .unwrap();
+        let page = pending(&mut f);
+        assert_eq!(page.rows.len(), usize::from(lead == Some(b)));
+        if let Some(row) = page.rows.first() {
+            assert_eq!(
+                row.first.order.id,
+                CardId::Pause {
+                    thread: room,
+                    target
+                }
+            );
+            assert_eq!(row.first.bot, Some(b));
+        } else {
+            assert_eq!(
+                read(
+                    &mut f,
+                    Query::WaitingCards(WaitingCards {
+                        include_global: true,
+                        workspace: here,
+                        filter: None,
+                        cursor: None,
+                        start: Some(CardId::Pause {
+                            thread: room,
+                            target
+                        }),
+                    })
+                )
+                .err(),
+                Some(Error::NotAllowed)
+            );
+        }
+        assert_eq!(rows(&mut f).total.to_answer, 1);
+    }
+    assert!(
+        read(
+            &mut f,
+            Query::WorkspaceRooms {
+                workspace: here.as_uuid(),
+                after: None,
+                limit: 10
+            }
+        )
+        .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    f.db.connection
+        .execute(
+            "UPDATE room_floor SET paused_reason=NULL WHERE thread=?1",
+            [room.to_string()],
+        )
+        .unwrap();
+    for bot in [a, b] {
+        let turn = Uuid::new_v4();
+        let key = Uuid::new_v4();
+        f.db.connection
+            .execute(
+                "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms)
+             VALUES(?1,?2,?3,x'7b7d','needs_you',1,x'7b7d',7)",
+                params![turn.to_string(), room.to_string(), bot.to_string()],
+            )
+            .unwrap();
+        f.db.connection
+            .execute(
+                "INSERT INTO questions(id,turn,prompt,state) VALUES(?1,?2,?3,'open')",
+                params![
+                    key.to_string(),
+                    turn.to_string(),
+                    serde_json::to_vec(
+                        &json!({"kind":"approval","summary":"Proceed?","choices":[]})
+                    )
+                    .unwrap()
+                ],
+            )
+            .unwrap();
+        let page = pending(&mut f);
+        assert_eq!(page.rows.len(), usize::from(bot == b));
+        if bot == a {
+            f.db.connection
+                .execute(
+                    "UPDATE turns SET state='answered' WHERE id=?1",
+                    [turn.to_string()],
+                )
+                .unwrap();
+        } else {
+            assert_eq!(page.rows[0].first.order.id, CardId::Question(key));
+        }
+    }
+    for source in [Uuid::new_v4(), f.workspace.as_uuid()] {
+        f.db.connection
+            .execute(
+                "UPDATE thread_assignments SET workspace_id=?1 WHERE thread=?2",
+                params![source.to_string(), room.to_string()],
+            )
+            .unwrap();
+        let expected = usize::from(source == f.workspace.as_uuid());
+        assert_eq!(rooms(&mut f), expected);
+        assert_eq!(pending(&mut f).rows.len(), expected);
+    }
+    f.db.connection
+        .execute(
+            "UPDATE room_floor SET workspace_id=?1 WHERE thread=?2",
+            params![Uuid::new_v4().to_string(), room.to_string()],
+        )
+        .unwrap();
+    assert_eq!(rooms(&mut f), 0);
+    assert!(pending(&mut f).rows.is_empty());
 }
 
 #[test]

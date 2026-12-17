@@ -125,6 +125,7 @@ fn resolve(thread: ChatId) -> Pending<Resolved> {
         let Response::ReferenceSummaries { items, .. } = client
             .ai()
             .bot_thread(&Command::ReferenceSummaries {
+                include_global: false,
                 workspace: None,
                 targets: vec![target.clone()],
             })

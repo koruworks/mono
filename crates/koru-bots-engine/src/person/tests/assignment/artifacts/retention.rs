@@ -13,6 +13,7 @@ fn try_request(job: &mut Job, command: Command) -> Result<Value, Error> {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: job.f.who.owner.clone(),
             sender: job.f.who.sender.clone(),
             command,
@@ -412,6 +413,7 @@ fn removed_speakers_and_bound_file_stay_discoverable_until_explicit_room_purge()
         room: Some(person::RoomConfirmation { revision, source }),
     };
     let wrong = person::Request {
+        profile: None,
         owner: "another".into(),
         sender: job.f.who.sender.clone(),
         command: purge.clone(),

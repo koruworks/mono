@@ -40,6 +40,8 @@ pub const QUEUE_CAPABILITY: &str = "bots.queue";
 pub const IMPORTANCE_CAPABILITY: &str = "bots.importance";
 pub const HISTORY_CAPABILITY: &str = "bots.history";
 pub const THREADS_CAPABILITY: &str = "bots.threads";
+/// Reserved until the engine also enforces task reach and tool permissions.
+pub const SCOPE_CAPABILITY: &str = "bots.scope";
 pub const ENGINE_CAPABILITIES: &[&str] = &[
     CREATE_ROOM_CAPABILITY,
     QUEUE_CAPABILITY,
@@ -183,6 +185,15 @@ pub trait BotAuthority: Send + Sync {
     fn owner(&self) -> Result<BotOwner, BotError>;
     fn workspace(&self, workspace: WorkspaceId) -> Result<ProfileId, BotError>;
     fn page(&self, page: &BotPage) -> Result<(), BotError>;
+    /// Resolve the active profile and its accessible workspaces in one live
+    /// Store read. A provider without this capability must fail closed.
+    fn profile_workspaces(
+        &self,
+        _owner: BotOwner,
+        _workspace: WorkspaceId,
+    ) -> Result<(ProfileId, Vec<WorkspaceId>), BotError> {
+        Err(BotError::Unavailable)
+    }
     /// Return live, accessible page names under the same authority as opening
     /// a page. An absent name falls back to the assignment's original label.
     fn page_names(
@@ -387,6 +398,8 @@ pub enum BotCommand {
         bot_id: BotId,
     },
     List {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
         workspace: WorkspaceId,
     },
     Update {
@@ -488,6 +501,8 @@ pub enum BotCommand {
     },
     /// The Bots of a workspace in one lifecycle (the Archived and Trash filters).
     ListLifecycle {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
         workspace: WorkspaceId,
         lifecycle: BotLifecycle,
     },
@@ -516,6 +531,8 @@ pub enum BotCommand {
     /// operation that put it there and which Restore brings it back.
     /// `cursor` is the previous page's `next_cursor`; `limit` is 1 to 100.
     ListTrashedBotChats {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
         workspace: WorkspaceId,
         cursor: Option<BotTrashedChatCursor>,
         limit: u16,
@@ -523,6 +540,8 @@ pub enum BotCommand {
     /// The conversations of a workspace's active Bots that are running or
     /// need the person, at most 200, read from durable AI state.
     ListActivity {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
         workspace: WorkspaceId,
         #[serde(default)]
         cursor: Option<BotActivityCursor>,
@@ -810,6 +829,8 @@ pub struct BotActivityPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotActivityCursor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership: Option<uuid::Uuid>,
     pub bot: Option<uuid::Uuid>,
     pub thread: uuid::Uuid,
 }
@@ -826,9 +847,20 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum BotScope {
+    #[default]
+    Workspace,
+    Profile,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotSummary {
+    #[serde(default)]
+    pub scope: BotScope,
     pub latest: Option<BotMainPreview>,
     pub pending_results: u64,
     pub open_requests: u64,
@@ -1019,6 +1051,8 @@ pub enum BotChatRestore {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BotTrashedChatCursor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership: Option<uuid::Uuid>,
     pub chat_id: ChatId,
 }
 

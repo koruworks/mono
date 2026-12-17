@@ -5,6 +5,7 @@ use serde_json::json;
 
 mod actions;
 mod outcomes;
+mod profile;
 
 // Exercise the IPC frame the worker writes as well as the page codec.
 // This includes Reply::checked's real one-MiB response bound.
@@ -31,6 +32,7 @@ fn workspace(f: &Fixture) -> WorkspaceId {
 
 fn request(f: &Fixture) -> Waiting {
     Waiting {
+        include_global: false,
         workspace: workspace(f),
         filter: None,
         cursor: None,
@@ -43,6 +45,7 @@ fn all(f: &Fixture) -> Rows {
 
 fn card_page(f: &Fixture) -> WaitingCards {
     WaitingCards {
+        include_global: false,
         workspace: workspace(f),
         filter: None,
         cursor: None,
@@ -56,6 +59,7 @@ fn read_marks(f: &Fixture) -> MarksPage {
         &f.who,
         Uuid::nil(),
         Marks {
+            include_global: false,
             workspace: workspace(f),
             groups: vec![Some(f.bot)],
             cursor: None,
@@ -173,6 +177,7 @@ fn main_questions_and_failures_blocking_latest_owned_and_active_only() {
                 who,
                 Uuid::nil(),
                 Waiting {
+                    include_global: false,
                     workspace,
                     ..request(&f)
                 }
@@ -187,6 +192,7 @@ fn main_questions_and_failures_blocking_latest_owned_and_active_only() {
                 who,
                 Uuid::nil(),
                 Waiting {
+                    include_global: false,
                     workspace,
                     filter: Some(Filter::Bot(f.bot)),
                     cursor: None
@@ -201,6 +207,7 @@ fn main_questions_and_failures_blocking_latest_owned_and_active_only() {
                 who,
                 Uuid::nil(),
                 WaitingCards {
+                    include_global: false,
                     workspace,
                     start: Some(CardId::Question(a)),
                     ..card_page(&f)
@@ -215,6 +222,7 @@ fn main_questions_and_failures_blocking_latest_owned_and_active_only() {
                 who,
                 Uuid::nil(),
                 Marks {
+                    include_global: false,
                     workspace,
                     groups: vec![Some(f.bot)],
                     cursor: None
@@ -440,6 +448,7 @@ fn marks_4097_have_a_stamp_on_each_page_and_current_change_number() {
     let page = framed(&page);
     assert_eq!(page.marks.len(), 4096);
     let request = Marks {
+        include_global: false,
         workspace: workspace(&f),
         groups: vec![Some(f.bot)],
         cursor: page.next,
@@ -496,6 +505,7 @@ fn speed_many_conversations_and_many_results() {
             f.bot,
             50,
             model::View {
+                include_global: false,
                 workspace,
                 filter: model::Filter::All,
                 search: String::new(),
@@ -511,6 +521,7 @@ fn speed_many_conversations_and_many_results() {
             &f.who,
             Uuid::nil(),
             model::Threads {
+                include_global: false,
                 workspace,
                 tab: model::Tab::All,
                 search: String::new(),
@@ -572,6 +583,7 @@ fn speed_many_conversations_and_many_results() {
         &f.who,
         Uuid::nil(),
         Marks {
+            include_global: false,
             workspace: workspace(&f),
             groups: results.groups.iter().map(|g| g.bot).collect(),
             cursor: None,
@@ -703,6 +715,7 @@ fn deleted_routine_keeps_grouped_results_and_filter_authority() {
             &f.who,
             Uuid::nil(),
             model::Threads {
+                include_global: false,
                 workspace,
                 tab: model::Tab::All,
                 search: String::new(),
@@ -720,6 +733,7 @@ fn deleted_routine_keeps_grouped_results_and_filter_authority() {
             f.bot,
             50,
             model::View {
+                include_global: false,
                 workspace,
                 filter: model::Filter::Routines,
                 search: String::new(),
@@ -763,6 +777,7 @@ fn deleted_routine_keeps_grouped_results_and_filter_authority() {
             &f.who,
             Uuid::nil(),
             Waiting {
+                include_global: false,
                 workspace: WorkspaceId::new(),
                 filter,
                 cursor: None

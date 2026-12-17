@@ -248,6 +248,7 @@ impl StatusApi for Client {
             })
             .collect();
         match self.ai().bot_thread(&Command::ReferenceSummaries {
+            include_global: false,
             targets,
             workspace: None,
         }) {

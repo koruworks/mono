@@ -92,17 +92,27 @@ impl Gateway {
             }
             wire::Command::WorkspaceRooms {
                 workspace,
+                include_global,
+                membership,
                 after,
                 limit,
             } => {
-                self.window_workspace(owner, WorkspaceId::from_uuid(workspace))?;
-                let page = read(Query::WorkspaceRooms {
-                    workspace,
-                    after,
-                    limit,
-                })?;
+                let (_, proof) =
+                    self.window_scope(owner, WorkspaceId::from_uuid(workspace), include_global)?;
+                let membership =
+                    Self::membership(owner, proof.as_ref(), after.map(|_| membership))?;
+                let page: serde_json::Value = self.scoped_read(
+                    owner,
+                    Query::WorkspaceRooms {
+                        workspace,
+                        after,
+                        limit,
+                    },
+                    proof,
+                )?;
                 let items: Vec<person::Thread> = convert(&page["items"])?;
                 wire::Response::WorkspaceRooms {
+                    membership,
                     items: items
                         .into_iter()
                         .map(Self::room_view)
@@ -172,22 +182,30 @@ impl Gateway {
             wire::Command::ReferenceSummaries {
                 targets,
                 workspace: Some(workspace),
+                include_global,
             } => {
+                let (_, proof) = self.window_scope(owner, workspace, include_global)?;
                 #[derive(serde::Deserialize)]
                 struct Summaries {
                     stamp: koru_ai_core::bots::queue::Stamp,
                     items: Vec<koru_ai_core::bots::references::ReferenceSummary>,
                 }
                 let reply: Summaries =
-                    convert(read(Query::ThreadSummaries { workspace, targets })?)?;
+                    self.scoped_read(owner, Query::ThreadSummaries { workspace, targets }, proof)?;
                 wire::Response::ReferenceSummaries {
                     stamp: Some(reply.stamp),
                     items: reply.items,
                 }
             }
             wire::Command::ReferenceSummaries {
+                workspace: None,
+                include_global: true,
+                ..
+            } => return Err(Error::InvalidRequest.into()),
+            wire::Command::ReferenceSummaries {
                 targets,
                 workspace: None,
+                include_global: false,
             } => wire::Response::ReferenceSummaries {
                 stamp: None,
                 items: convert(read(Query::ReferenceSummaries { targets })?)?,

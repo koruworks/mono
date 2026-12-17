@@ -22,6 +22,8 @@ pub struct CardSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotQueueStamp"))]
 pub struct Stamp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership: Option<uuid::Uuid>,
     pub engine_boot: Uuid,
     pub assign_summary_rev: u64,
 }
@@ -104,6 +106,8 @@ pub struct Cursor {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotQueueWaiting"))]
 pub struct Waiting {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_global: bool,
     pub workspace: WorkspaceId,
     pub filter: Option<Filter>,
     pub cursor: Option<Cursor>,
@@ -114,6 +118,8 @@ pub struct Waiting {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotQueueWaitingCards"))]
 pub struct WaitingCards {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_global: bool,
     pub workspace: WorkspaceId,
     pub filter: Option<Filter>,
     pub cursor: Option<Cursor>,
@@ -335,6 +341,8 @@ pub struct MarksCursor {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "BotQueueMarks"))]
 pub struct Marks {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_global: bool,
     pub workspace: WorkspaceId,
     pub groups: Vec<Option<Uuid>>,
     pub cursor: Option<MarksCursor>,

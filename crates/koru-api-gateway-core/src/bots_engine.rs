@@ -250,9 +250,15 @@ impl Gateway {
         owner: koru_ai_core::bots::BotOwner,
         command: Command,
     ) -> Result<Value, Error> {
+        if let Command::Read { query } = &command
+            && query.global_workspace().is_some()
+        {
+            return self.person_read(owner, query.clone());
+        }
         let scope = owner.user_scope.to_storage();
         let send = |command| {
             (self.call)(person::Request {
+                profile: None,
                 owner: scope.clone(),
                 sender: format!("person:{scope}"),
                 command,
@@ -564,6 +570,7 @@ impl Gateway {
             Command::Read {
                 query:
                     Query::Bots { workspace, .. }
+                    | Query::WorkspaceRooms { workspace, .. }
                     | Query::Activity { workspace, .. }
                     | Query::TrashedConversations { workspace, .. },
             } => workspaces.push(koru_ai_core::WorkspaceId::from_uuid(*workspace)),

@@ -485,6 +485,7 @@ fn delete_forever_keeps_a_shared_conversation_until_its_last_bot_goes() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.person.owner.clone(),
             sender: f.person.sender.clone(),
             command: person::Command::Read {

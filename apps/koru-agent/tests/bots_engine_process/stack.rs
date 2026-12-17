@@ -229,6 +229,7 @@ impl Stack {
             &self.engine.endpoint,
             self.engine.authority.expose(),
             worker::Command::Person(person::Request {
+                profile: None,
                 owner: self.owner.clone(),
                 sender: format!("person:{}", self.owner),
                 command,

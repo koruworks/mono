@@ -41,6 +41,7 @@ fn clear_cmd(
 
 fn call(f: &mut Fixture, command: Command, time: i64) -> Result<Receipt<u64>, Error> {
     let request = person::Request {
+        profile: None,
         command,
         owner: f.who.owner.clone(),
         sender: f.who.sender.clone(),
@@ -182,6 +183,43 @@ fn captured_menu_clears_only_counted_results_despite_ties_clock_reversal_and_ret
                 .unwrap();
         assert_eq!(row.0, if at.is_some() { "skipped" } else { "pending" });
         assert_eq!(row.1, at);
+    }
+}
+
+#[test]
+fn profile_listing_proof_cannot_authorize_or_replay_a_sequence_clear() {
+    let mut f = Fixture::new();
+    let routine = f.create();
+    publish(&mut f, &routine, 1, 3);
+    let through = all(&f).routines[0].through_sequence;
+    let command = clear_cmd(f.bot, Some(routine.id), through, None);
+    let elsewhere = WorkspaceId::new().as_uuid();
+    let forged = person::Request {
+        owner: f.who.owner.clone(),
+        sender: f.who.sender.clone(),
+        command: command.clone(),
+        profile: Some(person::ProfileWorkspaces {
+            workspace: elsewhere,
+            profile: Uuid::new_v4(),
+            homes: vec![elsewhere, workspace(&f).as_uuid()],
+        }),
+    };
+    for expected in [1, 0] {
+        assert_eq!(
+            person::handle(
+                &mut f.db,
+                &Default::default(),
+                &mut Default::default(),
+                forged.clone(),
+                5,
+            )
+            .err(),
+            Some(Error::NotAllowed)
+        );
+        assert_eq!(all(&f).total.to_read, expected);
+        let receipt = call(&mut f, command.clone(), 6).unwrap();
+        assert_eq!(receipt.answer, 1);
+        assert_eq!(receipt.replayed, expected == 0);
     }
 }
 

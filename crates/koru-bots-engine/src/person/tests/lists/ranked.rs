@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 fn view(f: &Fixture) -> View {
     View {
+        include_global: false,
         workspace: f.bot.definition.access.workspace,
         filter: Filter::All,
         search: String::new(),
@@ -15,6 +16,7 @@ fn view(f: &Fixture) -> View {
 }
 fn request(f: &Fixture) -> Threads {
     Threads {
+        include_global: false,
         workspace: f.bot.definition.access.workspace,
         tab: Tab::All,
         search: String::new(),
@@ -177,6 +179,7 @@ fn main_needs_working_quiet_and_the_workspace_counts_the_same_cards() {
         &f.who,
         boot,
         koru_ai_core::bots::queue::Waiting {
+            include_global: false,
             workspace: query.workspace,
             filter: None,
             cursor: None,

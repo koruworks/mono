@@ -378,6 +378,7 @@ fn reask_after_completed_next_message_form_enqueues_real_work_once() {
     assert_eq!(f.count("inbox"), 0);
     f.db.recover_interrupted_turns().unwrap();
     let request = crate::person::Request {
+        profile: None,
         owner: f.who.owner.clone(),
         sender: f.who.sender.clone(),
         command: crate::person::Command::Change {
@@ -433,6 +434,7 @@ fn reask_failure_rolls_back_question_history_and_receipt() {
     let receipts = f.count("receipts");
     f.db.connection.execute_batch("CREATE TRIGGER refuse_reask BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let request = crate::person::Request {
+        profile: None,
         owner: f.who.owner.clone(),
         sender: f.who.sender.clone(),
         command: crate::person::Command::Change {

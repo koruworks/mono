@@ -62,6 +62,7 @@ impl Service {
 
     fn restart(&mut self, rev: u64) {
         self.clock.stamp = Some(Stamp {
+            membership: None,
             engine_boot: Uuid::new_v4(),
             assign_summary_rev: rev,
         });

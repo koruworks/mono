@@ -114,9 +114,10 @@ fn older_service_allows_ordinary_reads_and_newer_schema_refusal_is_distinct() {
     );
     assert!(matches!(
         client.ai().bot_thread(&bot_threads::Command::WorkspaceRooms {
+            include_global: false, membership: None,
             workspace: koru_ai_core::WorkspaceId::new().as_uuid(), after: None, limit: 8,
         }).unwrap(),
-        bot_threads::Response::WorkspaceRooms { items, next: None } if items.is_empty()
+        bot_threads::Response::WorkspaceRooms { items, next: None, .. } if items.is_empty()
     ));
     for feature in [
         IMPORTANCE_CAPABILITY,
@@ -138,6 +139,7 @@ fn older_service_allows_ordinary_reads_and_newer_schema_refusal_is_distinct() {
         client
             .ai()
             .bot_thread(&bot_threads::Command::ReferenceSummaries {
+                include_global: false,
                 workspace: None,
                 targets: vec![],
             })
