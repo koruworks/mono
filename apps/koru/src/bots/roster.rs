@@ -83,6 +83,7 @@ pub(crate) const SURFACE: &str = "bots";
 pub(crate) const ROW_PART: &str = "bot";
 /// The list viewport.
 pub(crate) const LIST: Key = Key::surface(SURFACE, "list");
+pub(crate) const ALL_THREADS: Key = Key::surface(SURFACE, "all-threads");
 /// The line over the list while it loads or the service is not answering.
 pub(crate) const NOTICE: Key = Key::surface(SURFACE, "notice");
 /// The empty roster's sentence.
@@ -314,6 +315,7 @@ pub(crate) struct BotsRoster {
     collect_at: Option<std::time::Instant>,
     problem: Option<Problem>,
     snapshot: Option<std::sync::Arc<crate::bots_hub::Snapshot>>,
+    wants_queue: bool,
     lang: Lang,
     load: Load,
     /// In the person's local order, applied to every new listing.
@@ -575,6 +577,7 @@ impl BotsRoster {
         }
         self.disconnect();
         self.snapshot = None;
+        self.wants_queue = false;
         self.problem = None;
         self.workspace = workspace;
         self.navigation_workspace_changed();
@@ -1629,6 +1632,9 @@ impl BotsRoster {
         // as `bot_row` draws them: the pointer and an assistive technology
         // press those too.
         let mut stops: Vec<Key> = Vec::new();
+        if self.waiting_count().is_some() {
+            stops.push(ALL_THREADS);
+        }
         // Global controls belong to the heading menu.
         for bot in &self.bots {
             stops.push(row_key(bot.id));
@@ -1754,6 +1760,10 @@ impl BotsRoster {
     /// **Enter on a control**: a Bot row opens its tab; the Unfinished and
     /// Archived controls go to their own press functions.
     pub(crate) fn press_key(&mut self, key: Key) -> bool {
+        if key == ALL_THREADS && self.waiting_count().is_some() {
+            self.wants_queue = true;
+            return true;
+        }
         if let Some(bot) = self
             .bots
             .iter()
@@ -1796,6 +1806,9 @@ impl BotsRoster {
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
+        if hit == Some(ALL_THREADS) {
+            return self.press_key(ALL_THREADS);
+        }
         if let Some(bot) = self
             .bots
             .iter()
@@ -2133,11 +2146,60 @@ impl BotsRoster {
             .child(koru_draw::el::spacer())
     }
 
+    pub(crate) fn take_queue(&mut self) -> bool {
+        std::mem::take(&mut self.wants_queue)
+    }
+
+    pub(crate) fn focus_queue(&mut self) -> bool {
+        if self.waiting_count().is_none() {
+            return false;
+        }
+        self.focus = Some(ALL_THREADS);
+        true
+    }
+
+    pub(crate) fn waiting_count(&self) -> Option<u64> {
+        let count = self.snapshot.as_ref()?.waiting.as_ref()?.total;
+        Some(count.to_answer + count.to_read)
+    }
+
+    fn all_threads(&self, rail: bool) -> Option<El> {
+        let count = self.waiting_count()?;
+        let label = t(self.lang, Words::QueueAllThreads);
+        let badge = koru_i18n::time::LocaleFormat::for_system(Some(self.lang.tag()), None)
+            .whole_number_input(count.min(u32::MAX as u64) as u32);
+        let mut children = vec![];
+        if !rail {
+            children.push(text(label).role(roles::UI).fill().truncate());
+        }
+        children.push(text(badge.clone()).role(roles::UI).ink(Ink::Accent));
+        if self.lang.is_rtl() {
+            children.reverse();
+        }
+        Some(
+            row("All threads")
+                .id(ALL_THREADS)
+                .pad_x(Space::S2)
+                .min_h(metrics::NAV_ROW_MIN)
+                .items_center()
+                .radius(Radius::M)
+                .states(&BOT_ROW_STATES)
+                .hit()
+                .focusable()
+                .action(Action::Click)
+                .action(Action::Focus)
+                .semantics(Role::Button)
+                .name_text(format!("{label} · {badge}"))
+                .children(children),
+        )
+    }
+
     fn tree_for(&self, rail: bool) -> El {
         if rail {
             return col("Bots roster")
                 .id(Key::surface(SURFACE, "roster"))
                 .pad_top(Space::S1)
+                .children(self.all_threads(true))
                 .child(
                     scroll_y("Bots list")
                         .id(LIST)
@@ -2157,7 +2219,9 @@ impl BotsRoster {
         if let Some(notice) = self.notice() {
             root = root.child(Self::sentence("Bots notice", NOTICE, t(self.lang, notice)));
         }
-        root = root.children(self.team_section());
+        root = root
+            .children(self.all_threads(false))
+            .children(self.team_section());
         if self.load == Load::Ready && self.bots.is_empty() {
             // No active Bot: one short line (O155: the pitch and *New bot*
             // are the main area's, and the heading keeps its `+`), what has
@@ -2809,6 +2873,7 @@ impl BotsRoster {
         (self.load as u8).hash(&mut h);
         self.notice().map(|key| key as usize).hash(&mut h);
         self.selected.map(|id| id.as_uuid()).hash(&mut h);
+        self.waiting_count().hash(&mut h);
         self.activity_truncated.hash(&mut h);
         self.reduced_motion.hash(&mut h);
         self.team.holds_bots().hash(&mut h);

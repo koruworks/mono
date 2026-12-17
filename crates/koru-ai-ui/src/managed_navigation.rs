@@ -454,6 +454,7 @@ impl ChatSurface {
         self.queue_command(Command::Engine {
             thread,
             command: koru_ai_wire::bot_threads::Command::Retry {
+                expected_generation: None,
                 id: Uuid::new_v4(),
                 thread,
                 turn: stalled.turn,

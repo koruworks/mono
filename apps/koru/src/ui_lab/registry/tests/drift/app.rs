@@ -38,6 +38,26 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/app_menu.rs"),
     ),
     (
+        "apps/koru/src/bots/queue/mod.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/mod.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/actions.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/actions.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/elements.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/elements.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/view.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/view.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/worker.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/worker.rs"),
+    ),
+    (
         "apps/koru/src/bots/view.rs",
         include_str!("../../../../../../../apps/koru/src/bots/view.rs"),
     ),
@@ -430,6 +450,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/mini_app_pins.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/mini_app_pins.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/bot_queue.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/bot_queue.rs"),
     ),
     (
         "apps/koru/src/mainview/mod.rs",
@@ -2258,6 +2282,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "bot_onboard",
                 Module::Excluded(
                     "Bots branch: the empty roster's first-Bot view; UI Lab record pending",
+                ),
+            ),
+            (
+                "bot_queue",
+                Module::Excluded(
+                    "orchestration: opens the waiting tab and binds its main-chat pill to BotsHub",
                 ),
             ),
             (

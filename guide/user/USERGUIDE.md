@@ -7165,6 +7165,40 @@ work, you can still open ordinary Bot conversations.
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 
+#### Review what needs you
+
+Choose **All threads** at the top of Bots. The number beside **Needs you**
+counts cards. One conversation can have several. You can answer a question,
+approve or decline a request, retry or stop a failed start, read a routine
+result, or continue or stop a paused Room. A Room appears once, even if it
+has several Bots.
+
+Choose a row to start there or **Go through them** to start at the top.
+The queue puts higher-priority items first, then questions and decisions
+before results at the same priority. The oldest item comes first in each
+group. Several results from a routine share a row. Open it to see the
+oldest one.
+
+Use the filters to see one Bot or Room. In a Bot's **Main** conversation,
+choose the number beside the composer to open just that Bot's queue.
+A single card opens directly. Filter by routine or choose **Chats** for
+the rest. A card attached to an assignment stays in its conversation.
+
+**Next** leaves the card waiting. At the end, choose **Go through them**
+to make another pass through anything you left. New work can change the
+list while you read. Your open card stays in place.
+
+If someone answers a card in another window, it says **Already answered**.
+You can copy or discard any text you typed. If you moved on, find that draft
+under **Not sent**. These drafts stay in this window until you close it.
+They do not add to the count.
+
+Right-click the composer count or a card's Bot heading to choose a routine
+or clear results. **Clear all** affects only the results counted for that Bot
+when the menu opened. A routine row's **…** menu can also clear its own
+results, pause the routine, open its instructions or show its metrics.
+A deleted routine keeps its earlier results but has no settings to change.
+
 Each Bot has its own **Main** chat with you. A shared Room has its
 own conversation. Only the Bots you add to that Room participate.
 
@@ -7248,13 +7282,14 @@ timing, time zone and separate access. New routines start on; existing paused
 routines stay paused. **Run now** requests one occurrence without changing that setting. History
 shows what actually happened, including missed or busy occurrences, and keeps
 each occurrence's own reply. Select a completed result to review that exact
-result above the Bot's main composer. The composer count lists results waiting
-for your attention across this Bot's routines. Reading or closing a result
-leaves it pending; **Skip** removes it from the queue while keeping it in history.
-Long results have **More** to continue reading. Routine result cards do not
-appear between main-chat messages.
+result above the Bot's main composer. This view has **More** for long
+results. To work through pending results, use [All threads](#review-what-needs-you).
+**Done** marks a result read and keeps it in history. A reply from its card
+goes to the Bot's Main conversation. A result cleared before you send stays
+cleared, and your text stays available to copy. You can still respond to
+an earlier result from its conversation.
 
-While a result is open, type in the main composer to ask the Bot to act on it.
+While a result from history is open, type in the main composer to ask the Bot to act on it.
 The result is attached to that message and leaves the queue once the message
 is accepted. A failed send keeps your message and context. The short reply line
 above your sent message opens the original result again, so you can act on it

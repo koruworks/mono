@@ -75,6 +75,7 @@ mod bot_context;
 mod bot_lifecycle;
 mod bot_metrics;
 mod bot_onboard;
+mod bot_queue;
 mod bot_roster;
 mod bot_work;
 mod bots;
@@ -801,6 +802,7 @@ pub struct MainView {
     /// The context column, on the right.
     context: Panel,
     context_view: ContextView,
+    queue: bot_queue::QueueHost,
     bot_context: crate::bots::view::context_library::Surface,
     context_document_section: crate::panes::context::Section,
     context_return_tab: Option<(u64, u64, Option<koru_draw::el::Key>)>,
@@ -2130,6 +2132,7 @@ impl MainView {
             context_stale: true,
             context: Panel::new(theme::CONTEXT_W, false),
             context_view: ContextView::new(),
+            queue: Default::default(),
             bot_context: Default::default(),
             context_document_section: Default::default(),
             context_return_tab: None,
@@ -7265,12 +7268,16 @@ impl MainView {
             .current_workspace()
             .and_then(|workspace| self.bots_scope(workspace));
         let moved = self.explore.bots_mut().set_scope(scope);
-        let navigation_changed = self.maintain_bot_roster_actions() || moved;
+        let queue_changed = self.sync_queue();
+        let navigation_changed = self.maintain_bot_roster_actions() || moved || queue_changed;
         if !self.explore.showing_bots() {
             return navigation_changed;
         }
         self.explore.start_bots(crate::search::gateway_root());
         let mut changed = self.explore.bots_mut().maintain();
+        if self.explore.bots_mut().take_queue() {
+            changed |= self.open_queue(Default::default());
+        }
         // **An Unarchive from the Archived filter** (S14): the Bot's tab
         // and the Trash read what holds it now.
         for done in self.explore.bots_mut().take_finished() {
@@ -12541,6 +12548,7 @@ impl MainView {
                 View::mouse_down(h, doc, lx, ly, ctrl)
             }
             TabView::NewTab(n) => View::mouse_down(n.as_mut(), doc, lx, ly, ctrl),
+            TabView::BotQueue(f) => View::mouse_down(f.as_mut(), doc, lx, ly, ctrl),
             TabView::BotMetrics(f) => View::mouse_down(f.as_mut(), doc, lx, ly, ctrl),
             TabView::Feedback(f) => View::mouse_down(f, doc, lx, ly, ctrl),
             TabView::CodeHome(c) => View::mouse_down(c, doc, lx, ly, ctrl),
@@ -12923,6 +12931,7 @@ impl MainView {
             TabView::Settings(s) => View::mouse_up(s, doc),
             TabView::Home(h) => View::mouse_up(h, doc),
             TabView::NewTab(n) => View::mouse_up(n.as_mut(), doc),
+            TabView::BotQueue(f) => View::mouse_up(f.as_mut(), doc),
             TabView::BotMetrics(f) => View::mouse_up(f.as_mut(), doc),
             TabView::Feedback(f) => View::mouse_up(f, doc),
             TabView::CodeHome(c) => View::mouse_up(c, doc),
@@ -13063,7 +13072,9 @@ impl View for MainView {
             return None;
         }
         let pane = self.focused_view_rect();
-        let mut target = if let TabView::MiniApp(app) = &self.tabs().active_tab().view {
+        let mut target = if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
+            View::ime_target(page.as_ref())?
+        } else if let TabView::MiniApp(app) = &self.tabs().active_tab().view {
             View::ime_target(app.as_ref())?
         } else {
             let leaf = self.active_editing_leaf_ref()?;
@@ -13092,6 +13103,9 @@ impl View for MainView {
             .is_some_and(|active| active.id == target)
         {
             return self.assignment_ime(event);
+        }
+        if let TabView::BotQueue(page) = self.active_view() {
+            return View::ime(page.as_mut(), ws, target, event);
         }
         if matches!(event, winit::event::Ime::Disabled) {
             for (_, group) in self.panes.iter_groups_mut() {
@@ -13700,6 +13714,7 @@ impl View for MainView {
                     | TabView::BotMetrics(_)
                     | TabView::Home(_)
                     | TabView::NewTab(_) => false,
+                    TabView::BotQueue(page) => View::context_menu(page.as_mut(), doc, lx, ly),
                     TabView::Diff(_) => false,
                     // The AI surface draws and handles its own popovers.
                     TabView::AiChat(chat) => chat.context_menu(lx, ly),
@@ -14026,6 +14041,7 @@ impl View for MainView {
             TabView::Settings(s) => View::mouse_double_click(s, doc, lx, ly),
             TabView::Home(h) => View::mouse_double_click(h, doc, lx, ly),
             TabView::NewTab(n) => View::mouse_double_click(n.as_mut(), doc, lx, ly),
+            TabView::BotQueue(f) => View::mouse_double_click(f.as_mut(), doc, lx, ly),
             TabView::BotMetrics(f) => View::mouse_double_click(f.as_mut(), doc, lx, ly),
             TabView::Feedback(f) => View::mouse_double_click(f, doc, lx, ly),
             TabView::CodeHome(c) => View::mouse_double_click(c, doc, lx, ly),
@@ -14301,6 +14317,7 @@ impl View for MainView {
             TabView::Settings(s) => View::scroll_by(s, delta),
             TabView::Home(h) => View::scroll_by(h, delta),
             TabView::NewTab(n) => View::scroll_by(n.as_mut(), delta),
+            TabView::BotQueue(f) => View::scroll_by(f.as_mut(), delta),
             TabView::BotMetrics(f) => View::scroll_by(f.as_mut(), delta),
             TabView::Feedback(f) => View::scroll_by(f, delta),
             TabView::CodeHome(c) => View::scroll_by(c, delta),
@@ -14660,6 +14677,7 @@ impl View for MainView {
                 TabView::Settings(s) => View::cursor_icon(s),
                 TabView::Home(h) => View::cursor_icon(h),
                 TabView::NewTab(n) => View::cursor_icon(n.as_ref()),
+                TabView::BotQueue(f) => View::cursor_icon(f.as_ref()),
                 TabView::BotMetrics(f) => View::cursor_icon(f.as_ref()),
                 TabView::Feedback(f) => View::cursor_icon(f),
                 TabView::CodeHome(c) => View::cursor_icon(c),
@@ -14936,6 +14954,7 @@ impl View for MainView {
                     TabView::Settings(s) => View::invalidate(s),
                     TabView::Home(h) => View::invalidate(h),
                     TabView::NewTab(n) => View::invalidate(n.as_mut()),
+                    TabView::BotQueue(f) => View::invalidate(f.as_mut()),
                     TabView::BotMetrics(f) => View::invalidate(f.as_mut()),
                     TabView::Feedback(f) => View::invalidate(f),
                     TabView::CodeHome(c) => View::invalidate(c),
@@ -18341,7 +18360,8 @@ impl View for MainView {
                 .listing_deadline()
                 .map(|at| (at, "view:ai_listing"))
         };
-        let clocks: [Option<(Instant, &'static str)>; 43] = [
+        let clocks: [Option<(Instant, &'static str)>; 44] = [
+            self.queue.deadline.map(|at| (at, "view:waiting_pill")),
             self.files_reader
                 .pending
                 .then(|| (Instant::now() + Duration::from_millis(50), "view:files")),
@@ -19843,6 +19863,7 @@ impl MainView {
             TabView::Settings(s) => View::key(s, doc, key, text, mods),
             TabView::Home(h) => View::key(h, doc, key, text, mods),
             TabView::NewTab(n) => View::key(n.as_mut(), doc, key, text, mods),
+            TabView::BotQueue(f) => View::key(f.as_mut(), doc, key, text, mods),
             TabView::BotMetrics(f) => View::key(f.as_mut(), doc, key, text, mods),
             TabView::Feedback(f) => View::key(f, doc, key, text, mods),
             TabView::CodeHome(c) => View::key(c, doc, key, text, mods),
@@ -22442,6 +22463,7 @@ impl MainView {
             TabView::Settings(s) => View::mouse_move(s, lx, ly),
             TabView::Home(h) => View::mouse_move(h, lx, ly),
             TabView::NewTab(n) => View::mouse_move(n.as_mut(), lx, ly),
+            TabView::BotQueue(f) => View::mouse_move(f.as_mut(), lx, ly),
             TabView::BotMetrics(f) => View::mouse_move(f.as_mut(), lx, ly),
             TabView::Feedback(f) => View::mouse_move(f, lx, ly),
             TabView::CodeHome(c) => View::mouse_move(c, lx, ly),

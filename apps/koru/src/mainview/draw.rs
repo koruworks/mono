@@ -390,6 +390,15 @@ impl MainView {
                         caret_on,
                         local,
                     ),
+                    TabView::BotQueue(f) => View::draw(
+                        f.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::BotMetrics(f) => View::draw(
                         f.as_mut(),
                         scene,

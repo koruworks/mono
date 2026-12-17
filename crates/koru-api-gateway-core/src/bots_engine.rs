@@ -410,9 +410,16 @@ impl Gateway {
                     _ => {}
                 }
             }
-            Command::Read {
+            Command::ClearRoutineReviews { bot, .. }
+            | Command::SkipRoutineReview { bot, .. }
+            | Command::Read {
                 query:
                     Query::Routines { bot, .. }
+                    | Query::RoutineReview {
+                        bot,
+                        from_card: true,
+                        ..
+                    }
                     | Query::Routine { bot, .. }
                     | Query::RoutineCreation { bot, .. },
             } => {

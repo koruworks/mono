@@ -106,14 +106,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         done: bool,
     },
-    /// Clear the waiting results of a Bot, or of one of its Routines,
-    /// that reached the queue by `through_ms` (2026-11-24).
+    /// Only legacy calls use a timestamp. A sequence names the latest
+    /// main-chat reference counted when the menu opened.
     ClearRoutineReviews {
         id: Uuid,
         bot: Uuid,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
-        through_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_sequence: Option<u64>,
     },
     /// **Delete a Bot in Trash forever** (2026-11-24): see `purge`.
     PurgeBot {
@@ -280,6 +283,8 @@ pub enum Query {
         bot: Uuid,
         occurrence: Uuid,
         offset: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_card: bool,
     },
     RoutineCreation {
         bot: Uuid,
@@ -589,6 +594,8 @@ pub enum Change {
     RetrySetup {
         thread: Uuid,
         turn: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_generation: Option<u64>,
         /// Start new: the attempt ignores the saved agent session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
@@ -856,7 +863,16 @@ pub fn handle(
             bot,
             routine,
             through_ms,
-        } => value(db.clear_routine_reviews(&who, id, bot, routine, through_ms, now)?),
+            through_sequence,
+        } => match (through_sequence, through_ms) {
+            (Some(sequence), None) => {
+                value(queue::clear(db, &who, id, bot, routine, sequence, now)?)
+            }
+            (None, Some(time)) => {
+                value(db.clear_routine_reviews(&who, id, bot, routine, time, now)?)
+            }
+            _ => Err(Error::InvalidRequest),
+        },
         Command::ClaimRoutineStartup { id, bot } => {
             value(crate::routines::claim_startup(db, &who, id, bot, now)?)
         }

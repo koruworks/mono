@@ -641,9 +641,13 @@ pub(super) fn apply(
         Change::RetrySetup {
             thread,
             turn,
+            expected_generation,
             fresh,
         } => {
             use rusqlite::OptionalExtension;
+            if expected_generation.is_some_and(|n| n == 0 || n > i64::MAX as u64) {
+                return Err(Error::InvalidRequest);
+            }
             let active: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND lifecycle='active')",
                 [thread.to_string()],
@@ -663,8 +667,20 @@ pub(super) fn apply(
                 .optional()?
                 .ok_or(Error::StaleTurn)?)?;
             messages::authorize_bot(&tx, who, bot)?;
-            let changed=tx.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0 AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread AND newer.bot=turns.bot AND newer.generation>turns.generation)",params![turn.to_string(),thread.to_string()])?;
+            let changed = tx.execute(
+                "UPDATE turns SET state='interrupted'
+                WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0
+                  AND (?3 IS NULL OR generation=?3)
+                  AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread
+                    AND newer.bot=turns.bot AND newer.generation>turns.generation)",
+                params![turn.to_string(), thread.to_string(), expected_generation],
+            )?;
             if changed != 1 {
+                // Only an explicit assignment retry may resurrect stopped work.
+                if expected_generation.is_some() {
+                    return Err(Error::StaleTurn);
+                }
                 messages::assignment::retry(&tx, who, *thread, bot, *turn, now)?;
             }
             crate::routines::review::invalidate(&tx, bot, now)?;

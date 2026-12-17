@@ -257,6 +257,10 @@ pub enum Command {
         id: Uuid,
         thread: ChatId,
         turn: Uuid,
+        /// A failed-start card can retry only the exact waiting attempt.
+        /// Omitted for legacy conversation and stopped-assignment retries.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_generation: Option<u64>,
         /// **Start new** (2026-11-23): the next attempt opens a fresh agent
         /// session instead of resuming the one that failed to start.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

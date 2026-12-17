@@ -134,6 +134,7 @@ fn failed_turn_keeps_the_launch_account_and_records_usage_while_retry_is_pending
             command: crate::person::Command::Change {
                 id: Uuid::new_v4(),
                 action: crate::person::Change::RetrySetup {
+                    expected_generation: None,
                     thread: f.reservation.key.thread,
                     turn: delivery.turn.id,
                     fresh: false,

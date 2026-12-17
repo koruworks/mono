@@ -2462,3 +2462,63 @@ fn ambient_face_ticks_reuse_cached_roster_layout_and_state_changes_invalidate() 
         "focus ring on working row falls back to full redraw"
     );
 }
+
+#[test]
+fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
+    use koru_ai_core::bots::queue::{Count, Rows, Stamp};
+    let _theme = crate::tests::lock_theme();
+    let Fixture {
+        mut roster, home, ..
+    } = fixture();
+    let id = BotId::mint();
+    let count = Count {
+        to_answer: 4,
+        to_read: 2,
+    };
+    roster.set_scope(Some(Scope {
+        owner: 1,
+        profile: uuid::Uuid::new_v4(),
+        workspace: home,
+    }));
+    let snapshot = crate::bots_hub::Snapshot {
+        bots: vec![bot(id, home, "Growth", false)],
+        creations: Listing::all(vec![]),
+        activity: koru_ai_core::bots::BotActivityPage {
+            entries: vec![],
+            rooms: vec![],
+            truncated: false,
+            next_cursor: None,
+        },
+        waiting: Some(Rows {
+            stamp: Stamp {
+                engine_boot: uuid::Uuid::new_v4(),
+                assign_summary_rev: 14,
+            },
+            total: count,
+            groups: vec![],
+            listed: vec![],
+            routines: vec![],
+            rows: vec![],
+            next: None,
+        }),
+    };
+    roster.receive_snapshot(Update {
+        snapshot: Some(std::sync::Arc::new(snapshot)),
+        ..Default::default()
+    });
+    assert_eq!(roster.waiting_count(), Some(6));
+    assert_eq!(roster.keyboard_stops().first(), Some(&ALL_THREADS));
+    assert!(roster.focus_queue());
+    let tree = crate::panes::explore::accessibility::roster_tree(&roster);
+    crate::bots::tests::assert_publishable("All threads", &tree);
+    assert!(
+        tree.iter()
+            .any(|node| node.label.as_ref().is_some_and(|s| s.contains('6')))
+    );
+    assert!(roster.press_key(ALL_THREADS));
+    assert!(roster.take_queue());
+    assert!(!roster.take_queue());
+    roster.set_scope(None);
+    assert!(!roster.press_key(ALL_THREADS));
+    assert!(!roster.focus_queue());
+}

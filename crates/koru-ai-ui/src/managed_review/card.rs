@@ -8,6 +8,99 @@ use koru_draw::el::Key as Control;
 use parley::editing::Selection;
 
 impl ChatSurface {
+    fn pill_key(&self, part: Part) -> Control {
+        Control::model(
+            self.review.pill_token.as_u128() ^ u128::from(part.code()),
+            "queue-pill",
+        )
+    }
+
+    /// This pill lives beside the transcript. Its measured controls join
+    /// the transcript anchors without hiding other work actions.
+    pub(crate) fn pill_controls(&self) -> Vec<BotWorkControl> {
+        if self.queue_bot().is_none() || self.review.pill.is_none() || self.review.open {
+            return Vec::new();
+        }
+        if let Some(p) = self.queue_menu() {
+            return self
+                .review
+                .targets
+                .iter()
+                .filter_map(|&(part, bounds, enabled)| {
+                    if !enabled {
+                        return None;
+                    }
+                    let name = match part {
+                        Part::Show(0) => format!(
+                            "{} · {}",
+                            t(self.lang, Words::QueueAll),
+                            self.number(p.count)
+                        ),
+                        Part::Show(i) => {
+                            let share = p.routines.get(i as usize - 1)?;
+                            format!(
+                                "{} · {}",
+                                share.name,
+                                self.number(share.questions + share.results)
+                            )
+                        }
+                        Part::ClearAll => koru_i18n::fill(
+                            t(self.lang, Words::BotsReviewClearAll),
+                            &[&self.number(p.results)],
+                        ),
+                        _ => return None,
+                    };
+                    Some(BotWorkControl {
+                        key: self.pill_key(part),
+                        bounds,
+                        name,
+                    })
+                })
+                .collect();
+        }
+        let Some(bounds) = self.composer_shell.as_ref().and_then(|s| s.review()) else {
+            return Vec::new();
+        };
+        let Some(n) = self.review_label() else {
+            return Vec::new();
+        };
+        vec![BotWorkControl {
+            key: self.pill_key(Part::Count),
+            bounds,
+            name: format!("{} · {}", t(self.lang, Words::AssignmentNeedsYou), n),
+        }]
+    }
+
+    pub(crate) fn pill_focus_key(&self) -> Option<Control> {
+        (self.focus == Focus::RoutineReview && self.review.pill.is_some() && !self.review.open)
+            .then(|| {
+                self.pill_key(if self.queue_menu().is_some() {
+                    self.review.cursor
+                } else {
+                    Part::Count
+                })
+            })
+    }
+
+    pub(crate) fn pill_access(&mut self, key: Control, activate: bool) -> bool {
+        if key.part != "queue-pill" || !self.pill_controls().iter().any(|c| c.key == key) {
+            return false;
+        }
+        self.focus = Focus::RoutineReview;
+        if self.queue_menu().is_some() {
+            let Some(part) = self
+                .menu_parts()
+                .into_iter()
+                .find(|p| self.pill_key(*p) == key)
+            else {
+                return false;
+            };
+            self.review.cursor = part;
+            return !activate || self.review_action(part);
+        }
+        !activate || self.pill_request()
+    }
+
     fn attention_key(&self, part: Part) -> Control {
         // The same choice index in a replacement prompt is a different
         // action, even when the label and bounds happen to be identical.
@@ -716,6 +809,7 @@ impl ChatSurface {
                 },
             ) if *kept_occurrence == occurrence && *kept_title == title => kept.clone(),
             _ => wire::Command::SaveReview {
+                from_card: false,
                 id: Uuid::new_v4(),
                 bot,
                 occurrence,

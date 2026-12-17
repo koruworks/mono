@@ -3,6 +3,48 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn clear_boundaries_preserve_the_old_command_and_fail_closed_on_a_lenient_gateway() {
+    #[derive(serde::Deserialize)]
+    struct Older {
+        through_ms: i64,
+    }
+    let mut request =
+        json!({"kind":"clear_reviews","id":Uuid::new_v4(),"bot":Uuid::new_v4(),"through_ms":42});
+    let command: Command = serde_json::from_value(request.clone()).unwrap();
+    let encoded = serde_json::to_value(command).unwrap();
+    assert_eq!(encoded, request);
+    assert_eq!(
+        serde_json::from_value::<Older>(encoded).unwrap().through_ms,
+        42
+    );
+    request.as_object_mut().unwrap().remove("through_ms");
+    request["through_sequence"] = json!(13);
+    request["routine"] = json!(Uuid::new_v4());
+    let command: Command = serde_json::from_value(request.clone()).unwrap();
+    let encoded = serde_json::to_value(command).unwrap();
+    assert_eq!(encoded, request);
+    assert!(serde_json::from_value::<Older>(encoded).is_err());
+}
+
+#[test]
+fn save_and_retry_keep_legacy_bytes_unless_bound_to_a_card() {
+    let mut save = json!({"kind":"save_review","id":Uuid::new_v4(),"bot":Uuid::new_v4(),
+        "occurrence":Uuid::new_v4(),"title":"Report","document":Uuid::new_v4()});
+    let mut retry =
+        json!({"kind":"retry","id":Uuid::new_v4(),"thread":Uuid::new_v4(),"turn":Uuid::new_v4()});
+    for marked in [false, true] {
+        if marked {
+            save["from_card"] = json!(true);
+            retry["expected_generation"] = json!(7);
+        }
+        let command: Command = serde_json::from_value(save.clone()).unwrap();
+        assert_eq!(serde_json::to_value(command).unwrap(), save);
+        let command: crate::bot_threads::Command = serde_json::from_value(retry.clone()).unwrap();
+        assert_eq!(serde_json::to_value(command).unwrap(), retry);
+    }
+}
+
+#[test]
 fn queue_requests_and_marked_send_keep_ordinary_send_bytes() {
     let workspace = Uuid::new_v4();
     for request in [

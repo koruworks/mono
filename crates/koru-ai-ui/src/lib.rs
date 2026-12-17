@@ -150,6 +150,7 @@ mod managed_failure;
 mod managed_navigation;
 mod managed_questions;
 mod managed_review;
+pub use managed_review::{QueuePill, QueueRequest, waiting::waiting_row};
 mod managed_save;
 mod managed_surface;
 mod managed_tools;

@@ -3,6 +3,7 @@ use super::*;
 use crate::routines::{Change, tests::Fixture};
 use serde_json::json;
 
+mod actions;
 mod outcomes;
 
 // Exercise the IPC frame the worker writes as well as the page codec.

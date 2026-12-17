@@ -866,12 +866,8 @@ impl Database {
 }
 
 impl Database {
-    /// **Clear what waits** (Steven, 2026-11-24: "Let's implement a way to
-    /// clear specific cards"): every waiting result of `bot` — or of one of
-    /// its Routines — that reached the queue no later than `through_ms`, is
-    /// recorded skipped, as Skip records one. A result that arrives after
-    /// the person chose to clear stays. Questions a run waits on are not
-    /// results and stay until answered. Answers how many were cleared.
+    /// Legacy clear by reply timestamp. New queue menus use the main-chat
+    /// reference sequence in `person::queue::clear` to tolerate clock changes.
     pub fn clear_routine_reviews(
         &mut self,
         who: &Person,

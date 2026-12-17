@@ -324,6 +324,7 @@ impl Room {
                 command: person::Command::Change {
                     id: Uuid::new_v4(),
                     action: person::Change::RetrySetup {
+                        expected_generation: None,
                         thread: ROOM,
                         turn: d.turn.id,
                         fresh: false,

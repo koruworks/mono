@@ -666,6 +666,7 @@ impl Gateway {
                 id,
                 thread,
                 turn,
+                expected_generation,
                 fresh,
             } => {
                 let result: Receipt<Value> = convert(execute(Command::Change {
@@ -673,6 +674,7 @@ impl Gateway {
                     action: Change::RetrySetup {
                         thread: thread.as_uuid(),
                         turn,
+                        expected_generation,
                         fresh,
                     },
                 })?)?;

@@ -37,6 +37,14 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/attachments.rs"),
     ),
     (
+        "crates/koru-ai-ui/src/managed_review.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/managed_review.rs"),
+    ),
+    (
+        "crates/koru-ai-ui/src/managed_review/waiting.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/managed_review/waiting.rs"),
+    ),
+    (
         "crates/koru-ai-ui/src/chat_status.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/chat_status.rs"),
     ),
@@ -1777,9 +1785,7 @@ pub(super) const CRATES: &[Crate] = &[
             ),
             (
                 "managed_review",
-                Module::Excluded(
-                    "Bots branch: the Routine result review card over the composer; UI Lab record pending",
-                ),
+                Module::Records(&["C-AI-COMPOSER", "C-AI-WAITING-ROW"]),
             ),
             (
                 "managed_save",

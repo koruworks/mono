@@ -245,15 +245,15 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 400 |
+| domain crate source files | 402 |
 | domain crate lib.rs modules | 304 |
 | domain crate lib.rs public modules | 128 |
-| domain crate modules excluded | 104 |
+| domain crate modules excluded | 103 |
 | app crates baselined | 5 |
-| app source files | 394 |
+| app source files | 400 |
 | app files baselined | 24 |
-| app modules classified | 318 |
-| app modules excluded | 176 |
+| app modules classified | 319 |
+| app modules excluded | 177 |
 | records: app crates | 68 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -262,38 +262,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 337 |
+| records | 338 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 186 |
-| records: domain crates | 113 |
+| records: application compositions | 187 |
+| records: domain crates | 114 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 56 |
+| kind: domain composition | 57 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2479 |
+| symbols | 2483 |
 | symbols with typed recipes | 22 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
 | disposition: story exists | 21 |
-| disposition: no story yet | 194 |
+| disposition: no story yet | 195 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
-| symbol story: no story yet | 439 |
-| symbol story: nonvisual | 1721 |
+| symbol story: no story yet | 441 |
+| symbol story: nonvisual | 1723 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2427 |
+| A2UI: not supported | 2431 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +302,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 269 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 288 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 288 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 195 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 211 | 37 | 6 | 1 |
+| Windows | 21 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 289 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 289 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 196 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 212 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -2215,6 +2215,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-AI-TOOL-CALL-DETAIL` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-NEW-DIVIDER` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER` | unavailable | unavailable | no AI chat in either phone's UI source |
+| `C-AI-WAITING-ROW` | unavailable | unavailable | the shared desktop queue has no mobile adapter |
 | `C-AI-COMPOSER-DOCUMENT` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER-PLUS-MENU` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-ATTACHMENT-STRIP` | unavailable | unavailable | no AI chat in either phone's UI source |
@@ -2711,3 +2712,11 @@ next, and for the stories that will read these records.
 - A phone cell names its counterpart in *Reconciliation* when it says
   native partial, and its page when it says not applicable; a desktop
   record's phone cell is never `Existing`.
+
+### All threads and the main-conversation pill
+
+`C-AI-WAITING-ROW` maps to `koru_ai_ui::waiting_row`. Its title, source and
+state make one control. The desktop tab in `H-APP-TAB-HOSTS` owns the
+read-only list and card fixture in `bots/queue/tests.rs`. `C-AI-COMPOSER`
+accepts the count and returns an intent. `mainview::bot_queue` routes that
+intent without drawing. These records have no standalone story yet.

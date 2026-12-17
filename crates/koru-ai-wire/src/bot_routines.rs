@@ -67,15 +67,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<ChatId>,
     },
-    /// **Clear what waits** (2026-11-24): the waiting results of the Bot,
-    /// or of one of its Routines, that reached the queue by `through_ms`
-    /// are recorded skipped. Questions a run waits on stay.
+    /// Clear pending results through the captured main-chat reference
+    /// sequence. Older callers use the reply time in milliseconds. Supply
+    /// exactly one boundary. Omitting the time makes older services refuse
+    /// a sequence request even when they ignore unknown fields.
     ClearReviews {
         id: Uuid,
         bot: BotId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
-        through_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_sequence: Option<u64>,
     },
     Review {
         bot: BotId,
@@ -99,6 +103,9 @@ pub enum Command {
         id: Uuid,
         bot: BotId,
         occurrence: Uuid,
+        /// Queue saves require a pending result on the last authorized read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_card: bool,
         title: String,
         document: Uuid,
     },

@@ -596,6 +596,7 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             support("koru::ai_chat_view::AiChatView"),
             painter("koru::bots::view::BotView::origin_bar"),
+            painter("koru::bots::queue::QueueView::paint"),
             painter("koru::mainview::MainView::draw_assignment_pane"),
             painter("koru::mainview::MainView::draw_artifact_popup"),
             support("koru::search::SearchSurface"),

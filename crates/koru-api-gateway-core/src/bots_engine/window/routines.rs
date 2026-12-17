@@ -263,6 +263,7 @@ impl Gateway {
                         bot: bot.as_uuid(),
                         occurrence,
                         offset,
+                        from_card: false,
                     },
                 )?;
                 Ok(wire::Response::Review {
@@ -350,7 +351,11 @@ impl Gateway {
                 bot,
                 routine,
                 through_ms,
+                through_sequence,
             } => {
+                if through_sequence.is_some() == through_ms.is_some() {
+                    return Err(Error::InvalidRequest);
+                }
                 let result: Receipt<u64> = serde_json::from_value(self.execute_owner(
                     owner,
                     Command::ClearRoutineReviews {
@@ -358,6 +363,7 @@ impl Gateway {
                         bot: bot.as_uuid(),
                         routine,
                         through_ms,
+                        through_sequence,
                     },
                 )?)
                 .map_err(|_| Error::EngineUnavailable)?;
@@ -371,6 +377,7 @@ impl Gateway {
                 id,
                 bot,
                 occurrence,
+                from_card,
                 title,
                 document,
             } => {
@@ -391,8 +398,14 @@ impl Gateway {
                             bot: bot.as_uuid(),
                             occurrence,
                             offset: at,
+                            from_card,
                         },
                     )?;
+                    // The final engine read admits the save. A subsequent
+                    // clear cannot cancel a Store write already in flight.
+                    if from_card && detail.item.review.as_deref() != Some("pending") {
+                        return Err(Error::AlreadySettled);
+                    }
                     words.push_str(&detail.text);
                     if words.len() > koru_ai_core::bots::BOT_ROLE_MARKDOWN_LIMIT {
                         return Err(Error::InvalidRequest);

@@ -269,7 +269,22 @@ pub(super) fn query_at(
             bot,
             occurrence,
             offset,
-        } => value(db.routine_review(who, bot, occurrence, offset)?),
+            from_card,
+        } => {
+            let detail = db.routine_review(who, bot, occurrence, offset)?;
+            if from_card {
+                messages::authorize_bot(&db.connection, who, bot)?;
+                let workspace = self::bot(&db.connection, who, bot)?
+                    .definition
+                    .access
+                    .workspace;
+                queue::authorize_result(db, who, workspace, occurrence)?;
+                if detail.item.review.as_deref() != Some("pending") {
+                    return Err(Error::AlreadySettled);
+                }
+            }
+            value(detail)
+        }
         Query::RoutineCreation { bot, request } => value(db.routine_creation(who, bot, request)?),
         Query::RoutineReceipt { id, action } => value(db.routine_receipt(who, id, &action)?),
         Query::Routines { bot, after, limit } => value(db.routines(who, bot, after, limit)?),

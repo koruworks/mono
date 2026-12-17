@@ -45,17 +45,18 @@ use koru_workspace_host::accessibility::{
 use super::Context;
 use crate::bots::BotsRoster;
 use crate::bots::roster::{
-    ABANDONED_LINES, ARCHIVED_HEADING, ARCHIVED_NOTICE, ARCHIVED_PART, ARCHIVED_TOGGLE, CREATE,
-    CREATION_ABANDON_PART, CREATION_PART, CREATION_RETRY_PART, EMPTY, LIST, MORE_WORK, NOTICE,
-    OPEN_LEFT_PAGE, TEAM_CONTROL, TEAM_LINE, UNARCHIVE_PART, UNFINISHED_HEADING, UNFINISHED_MORE,
-    UNFINISHED_NOTICE, archived_key, creation_abandon_key, creation_key, creation_retry_key,
-    creation_state_key, row_key, unarchive_key,
+    ABANDONED_LINES, ALL_THREADS, ARCHIVED_HEADING, ARCHIVED_NOTICE, ARCHIVED_PART,
+    ARCHIVED_TOGGLE, CREATE, CREATION_ABANDON_PART, CREATION_PART, CREATION_RETRY_PART, EMPTY,
+    LIST, MORE_WORK, NOTICE, OPEN_LEFT_PAGE, TEAM_CONTROL, TEAM_LINE, UNARCHIVE_PART,
+    UNFINISHED_HEADING, UNFINISHED_MORE, UNFINISHED_NOTICE, archived_key, creation_abandon_key,
+    creation_key, creation_retry_key, creation_state_key, row_key, unarchive_key,
 };
 use crate::panes::Outcome;
 
 /// The list, and the lines of it that are not a Bot.
 const BOTS: &str = "explore-bots";
 const NOTICE_PART: ControlPart = ControlPart::new("notice");
+const ALL_THREADS_PART: ControlPart = ControlPart::new("all-threads");
 const EMPTY_PART: ControlPart = ControlPart::new("empty");
 const MORE_WORK_PART: ControlPart = ControlPart::new("more-work");
 /// *Pause all Bots* / *Resume all Bots* and the line under it (M8).
@@ -117,6 +118,20 @@ pub(super) fn semantics(roster: &BotsRoster, cx: &Context, top: f32) -> Vec<Sema
         // at the viewport's edge, and Scroll into view still reveals it.
         let rect_of = |key| frame.node(key).map(|node| shown_part(node.rect, node.clip));
         let mut out = Vec::new();
+        if let Some(rect) = rect_of(ALL_THREADS)
+            && let Some(koru_draw::el::Name::Text(label)) =
+                frame.node(ALL_THREADS).and_then(|n| n.label.as_ref())
+        {
+            out.push(
+                SemanticNode::new(
+                    Occurrence::surface(cx.window, cx.view, BOTS, ALL_THREADS_PART),
+                    Role::Button,
+                )
+                .with_bounds(rect)
+                .with_label(label.clone())
+                .with_actions([Action::Click, Action::Focus]),
+            );
+        }
         if let Some(rect) = rect_of(NOTICE) {
             // What the roster draws there, from the one place that says it.
             let words = roster.notice().unwrap_or(Key::BotsLoading);
@@ -481,6 +496,12 @@ pub(super) fn focus_occurrence(roster: &BotsRoster, cx: &Context) -> Option<Occu
         _ => None,
     };
     match key.part {
+        _ if key == ALL_THREADS => Some(Occurrence::surface(
+            cx.window,
+            cx.view,
+            BOTS,
+            ALL_THREADS_PART,
+        )),
         _ if key == CREATE => Some(Occurrence::surface(cx.window, cx.view, BOTS, CREATE_PART)),
         _ if key == OPEN_LEFT_PAGE => Some(Occurrence::surface(
             cx.window,
@@ -508,6 +529,8 @@ pub(super) fn focus_occurrence(roster: &BotsRoster, cx: &Context) -> Option<Occu
 /// Everything the published tree is built from.
 pub(super) fn revise(roster: &BotsRoster, rev: &mut Revision) {
     rev.byte(roster.load() as u8);
+    rev.bool(roster.waiting_count().is_some())
+        .u64(roster.waiting_count().unwrap_or_default());
     // A scroll moves every row's clipped bounds and nothing else.
     rev.f32(roster.scroll_offset());
     match roster.focus() {
@@ -576,6 +599,13 @@ pub(super) fn action(
 ) -> Option<Outcome> {
     if area.w <= 0.0 {
         return None;
+    }
+    if target.part == ALL_THREADS_PART && matches!(target.object, ObjectKey::Surface(BOTS)) {
+        return match action {
+            Action::Focus if roster.focus_queue() => Some(Outcome::Consumed),
+            Action::Click if roster.press_key(ALL_THREADS) => Some(Outcome::Consumed),
+            _ => None,
+        };
     }
     if let ObjectKey::Model(id) = target.object
         && target.part == ControlPart::new("bot-more")

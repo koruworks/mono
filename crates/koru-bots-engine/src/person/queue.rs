@@ -65,14 +65,99 @@ SELECT 'pause',(SELECT i.id FROM inbox i JOIN messages m ON m.id=i.message
  LEFT JOIN participants p ON p.thread=rf.thread AND p.participant=rf.lead_bot AND p.kind='bot'
  LEFT JOIN active b ON b.id=p.participant WHERE rf.paused_reason='hop_limit'
 UNION ALL
-SELECT 'result',o.id,r.thread,r.bot,0,r.id,m.accepted_at_ms,card.sequence,r.importance
+SELECT 'result',o.id,r.thread,r.bot,0,r.id,m.accepted_at_ms,card.sequence,r.importance";
+
+// Listing and clearing must agree about visible results, including those
+// retained after a Routine was deleted. A captured boundary may itself
+// have been handled in another window since the menu opened.
+const RESULTS: &str = "
  FROM routine_occurrences o JOIN routines r ON r.id=o.routine
  JOIN visible v ON v.id=r.thread
  JOIN messages m ON m.id=o.reply AND m.thread=r.thread AND m.sender=r.bot
  JOIN messages card ON card.id=o.card AND card.kind='thread_reference'
     AND card.state='published' AND card.sender=r.bot
  JOIN threads main ON main.id=card.thread AND main.bot=r.bot AND main.kind='main'
- WHERE o.review='pending' AND m.state='published' AND m.kind='words'";
+ WHERE m.state='published' AND m.kind='words'";
+
+/// A Bot's main chat sequences all of its Routine reference cards together.
+/// Reading the boundary and applying the update share the receipt transaction.
+pub(super) fn clear(
+    db: &mut Database,
+    who: &Person,
+    command: Uuid,
+    bot: Uuid,
+    routine: Option<Uuid>,
+    sequence: u64,
+    now: i64,
+) -> Result<crate::messages::Receipt<u64>, Error> {
+    use crate::messages::{Receipt, authorize_bot, receipts};
+    if command.is_nil() || sequence == 0 || sequence > i64::MAX as u64 {
+        return Err(Error::InvalidRequest);
+    }
+    let digest = receipts::digest(
+        "clear-routine-reviews-by-sequence",
+        &(bot, routine, sequence),
+    )?;
+    let subject = who.receipt_subject();
+    let tx = db.connection.transaction()?;
+    authorize_bot(&tx, who, bot)?;
+    let workspace = super::read::bot(&tx, who, bot)?
+        .definition
+        .access
+        .workspace
+        .as_uuid()
+        .to_string();
+    let bot_id = bot.to_string();
+    let routine_id = routine.map(|id| id.to_string());
+    let selection = " AND r.bot=?4 AND (?5 IS NULL OR r.id=?5)";
+    let allowed = tx.query_row(
+        &format!("{VISIBLE} SELECT EXISTS(SELECT 1 {RESULTS}{selection} AND card.sequence=?6)"),
+        params![
+            who.owner, workspace, who.sender, bot_id, routine_id, sequence
+        ],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if !allowed {
+        return Err(Error::NotAllowed);
+    }
+    if let Some(answer) = receipts::find(&tx, &subject, command, &digest)? {
+        return Ok(Receipt {
+            answer,
+            replayed: true,
+        });
+    }
+    let cleared = tx.execute(
+        &format!(
+            "{VISIBLE} UPDATE routine_occurrences SET review='skipped',reviewed_at_ms=?7
+            WHERE review='pending' AND id IN
+              (SELECT o.id {RESULTS}{selection} AND o.review='pending' AND card.sequence<=?6)"
+        ),
+        params![
+            who.owner, workspace, who.sender, bot_id, routine_id, sequence, now
+        ],
+    )? as u64;
+    if cleared > 0 {
+        review::invalidate(&tx, bot, now)?;
+    }
+    receipts::save(&tx, &subject, command, &digest, &cleared, now)?;
+    tx.commit()?;
+    if cleared > 0 {
+        tracing::info!(target:"koru_bots::queue",%bot,%command,cleared,"results cleared");
+    }
+    Ok(Receipt {
+        answer: cleared,
+        replayed: false,
+    })
+}
+
+pub(super) fn authorize_result(
+    db: &Database,
+    who: &Person,
+    workspace: WorkspaceId,
+    occurrence: Uuid,
+) -> Result<(), Error> {
+    Scope::new(db, who, Uuid::nil(), workspace, None)?.check_gone(CardId::Result(occurrence))
+}
 
 pub(super) struct Scope<'a> {
     c: &'a Connection,
@@ -175,7 +260,9 @@ impl<'a> Scope<'a> {
         if let Some(filter) = filter {
             self.filter(filter)?;
         }
-        let mut query = self.c.prepare_cached(&format!("{VISIBLE}{SET}"))?;
+        let mut query = self
+            .c
+            .prepare_cached(&format!("{VISIBLE}{SET}{RESULTS} AND o.review='pending'"))?;
         let mut rows = query.query(params![self.who.owner, self.workspace, self.who.sender])?;
         let mut items = Vec::new();
         while let Some(row) = rows.next()? {

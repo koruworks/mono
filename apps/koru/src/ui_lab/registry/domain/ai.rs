@@ -155,9 +155,30 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_NOT_ON_PHONES,
         &[
             painter("koru_ai_ui::ChatSurface::attach_document"),
+            support("koru_ai_ui::ChatSurface::set_queue_pill"),
+            support("koru_ai_ui::ChatSurface::take_queue_request"),
             support("koru_ai_ui::ChatSurface::dictation_anchor"),
             support("koru_ai_ui::ChatSurface::submit_embedded_when_durable"),
         ],
+    ),
+    // The queue passes a decorative avatar and localized text. An
+    // aggregated row and an unsent draft each own exactly one button.
+    record(
+        "C-AI-WAITING-ROW",
+        "KoruWaitingRow",
+        Key::AssignmentNeedsYou,
+        Key::QueueGo,
+        Family::Compositions,
+        Kind::DomainComposition,
+        None,
+        &[],
+        source(
+            OWNER,
+            "koru_ai_ui",
+            "crates/koru-ai-ui/src/managed_review/waiting.rs",
+        ),
+        DESKTOP_NOT_ON_PHONES,
+        &[painter("koru_ai_ui::waiting_row")],
     ),
     // Construction: ChatComposer::new is pub(crate): it creates a private
     // in-memory Koru workspace with one document and a koru-editor Editor over

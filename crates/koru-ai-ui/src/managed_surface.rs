@@ -424,6 +424,7 @@ impl ChatSurface {
                         && turn.details.get("setup_failure").is_some()
                 })?;
                 C::Retry {
+                    expected_generation: None,
                     fresh: false,
                     id: request.operation_id,
                     thread,

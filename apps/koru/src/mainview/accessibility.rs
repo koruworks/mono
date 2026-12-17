@@ -485,6 +485,11 @@ impl MainView {
             return Some(occurrence);
         }
         // …or the Manage tab, which answers for its nav.
+        if let TabView::BotQueue(page) = &self.tabs().active_tab().view
+            && let Some(id) = page.focused_id()
+        {
+            return Some(cx.instance("bot-queue", id, ControlPart::ROOT));
+        }
         if let TabView::BotMetrics(page) = &self.tabs().active_tab().view
             && let Some(id) = page.focused_id()
         {
@@ -658,6 +663,9 @@ impl MainView {
         self.revise_canvas(rev);
         self.revise_manage(rev);
         self.revise_bot(rev);
+        if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
+            page.revise(rev);
+        }
         if let TabView::BotMetrics(page) = &self.tabs().active_tab().view {
             page.revise(rev);
         }
@@ -690,6 +698,15 @@ impl MainView {
         let blocking = self.blockers().is_blocking();
         if blocking && !menus::is_blocker_target(self, target) {
             return false;
+        }
+        if !blocking
+            && let Some(id) = instance_of(target, "bot-queue")
+            && let TabView::BotQueue(page) = self.active_view()
+        {
+            if let (Action::SetValue, Some(ActionData::Value(text))) = (action, data) {
+                return page.set_value(id, text);
+            }
+            return page.accessible_action(id, action);
         }
         if !blocking
             && let Some(id) = instance_of(target, "bot-metrics")
@@ -1193,6 +1210,45 @@ impl MainView {
                     node = node.with_children(vec![page]);
                 } else if let Some(canvas) = self.canvas_semantics(cx) {
                     node = node.with_children(vec![canvas]);
+                } else if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
+                    let area = self
+                        .panes
+                        .view_rect_for(self.content(), self.panes.focused_path())
+                        .unwrap_or_else(|| self.content());
+                    let children = page
+                        .controls()
+                        .into_iter()
+                        .map(|(id, label, mut rect, button)| {
+                            rect.x += area.x;
+                            rect.y += area.y;
+                            if let Some(value) = page.field_value(id) {
+                                return SemanticNode::new(
+                                    cx.instance("bot-queue", id, ControlPart::ROOT),
+                                    Role::TextInput,
+                                )
+                                .with_bounds(rect)
+                                .with_label(label)
+                                .with_value(value)
+                                .with_actions([
+                                    Action::Focus,
+                                    Action::Click,
+                                    Action::SetValue,
+                                ]);
+                            }
+                            let control = SemanticNode::new(
+                                cx.instance("bot-queue", id, ControlPart::ROOT),
+                                if button { Role::Button } else { Role::Label },
+                            )
+                            .with_bounds(rect)
+                            .with_label(label);
+                            if button {
+                                control.with_actions(vec![Action::Focus, Action::Click])
+                            } else {
+                                control
+                            }
+                        })
+                        .collect();
+                    node = node.with_children(children);
                 } else if let TabView::BotMetrics(page) = &self.tabs().active_tab().view {
                     let area = self
                         .panes

@@ -4,6 +4,73 @@ use crate::managed_surface::tests::surface;
 
 mod assignment;
 
+#[test]
+fn main_pill_freezes_menu_boundary_and_uses_the_named_routine_without_legacy_reads() {
+    let (mut v, _, _) = surface();
+    let id = Uuid::new_v4();
+    let mut pill = QueuePill {
+        count: 6,
+        results: 2,
+        through: Some(9),
+        more: false,
+        routines: vec![wire::RoutineShare {
+            routine: id,
+            name: "Growth".into(),
+            revision: 1,
+            enabled: true,
+            results: 2,
+            questions: 0,
+            newest_ms: 16,
+            next_due_ms: None,
+        }],
+    };
+    v.review.pending = None;
+    assert!(v.set_queue_pill(Some(pill.clone())));
+    v.refresh_reviews();
+    assert!(v.review.pending.is_none());
+    assert_eq!(v.review_label().as_deref(), Some("6"));
+    assert!(v.pill_request());
+    assert!(matches!(
+        v.take_queue_request(),
+        Some(QueueRequest::Open {
+            routine: None,
+            direct: false
+        })
+    ));
+    assert!(v.review_pill_context_menu());
+    pill.through = Some(10);
+    pill.results += 1;
+    pill.count += 1;
+    v.set_queue_pill(Some(pill.clone()));
+    assert!(v.review_action(Part::ClearAll));
+    assert!(matches!(
+        v.take_queue_request(),
+        Some(QueueRequest::Clear {
+            count: 2,
+            through: 9
+        })
+    ));
+    assert!(v.review_pill_context_menu());
+    assert!(v.review_action(Part::Show(1)));
+    assert!(
+        matches!(v.take_queue_request(),Some(QueueRequest::Open{routine:Some(r),direct:true}) if r==id)
+    );
+    pill.count = 1;
+    v.set_queue_pill(Some(pill));
+    assert!(v.pill_request());
+    assert!(matches!(
+        v.take_queue_request(),
+        Some(QueueRequest::Open {
+            routine: None,
+            direct: true
+        })
+    ));
+    v.set_queue_pill(Some(QueuePill::default()));
+    assert!(v.review_label().is_none());
+    assert!(!v.review_pill_context_menu());
+    assert!(v.review.pending.is_none());
+}
+
 fn item() -> wire::ReviewItem {
     wire::ReviewItem {
         occurrence: Uuid::new_v4(),
@@ -1791,7 +1858,7 @@ fn the_count_shows_one_routine_and_clears_it_after_a_confirmation() {
             wire::Command::ClearReviews {
                 id,
                 routine: Some(cleared),
-                through_ms: 50,
+                through_ms: Some(50),
                 ..
             },
         ..
@@ -1863,7 +1930,7 @@ fn clear_all_leaves_the_questions_and_says_so() {
         command:
             wire::Command::ClearReviews {
                 routine: None,
-                through_ms: 70,
+                through_ms: Some(70),
                 ..
             },
         ..

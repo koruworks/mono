@@ -183,6 +183,7 @@ impl Job {
     }
     fn retry(&self, turn: Uuid) -> Change {
         Change::RetrySetup {
+            expected_generation: None,
             thread: self.thread,
             turn,
             fresh: false,
@@ -615,6 +616,24 @@ fn assignment_interruption_recovers_only_owed_work_and_setup_retry_can_start() {
         job.summary(ReferenceStatus::NeedsYou);
         let failed = job.snapshot().turns.remove(0);
         if stop_first {
+            // A nil worker must never match an actual incarnation, even on a failed start.
+            assert_eq!(
+                job.f
+                    .db
+                    .stop_turn(
+                        &job.f.who,
+                        Uuid::new_v4(),
+                        messages::Turn {
+                            id: failed.id,
+                            generation: failed.generation,
+                            worker: Uuid::nil(),
+                            session: Uuid::nil(),
+                        },
+                        4
+                    )
+                    .err(),
+                Some(Error::StaleTurn)
+            );
             job.f
                 .db
                 .stop_turn(
@@ -629,6 +648,17 @@ fn assignment_interruption_recovers_only_owed_work_and_setup_retry_can_start() {
                     4,
                 )
                 .unwrap();
+            job.summary(ReferenceStatus::Stopped);
+            let card = Change::RetrySetup {
+                expected_generation: Some(failed.generation),
+                thread: job.thread,
+                turn: failed.id,
+                fresh: false,
+            };
+            assert_eq!(
+                change::apply(&mut job.f.db, &job.f.who, Uuid::new_v4(), &card, 5).err(),
+                Some(Error::StaleTurn)
+            );
             job.summary(ReferenceStatus::Stopped);
         }
         let action = job.retry(failed.id);
