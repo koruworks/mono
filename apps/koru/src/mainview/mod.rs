@@ -726,7 +726,10 @@ enum AiChatFolderSource {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ProjectFolderAsk {
     SetProjectRoot(koru_session_protocol::ProjectId),
-    CodeHome { open_existing: bool },
+    /// *Open a folder*: the folder is opened as a project.
+    OpenProject,
+    /// *Change folder* on the New worktree form.
+    WorktreeFolder,
 }
 
 #[derive(Clone, Copy)]
@@ -15152,9 +15155,8 @@ impl View for MainView {
                 }
                 false
             }
-            ProjectFolderAsk::CodeHome { open_existing } => {
-                self.deliver_code_home_folder(chosen, open_existing)
-            }
+            ProjectFolderAsk::OpenProject => self.open_project_folder(chosen),
+            ProjectFolderAsk::WorktreeFolder => self.deliver_worktree_folder(chosen),
         }
     }
 

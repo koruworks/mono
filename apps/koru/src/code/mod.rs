@@ -89,7 +89,6 @@ use koru_workspace_host::app::Wake;
 
 use self::agent_option::AgentOption;
 use self::header::{SessionHeaderMode, WorktreeHeaderData};
-use self::home::StartSurface;
 use self::refresh::RefreshCoordinator;
 use self::remove::RemoveWorktreeDialog;
 use self::sessions::{
@@ -153,18 +152,6 @@ pub struct SessionDiscoveryFinished {
     pub stats: SessionDiscoveryStats,
 }
 
-/// Result delivered from the background *Create project* flow from `CodeHomeView`.
-#[derive(Clone, Debug)]
-pub struct HomeCreateFinished {
-    pub project_id: ProjectId,
-    pub project_name: String,
-    pub folder: PathBuf,
-    pub start_in: StartSurface,
-    pub agent: Option<AgentOption>,
-    pub chat_id: Option<String>,
-    pub error: Option<String>,
-}
-
 /// Window-owned state for Koru Code, held by `MainView`.
 pub struct CodeState {
     pub worktrees: HashMap<ProjectId, WorktreeListOutcome>,
@@ -203,9 +190,11 @@ pub struct CodeState {
     pub pending_check_req: Option<u64>,
     pub pending_remove_req: Option<u64>,
     pub pending_rename_worktree: Option<String>,
+    /// A project whose folder was just opened: its page is shown as soon as
+    /// Git has said what the folder holds.
+    pub opening_project: Option<ProjectId>,
     start_agent_rx: Option<mpsc::Receiver<StartAgentFinished>>,
     manual_send_rx: Option<mpsc::Receiver<ManualSendFinished>>,
-    home_create_rx: Option<mpsc::Receiver<HomeCreateFinished>>,
     session_discovery_rx: Option<mpsc::Receiver<SessionDiscoveryFinished>>,
 }
 
@@ -225,6 +214,7 @@ impl Default for CodeState {
             files_pane_width: files_pane::FILES_PANE_WIDTH,
             row_errors: HashMap::new(),
             remove_dialog: None,
+            opening_project: None,
             worktree_sessions_cache: HashMap::new(),
             resumed_external_sessions: HashMap::new(),
             pending_create_req: None,
@@ -234,7 +224,6 @@ impl Default for CodeState {
             pending_rename_worktree: None,
             start_agent_rx: None,
             manual_send_rx: None,
-            home_create_rx: None,
             session_discovery_rx: None,
         }
     }
@@ -460,127 +449,6 @@ impl CodeState {
                 }
             })
             .ok();
-    }
-
-    /// Spawn off-thread project folder creation (+ `git init` when `create_new_folder`)
-    /// and optional initial AI chat creation for [`home::CodeHomeView`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_home_create(
-        &mut self,
-        project_id: ProjectId,
-        project_name: String,
-        folder: PathBuf,
-        create_new_folder: bool,
-        task: Option<String>,
-        agent: Option<AgentOption>,
-        start_in: StartSurface,
-        window_profile: String,
-        gateway: Option<koru_api_client::Client>,
-        wake: Option<winit::event_loop::EventLoopProxy<Wake>>,
-    ) {
-        let (tx, rx) = mpsc::channel();
-        self.home_create_rx = Some(rx);
-        std::thread::Builder::new()
-            .name("koru-code-home-create".into())
-            .spawn(move || {
-                let mut error: Option<String> = None;
-                let mut chat_id: Option<String> = None;
-
-                if create_new_folder {
-                    if let Err(err) = std::fs::create_dir_all(&folder) {
-                        error = Some(format!("Could not create folder: {err}"));
-                    } else if !folder.join(".git").exists() {
-                        // Best-effort `git init`; failure does not block project creation.
-                        let mut cmd = std::process::Command::new("git");
-                        cmd.arg("init").current_dir(&folder);
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                            cmd.creation_flags(CREATE_NO_WINDOW);
-                        }
-                        let _ = cmd.output();
-                    }
-                } else if !folder.is_dir() {
-                    error = Some(format!("Folder does not exist: {}", folder.display()));
-                }
-
-                // Only persist a chat eagerly when an initial task prompt is
-                // being sent immediately; otherwise `MainView` opens a stand-in
-                // (unmade) chat that writes nothing to `ai.db` until the first
-                // message is sent.
-                let initial_task = task.as_deref().map(str::trim).filter(|t| !t.is_empty());
-                if error.is_none()
-                    && start_in == StartSurface::Chat
-                    && let Some(task_text) = initial_task
-                    && let Some(client) = gateway
-                {
-                    let ai = RealAiGatewayPort { client };
-                    let cid = ChatId::new().to_string();
-                    let picked = agent.clone().unwrap_or(AgentOption {
-                        id: "agent-claude".to_owned(),
-                        label: "Claude".to_owned(),
-                        model: "default".to_owned(),
-                        mode: String::new(),
-                        ready: true,
-                        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
-                        reasoning: ReasoningChoice::Default,
-                        fast: None,
-                    });
-                    let folder_str = folder.to_string_lossy().into_owned();
-                    match ai.create_chat_with_reasoning(
-                        &cid,
-                        &project_name,
-                        &window_profile,
-                        &picked.id,
-                        &picked.model,
-                        picked.reasoning,
-                    ) {
-                        Ok(_) => {
-                            let _ = ai.set_chat_folder(&cid, &folder_str);
-                            let mode_opt =
-                                (!picked.mode.is_empty()).then_some(picked.mode.as_str());
-                            if mode_opt.is_some() || picked.fast.is_some() {
-                                let _ = ai.set_chat_agent_settings(&cid, mode_opt, picked.fast);
-                            }
-                            let _ = ai.send_message(&cid, task_text);
-                            chat_id = Some(cid);
-                        }
-                        Err(err) => {
-                            error = Some(format!("Could not start agent chat: {err}"));
-                        }
-                    }
-                }
-
-                let _ = tx.send(HomeCreateFinished {
-                    project_id,
-                    project_name,
-                    folder,
-                    start_in,
-                    agent,
-                    chat_id,
-                    error,
-                });
-                if let Some(proxy) = wake {
-                    let _ = proxy.send_event(Wake::Session);
-                }
-            })
-            .ok();
-    }
-
-    pub fn poll_home_create(&mut self) -> Option<HomeCreateFinished> {
-        let rx = self.home_create_rx.as_ref()?;
-        match rx.try_recv() {
-            Ok(finished) => {
-                self.home_create_rx = None;
-                Some(finished)
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.home_create_rx = None;
-                None
-            }
-        }
     }
 
     /// Read cached discovered sessions for `worktree_path`, returning
@@ -998,65 +866,6 @@ pub enum CodeEventAction {
 
 struct RealAiGatewayPort {
     client: koru_api_client::Client,
-}
-
-impl RealAiGatewayPort {
-    fn create_chat_with_reasoning(
-        &self,
-        chat_id: &str,
-        title: &str,
-        profile: &str,
-        agent: &str,
-        model: &str,
-        reasoning: ReasoningChoice,
-    ) -> Result<ChatSnapshot, String> {
-        let id = ChatId::parse(chat_id).ok_or_else(|| format!("invalid chat id: {chat_id}"))?;
-        let profile_id = ProfileId::parse(profile);
-        let provider = parse_agent_provider(agent);
-        let req = CreateChatRequest {
-            chat_id: id,
-            title: title.to_owned(),
-            model: ModelSelection {
-                provider,
-                requested_model: model.to_owned(),
-                default_reasoning: reasoning,
-            },
-            profile_id,
-        };
-        let resp = self
-            .client
-            .ai()
-            .create_chat(&req)
-            .map_err(|e| format!("{}: {}", e.code, e.message))?;
-        Ok(ChatSnapshot {
-            chat_id: resp.chat.id.to_string(),
-            title: resp.chat.title,
-            agent_working_folder: resp.chat.agent_working_folder,
-            agent_mode: resp.chat.agent_mode,
-            user_messages: Vec::new(),
-            total_messages: 0,
-        })
-    }
-
-    fn set_chat_agent_settings(
-        &self,
-        chat_id: &str,
-        mode: Option<&str>,
-        fast: Option<bool>,
-    ) -> Result<(), String> {
-        let id = ChatId::parse(chat_id).ok_or_else(|| format!("invalid chat id: {chat_id}"))?;
-        self.client
-            .ai()
-            .update_chat_agent_settings(
-                id,
-                &UpdateChatAgentSettingsRequest {
-                    mode: mode.map(str::to_owned),
-                    fast,
-                },
-            )
-            .map(|_| ())
-            .map_err(|e| format!("{}: {}", e.code, e.message))
-    }
 }
 
 impl AiGatewayPort for RealAiGatewayPort {

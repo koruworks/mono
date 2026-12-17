@@ -4301,10 +4301,17 @@ greyed out with *Not installed*.
 
 **Projects**, the cube in the left navigator, shows your projects and the
 sessions running in each. Click a session to open or focus its tab. Use the
-**+** beside the heading to make a project;
-right-click a project for **Shell / Agents** to start a session inside
+**+** beside the heading to open a project: choose **Open a folder** and pick
+the folder. That folder is the project, named after it, with no form to fill
+in. A Git repository opens on the page of its sessions; any other folder opens
+on **New session**, where you choose the agent and whether it starts in *Chat*
+or *Terminal*. A folder that is already a project is shown, not added again.
+Right-click a project for **Shell / Agents** to start a session inside
 it, **Change folder** to point it at another folder, or to rename or remove it.
-A project whose folder is a Git repository also offers **New worktree**. Drag a
+A project whose folder is a Git repository also offers **New worktree**: give
+it a name (it is the branch's name too), see where it will be made and use
+**Change folder** to put it elsewhere, then choose the agent and where it
+starts. Drag a
 session onto a project to move it.
 Right-click a session for **Open in new tab**, **Move to new window**, **Move
 to project**, or **Terminate**.
