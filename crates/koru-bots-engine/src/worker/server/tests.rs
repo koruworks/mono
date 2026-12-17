@@ -3,6 +3,25 @@
 use super::*;
 
 #[test]
+fn a_legacy_status_advertises_no_new_bot_commands() {
+    let boot = Uuid::new_v4();
+    let reply: Reply = serde_json::from_value(serde_json::json!({
+        "AssignmentStatus": {
+            "engine_boot": boot,
+            "assign_summary_rev": 12,
+            "metrics_rev": 5,
+            "metrics_live_rev": 9
+        }
+    }))
+    .unwrap();
+    assert!(matches!(
+        reply,
+        Reply::AssignmentStatus { engine_boot, assign_summary_rev: 12, capabilities, .. }
+            if engine_boot == boot && capabilities.is_empty()
+    ));
+}
+
+#[test]
 fn authority_requires_the_whole_secret() {
     assert!(matches_authority("abcd", "abcd"));
     assert!(!matches_authority("abcd", "abce"));

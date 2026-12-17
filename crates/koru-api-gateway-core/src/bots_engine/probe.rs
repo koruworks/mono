@@ -73,6 +73,15 @@ pub(crate) async fn status(
         Ok(probe) => {
             status.engine_boot = Some(probe.boot);
             status.assign_summary_rev = assignments.then_some(probe.assignment);
+            if assignments {
+                // The gateway and supervised worker can be from different builds.
+                // Advertise only commands both understand, on the existing probe.
+                status
+                    .capabilities
+                    .extend(probe.capabilities.into_iter().filter(|name| {
+                        koru_ai_core::bots::ENGINE_CAPABILITIES.contains(&name.as_str())
+                    }));
+            }
             if metrics {
                 status.metrics_supported = Some(probe.metrics.is_some());
                 (status.metrics_rev, status.metrics_live_rev) = probe.metrics.unzip();

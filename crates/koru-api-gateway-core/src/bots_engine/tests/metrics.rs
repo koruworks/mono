@@ -136,6 +136,7 @@ async fn metrics_status_probes_once_and_distinguishes_legacy_from_outage() {
         (n < 2).then(|| EngineStatus {
             boot: boot.to_string(),
             assignment: 5,
+            capabilities: vec![],
             metrics: (n == 0).then_some((8, 13)),
         })
     });
@@ -209,6 +210,7 @@ async fn both_metrics_routes_recheck_workspace_access_on_every_read_and_quiet_pr
         Some(EngineStatus {
             boot: boot.to_string(),
             assignment: 2,
+            capabilities: vec![],
             metrics: Some((3, 8)),
         })
     });
@@ -287,6 +289,7 @@ async fn denied_scope_cannot_trigger_a_workspace_read() {
         Some(EngineStatus {
             boot: Uuid::new_v4().to_string(),
             assignment: 0,
+            capabilities: vec![],
             metrics: Some((1, 1)),
         })
     });

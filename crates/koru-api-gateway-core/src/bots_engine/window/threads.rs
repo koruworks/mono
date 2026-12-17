@@ -65,6 +65,31 @@ impl Gateway {
                 })
             };
         Ok(match command {
+            wire::Command::CreateRoom {
+                id,
+                workspace,
+                title,
+                bots,
+                lead,
+            } => {
+                let lead = lead
+                    .or_else(|| bots.first().copied())
+                    .ok_or(Error::InvalidRequest)?;
+                let receipt: Receipt<person::Thread> = convert(execute(Command::Change {
+                    id,
+                    action: Change::CreateRoom {
+                        workspace,
+                        title,
+                        bots: bots.into_iter().map(|bot| bot.as_uuid()).collect(),
+                        lead: lead.as_uuid(),
+                    },
+                })?)?;
+                wire::Response::RoomChanged {
+                    request: id,
+                    room: Self::room_view(receipt.answer)?,
+                    replayed: receipt.replayed,
+                }
+            }
             wire::Command::WorkspaceRooms {
                 workspace,
                 after,

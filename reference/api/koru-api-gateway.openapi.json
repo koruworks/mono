@@ -10263,6 +10263,58 @@
         "oneOf": [
           {
             "additionalProperties": false,
+            "description": "Create a room without sending a message. Requires `bots.create_room`.",
+            "properties": {
+              "bots": {
+                "description": "Two to eight distinct Bots, in selection order.",
+                "items": {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                "type": "array"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "create_room"
+                ],
+                "type": "string"
+              },
+              "lead": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "Defaults to the first selection. The lead answers first."
+              },
+              "title": {
+                "type": "string"
+              },
+              "workspace": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "workspace",
+              "title",
+              "bots"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "bot": {
                 "$ref": "#/components/schemas/BotId"
@@ -14135,6 +14187,43 @@
               "kind",
               "bot",
               "title"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bots": {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "create_room"
+                ],
+                "type": "string"
+              },
+              "lead": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "workspace": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "title",
+              "bots",
+              "lead"
             ],
             "type": "object"
           },

@@ -34,6 +34,7 @@ mod window;
 struct EngineStatus {
     boot: String,
     assignment: u64,
+    capabilities: Vec<String>,
     metrics: Option<(u64, u64)>,
 }
 pub(crate) struct Gateway {
@@ -95,11 +96,13 @@ impl GatewayState {
                         worker::Reply::AssignmentStatus {
                             engine_boot,
                             assign_summary_rev,
+                            capabilities,
                             metrics_rev,
                             metrics_live_rev,
                         } => Some(EngineStatus {
                             boot: engine_boot.to_string(),
                             assignment: assign_summary_rev,
+                            capabilities,
                             metrics: metrics_rev.zip(metrics_live_rev),
                         }),
                         _ => None,
@@ -243,6 +246,23 @@ impl Gateway {
             })
             .map(|reply| reply.0)
         };
+        // A room receipt includes its members. Recheck the workspace even
+        // on replay, before returning that snapshot to the caller.
+        if let Command::Change {
+            action: Change::CreateRoom { workspace, .. },
+            ..
+        }
+        | Command::Read {
+            query:
+                Query::ChangeReceipt {
+                    action: Change::CreateRoom { workspace, .. },
+                    ..
+                },
+        } = &command
+        {
+            self.window_workspace(owner, koru_ai_core::WorkspaceId::from_uuid(*workspace))?;
+            return send(command);
+        }
         if let Command::Change { id, action } = &command {
             let receipt = send(Command::Read {
                 query: Query::ChangeReceipt {

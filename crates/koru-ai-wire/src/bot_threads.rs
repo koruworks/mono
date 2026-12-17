@@ -57,6 +57,17 @@ pub struct Handoff {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "BotThreadCommand")]
 pub enum Command {
+    /// Create a room without sending a message. Requires `bots.create_room`.
+    CreateRoom {
+        id: Uuid,
+        workspace: Uuid,
+        title: String,
+        /// Two to eight distinct Bots, in selection order.
+        bots: Vec<BotId>,
+        /// Defaults to the first selection. The lead answers first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<BotId>,
+    },
     AddParticipant {
         id: Uuid,
         thread: ChatId,

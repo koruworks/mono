@@ -32,6 +32,10 @@ pub mod result_card;
 pub use result_card::*;
 pub mod references;
 
+/// Features that both the running engine and its gateway must understand.
+pub const CREATE_ROOM_CAPABILITY: &str = "bots.create_room";
+pub const ENGINE_CAPABILITIES: &[&str] = &[CREATE_ROOM_CAPABILITY];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]

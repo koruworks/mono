@@ -365,6 +365,10 @@ pub(super) fn serve(
                 let _ = reply.try_send(Reply::AssignmentStatus {
                     engine_boot: observations.boot(),
                     assign_summary_rev: database.assign_summary_rev(),
+                    capabilities: koru_ai_core::bots::ENGINE_CAPABILITIES
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
                     metrics_rev: Some(metrics.rev),
                     metrics_live_rev: Some(metrics.live_rev),
                 });

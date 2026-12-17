@@ -174,6 +174,7 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
         Some(EngineStatus {
             boot: boot.to_string(),
             assignment: 37,
+            capabilities: vec!["bots.create_room".into(), "bots.unknown".into()],
             metrics: Some((11, 12)),
         })
     });
@@ -229,11 +230,51 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
         let expected = manage && opted;
         assert_eq!(status.engine_boot, expected.then(|| boot.to_string()));
         assert_eq!(status.assign_summary_rev, expected.then_some(37));
+        assert_eq!(
+            status.capabilities,
+            if expected {
+                vec!["bots.create_room"]
+            } else {
+                vec![]
+            }
+        );
         assert_eq!(status.metrics_supported, None);
         assert_eq!(status.metrics_rev, None);
         assert_eq!(status.metrics_live_rev, None);
         assert_eq!(calls.load(Ordering::Relaxed), usize::from(expected));
     }
+}
+
+#[test]
+fn create_room_rechecks_workspace_before_returning_a_receipt() {
+    let f = Fixture::new();
+    let lead = Uuid::new_v4();
+    let action = Change::CreateRoom {
+        workspace: f.authority.home.as_uuid(),
+        title: "Planning".into(),
+        bots: vec![lead, Uuid::new_v4()],
+        lead,
+    };
+    let id = Uuid::new_v4();
+    let command = Command::Change {
+        id,
+        action: action.clone(),
+    };
+    let principal = Fixture::principal();
+    f.gateway.execute(&principal, command.clone()).unwrap();
+    f.authority.workspace_revoked.store(true, Ordering::Relaxed);
+    for request in [
+        command,
+        Command::Read {
+            query: Query::ChangeReceipt { id, action },
+        },
+    ] {
+        assert_eq!(
+            f.gateway.execute(&principal, request).err(),
+            Some(Error::NotAllowed)
+        );
+    }
+    assert_eq!(f.changed.load(Ordering::Relaxed), 1);
 }
 
 #[test]

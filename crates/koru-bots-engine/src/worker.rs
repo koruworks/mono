@@ -94,6 +94,8 @@ pub enum Reply {
     AssignmentStatus {
         engine_boot: Uuid,
         assign_summary_rev: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metrics_rev: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

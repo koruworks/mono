@@ -18,6 +18,88 @@ fn request(f: &Fixture, command: C) -> R {
 }
 
 #[test]
+fn create_room_round_trips_an_unassigned_room_and_checks_current_authority() {
+    use koru_ai_core::bots::BotCommand;
+
+    let f = Fixture::new();
+    let create = |name: &str| {
+        let mut command = form(&f);
+        if let BotCommand::CreateBotWithRole { config, .. } = &mut command {
+            config.name = name.into();
+        }
+        creation(f.gateway.window_command(command).unwrap())
+            .bot
+            .unwrap()
+            .id
+    };
+    let (a, b) = (create("One"), create("Two"));
+    let workspace = f.store.home.as_uuid();
+    let id = Uuid::new_v4();
+    let command = C::CreateRoom {
+        id,
+        workspace,
+        title: "編集 · مؤتمر".into(),
+        bots: vec![a, b],
+        lead: None,
+    };
+    let mut denied = principal();
+    denied.scopes.clear();
+    assert!(matches!(
+        f.gateway
+            .thread_command(&denied, command.clone(), |_| Ok(())),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
+    let mut elsewhere = command.clone();
+    if let C::CreateRoom { workspace, .. } = &mut elsewhere {
+        *workspace = Uuid::new_v4();
+    }
+    assert!(matches!(
+        f.gateway
+            .thread_command(&principal(), elsewhere, |_| Ok(())),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
+    let call = |command| {
+        let encoded = serde_json::to_vec(&command).unwrap();
+        let response = request(&f, serde_json::from_slice(&encoded).unwrap());
+        serde_json::from_slice::<R>(&serde_json::to_vec(&response).unwrap()).unwrap()
+    };
+    let R::RoomChanged {
+        request,
+        room,
+        replayed: false,
+    } = call(command.clone())
+    else {
+        panic!("expected a room")
+    };
+    assert_eq!(request, id);
+    assert_eq!(room.title, "編集 · مؤتمر");
+    assert_eq!(room.room.lead_bot, Some(a.as_uuid()));
+    assert_eq!(room.room.workspace_id, workspace);
+    assert_eq!(room.room.participants.len(), 2);
+    assert!(matches!(call(command.clone()), R::RoomChanged {
+        request, room: same, replayed: true
+    } if request == id && same == room));
+    assert!(
+        matches!(call(C::WorkspaceRooms { workspace, after: None, limit: 8 }),
+        R::WorkspaceRooms { items, next: None } if items == [room])
+    );
+    let mut other_lead = command.clone();
+    if let C::CreateRoom { id, lead, .. } = &mut other_lead {
+        *id = Uuid::new_v4();
+        *lead = Some(b);
+    }
+    assert!(matches!(
+        call(other_lead),
+        R::RoomChanged { room, .. } if room.room.lead_bot == Some(b.as_uuid())
+    ));
+    f.store.moved.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        f.gateway.thread_command(&principal(), command, |_| Ok(())),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
+}
+
+#[test]
 fn native_rename_is_revision_checked_receipted_and_requires_bot_authority() {
     let f = Fixture::new();
     let bot = creation(f.gateway.window_command(form(&f)).unwrap())

@@ -70,6 +70,12 @@ pub(crate) fn create(
 }
 pub(super) fn authorize(c: &Connection, who: &Person, action: &Change) -> Result<(), Error> {
     match action {
+        Change::CreateRoom {
+            workspace,
+            bots,
+            lead,
+            ..
+        } => messages::room::authorize_creation(c, who, *workspace, bots, *lead),
         Change::ConversationSettings { bot, thread, .. } => {
             owner(c, who, *bot)?;
             messages::authorize_thread(c, who, *thread)
@@ -539,6 +545,17 @@ pub(super) fn apply(
             )?;
             value(crate::configuration::conversation(&tx, *bot, *thread)?)?
         }
+        Change::CreateRoom {
+            workspace,
+            title,
+            bots,
+            lead,
+        } => {
+            name(title)?;
+            let thread = conversation(&tx, who, *lead, "conversation", title, now)?;
+            messages::room::complete_creation(&tx, who, thread, *workspace, bots, *lead, now)?;
+            value(read::thread(&tx, who, thread)?)?
+        }
         Change::Conversation { bot, title } => {
             messages::authorize_bot(&tx, who, *bot)?;
             if title.chars().count() > 256 {
@@ -682,6 +699,12 @@ pub(super) fn apply(
         )?;
     }
     tx.commit()?;
+    if let Change::CreateRoom {
+        workspace, bots, ..
+    } = action
+    {
+        tracing::info!(target: "koru_bots::queue", %command, %workspace, members = bots.len(), "room created");
+    }
     Ok(Receipt {
         answer,
         replayed: false,

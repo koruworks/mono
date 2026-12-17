@@ -6,6 +6,8 @@ use crate::messages::assignment::Assignment;
 use crate::person::Command;
 use koru_ai_core::bots::assignment::EntityOrigin;
 
+mod create;
+
 impl Fixture {
     fn action(&mut self, command: Command) -> Result<Value, Error> {
         person::handle(

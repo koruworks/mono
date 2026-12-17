@@ -540,6 +540,12 @@ pub enum Change {
         bot: Uuid,
         title: String,
     },
+    CreateRoom {
+        workspace: Uuid,
+        title: String,
+        bots: Vec<Uuid>,
+        lead: Uuid,
+    },
     ThreadLifecycle {
         thread: Uuid,
         revision: u64,

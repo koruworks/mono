@@ -46,6 +46,45 @@ fn member(c: &Connection, thread: Uuid, bot: Uuid) -> Result<bool, Error> {
     )?)
 }
 
+/// Authorize every member, including on receipt reads. A Room is never
+/// created by granting participation to an otherwise unavailable Bot.
+pub(crate) fn authorize_creation(
+    c: &Connection,
+    who: &Person,
+    workspace: Uuid,
+    bots: &[Uuid],
+    lead: Uuid,
+) -> Result<(), Error> {
+    distinct(bots)?;
+    if workspace.is_nil() || bots.len() < 2 || !bots.contains(&lead) {
+        return Err(Error::InvalidRequest);
+    }
+    for &bot in bots {
+        authorize_member(c, who, bot, workspace)?;
+    }
+    Ok(())
+}
+
+/// The parent conversation already holds the person and lead. Seed each
+/// remaining Bot's settings and the floor within the same person change.
+pub(crate) fn complete_creation(
+    c: &Connection,
+    who: &Person,
+    thread: Uuid,
+    workspace: Uuid,
+    bots: &[Uuid],
+    lead: Uuid,
+    now: i64,
+) -> Result<(), Error> {
+    for &bot in bots {
+        if bot != lead {
+            collaboration::participant(c, thread, bot)?;
+        }
+    }
+    verify_members(c, thread, bots)?;
+    create(c, who, thread, workspace, lead, now)
+}
+
 fn size(c: &Connection, thread: Uuid) -> Result<usize, Error> {
     Ok(c.query_row(
         "SELECT count(*) FROM participants WHERE thread=?1 AND kind='bot'",
