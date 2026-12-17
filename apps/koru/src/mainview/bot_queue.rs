@@ -2,10 +2,10 @@
 //! Desktop owns tab navigation. The composer can request a queue but cannot
 //! redirect its actions into whichever chat happens to be active later.
 use super::*;
-use crate::bots::queue::{Clear, Open, QueueView, Sessions, Target};
+use crate::bots::queue::{Open, QueueView, Sessions, Target};
 use crate::bots_hub::{Interest, Listener, Scope, Snapshot};
-use koru_ai_core::bots::{MetricsScope, queue::Filter};
-use koru_ai_ui::{QueuePill, QueueRequest};
+use koru_ai_core::bots::MetricsScope;
+use koru_ai_ui::QueuePill;
 use koru_delegate_core::ScheduleId;
 
 #[derive(Default)]
@@ -146,27 +146,7 @@ impl MainView {
             }
         }
         if let Some((id, request)) = opening {
-            let mut open = Open {
-                bot: Some(id),
-                ..Default::default()
-            };
-            match request {
-                QueueRequest::Open { routine, direct } => {
-                    open.filter = routine.map(Filter::Routine);
-                    open.direct = direct;
-                }
-                QueueRequest::Menu => open.menu = true,
-                QueueRequest::Clear { count, through } => {
-                    open.clear = Some(Clear {
-                        bot: id,
-                        routine: None,
-                        sequence: through,
-                        count,
-                        pause: None,
-                    })
-                }
-            }
-            return self.open_queue(open);
+            return self.open_queue(Open::pill(id, request));
         }
         match target {
             Some(Target::Return) => {

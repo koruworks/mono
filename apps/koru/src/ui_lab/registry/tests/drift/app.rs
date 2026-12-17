@@ -50,6 +50,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/bots/queue/elements.rs"),
     ),
     (
+        "apps/koru/src/bots/queue/small.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/small.rs"),
+    ),
+    (
         "apps/koru/src/bots/queue/view.rs",
         include_str!("../../../../../../../apps/koru/src/bots/queue/view.rs"),
     ),

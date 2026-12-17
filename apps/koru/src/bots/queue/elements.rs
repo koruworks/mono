@@ -714,7 +714,7 @@ impl Page<'_> {
                 .child(page_title(title))
                 .child(note(meta)),
         ];
-        if let Some(bot) = address.bot {
+        if let Some(bot) = address.bot.filter(|_| self.view.attached.is_none()) {
             let a = Action::Menu(bot);
             parts.push(
                 icon(icons::CARET_DOWN, IconSize::S)
@@ -817,9 +817,11 @@ impl Page<'_> {
             {
                 body = body.child(note(peer.clone()));
             }
-            if !q.provider_available {
+            let available = actions::answerable(q);
+            if !available {
                 body = body.child(note(w(QueueUnavailable)));
             }
+            let can_send = can_send && available;
             match &q.prompt {
                 thread::Prompt::Approval {
                     summary,
@@ -830,7 +832,7 @@ impl Page<'_> {
                     if let Some(detail) = detail {
                         body = body.child(text(detail.clone()).wrap());
                     }
-                    if can_send && q.provider_available {
+                    if can_send {
                         if choices.is_empty() {
                             footer.push((Action::Decide(0), w(AiToolApprove).into()));
                             footer.push((Action::Decide(1), w(AiAgentReject).into()));
@@ -912,14 +914,14 @@ impl Page<'_> {
                 }
             }
         }
-        if v.seek.is_none() && v.problem.is_none() {
+        if v.attached.is_none() && v.seek.is_none() && v.problem.is_none() {
             footer.push((Action::Next, w(QueueNext).into()));
         }
         let result = matches!(opened.id(), CardId::Result(_)) && can_send;
         if result {
             footer.push((Action::Save, w(BotsSave).into()));
         }
-        if address.bot.is_some() && !address.room {
+        if v.attached.is_none() && address.bot.is_some() && !address.room {
             footer.push((Action::OpenThread, w(BotsReviewBackToThread).into()));
         }
         if !footer.is_empty() {
@@ -1034,7 +1036,7 @@ impl Page<'_> {
         if let Some(menu) = v.menu {
             return page.child(self.menu(menu));
         }
-        if v.current.is_some() || v.filter.is_some() {
+        if v.attached.is_none() && (v.current.is_some() || v.filter.is_some()) {
             let (back, _) = self.action(Action::Back, w(Back).into());
             if v.current.is_some()
                 && let Some(rows) = &v.rows
@@ -1062,10 +1064,15 @@ impl Page<'_> {
         }
         let retry_id = {
             let s = v.session.borrow();
-            s.retries
-                .get(&v.id())
-                .or_else(|| s.retries.get(&None))
-                .map(|p| p.id)
+            if let Some(id) = v.id()
+                && let Some(p) = s.retries.get(&Some(id))
+            {
+                Some(p.id)
+            } else if v.attached.is_none() {
+                s.retries.get(&None).map(|p| p.id)
+            } else {
+                None
+            }
         };
         if let Some(id) = retry_id
             && v.pending.is_none()
@@ -1088,7 +1095,9 @@ impl Page<'_> {
             }
             page = page.child(note(s));
         }
-        if let Some(rows) = v.rows.as_ref() {
+        if v.attached.is_none()
+            && let Some(rows) = v.rows.as_ref()
+        {
             let count = self.count(rows);
             if v.current.is_none() {
                 let start = v.seek.is_none() && v.problem.is_none() && total(rows.total) > 0;
@@ -1104,7 +1113,7 @@ impl Page<'_> {
         if let Some(c) = &v.current {
             page = page.child(self.card(c));
         }
-        if v.seek.is_some() || v.rows.is_none() || v.pending.is_some() {
+        if v.seek.is_some() || (v.rows.is_none() && v.current.is_none()) || v.pending.is_some() {
             page = page.child(note(w(BotsLoading)));
         }
         page

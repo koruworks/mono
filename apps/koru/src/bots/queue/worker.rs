@@ -204,6 +204,7 @@ pub(super) struct Read {
     pub size: usize,
     pub check: Vec<CardId>,
     pub seek: Option<Seek>,
+    pub attached: Option<(Uuid, CardId)>,
     pub seen: HashSet<CardId>,
 }
 
@@ -356,6 +357,35 @@ impl Read {
     }
 
     pub fn run(&self, api: &impl Service) -> Result<Answer> {
+        if let Some((thread, id)) = self.attached {
+            let page = self.cards(api, None, Some(id), None)?;
+            // The normal pass can return a replacement when the anchor
+            // disappears. Never hydrate that replacement in a page chat.
+            let card = page.cards.into_iter().find(|card| {
+                !page.gone && card.address.thread == thread && card.address.order.id == id
+            });
+            let gone = card.is_none();
+            let found = if self.seek.is_some() {
+                card.map(|c| self.open(api, c)).transpose()?
+            } else {
+                None
+            };
+            return Ok(Answer {
+                rows: self.snapshot.waiting.as_ref().ok_or(Fault::Stale)?.clone(),
+                chips: vec![],
+                catalog: vec![],
+                // A valid id for another thread is still waiting there.
+                missing: if page.gone {
+                    HashSet::from([id])
+                } else {
+                    HashSet::new()
+                },
+                found,
+                ended: false,
+                more: false,
+                gone,
+            });
+        }
         let base = self.root.map(Filter::Bot);
         let (base_rows, base_more) = self.rows(api, base, self.root.is_some())?;
         let chips = chips(&base_rows, self.root, &self.snapshot);

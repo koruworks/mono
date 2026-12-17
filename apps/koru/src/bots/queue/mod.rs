@@ -5,6 +5,7 @@
 //! belongs to an exact card opening and may outlive it.
 mod actions;
 mod elements;
+pub(crate) mod small;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -183,6 +184,33 @@ pub(crate) struct Open {
     pub menu: bool,
 }
 
+impl Open {
+    pub(crate) fn pill(id: Uuid, request: koru_ai_ui::QueueRequest) -> Self {
+        use koru_ai_ui::QueueRequest;
+        let mut open = Self {
+            bot: Some(id),
+            ..Default::default()
+        };
+        match request {
+            QueueRequest::Open { routine, direct } => {
+                open.filter = routine.map(Filter::Routine);
+                open.direct = direct;
+            }
+            QueueRequest::Menu => open.menu = true,
+            QueueRequest::Clear { count, through } => {
+                open.clear = Some(Clear {
+                    bot: id,
+                    routine: None,
+                    sequence: through,
+                    count,
+                    pause: None,
+                })
+            }
+        }
+        open
+    }
+}
+
 pub(crate) enum Target {
     Return,
     Edit(BotId, Uuid, String),
@@ -265,6 +293,8 @@ pub(crate) struct QueueView {
     current: Option<Opened>,
     seen: HashSet<CardId>,
     seek: Option<Seek>,
+    // A page question must never advance into an unrelated thread.
+    attached: Option<(Uuid, CardId)>,
     ended: bool,
     menu: Option<Menu>,
     notice: Option<Key>,
@@ -291,14 +321,23 @@ pub(crate) struct QueueView {
 
 impl QueueView {
     pub(crate) fn new(scope: Scope, sessions: Sessions, open: Open) -> Self {
+        let zone = if cfg!(test) {
+            koru_time_zone::SystemZone::utc()
+        } else {
+            koru_time_zone::SystemZone::detect()
+        };
+        Self::with_zone(scope, sessions, open, zone)
+    }
+    fn with_zone(
+        scope: Scope,
+        sessions: Sessions,
+        open: Open,
+        zone: koru_time_zone::SystemZone,
+    ) -> Self {
         let session = sessions.get(scope);
         Self {
             owner: Uuid::new_v4(),
-            zone: if cfg!(test) {
-                koru_time_zone::SystemZone::utc()
-            } else {
-                koru_time_zone::SystemZone::detect()
-            },
+            zone,
             frozen: None,
             transition: None,
             scope,
@@ -325,6 +364,7 @@ impl QueueView {
             current: None,
             seen: HashSet::new(),
             seek: open.direct.then_some(Seek { start: None }),
+            attached: None,
             ended: false,
             menu: open
                 .clear
@@ -370,6 +410,12 @@ impl QueueView {
         self.epoch = epoch;
         self.opening = opening;
         self.revision = revision;
+    }
+
+    fn attach(&mut self, thread: Uuid, id: CardId) {
+        self.open(self.scope, Open::default());
+        self.attached = Some((thread, id));
+        self.seek = Some(Seek { start: Some(id) });
     }
 
     pub(crate) fn visibility(&mut self, scope: Option<Scope>, visible: bool) -> bool {
@@ -450,6 +496,7 @@ impl QueueView {
             },
             check,
             seek: self.seek,
+            attached: self.attached,
             seen: self.seen.clone(),
         })
     }
@@ -494,6 +541,24 @@ impl QueueView {
         self.reset_controls();
     }
 
+    // The compact host can return to its composer while an answer
+    // is outstanding. Collect receipts without starting another read.
+    fn drain_replies(&mut self) {
+        loop {
+            match self.worker.as_ref().map(|worker| worker.rx.try_recv()) {
+                Some(Ok(reply)) => self.receive(reply),
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    self.worker = None;
+                    self.reading = false;
+                    self.pending = None;
+                    self.copying = None;
+                    self.fail(Fault::Problem(Problem::Offline));
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
     fn tick(&mut self, now: Instant) -> bool {
         if !self.visible {
             return false;
@@ -510,20 +575,7 @@ impl QueueView {
                 self.invalidate_read();
             }
         }
-        loop {
-            match self.worker.as_ref().map(|worker| worker.rx.try_recv()) {
-                Some(Ok(reply)) => self.receive(reply),
-                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                    self.worker = None;
-                    self.reading = false;
-                    self.pending = None;
-                    self.copying = None;
-                    self.fail(Fault::Problem(Problem::Offline));
-                    break;
-                }
-                _ => break,
-            }
-        }
+        self.drain_replies();
         if self.dirty
             && !self.reading
             && self.problem.is_none()
@@ -611,6 +663,32 @@ impl QueueView {
         }
         for id in answer.missing {
             self.settled(id);
+        }
+        if let Some((thread, id)) = self.attached
+            && self.seek.is_some()
+            && answer
+                .found
+                .as_ref()
+                .is_none_or(|o| o.id() != id || o.card.address.thread != thread)
+        {
+            // Settled elsewhere between the click and the read. A local
+            // draft is still available, strictly for Copy or Discard.
+            let local = self
+                .session
+                .borrow()
+                .drafts
+                .get(&id)
+                .filter(|(o, _)| o.card.address.thread == thread)
+                .map(|(o, _)| o.clone());
+            if let Some(mut opened) = local {
+                self.settled(id);
+                opened.settled = true;
+                self.seek = None;
+                self.select(opened);
+            } else {
+                self.back();
+            }
+            return;
         }
         if answer.gone {
             self.notice = Some(Key::QueueAlready);

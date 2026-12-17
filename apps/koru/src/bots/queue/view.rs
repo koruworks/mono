@@ -143,7 +143,7 @@ impl QueueView {
             _ => false,
         }
     }
-    fn layout(&mut self, l: Lang) -> (koru_draw::el::El, Frame) {
+    pub(super) fn layout(&mut self, l: Lang) -> (koru_draw::el::El, Frame) {
         let (tree, controls) = self.elements(l);
         let interaction = Interaction {
             hot: self.hot.map(|a| self.key_for(a)),

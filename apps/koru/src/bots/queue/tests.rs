@@ -773,6 +773,160 @@ fn draft_survives_another_bot_and_settlement_without_entering_counts_or_previews
 }
 
 #[test]
+fn one_attached_card_never_opens_the_replacement_or_another_thread() {
+    let _theme = crate::tests::lock_theme();
+    let q = question(10, false);
+    let thread = q.card.address.thread;
+    let pages = Pages::new(vec![q.clone(), result(11)]);
+    let mut v = view(2);
+    let load = |v: &mut QueueView, p: &Pages| {
+        p.publish(v);
+        p.drive(v);
+    };
+    for (thread, id) in [(uuid(999), q.id()), (thread, CardId::Question(uuid(999)))] {
+        v.select(q.clone());
+        type_answer(&mut v, "keep");
+        v.attach(thread, id);
+        load(&mut v, &pages);
+        assert!(v.current.is_none());
+        assert!(!v.session.borrow().drafts[&q.id()].0.settled);
+        assert!(matches!(v.take_target(), Some(Target::Return)));
+    }
+    v.attach(thread, q.id());
+    load(&mut v, &pages);
+    assert_eq!(v.id(), Some(q.id()));
+    type_answer(&mut v, "mine");
+    render(&mut v, Lang::En);
+    assert!(!v.controls.iter().any(|(_, a)| matches!(
+        a,
+        Action::Next | Action::OpenThread | Action::Menu(_) | Action::Filter(_)
+    )));
+    let stale = v
+        .controls()
+        .into_iter()
+        .find(|(_, s, _, _)| s == t(Lang::En, Key::AiComposerSend))
+        .unwrap()
+        .0;
+    let replacement = Pages::new(vec![result(11)]);
+    load(&mut v, &replacement);
+    render(&mut v, Lang::En);
+    assert!(v.current.as_ref().unwrap().settled);
+    assert!(!v.accessible_action(stale, accesskit::Action::Click));
+    assert!(v.request_action(Action::Reply).is_none());
+    v.back();
+    v.attach(thread, q.id());
+    load(&mut v, &replacement);
+    render(&mut v, Lang::En);
+    assert_eq!(v.draft().text(), "mine");
+    for action in [Action::Copy, Action::Discard] {
+        assert!(v.controls.iter().any(|(_, a)| *a == action));
+    }
+    v.activate(Action::Discard);
+    assert!(matches!(v.take_target(), Some(Target::Return)));
+    assert!(v.session.borrow().drafts.is_empty());
+}
+
+#[test]
+fn attached_approval_returns_on_its_own_receipt_only() {
+    let _theme = crate::tests::lock_theme();
+    let first = question(10, true);
+    let next = question(11, true);
+    let pages = Pages::new(vec![first.clone(), next.clone()]);
+    let mut v = view(2);
+    let open = |v: &mut QueueView, o: &Opened| {
+        v.attach(o.card.address.thread, o.id());
+        pages.publish(v);
+        pages.drive(v);
+        render(v, Lang::En);
+    };
+    open(&mut v, &first);
+    let p = v.request_action(Action::Decide(0)).unwrap();
+    v.pending = Some(p.clone());
+    open(&mut v, &next);
+    v.receive(Reply::Receipt(v.scope, p, Ok(())));
+    assert_eq!(v.id(), Some(next.id()));
+    assert!(v.take_target().is_none());
+    let p = v.request_action(Action::Decide(1)).unwrap();
+    v.pending = Some(p.clone());
+    v.receive(Reply::Receipt(v.scope, p, Ok(())));
+    assert!(matches!(v.take_target(), Some(Target::Return)));
+    assert!(v.current.is_none() && v.seek.is_none());
+    assert_eq!(v.session.borrow().answered, 2);
+}
+
+#[test]
+fn disconnected_questions_continue_without_secrets_and_accept_only_a_receipt() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(2);
+    for approval in [false, true] {
+        let mut o = question(10 + u128::from(approval), approval);
+        o.card.item.question.as_mut().unwrap().provider_available = false;
+        v.select(o);
+        let action = if approval {
+            Action::Decide(0)
+        } else {
+            type_answer(&mut v, "Wednesday");
+            Action::Reply
+        };
+        render(&mut v, Lang::En);
+        assert!(v.controls.iter().any(|(_, a)| *a == action));
+        let pending = v.request_action(action).unwrap();
+        assert!(
+            matches!(&pending.command, Write::Thread(T::Answer { question, .. })
+            if Some(CardId::Question(*question)) == v.id())
+        );
+        let stale = v
+            .controls()
+            .into_iter()
+            .find(|(_, label, _, _)| {
+                label
+                    == t(
+                        Lang::En,
+                        if approval {
+                            Key::AiToolApprove
+                        } else {
+                            Key::AiComposerSend
+                        },
+                    )
+            })
+            .unwrap()
+            .0;
+        v.pending = Some(pending.clone());
+        v.receive(Reply::Receipt(v.scope, pending, Err(Fault::Already)));
+        assert!(v.current.as_ref().unwrap().settled);
+        assert_eq!(v.session.borrow().answered, 0);
+        if !approval {
+            assert_eq!(v.draft().text(), "Wednesday");
+        }
+        render(&mut v, Lang::En);
+        assert!(v.request_action(action).is_none());
+        assert!(!v.accessible_action(stale, accesskit::Action::Click));
+    }
+    for mixed in [false, true] {
+        let mut o = question(20 + u128::from(mixed), false);
+        let q = o.card.item.question.as_mut().unwrap();
+        q.provider_available = false;
+        let thread::Prompt::Questions { questions, .. } = &mut q.prompt else {
+            unreachable!()
+        };
+        if mixed {
+            let mut secret = questions[0].clone();
+            secret.id = "secret".into();
+            questions.push(secret);
+        }
+        questions.last_mut().unwrap().secret = true;
+        v.select(o);
+        render(&mut v, Lang::En);
+        assert!(
+            !v.controls
+                .iter()
+                .any(|(_, a)| matches!(a, Action::Reply | Action::Input(_)))
+        );
+        assert!(v.request_action(Action::Reply).is_none());
+    }
+}
+
+#[test]
 fn approval_question_failed_start_and_leadless_pause_use_the_opening_address() {
     let _theme = crate::tests::lock_theme();
     let mut v = view(6);

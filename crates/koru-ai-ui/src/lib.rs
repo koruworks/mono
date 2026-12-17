@@ -169,6 +169,7 @@ mod reader;
 mod reconciliation;
 mod restored_scroll;
 mod skills;
+pub mod small_chat;
 mod sources;
 mod stream_pacer;
 mod thinking_status;

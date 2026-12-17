@@ -7184,6 +7184,11 @@ choose the number beside the composer to open just that Bot's queue.
 A single card opens directly. Filter by routine or choose **Chats** for
 the rest. A card attached to an assignment stays in its conversation.
 
+If the Bot's provider disconnects, Koru can still accept an ordinary
+answer or approval and resume the work later. If any question in the
+form asks for a secret, wait for a live connection. A failed send leaves
+your draft on the card.
+
 **Next** leaves the card waiting. At the end, choose **Go through them**
 to make another pass through anything you left. New work can change the
 list while you read. Your open card stays in place.

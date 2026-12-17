@@ -28,6 +28,40 @@ const TOOL_OUTPUT: &str = "crates/koru-ai-ui/src/tool_output.rs";
 
 /// Every record of this crate, in the order the navigator lists them.
 pub(super) const RECORDS: &[Entry] = &[
+    storied(
+        record(
+            "C-AI-SMALL-CHAT",
+            "KoruSmallChat",
+            Key::SmallChatName,
+            Key::SmallChatPurpose,
+            Family::Compositions,
+            Kind::DomainComposition,
+            None,
+            &[],
+            source(
+                OWNER,
+                "koru_ai_ui::small_chat",
+                "crates/koru-ai-ui/src/small_chat.rs",
+            ),
+            DESKTOP_NOT_ON_PHONES,
+            &[
+                support("koru_ai_ui::small_chat::KoruSmallChat"),
+                support("koru_ai_ui::small_chat::KoruSmallChat::layout"),
+                painter("koru_ai_ui::small_chat::KoruSmallChat::draw"),
+            ],
+        ),
+        &[staged(
+            "koru_ai_ui::small_chat::KoruSmallChat::paint",
+            &[
+                Control::Style,
+                Control::Size,
+                Control::Pending,
+                Control::Label,
+            ],
+            &[],
+            SMALL_CHAT_STORY,
+        )],
+    ),
     // Construction: new()/new_at(root) build a TextEngine, the composer's
     // private in-memory workspace and editor, the attachment event channel and
     // all panel state, and read the system locale; no thread and no service

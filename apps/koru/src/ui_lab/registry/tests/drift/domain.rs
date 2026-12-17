@@ -209,6 +209,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-ai-ui/src/skills/tokens.rs"),
     ),
     (
+        "crates/koru-ai-ui/src/small_chat.rs",
+        include_str!("../../../../../../../crates/koru-ai-ui/src/small_chat.rs"),
+    ),
+    (
         "crates/koru-ai-ui/src/sources.rs",
         include_str!("../../../../../../../crates/koru-ai-ui/src/sources.rs"),
     ),
@@ -1839,6 +1843,7 @@ pub(super) const CRATES: &[Crate] = &[
             ),
             ("restored_scroll", Module::Records(&["C-AI-CONVERSATION"])),
             ("skills", Module::Records(&["C-AI-CHAT-SURFACE"])),
+            ("small_chat", Module::Records(&["C-AI-SMALL-CHAT"])),
             ("sources", Module::Records(&["C-AI-CONVERSATION"])),
             ("stream_pacer", Module::Records(&["C-AI-CONVERSATION"])),
             ("thinking_status", Module::Records(&["C-AI-CONVERSATION"])),

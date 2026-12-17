@@ -193,6 +193,80 @@ fn every_widget_story_is_drawn_pressed_and_published_from_one_geometry() {
 }
 
 #[test]
+fn small_chat_uses_both_headers_and_the_addressed_approval_in_each_theme() {
+    let _theme = crate::tests::lock_theme();
+    use koru_draw::theme::themes;
+    struct Restore(&'static themes::Theme);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            themes::set_active(self.0);
+        }
+    }
+    let _original = Restore(themes::active());
+    english(|| {
+        for theme in [&themes::LIGHT_THEME, &themes::DARK_THEME] {
+            themes::set_active(theme);
+            for page in [false, true] {
+                for wide in [false, true] {
+                    let (mut lab, mut engine) = staged(registry::SMALL_CHAT_STORY);
+                    let s = lab.story.as_mut().unwrap();
+                    if page {
+                        assert!(s.step(Control::Style, true));
+                    }
+                    if wide {
+                        assert!(s.step(Control::Size, true));
+                    }
+                    draw(&mut lab, &mut engine, SIZE);
+                    assert_sound(&lab, "conversation");
+                    let has = |lab: &Lab, id: &str| {
+                        lab.laid
+                            .as_ref()
+                            .unwrap()
+                            .parts
+                            .iter()
+                            .any(|p| p.part == id)
+                    };
+                    assert_eq!(has(&lab, "float"), !page);
+                    assert_eq!(has(&lab, "output"), page);
+                    for action in ["back", "approve", "reject"] {
+                        assert!(lab.story.as_mut().unwrap().set_flag(Control::Pending, true));
+                        draw(&mut lab, &mut engine, SIZE);
+                        assert_sound(&lab, "attached question");
+                        assert!(!has(&lab, "output"));
+                        assert!(has(&lab, "approve") && has(&lab, "reject"));
+                        if action == "approve" {
+                            let records = inspected(&mut lab, &mut engine, SIZE);
+                            for (child, ancestor) in [
+                                ("Chat header button", "Compact header"),
+                                ("Compact header", "KoruSmallChat"),
+                                ("Waiting card", "Attached card"),
+                                ("Attached card", "KoruSmallChat"),
+                            ] {
+                                let mut parent =
+                                    records.iter().find(|r| r.name == child).unwrap().parent;
+                                while let Some(i) = parent
+                                    && records[i].name != ancestor
+                                {
+                                    parent = records[i].parent;
+                                }
+                                assert!(parent.is_some(), "{child} must be under {ancestor}");
+                            }
+                        }
+                        assert!(click_part(&mut lab, &mut engine, action));
+                        assert_eq!(
+                            lab.story.as_ref().unwrap().flag(Control::Pending),
+                            Some(false)
+                        );
+                        assert!(!has(&lab, "approve"));
+                        assert_eq!(has(&lab, "output"), page);
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn the_switch_is_flipped_and_takes_no_press_while_it_is_off_or_waiting() {
     english(|| {
         let (mut lab, mut engine) = staged(registry::TOGGLE_STORY);

@@ -28,8 +28,8 @@ from the Android and iOS apps are in the registry and in none of those, and
 no page shows a phone's cell. The macOS share extension and the desktop's
 system surfaces are native and are listed.
 
-**Twenty-one records have a story**: the nine the gallery opened with, and
-the shared widgets plan L4b has reached (see *L4b batch 1* below). A record
+**Twenty-two records have a story** including the original nine, the
+shared widgets from L4b and the compact chat composition. A record
 with a story names the symbol the
 story drives as a `Recipe`: its typed styles, the inputs the properties
 column offers, and the option sets the symbol takes. Its Windows cell is
@@ -58,6 +58,7 @@ column offers, and the option sets the symbol takes. Its Windows cell is
 | `C-BUTTON-GROUP/cluster` | Button group | `koru_ui::button_group::ButtonGroup`: the caption's three, the button pressed last; disabled |
 | `C-SPLIT-BUTTON/split` | Split button | `koru_ui::split_button::SplitButton`: tone, disabled action; each half's presses |
 | `C-COPY/confirm` | Copy affordance | `koru_ui::copy_affordance::CopyAffordance`: the icon confirms; what it would have copied |
+| `C-AI-SMALL-CHAT/chat` | Small chat | `koru_ai_ui::small_chat::KoruSmallChat::paint` with desktop or page controls and an optional approval |
 
 The text input's story drives three of `InputStyle`'s four constructors;
 `bare` draws no box and waits for a story of its own, as do `invalid` and the
@@ -245,12 +246,12 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 402 |
-| domain crate lib.rs modules | 304 |
-| domain crate lib.rs public modules | 128 |
+| domain crate source files | 403 |
+| domain crate lib.rs modules | 305 |
+| domain crate lib.rs public modules | 129 |
 | domain crate modules excluded | 103 |
 | app crates baselined | 5 |
-| app source files | 400 |
+| app source files | 401 |
 | app files baselined | 24 |
 | app modules classified | 319 |
 | app modules excluded | 177 |
@@ -262,38 +263,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 338 |
+| records | 339 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 187 |
-| records: domain crates | 114 |
+| records: application compositions | 188 |
+| records: domain crates | 115 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 57 |
+| kind: domain composition | 58 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2483 |
-| symbols with typed recipes | 22 |
+| symbols | 2488 |
+| symbols with typed recipes | 23 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
-| disposition: story exists | 21 |
+| disposition: story exists | 22 |
 | disposition: no story yet | 195 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
-| symbol story: available | 21 |
-| symbol story: no story yet | 441 |
-| symbol story: nonvisual | 1723 |
+| symbol story: available | 22 |
+| symbol story: no story yet | 443 |
+| symbol story: nonvisual | 1725 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2431 |
+| A2UI: not supported | 2436 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +303,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 289 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 289 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 196 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 212 | 37 | 6 | 1 |
+| Windows | 22 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 290 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 290 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 197 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 213 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -2216,6 +2217,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-AI-NEW-DIVIDER` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-WAITING-ROW` | unavailable | unavailable | the shared desktop queue has no mobile adapter |
+| `C-AI-SMALL-CHAT` | unavailable | unavailable | The desktop bubble and page overlay have no mobile host |
 | `C-AI-COMPOSER-DOCUMENT` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER-PLUS-MENU` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-ATTACHMENT-STRIP` | unavailable | unavailable | no AI chat in either phone's UI source |
@@ -2720,3 +2722,22 @@ state make one control. The desktop tab in `H-APP-TAB-HOSTS` owns the
 read-only list and card fixture in `bots/queue/tests.rs`. `C-AI-COMPOSER`
 accepts the count and returns an intent. `mainview::bot_queue` routes that
 intent without drawing. These records have no standalone story yet.
+
+### Small chat
+
+One additional desktop composition and runnable story,
+`C-AI-SMALL-CHAT/chat`, uses `koru_ai_ui::small_chat::KoruSmallChat`.
+The source inventory includes `crates/koru-ai-ui/src/small_chat.rs` and
+`apps/koru/src/bots/queue/small.rs`. The second supplies the host adapter
+and the in-memory approval fixture. No new A2UI component.
+
+Style chooses Desktop bubble or Page bubble, Size chooses Narrow or Wide,
+Label sets the title, and Pending shows the addressed approval. The story
+uses a retained, unactivated ChatSurface for the message and composer and
+the real QueueView elements for the approval. Acting on a decision checks
+that the corresponding answer can be constructed, displays its label and
+returns to the conversation. No worker starts or receipt is simulated.
+The fixture never sends, subscribes to a workspace or opens a window.
+Receipt, scope, draft and stale-action cases live beside the queue.
+Windows has the gallery, macOS and Linux share the sources and need
+native verification. Neither phone has the host.

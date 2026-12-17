@@ -770,6 +770,7 @@ pub(crate) const STEPPER_STORY: &str = "C-STEPPER/scale";
 pub(crate) const PREVIEW_TILE_STORY: &str = "C-PREVIEW-TILE/choice";
 /// The shared action widgets (`stories/actions.rs`).
 pub(crate) const ICON_BUTTON_STORY: &str = "C-ICON-BUTTON/button";
+pub(crate) const SMALL_CHAT_STORY: &str = "C-AI-SMALL-CHAT/chat";
 pub(crate) const BUTTON_GROUP_STORY: &str = "C-BUTTON-GROUP/cluster";
 pub(crate) const SPLIT_BUTTON_STORY: &str = "C-SPLIT-BUTTON/split";
 pub(crate) const COPY_STORY: &str = "C-COPY/confirm";

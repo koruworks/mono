@@ -6,6 +6,14 @@ use super::*;
 use routine::Command as R;
 use thread::{Answer, ApprovalDecision, Command as T, Prompt, QuestionAnswer, QuestionAnswerValue};
 
+// As in the live chat, the engine can continue from an ordinary durable
+// answer. A secret anywhere in the set requires the original live provider.
+pub(super) fn answerable(q: &routine::WaitingQuestion) -> bool {
+    q.provider_available
+        || !matches!(&q.prompt, Prompt::Questions { questions, .. }
+        if questions.iter().any(|item| item.secret))
+}
+
 fn answer(prompt: &Prompt, draft: &Draft, choice: Option<usize>) -> Option<Answer> {
     match prompt {
         Prompt::Approval { choices, .. } => {
@@ -171,6 +179,10 @@ impl QueueView {
     }
 
     pub(super) fn back(&mut self) {
+        if self.attached.is_some() {
+            self.target = Some(Target::Return);
+            self.opening += 1;
+        }
         let (focus, filter, first, scroll) =
             self.entrance.take().unwrap_or((Action::Start, None, 0, 0.));
         self.focus = Some(focus);
@@ -189,6 +201,10 @@ impl QueueView {
     }
 
     fn next(&mut self, start: Option<CardId>) {
+        if self.attached.is_some() {
+            self.back();
+            return;
+        }
         self.ended = false;
         self.transition = None;
         self.anchor = None;
@@ -216,7 +232,7 @@ impl QueueView {
         let command = match (opened.id(), action) {
             (CardId::Question(question), Action::Decide(_) | Action::Reply) => {
                 let q = item.question.as_ref()?;
-                if q.id != question || q.thread != thread || !q.provider_available {
+                if q.id != question || q.thread != thread || !answerable(q) {
                     return None;
                 }
                 let choice = if let Action::Decide(i) = action {
