@@ -529,6 +529,13 @@ impl MainView {
                     result
                 });
                 if let Ok(Some(thread)) = result {
+                    // Remember zero even if the first reply lands after shutdown.
+                    // Replaying an assignment never lowers an existing mark.
+                    super::chat_status::reply_unread(
+                        koru_ai_core::ChatId::from_uuid(thread),
+                        0,
+                        true,
+                    );
                     let open_room = modal.draft.bots.len() > 1;
                     self.pending_assignment_pills.push(AssignmentPill {
                         remove: None,

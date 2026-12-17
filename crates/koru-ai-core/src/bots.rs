@@ -32,17 +32,20 @@ pub use children::*;
 pub mod result_card;
 pub use result_card::*;
 pub mod references;
+pub mod threads;
 
 /// Features that both the running engine and its gateway must understand.
 pub const CREATE_ROOM_CAPABILITY: &str = "bots.create_room";
 pub const QUEUE_CAPABILITY: &str = "bots.queue";
 pub const IMPORTANCE_CAPABILITY: &str = "bots.importance";
 pub const HISTORY_CAPABILITY: &str = "bots.history";
+pub const THREADS_CAPABILITY: &str = "bots.threads";
 pub const ENGINE_CAPABILITIES: &[&str] = &[
     CREATE_ROOM_CAPABILITY,
     QUEUE_CAPABILITY,
     IMPORTANCE_CAPABILITY,
     HISTORY_CAPABILITY,
+    THREADS_CAPABILITY,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +183,16 @@ pub trait BotAuthority: Send + Sync {
     fn owner(&self) -> Result<BotOwner, BotError>;
     fn workspace(&self, workspace: WorkspaceId) -> Result<ProfileId, BotError>;
     fn page(&self, page: &BotPage) -> Result<(), BotError>;
+    /// Return live, accessible page names under the same authority as opening
+    /// a page. An absent name falls back to the assignment's original label.
+    fn page_names(
+        &self,
+        _owner: BotOwner,
+        _workspace: WorkspaceId,
+        _documents: &[DocumentId],
+    ) -> Result<std::collections::BTreeMap<DocumentId, String>, BotError> {
+        Ok(Default::default())
+    }
     /// One bounded command's authority inspection; adapters batch this under one Store lock.
     fn inspect(
         &self,
@@ -482,6 +495,9 @@ pub enum BotCommand {
     /// main conversation first, then the rest by recency. `cursor` is the
     /// previous page's `next_cursor`; `limit` is 1 to 100.
     ListBotChats {
+        /// Ranked pages have their own cursor. Leave the old cursor empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<threads::View>,
         bot_id: BotId,
         cursor: Option<BotChatCursor>,
         limit: u16,
@@ -897,6 +913,8 @@ pub const BOT_CHAT_PAGE_LIMIT: u16 = 100;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotChatPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<threads::RankedPage>,
     pub chats: Vec<BotConversation>,
     pub next_cursor: Option<BotChatCursor>,
 }
@@ -917,6 +935,8 @@ pub struct BotChatLabel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotConversation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<threads::Row>,
     pub chat: Chat,
     pub label: BotChatLabel,
 }

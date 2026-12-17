@@ -17,6 +17,7 @@ pub(super) fn fixture() -> (RosterBot, ReferenceSummary) {
         false,
     ));
     let summary = ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation {
             thread: ChatId::new(),
         },

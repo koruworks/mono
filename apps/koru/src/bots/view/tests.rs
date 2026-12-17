@@ -1186,10 +1186,12 @@ fn bot_page(
     rows: &[(ChatId, koru_ai_core::bots::BotChatPurpose)],
 ) -> koru_ai_core::bots::BotChatPage {
     koru_ai_core::bots::BotChatPage {
+        view: None,
         chats: rows
             .iter()
             .enumerate()
             .map(|(i, (id, purpose))| koru_ai_core::bots::BotConversation {
+                activity: None,
                 chat: koru_ai_core::Chat {
                     id: *id,
                     title: format!("Conversation {i}"),

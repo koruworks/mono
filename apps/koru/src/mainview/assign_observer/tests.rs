@@ -22,6 +22,7 @@ fn assignment_closed_source_restart_repair_removal_and_unavailable_are_distinct(
     let thread = ChatId::from_uuid(id);
     let view = crate::bots::BotView::labelled(BotId::mint(), thread, "CFO", None);
     let mut summary = ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation { thread },
         origin: Some(ReferenceOrigin {
             workspace_id: workspace.as_uuid(),
@@ -378,6 +379,7 @@ fn working(id: &Uuid) -> ReferenceSummary {
         bots::references::{ReferenceStatus, ReferenceTarget},
     };
     ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation {
             thread: ChatId::from_uuid(*id),
         },

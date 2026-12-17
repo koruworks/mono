@@ -291,6 +291,10 @@ impl AiChatView {
         self.surface.take_activity()
     }
 
+    pub fn visible_reply_position(&self, thread: ChatId) -> Option<u64> {
+        self.surface.visible_reply_position(thread)
+    }
+
     /// The newest finished message on screen — what a look has seen.
     pub fn newest_seen_message(&self) -> Option<koru_ai_ui::MessageId> {
         self.surface.newest_seen_message()

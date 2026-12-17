@@ -67,6 +67,7 @@ pub(super) fn threads(client: Client, bot_id: BotId) -> Result<Vec<ExtraChoice>,
         let result = client
             .ai()
             .bots(&BotCommand::ListBotChats {
+                view: None,
                 bot_id,
                 cursor,
                 limit: 100,

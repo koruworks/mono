@@ -385,6 +385,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-chats-ui/src/reader.rs"),
     ),
     (
+        "crates/koru-chats-ui/src/replies.rs",
+        include_str!("../../../../../../../crates/koru-chats-ui/src/replies.rs"),
+    ),
+    (
         "crates/koru-chats-ui/src/rows.rs",
         include_str!("../../../../../../../crates/koru-chats-ui/src/rows.rs"),
     ),
@@ -1923,6 +1927,12 @@ pub(super) const CRATES: &[Crate] = &[
                 "reader",
                 Module::Excluded(
                     "io: the two threads that list and delete chats off the window thread",
+                ),
+            ),
+            (
+                "replies",
+                Module::Excluded(
+                    "data: device-local Bot reply positions stored in the host's chat_replies line, with no drawing or layout",
                 ),
             ),
             ("rows", Module::Records(&["C-CHATS-LIST"])),

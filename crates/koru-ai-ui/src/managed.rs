@@ -87,6 +87,9 @@ pub(crate) struct State {
     pub questions: Vec<wire::Question>,
     pub requests_dirty: bool,
     pub messages: BTreeMap<u64, wire::Message>,
+    /// Updated only as history arrives. The host reads it on its existing
+    /// maintenance pass, so a visible chat never rescans its history.
+    pub newest_reply_position: Option<u64>,
     /// Local rendering blocks, kept stable between deltas. These ids are not
     /// engine history identities and must never be used as durable links.
     blocks: BTreeMap<u64, Vec<koru_ai_core::MessageBlock>>,
@@ -189,6 +192,12 @@ impl State {
             attention: crate::managed_attention::State::new(std::mem::take(&mut opened.attention)),
             questions: std::mem::take(&mut opened.questions),
             requests_dirty: true,
+            newest_reply_position: opened
+                .messages
+                .iter()
+                .filter(|m| m.published_reply && is_visible_message(m))
+                .map(|m| m.sequence)
+                .max(),
             messages: std::mem::take(&mut opened.messages)
                 .into_iter()
                 .map(|m| (m.sequence, m))
@@ -695,6 +704,7 @@ impl State {
         if self.messages.get(&message.sequence).is_some_and(|old| {
             old.id == message.id
                 && old.sender_info == message.sender_info
+                && old.published_reply == message.published_reply
                 && old.content.body == message.content.body
                 && old.content.references == message.content.references
         }) {
@@ -702,6 +712,9 @@ impl State {
         }
         self.blocks
             .insert(message.sequence, render_blocks(&message));
+        if message.published_reply && is_visible_message(&message) {
+            self.newest_reply_position = self.newest_reply_position.max(Some(message.sequence));
+        }
         self.messages.insert(message.sequence, message);
         self.requests_dirty = true;
         true

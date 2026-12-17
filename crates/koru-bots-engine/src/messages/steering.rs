@@ -60,6 +60,7 @@ impl Database {
             history_boundary: boundary,
             context: history.into_iter().rev().map(history::input).collect(),
             work: vec![history::input(Message {
+                published_reply: false,
                 id: id(message)?,
                 sequence,
                 sender,

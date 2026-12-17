@@ -27,6 +27,16 @@ fn older_service_allows_ordinary_reads_and_newer_schema_refusal_is_distinct() {
                 }),
             ),
             (
+                "POST /v1/ai/bots ",
+                serde_json::json!({
+                    "result":"chats","page":{"chats":[],"next_cursor":null}
+                }),
+            ),
+            (
+                "POST /v1/ai/bots/threads ",
+                serde_json::json!({"kind":"reference_summaries","items":[]}),
+            ),
+            (
                 "POST /v1/ai/bots/routines ",
                 serde_json::json!({"kind":"reviews","page":{"bot":bot,"count":0,"items":[],"next":null}}),
             ),
@@ -57,14 +67,21 @@ fn older_service_allows_ordinary_reads_and_newer_schema_refusal_is_distinct() {
                     .unwrap();
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let request = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
-                if path.contains("routines") {
-                    assert_eq!(
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                match reply["kind"].as_str() {
+                    Some("reviews") => assert_eq!(
                         request,
                         serde_json::json!({"kind":"reviews","bot":bot,"before":null})
-                    );
-                } else {
-                    assert_eq!(request["kind"], "workspace_rooms");
+                    ),
+                    Some("workspace_rooms") => assert_eq!(request["kind"], "workspace_rooms"),
+                    Some("reference_summaries") => {
+                        assert_eq!(request["kind"], "reference_summaries");
+                        assert!(request.get("workspace").is_none());
+                    }
+                    _ => {
+                        assert_eq!(request["command"], "list_bot_chats");
+                        assert!(request.get("view").is_none());
+                    }
                 }
             }
             let status = if reply.get("code").is_some() {
@@ -101,9 +118,32 @@ fn older_service_allows_ordinary_reads_and_newer_schema_refusal_is_distinct() {
         }).unwrap(),
         bot_threads::Response::WorkspaceRooms { items, next: None } if items.is_empty()
     ));
-    for feature in [IMPORTANCE_CAPABILITY, HISTORY_CAPABILITY, QUEUE_CAPABILITY] {
+    for feature in [
+        IMPORTANCE_CAPABILITY,
+        HISTORY_CAPABILITY,
+        QUEUE_CAPABILITY,
+        THREADS_CAPABILITY,
+    ] {
         assert!(!status.capabilities.iter().any(|name| name == feature));
     }
+    let legacy = koru_ai_wire::BotCommand::ListBotChats {
+        bot_id: bot,
+        cursor: None,
+        limit: 20,
+        view: None,
+    };
+    assert!(matches!(client.ai().bots(&legacy).unwrap(),
+        koru_ai_wire::BotResponse::Chats{page} if page.view.is_none()));
+    assert!(matches!(
+        client
+            .ai()
+            .bot_thread(&bot_threads::Command::ReferenceSummaries {
+                workspace: None,
+                targets: vec![],
+            })
+            .unwrap(),
+        bot_threads::Response::ReferenceSummaries { stamp: None, .. }
+    ));
     let request = bot_routines::Command::Reviews {
         bot,
         before: None,

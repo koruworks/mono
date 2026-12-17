@@ -23,6 +23,8 @@ pub struct RoomConfirmation {
 pub(crate) mod queue;
 mod read;
 mod summary;
+mod threads;
+pub use threads::RankedConversations;
 
 use crate::{
     Database, Error,
@@ -220,6 +222,16 @@ pub enum Query {
     },
     AssignmentReceipt {
         request: messages::assignment::Assignment,
+    },
+    WorkspaceThreads(koru_ai_core::bots::threads::Threads),
+    RankedConversations {
+        bot: Uuid,
+        limit: u16,
+        view: koru_ai_core::bots::threads::View,
+    },
+    ThreadSummaries {
+        workspace: koru_ai_core::WorkspaceId,
+        targets: Vec<crate::references::ReferenceTarget>,
     },
     ReferenceSummaries {
         targets: Vec<crate::references::ReferenceTarget>,

@@ -52,6 +52,22 @@ impl BotAuthority for Store {
             Err(BotError::Forbidden)
         }
     }
+    fn page_names(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+        documents: &[DocumentId],
+    ) -> Result<BTreeMap<DocumentId, String>, BotError> {
+        assert_eq!(owner, self.owner);
+        assert_eq!(workspace, self.home);
+        if self.deleted.load(Ordering::Relaxed) {
+            return Ok(BTreeMap::new());
+        }
+        Ok(documents
+            .iter()
+            .map(|doc| (*doc, "Current title".to_string()))
+            .collect())
+    }
     fn page(&self, page: &BotPage) -> Result<(), BotError> {
         if page.workspace != self.home
             || (self.deleted.load(Ordering::Relaxed)

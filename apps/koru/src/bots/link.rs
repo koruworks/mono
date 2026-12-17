@@ -1112,6 +1112,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         connected
                             .ai()
                             .bots(&BotCommand::ListBotChats {
+                                view: None,
                                 bot_id: bot,
                                 cursor,
                                 limit,

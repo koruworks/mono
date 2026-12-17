@@ -119,7 +119,11 @@ pub enum Command {
         observed_present: bool,
         store_doc_rev: u64,
     },
+    Threads(koru_ai_core::bots::threads::Threads),
     ReferenceSummaries {
+        /// Opt in to a stamped read scoped to this workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<koru_ai_core::WorkspaceId>,
         targets: Vec<ReferenceTarget>,
     },
     WorkspaceRooms {
@@ -417,6 +421,10 @@ pub struct Content {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotThreadMessage")]
 pub struct Message {
+    /// The service classified this message as a published Bot reply.
+    /// Absent on older services and for handovers, notes or stopped output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub published_reply: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_info: Option<ReferenceParticipant>,
     pub id: Uuid,
@@ -501,7 +509,12 @@ pub enum Response {
         link_seq: u64,
         link_doc_rev: u64,
     },
+    Threads {
+        page: koru_ai_core::bots::threads::Page,
+    },
     ReferenceSummaries {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<koru_ai_core::bots::queue::Stamp>,
         items: Vec<ReferenceSummary>,
     },
     WorkspaceRooms {

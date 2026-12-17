@@ -69,6 +69,7 @@ fn bot_model_rejects_settings_it_does_not_understand() {
 #[test]
 fn a_conversation_page_request_is_closed_and_its_reply_is_additive() {
     let request = BotCommand::ListBotChats {
+        view: None,
         bot_id: BotId::mint(),
         cursor: Some(BotChatCursor {
             main: false,
@@ -79,6 +80,7 @@ fn a_conversation_page_request_is_closed_and_its_reply_is_additive() {
     };
     let mut json = serde_json::to_value(&request).unwrap();
     assert_eq!(json["command"], "list_bot_chats");
+    assert!(json.get("view").is_none());
     assert_eq!(
         serde_json::from_value::<BotCommand>(json.clone()).unwrap(),
         request
@@ -105,6 +107,7 @@ fn a_conversation_page_request_is_closed_and_its_reply_is_additive() {
         serde_json::from_value::<BotResponse>(reply).unwrap(),
         BotResponse::Chats {
             page: BotChatPage {
+                view: None,
                 chats: vec![],
                 next_cursor: None
             }

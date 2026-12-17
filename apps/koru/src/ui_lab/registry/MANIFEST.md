@@ -245,10 +245,10 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 399 |
-| domain crate lib.rs modules | 303 |
+| domain crate source files | 400 |
+| domain crate lib.rs modules | 304 |
 | domain crate lib.rs public modules | 128 |
-| domain crate modules excluded | 103 |
+| domain crate modules excluded | 104 |
 | app crates baselined | 5 |
 | app source files | 394 |
 | app files baselined | 24 |
@@ -452,7 +452,7 @@ being private.
 | `koru-appearance-ui` | 1 | 0 | 0 | 1 | 13 | `EmojiColorPanel` | 1 no story yet |
 | `koru-artifacts-ui` | 12 | 9 | 3 | 2 | 40 | — | 2 no story yet |
 | `koru-canvas-ui` | 11 | 10 | 1 | 3 | 31 | — | 1 no story yet, 1 nonvisual, 1 boundary |
-| `koru-chats-ui` | 9 | 8 | 3 | 2 | 28 | — | 1 no story yet, 1 nonvisual |
+| `koru-chats-ui` | 10 | 9 | 4 | 2 | 28 | — | 1 no story yet, 1 nonvisual |
 | `koru-runs-ui` | 11 | 10 | 3 | 2 | 47 | — | 1 no story yet, 1 nonvisual |
 | `koru-search-ui` | 12 | 11 | 6 | 3 | 54 | `SearchModal` | 2 no story yet, 1 nonvisual |
 | `koru-settings-ui` | 9 | 8 | 2 | 1 | 40 | — | 1 no story yet |
@@ -460,7 +460,7 @@ being private.
 | `koru-socials-ui` | 5 | 4 | 2 | 2 | 30 | — | 2 no story yet |
 | `koru-voice-ui` | 2 | 1 | 0 | 2 | 19 | — | 2 no story yet |
 | `koru-workspaces-ui` | 10 | 6 | 6 | 0 | 0 | — | — |
-| **13 crates** | **156** | **115** | **29** | **46** | **494** | **4** | |
+| **13 crates** | **157** | **116** | **30** | **46** | **494** | **4** | |
 
 The records, by crate (IDs marked * are minted here, in batch 1's style:
 `C-` and the component's name for a surface or widget, `H-` for support,
@@ -647,6 +647,7 @@ excluded ones:
 | `koru-artifacts-ui` | `result` | IO: `read_result`, a blocking gateway read a host calls from its own worker |
 | `koru-canvas-ui` | `dependency` | Test-only dependency fence |
 | `koru-chats-ui` | `gateway`, `reader` | IO: the gateway client and the list and delete threads |
+| `koru-chats-ui` | `replies` | The device's highest seen Bot reply positions, stored in the session's `chat_replies` line |
 | `koru-chats-ui` | `seen` | Data: the per-device book of what has been seen, one host-stored line |
 | `koru-runs-ui` | `dependency` | Its only items are `#[test]` functions (not `cfg(test)`-gated; see defects) |
 | `koru-runs-ui` | `index` | IO: the run index worker; its rows and motion are data a navigator draws from |
@@ -676,14 +677,14 @@ The table at the top of this page is the whole registration's and
 includes these crates; its domain rows (crates, source files, `lib.rs`
 modules, excluded modules, records owned by a domain crate) are computed
 from `tests/drift/domain.rs`. Modules, records and occurrences are separate
-numbers: 115 `lib.rs` modules hold 46 records; 23 inspector scopes are
+numbers. The 116 `lib.rs` modules hold 46 records. 23 inspector scopes are
 opened across the crates, of which 4 register a component identity, each at
 one site; where these surfaces are drawn across the apps is not counted here
 (consumer routes arrive with stories, L8).
 
 ### Drift checks added
 
-`tests/drift/domain.rs` compiles in all 156 files and each crate's module
+`tests/drift/domain.rs` compiles in all 157 files and each crate's module
 baseline. With them, `tests/drift.rs` now also checks:
 
 - every module of each domain crate's `lib.rs` against its baseline, and

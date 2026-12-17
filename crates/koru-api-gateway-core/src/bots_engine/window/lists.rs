@@ -35,6 +35,7 @@ impl Gateway {
             },
         };
         Ok(BotConversation {
+            activity: None,
             label: label.clone(),
             chat: Chat {
                 id: ChatId::from_uuid(thread.id),
@@ -80,6 +81,7 @@ impl Gateway {
     ) -> Result<BotResponse, Error> {
         match command {
             BotCommand::ListBotChats {
+                view,
                 bot_id,
                 cursor: after,
                 limit,
@@ -94,6 +96,15 @@ impl Gateway {
                     )?,
                 )?;
                 let profile = self.window_profile(owner, bot.home_workspace)?;
+                if let Some(view) = view {
+                    if after.is_some() {
+                        return Err(Error::InvalidRequest);
+                    }
+                    if view.workspace != bot.home_workspace {
+                        return Err(Error::NotAllowed);
+                    }
+                    return self.ranked_chats(owner, &bot, profile, view, limit);
+                }
                 let page: Page<person::ConversationCursor> = self.person_read(
                     owner,
                     Query::Conversations {
@@ -128,6 +139,7 @@ impl Gateway {
                 }
                 Ok(BotResponse::Chats {
                     page: BotChatPage {
+                        view: None,
                         chats,
                         next_cursor: if more { last } else { None },
                     },

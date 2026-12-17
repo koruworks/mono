@@ -566,6 +566,15 @@ impl Gateway {
                 workspaces.push(read_bot(*bot)?.definition.access.workspace);
             }
             Command::Read {
+                query: Query::WorkspaceThreads(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::ThreadSummaries { workspace, .. },
+            } => workspaces.push(*workspace),
+            Command::Read {
+                query: Query::RankedConversations { view, .. },
+            } => workspaces.push(view.workspace),
+            Command::Read {
                 query: Query::Waiting(r),
             } => workspaces.push(r.workspace),
             Command::Read {

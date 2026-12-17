@@ -530,14 +530,61 @@ fn assignment_stages_through_shared_upload_and_retries_without_revalidating_boun
     };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].thread, actual);
-    let Ok(R::ReferenceSummaries { items }) = call(C::ReferenceSummaries {
+    let Ok(R::ReferenceSummaries {
+        items,
+        stamp: Some(stamp),
+    }) = call(C::ReferenceSummaries {
+        workspace: Some(f.store.home),
         targets: vec![ReferenceTarget::Conversation { thread }],
-    }) else {
+    })
+    else {
         panic!("summaries failed")
     };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].origin.as_ref().unwrap().node_id, entity.node_id);
     assert_eq!(items[0].reply, Some(published.message));
+    let newest = items[0].newest_reply.unwrap();
+    assert_eq!(newest.id, published.message);
+    assert!(newest.position > 0);
+    use koru_ai_core::bots::{BotCommand, BotResponse, threads as model};
+    let Ok(R::Threads { page }) = call(C::Threads(model::Threads {
+        workspace: f.store.home,
+        tab: model::Tab::All,
+        search: String::new(),
+        cursor: None,
+    })) else {
+        panic!("thread listing")
+    };
+    let row = page.items.iter().find(|r| r.thread == actual).unwrap();
+    assert_eq!(row.page_name.as_deref(), Some("Current title"));
+    assert_eq!(row.newest_reply, Some(newest));
+    assert_eq!(page.stamp, stamp);
+    f.store.deleted.store(true, Ordering::Relaxed);
+    let BotResponse::Chats { page } = f
+        .gateway
+        .window_command(BotCommand::ListBotChats {
+            bot_id: bot.id,
+            limit: 50,
+            cursor: None,
+            view: Some(model::View {
+                workspace: f.store.home,
+                filter: model::Filter::Assigned,
+                search: String::new(),
+                cursor: None,
+            }),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(page.view.unwrap().total, 1);
+    let row = page.chats[0].activity.as_ref().unwrap();
+    assert!(row.page_name.is_none());
+    assert_eq!(
+        row.origin.as_ref().unwrap().title_snapshot,
+        entity.title_snapshot
+    );
+    f.store.deleted.store(false, Ordering::Relaxed);
     assert_eq!(
         items[0].status,
         koru_bots_engine::references::ReferenceStatus::Replied

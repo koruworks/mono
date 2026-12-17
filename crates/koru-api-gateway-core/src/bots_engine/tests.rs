@@ -179,6 +179,7 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
                 "bots.queue".into(),
                 "bots.importance".into(),
                 "bots.history".into(),
+                "bots.threads".into(),
                 "bots.unknown".into(),
             ],
             metrics: Some((11, 12)),
@@ -244,6 +245,7 @@ async fn status_probes_only_for_visible_references_from_a_bots_manager() {
                     "bots.queue",
                     "bots.importance",
                     "bots.history",
+                    "bots.threads",
                 ]
             } else {
                 vec![]

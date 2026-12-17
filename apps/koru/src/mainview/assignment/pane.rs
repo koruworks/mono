@@ -122,9 +122,10 @@ impl Slot {
 fn resolve(thread: ChatId) -> Pending<Resolved> {
     background(move |client| {
         let target = ReferenceTarget::Conversation { thread };
-        let Response::ReferenceSummaries { items } = client
+        let Response::ReferenceSummaries { items, .. } = client
             .ai()
             .bot_thread(&Command::ReferenceSummaries {
+                workspace: None,
                 targets: vec![target.clone()],
             })
             .map_err(|e| work::failure(&e.code))?

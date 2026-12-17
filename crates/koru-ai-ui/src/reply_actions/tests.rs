@@ -137,6 +137,7 @@ fn native_actions_keep_capability_limits_and_observer_only_has_details() {
         9,
         koru_ai_wire::bot_threads::Message {
             sender_info: None,
+            published_reply: false,
             id: reply.as_uuid(),
             sequence: 9,
             sender: "bot:synthetic".into(),

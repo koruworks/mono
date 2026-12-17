@@ -91,6 +91,45 @@ impl BotAuthority for BotAuthorityAdapter {
             .map_err(|_: koru_store_core::Error| BotError::Unavailable)?
             .ok_or(BotError::Forbidden)
     }
+    fn page_names(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+        documents: &[koru_ai_core::DocumentId],
+    ) -> Result<std::collections::BTreeMap<koru_ai_core::DocumentId, String>, BotError> {
+        if owner.device != self.device {
+            return Err(BotError::Forbidden);
+        }
+        let documents = documents.to_vec();
+        self.client
+            .with_store(move |store| {
+                if store
+                    .local_user_scope()
+                    .map_err(|_| BotError::Unavailable)?
+                    != owner.user_scope
+                {
+                    return Err(BotError::Forbidden);
+                }
+                store
+                    .workspace(workspace)
+                    .map_err(|_| BotError::Forbidden)?;
+                let profile = store
+                    .current_placement_profile(workspace)
+                    .map_err(|_| BotError::Unavailable)?
+                    .ok_or(BotError::Forbidden)?;
+                store.profile(profile).map_err(|_| BotError::Forbidden)?;
+                let mut names = std::collections::BTreeMap::new();
+                for document in documents {
+                    // Use the same live ancestor/Trash check as page(). An
+                    // inaccessible origin leaves just the assignment snapshot.
+                    if let Ok(Some(entry)) = store.document_entry_live(workspace, document) {
+                        names.insert(document, entry.title);
+                    }
+                }
+                Ok(names)
+            })
+            .map_err(|_| BotError::Unavailable)?
+    }
     fn page(&self, page: &BotPage) -> Result<(), BotError> {
         let page = page.clone();
         let found = self

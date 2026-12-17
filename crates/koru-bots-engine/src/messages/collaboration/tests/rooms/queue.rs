@@ -271,6 +271,56 @@ fn paused(lead: bool, archived: bool) {
     .unwrap();
     assert!(!marked(&mut f, group).contains(&Mark::Card(key)));
     check(&mut f, thread, Some(b.0), key);
+    {
+        use koru_ai_core::bots::threads as model;
+        let raw = f
+            .action(Command::Read {
+                query: Query::WorkspaceThreads(model::Threads {
+                    workspace: f.workspace,
+                    tab: model::Tab::All,
+                    search: String::new(),
+                    cursor: None,
+                }),
+            })
+            .unwrap();
+        let page: model::Page = serde_json::from_value(raw).unwrap();
+        let room = page
+            .items
+            .iter()
+            .filter(|r| r.thread == thread)
+            .collect::<Vec<_>>();
+        assert_eq!(room.len(), 1);
+        assert!(room[0].room);
+        assert_eq!(room[0].state, model::State::NeedsYou);
+        let cards = rows(&mut f);
+        for row in &page.items {
+            assert_eq!(
+                row.state == model::State::NeedsYou,
+                cards.rows.iter().any(|c| c.first.thread == row.thread)
+            );
+        }
+        for bot in [a.0, b.0, c.0] {
+            let raw = f
+                .action(Command::Read {
+                    query: Query::RankedConversations {
+                        bot,
+                        limit: 50,
+                        view: model::View {
+                            workspace: f.workspace,
+                            filter: model::Filter::Assigned,
+                            search: String::new(),
+                            cursor: None,
+                        },
+                    },
+                })
+                .unwrap();
+            let list: crate::person::RankedConversations = serde_json::from_value(raw).unwrap();
+            assert_eq!(list.view.total, 1);
+            assert_eq!(list.items[0].1.thread, thread);
+            assert_eq!(list.items[0].1.state, model::State::NeedsYou);
+            assert!(list.items[0].1.origin.is_some());
+        }
+    }
     f.action(Command::ContinueRoom {
         id: Uuid::new_v4(),
         thread,

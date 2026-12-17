@@ -66,6 +66,7 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
         opened_at_ms: 3,
     };
     let mut summary = ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation {
             thread: ChatId::from_uuid(thread),
         },

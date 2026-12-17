@@ -18216,6 +18216,7 @@ impl View for MainView {
     fn restore(&mut self, ws: &Workspace, settings: &Settings) {
         koru_editor::emoji::restore_usage(&settings.emoji_recents);
         chat_status::restore(&settings.chat_seen);
+        chat_status::restore_replies(&settings.chat_replies);
         bot_onboard::restore(&settings.bot_setup);
         self.explore.restore_rail_order(&settings.rail_order);
         koru_editor::emoji::set_preferred_skin_tone(koru_editor::emoji::parse_skin_tone(
@@ -18310,6 +18311,7 @@ impl View for MainView {
                 .to_owned();
         settings.navigator_mode = self.explore.navigator_mode().token().to_owned();
         settings.chat_seen = chat_status::capture();
+        settings.chat_replies = chat_status::capture_replies();
         settings.bot_setup = bot_onboard::capture();
         settings.rail_order = self.explore.rail_order_storage();
         self.capture_session(settings);

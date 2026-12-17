@@ -227,6 +227,7 @@ impl Database {
                     .map_err(Error::from)
                     .and_then(|(sequence, sender, kind, payload, created_at_ms)| {
                         Ok(Message {
+                            published_reply: false,
                             id: id(message.clone())?,
                             sequence,
                             sender,

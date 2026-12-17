@@ -166,7 +166,30 @@ impl Gateway {
                     next: convert(&page["next"])?,
                 }
             }
-            wire::Command::ReferenceSummaries { targets } => wire::Response::ReferenceSummaries {
+            wire::Command::Threads(request) => wire::Response::Threads {
+                page: self.workspace_threads(owner, request)?,
+            },
+            wire::Command::ReferenceSummaries {
+                targets,
+                workspace: Some(workspace),
+            } => {
+                #[derive(serde::Deserialize)]
+                struct Summaries {
+                    stamp: koru_ai_core::bots::queue::Stamp,
+                    items: Vec<koru_ai_core::bots::references::ReferenceSummary>,
+                }
+                let reply: Summaries =
+                    convert(read(Query::ThreadSummaries { workspace, targets })?)?;
+                wire::Response::ReferenceSummaries {
+                    stamp: Some(reply.stamp),
+                    items: reply.items,
+                }
+            }
+            wire::Command::ReferenceSummaries {
+                targets,
+                workspace: None,
+            } => wire::Response::ReferenceSummaries {
+                stamp: None,
                 items: convert(read(Query::ReferenceSummaries { targets })?)?,
             },
             wire::Command::ThreadArtifacts {

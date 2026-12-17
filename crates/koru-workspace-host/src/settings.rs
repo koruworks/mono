@@ -1241,6 +1241,9 @@ pub struct Settings {
     /// it on its next save — every chat then reads as seen, which is the safe
     /// way to be wrong. Empty writes no line.
     pub chat_seen: String,
+    /// Device-local Bot reply positions. Only koru_chats_ui::ReplyBook
+    /// interprets these. Absent on older devices and while empty.
+    pub chat_replies: String,
     /// **The Bots whose quick setup the person ended, on this device**
     /// (Bots, QUESTIONS O155): the `bot_setup=` line, a comma list of Bot
     /// ids, opaque here: `apps/koru`'s `bots::onboard::SetupBook` reads and
@@ -1668,6 +1671,7 @@ impl Default for Settings {
             close_behavior: koru_window::CloseBehavior::default(),
             last_export_dir: None,
             chat_seen: String::new(),
+            chat_replies: String::new(),
             bot_setup: String::new(),
             rail_order: String::new(),
         }
@@ -2653,6 +2657,7 @@ impl Settings {
                 }
                 // Read whole and untouched: its reader is the Chats list's.
                 "chat_seen" => s.chat_seen = value.to_owned(),
+                "chat_replies" => s.chat_replies = value.to_owned(),
                 // Read whole and untouched: its reader is the Bots' setup.
                 "bot_setup" => s.bot_setup = value.to_owned(),
                 // Read whole and untouched too: its reader is the rail's.
@@ -2878,6 +2883,9 @@ impl Settings {
         }
         if let Some(directory) = &self.last_export_dir {
             out.push_str(&format!("last_export_dir={}\n", directory.display()));
+        }
+        if !self.chat_replies.is_empty() {
+            out.push_str(&format!("chat_replies={}\n", self.chat_replies));
         }
         if !self.chat_seen.is_empty() {
             out.push_str(&format!("chat_seen={}\n", self.chat_seen));
@@ -4467,6 +4475,22 @@ mod tests {
         assert_eq!(back.chat_seen, line);
         assert_eq!(back.ai_w, 420.0);
         assert!(!Settings::default().profile_body().contains("chat_seen="));
+    }
+
+    #[test]
+    fn the_reply_positions_round_trip_independently_of_chat_seen() {
+        let chat = "8b0c4d1e-0000-4000-8000-000000000001";
+        let seen = format!("{chat}:12:-:u");
+        let mut old = Settings::from_text(&format!("chat_seen={seen}\n"));
+        assert_eq!(old.chat_seen, seen);
+        assert!(old.chat_replies.is_empty());
+        assert!(!old.profile_body().contains("chat_replies="));
+        old.chat_replies = format!("{chat}:0,8b0c4d1e-0000-4000-8000-000000000002:42");
+        let body = old.profile_body();
+        assert!(body.contains(&format!("chat_replies={}\n", old.chat_replies)));
+        let back = Settings::from_text(&body);
+        assert_eq!(back.chat_replies, old.chat_replies);
+        assert_eq!(back.chat_seen, seen);
     }
 
     /// **The Bots whose quick setup was ended** (QUESTIONS O155) ride the

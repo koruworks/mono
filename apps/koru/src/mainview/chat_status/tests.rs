@@ -186,6 +186,33 @@ fn an_idle_window_asks_the_status_pass_for_no_frames() {
     assert_eq!(v.chat_status_deadline(), None, "a dot holds still");
 }
 
+#[test]
+fn reply_lines_merge_across_windows_and_keep_the_explicit_zero() {
+    for (first, second) in [(7, 8), (8, 7)] {
+        let thread = ChatId::new();
+        assert!(!reply_unread(thread, 0, true));
+        let stored = ReplyBook::parse(&capture_replies());
+        assert_eq!(stored.position(thread), Some(0));
+        assert!(stored.unread(thread, first));
+        reply_unread(thread, first, true);
+        let mut other = ReplyBook::default();
+        other.seen(thread, second);
+        restore_replies(&other.to_storage());
+        assert_eq!(
+            ReplyBook::parse(&capture_replies()).position(thread),
+            Some(8)
+        );
+        assert!(!reply_unread(thread, 8, false));
+        assert!(reply_unread(thread, 9, false));
+        assert!(see_reply(thread, 9));
+        assert!(!see_reply(thread, 9));
+        assert!(!see_reply(thread, 7));
+        assert!(!reply_unread(thread, 9, true));
+        assert!(!reply_unread(thread, 9, false));
+        forget(thread);
+    }
+}
+
 /// The book rides the session file as one line, and a window restoring
 /// that line — or an empty one — never makes a seen chat unread.
 #[test]

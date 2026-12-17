@@ -78,8 +78,10 @@ mod draw;
 mod gateway;
 mod input;
 mod reader;
+mod replies;
 mod rows;
 pub mod seen;
+pub use replies::ReplyBook;
 pub mod status;
 pub mod text;
 

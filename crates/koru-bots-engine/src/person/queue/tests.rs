@@ -474,7 +474,8 @@ fn speed_many_conversations_and_many_results() {
     let c = &f.db.connection;
     c.execute_batch("BEGIN").unwrap();
     for _ in 0..2000 {
-        side(&f);
+        let thread = side(&f);
+        crate::configuration::seed(c, f.bot, thread).unwrap();
     }
     c.execute_batch("COMMIT").unwrap();
     let timer = Instant::now();
@@ -482,6 +483,49 @@ fn speed_many_conversations_and_many_results() {
     let threads = timer.elapsed();
     assert!(empty.rows.is_empty());
     eprintln!("one Bot with 2000 conversations Waiting {threads:?}");
+    {
+        use crate::person::threads;
+        use koru_ai_core::bots::threads as model;
+        let workspace = workspace(&f);
+        let timer = Instant::now();
+        let ranked = threads::ranked(
+            &f.db,
+            &f.who,
+            Uuid::nil(),
+            f.bot,
+            50,
+            model::View {
+                workspace,
+                filter: model::Filter::All,
+                search: String::new(),
+                cursor: None,
+            },
+        )
+        .unwrap();
+        let rank_time = timer.elapsed();
+        assert_eq!((ranked.view.total, ranked.items.len()), (2001, 50));
+        let timer = Instant::now();
+        let first = threads::workspace(
+            &f.db,
+            &f.who,
+            Uuid::nil(),
+            model::Threads {
+                workspace,
+                tab: model::Tab::All,
+                search: String::new(),
+                cursor: None,
+            },
+        )
+        .unwrap();
+        let all_time = timer.elapsed();
+        assert_eq!((first.total, first.items.len()), (2001, 50));
+        assert_eq!(first.stamp, ranked.view.stamp);
+        eprintln!(
+            "one Bot with 2000 conversations ranked {rank_time:?} {} bytes, workspace {all_time:?} {} bytes",
+            serde_json::to_vec(&ranked).unwrap().len(),
+            serde_json::to_vec(&first).unwrap().len()
+        );
+    }
 
     let mut f = Fixture::new();
     let d = super::super::read::bot(&f.db.connection, &f.who, f.bot)
@@ -649,6 +693,44 @@ fn deleted_routine_keeps_grouped_results_and_filter_authority() {
     assert!(info.deleted && !info.share.enabled);
     assert!(info.through_sequence.is_some());
     assert_eq!(info.through_sequence, rows.groups[1].through_sequence);
+    {
+        use crate::person::threads;
+        use koru_ai_core::bots::threads as model;
+        let workspace = workspace(&f);
+        let all = threads::workspace(
+            &f.db,
+            &f.who,
+            Uuid::nil(),
+            model::Threads {
+                workspace,
+                tab: model::Tab::All,
+                search: String::new(),
+                cursor: None,
+            },
+        )
+        .unwrap();
+        let result = all.items.iter().find(|row| row.thread == r.thread).unwrap();
+        assert_eq!(result.state, model::State::NeedsYou);
+        assert_eq!(result.result_count, rows.total.to_read);
+        let routine = threads::ranked(
+            &f.db,
+            &f.who,
+            Uuid::nil(),
+            f.bot,
+            50,
+            model::View {
+                workspace,
+                filter: model::Filter::Routines,
+                search: String::new(),
+                cursor: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(routine.view.total, 1);
+        assert_eq!(routine.items[0].1.state, model::State::Quiet);
+        assert_eq!(routine.items[0].1.result_count, 2);
+        assert!(routine.items[0].1.newest_reply.is_some());
+    }
     let filter = Some(Filter::Routine(r.id));
     let page = cards(
         &f.db,

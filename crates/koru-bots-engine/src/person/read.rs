@@ -130,7 +130,12 @@ pub(super) fn thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, 
 /// and new ones the same display title without renaming anything on disk.
 pub(super) fn display_thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, Error> {
     let mut item = thread(c, who, key)?;
-    let title = item.title.trim();
+    item.title = display_title(c, key, item.title)?;
+    Ok(item)
+}
+
+pub(super) fn display_title(c: &Connection, key: Uuid, stored: String) -> Result<String, Error> {
+    let title = stored.trim();
     if title.is_empty() || title == koru_ai_core::NEW_CHAT_TITLE {
         // One indexed lookup after authorization. Never search the transcript
         // or fall through to a later reply, attachment or internal setup note.
@@ -144,10 +149,10 @@ pub(super) fn display_thread(c: &Connection, who: &Person, key: Uuid) -> Result<
             .optional()?
             .flatten();
         if let Some(title) = first.as_deref().and_then(koru_ai_core::title_from_message) {
-            item.title = title;
+            return Ok(title);
         }
     }
-    Ok(item)
+    Ok(stored)
 }
 
 pub(super) fn team(c: &Connection, who: &Person) -> Result<Team, Error> {
@@ -209,6 +214,13 @@ pub(super) fn query_at(
 ) -> Result<Value, Error> {
     let c = &db.connection;
     match query {
+        Query::WorkspaceThreads(r) => value(threads::workspace(db, who, boot, r)?),
+        Query::RankedConversations { bot, limit, view } => {
+            value(threads::ranked(db, who, boot, bot, limit, view)?)
+        }
+        Query::ThreadSummaries { workspace, targets } => {
+            threads::references(db, who, boot, workspace, &targets)
+        }
         Query::Waiting(r) => value(queue::waiting(db, who, boot, r)?),
         Query::WaitingCards(r) => value(queue::cards(db, who, boot, r)?),
         Query::Marks(r) => value(queue::marks(db, who, boot, r)?),

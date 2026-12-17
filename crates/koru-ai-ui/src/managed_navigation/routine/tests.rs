@@ -161,6 +161,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
             };
             assert!(targets.contains(&target));
             items.push(ReferenceSummary {
+                newest_reply: None,
                 target,
                 status: Status::Replied,
                 duration_ms: Some((i + 1) as u64 * 60_000),
@@ -184,6 +185,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
         // A running third occurrence must never override a published one,
         // even if the reader also has its live status.
         items.push(ReferenceSummary {
+            newest_reply: None,
             target: ReferenceTarget::RoutineOccurrence {
                 thread: chat,
                 occurrence: Uuid::new_v4(),

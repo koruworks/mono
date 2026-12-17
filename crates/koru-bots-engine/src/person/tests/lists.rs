@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::person::lists;
+mod ranked;
 
 fn conversation(f: &mut Fixture, at: i64) -> Thread {
     let bot = f.bot.id;

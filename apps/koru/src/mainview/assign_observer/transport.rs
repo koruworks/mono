@@ -247,11 +247,11 @@ impl StatusApi for Client {
                 thread: ChatId::from_uuid(*id),
             })
             .collect();
-        match self
-            .ai()
-            .bot_thread(&Command::ReferenceSummaries { targets })
-        {
-            Ok(Response::ReferenceSummaries { items }) => Ok(items),
+        match self.ai().bot_thread(&Command::ReferenceSummaries {
+            targets,
+            workspace: None,
+        }) {
+            Ok(Response::ReferenceSummaries { items, .. }) => Ok(items),
             Ok(_) => Err(Failure::Offline),
             Err(error) => Err(bot_failure(&error.code)),
         }

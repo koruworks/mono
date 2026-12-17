@@ -57,6 +57,7 @@ fn retained(v: &mut MainView, trash: bool) {
     assert!(v.maintain_assignment_pane());
     let message = Message {
         sender_info: Some(speaker.clone()),
+        published_reply: false,
         id: Uuid::new_v4(),
         sequence: 2,
         sender: speaker.bot_id.to_string(),

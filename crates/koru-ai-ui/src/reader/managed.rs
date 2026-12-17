@@ -131,10 +131,13 @@ fn refreshed(
             (boot, assign_summary_rev),
             |targets| match client
                 .ai()
-                .bot_thread(&C::ReferenceSummaries { targets })
+                .bot_thread(&C::ReferenceSummaries {
+                    targets,
+                    workspace: None,
+                })
                 .ok()?
             {
-                R::ReferenceSummaries { items } => Some(items),
+                R::ReferenceSummaries { items, .. } => Some(items),
                 _ => None,
             },
         );

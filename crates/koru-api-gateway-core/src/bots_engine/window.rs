@@ -13,6 +13,7 @@ mod lists;
 mod management;
 pub(super) mod readiness;
 mod routines;
+mod thread_lists;
 mod threads;
 
 fn model_view(configuration: &Configuration) -> Result<ModelSelection, Error> {

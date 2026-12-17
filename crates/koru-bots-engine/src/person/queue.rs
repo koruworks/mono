@@ -16,7 +16,7 @@ mod tests;
 // Keep thread visibility aligned with messages::authorize_thread. A
 // between-Bots exchange belongs to its owner even before they intervene.
 // A room survives the loss of its lead, including an archived original Bot.
-const VISIBLE: &str = "WITH active AS MATERIALIZED (
+pub(super) const VISIBLE: &str = "WITH active AS MATERIALIZED (
  SELECT id FROM bots WHERE owner=?1 AND lifecycle='active'
  AND json_extract(CAST(access AS TEXT),'$.workspace')=?2
 ), visible AS (
@@ -69,15 +69,15 @@ SELECT 'result',o.id,r.thread,r.bot,0,r.id,m.accepted_at_ms,card.sequence,r.impo
  JOIN threads main ON main.id=card.thread AND main.bot=r.bot AND main.kind='main'
  WHERE o.review='pending' AND m.state='published' AND m.kind='words'";
 
-struct Scope<'a> {
+pub(super) struct Scope<'a> {
     c: &'a Connection,
     who: &'a Person,
     workspace: String,
-    stamp: Stamp,
+    pub(super) stamp: Stamp,
 }
 
 impl<'a> Scope<'a> {
-    fn new(
+    pub(super) fn new(
         db: &'a Database,
         who: &'a Person,
         boot: Uuid,
@@ -98,7 +98,7 @@ impl<'a> Scope<'a> {
         })
     }
 
-    fn allowed(&self, sql: &str, key: Uuid) -> Result<(), Error> {
+    pub(super) fn allowed(&self, sql: &str, key: Uuid) -> Result<(), Error> {
         let allowed: bool = self
             .c
             .prepare_cached(&format!("{VISIBLE} SELECT EXISTS({sql})"))?
@@ -166,7 +166,7 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn addresses(&self, filter: Option<Filter>) -> Result<Vec<Address>, Error> {
+    pub(super) fn addresses(&self, filter: Option<Filter>) -> Result<Vec<Address>, Error> {
         if let Some(filter) = filter {
             self.filter(filter)?;
         }

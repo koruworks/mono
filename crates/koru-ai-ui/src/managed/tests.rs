@@ -90,6 +90,7 @@ pub(crate) fn opened() -> Opened {
             origin: None,
             context_usage: None,
             conversation: BotConversation {
+                activity: None,
                 chat: Chat {
                     id: ChatId::new(),
                     title: "Main".into(),
@@ -165,6 +166,7 @@ pub(crate) fn event(state: &State, cursor: u64, text: Option<&str>) -> wire::Eve
 pub(crate) fn message(sequence: u64, id: Uuid) -> wire::Message {
     wire::Message {
         sender_info: None,
+        published_reply: false,
         id,
         sequence,
         sender: Uuid::new_v4().to_string(),

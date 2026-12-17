@@ -4119,6 +4119,19 @@
                 "nullable": true
               }
             ]
+          },
+          "view": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadsRankedPage"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
           }
         },
         "required": [
@@ -5440,6 +5453,20 @@
                 "maximum": 65535,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "view": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotThreadsView"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "Ranked pages have their own cursor. Leave the old cursor empty."
               }
             },
             "required": [
@@ -5759,6 +5786,19 @@
       "BotConversation": {
         "description": "One conversation of a Bot, with the label its owner sees.",
         "properties": {
+          "activity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadsRow"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
           "chat": {
             "$ref": "#/components/schemas/Chat"
           },
@@ -11800,6 +11840,46 @@
           {
             "additionalProperties": false,
             "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotThreadsCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "threads"
+                ],
+                "type": "string"
+              },
+              "search": {
+                "type": "string"
+              },
+              "tab": {
+                "$ref": "#/components/schemas/BotThreadsTab"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "tab",
+              "search"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "kind": {
                 "enum": [
                   "reference_summaries"
@@ -11811,6 +11891,20 @@
                   "$ref": "#/components/schemas/ReferenceTarget"
                 },
                 "type": "array"
+              },
+              "workspace": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorkspaceId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "Opt in to a stamped read scoped to this workspace."
               }
             },
             "required": [
@@ -12815,6 +12909,10 @@
           "kind": {
             "type": "string"
           },
+          "published_reply": {
+            "description": "The service classified this message as a published Bot reply.\nAbsent on older services and for handovers, notes or stopped output.",
+            "type": "boolean"
+          },
           "sender": {
             "type": "string"
           },
@@ -13188,6 +13286,24 @@
           },
           {
             "properties": {
+              "kind": {
+                "enum": [
+                  "threads"
+                ],
+                "type": "string"
+              },
+              "page": {
+                "$ref": "#/components/schemas/BotThreadsPage"
+              }
+            },
+            "required": [
+              "kind",
+              "page"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
               "items": {
                 "items": {
                   "$ref": "#/components/schemas/ReferenceSummary"
@@ -13199,6 +13315,19 @@
                   "reference_summaries"
                 ],
                 "type": "string"
+              },
+              "stamp": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotQueueStamp"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
               }
             },
             "required": [
@@ -13977,6 +14106,314 @@
           "generation",
           "worker",
           "session"
+        ],
+        "type": "object"
+      },
+      "BotThreadsCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "activity_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "selection": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          },
+          "thread": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stamp",
+          "activity_ms",
+          "thread",
+          "selection"
+        ],
+        "type": "object"
+      },
+      "BotThreadsFilter": {
+        "enum": [
+          "all",
+          "assigned",
+          "routines"
+        ],
+        "type": "string"
+      },
+      "BotThreadsPage": {
+        "properties": {
+          "in_progress": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BotThreadsRow"
+            },
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadsCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "selection": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          },
+          "total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "selection",
+          "stamp",
+          "total",
+          "in_progress",
+          "items"
+        ],
+        "type": "object"
+      },
+      "BotThreadsRank": {
+        "additionalProperties": false,
+        "properties": {
+          "activity_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "main": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BotThreadsState"
+          },
+          "thread": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "main",
+          "state",
+          "activity_ms",
+          "thread"
+        ],
+        "type": "object"
+      },
+      "BotThreadsRankCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/BotThreadsRank"
+          },
+          "selection": {
+            "description": "Identifies the scope, filter and search. A different selection starts at the top.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          }
+        },
+        "required": [
+          "stamp",
+          "after",
+          "selection"
+        ],
+        "type": "object"
+      },
+      "BotThreadsRankedPage": {
+        "properties": {
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadsRankCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "selection": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "stamp": {
+            "$ref": "#/components/schemas/BotQueueStamp"
+          },
+          "total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "selection",
+          "stamp",
+          "total"
+        ],
+        "type": "object"
+      },
+      "BotThreadsReplyPosition": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "position": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "position"
+        ],
+        "type": "object"
+      },
+      "BotThreadsRow": {
+        "properties": {
+          "activity_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "bot": {
+            "description": "The selected Bot in a ranked list. A room has its own identity in the workspace list.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "newest_reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadsReplyPosition"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceOrigin"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "page_name": {
+            "description": "Current, readable page title. Otherwise use origin.title_snapshot.",
+            "nullable": true,
+            "type": "string"
+          },
+          "result_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "room": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BotThreadsState"
+          },
+          "thread": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread",
+          "room",
+          "kind",
+          "title",
+          "state",
+          "activity_ms",
+          "result_count"
+        ],
+        "type": "object"
+      },
+      "BotThreadsState": {
+        "enum": [
+          "needs_you",
+          "working",
+          "quiet"
+        ],
+        "type": "string"
+      },
+      "BotThreadsTab": {
+        "enum": [
+          "all",
+          "in_progress"
+        ],
+        "type": "string"
+      },
+      "BotThreadsView": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadsRankCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "filter": {
+            "$ref": "#/components/schemas/BotThreadsFilter"
+          },
+          "search": {
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "filter",
+          "search"
         ],
         "type": "object"
       },
@@ -26677,6 +27114,103 @@
           {
             "additionalProperties": false,
             "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotThreadsCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "workspace_threads"
+                ],
+                "type": "string"
+              },
+              "search": {
+                "type": "string"
+              },
+              "tab": {
+                "$ref": "#/components/schemas/BotThreadsTab"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "tab",
+              "search"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "ranked_conversations"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "view": {
+                "$ref": "#/components/schemas/BotThreadsView"
+              }
+            },
+            "required": [
+              "kind",
+              "bot",
+              "limit",
+              "view"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "thread_summaries"
+                ],
+                "type": "string"
+              },
+              "targets": {
+                "items": {
+                  "$ref": "#/components/schemas/ReferenceTarget"
+                },
+                "type": "array"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "targets"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "kind": {
                 "enum": [
                   "reference_summaries"
@@ -28538,6 +29072,20 @@
                 "nullable": true
               }
             ]
+          },
+          "newest_reply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotThreadsReplyPosition"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The newest published Bot reply in the whole conversation. The task\nbeing summarized has its own separate reply above."
           },
           "origin": {
             "anyOf": [

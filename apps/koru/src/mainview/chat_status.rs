@@ -31,7 +31,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use koru_ai_ui::{ChatId, MessageId};
-use koru_chats_ui::{ChatStatus, SeenBook};
+use koru_chats_ui::{ChatStatus, ReplyBook, SeenBook};
 
 use super::TabView;
 use super::{MainView, epoch_millis};
@@ -48,6 +48,8 @@ fn parked_assignment(tab: &TabView, active: bool) -> bool {
 /// than the book moves.
 struct Book {
     book: SeenBook,
+    replies: ReplyBook,
+    reply_line: Option<String>,
     line: Option<String>,
 }
 
@@ -57,6 +59,8 @@ fn with<R>(f: impl FnOnce(&mut Book) -> R) -> R {
     let mut guard = BOOK.lock().unwrap_or_else(|error| error.into_inner());
     f(guard.get_or_insert_with(|| Book {
         book: SeenBook::default(),
+        replies: ReplyBook::default(),
+        reply_line: None,
         line: None,
     }))
 }
@@ -102,9 +106,61 @@ pub(super) fn capture() -> String {
     })
 }
 
+/// Merge every window's line into the same per-thread high-water marks.
+pub(super) fn restore_replies(line: &str) {
+    if line.is_empty() {
+        return;
+    }
+    let incoming = ReplyBook::parse(line);
+    with(|book| {
+        book.replies.merge(incoming);
+        book.reply_line = None;
+    });
+}
+
+pub(super) fn capture_replies() -> String {
+    with(|book| {
+        book.reply_line
+            .get_or_insert_with(|| book.replies.to_storage())
+            .clone()
+    })
+}
+
+/// A visible reply advances the shared mark. Listing an older thread for
+/// the first time initializes its mark without lighting an unread badge.
+pub(super) fn reply_unread(thread: ChatId, newest: u64, visible: bool) -> bool {
+    with(|book| {
+        let changed = if visible {
+            book.replies.seen(thread, newest)
+        } else {
+            book.replies.observe(thread, newest)
+        };
+        if changed {
+            book.reply_line = None;
+        }
+        book.replies.unread(thread, newest)
+    })
+}
+
+fn see_reply(thread: ChatId, position: u64) -> bool {
+    with(|book| {
+        if book.replies.seen(thread, position) {
+            book.reply_line = None;
+            true
+        } else {
+            false
+        }
+    })
+}
+
 /// A chat that was deleted keeps no mark.
 pub(super) fn forget(chat: ChatId) {
     change_book(|book| ((), book.forget(chat)));
+    with(|book| {
+        if book.replies.forget(chat) {
+            book.reply_line = None;
+        }
+    });
 }
 
 /// What one open chat says, gathered across every surface showing it.
@@ -170,6 +226,9 @@ impl MainView {
                 };
                 if index == active && conversation_visible {
                     looking.insert(chat);
+                    if !parked && let Some(position) = view.visible_reply_position(chat) {
+                        changed |= see_reply(chat, position);
+                    }
                 }
                 let facts = open.entry(chat).or_default();
                 facts.working |= view.is_working();
@@ -183,6 +242,11 @@ impl MainView {
         if let Some(chat) = self.ai_chat.current_chat_id() {
             if self.ai_visible() {
                 looking.insert(chat);
+                if !self.assignment_slot.waiting()
+                    && let Some(position) = self.ai_chat.visible_reply_position(chat)
+                {
+                    changed |= see_reply(chat, position);
+                }
             }
             let facts = open.entry(chat).or_default();
             facts.working |= self.ai_chat.is_working();
