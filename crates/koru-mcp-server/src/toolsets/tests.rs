@@ -178,7 +178,7 @@ fn bot_default_catalog_is_within_its_budget() {
 
 #[test]
 fn bot_global_catalog_is_measured_separately() {
-    measure_bot_catalog(crate::native::global_bot_tool_catalog(), 44);
+    measure_bot_catalog(crate::native::global_bot_tool_catalog(), 47);
 }
 
 fn measure_bot_catalog(mut tools: Vec<crate::WorkspaceTool>, count: usize) {
@@ -187,7 +187,7 @@ fn measure_bot_catalog(mut tools: Vec<crate::WorkspaceTool>, count: usize) {
         std::collections::BTreeMap::new();
     let mut total_bytes = 0usize;
     for tool in &mut tools {
-        if matches!(tool.name.as_str(), "create_document" | "edit_document") {
+        if crate::native::requires_operation_id(&tool.name) {
             tool.input_schema["properties"]["operation_id"] = json!({
                 "type": "string",
                 "format": "uuid",

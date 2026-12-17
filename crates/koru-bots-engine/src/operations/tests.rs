@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod profile;
 use crate::{
     Database,
     authority::{Call, Mint, Secret, Worker},
@@ -193,6 +194,7 @@ impl Fixture {
             binding,
             boundary: Uuid::new_v4(),
             prepared: Prepared {
+                directed: None,
                 kind: NativeEffectKind::CreateDocument,
                 workspace,
                 document: None,

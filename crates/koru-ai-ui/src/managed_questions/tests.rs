@@ -504,3 +504,26 @@ fn approval_buttons_work_by_click_and_keyboard_in_observed_bot_threads() {
         }) if question == id && choice.as_uuid() == allow
     ));
 }
+
+#[test]
+fn confirmed_write_notices_name_the_maker_and_keep_the_reply_separate() {
+    let mut opened = crate::managed::tests::opened();
+    for (i,reference) in [
+        serde_json::json!({"notice":"operation_applied","maker_name":"Scout","reference":{"title":"Minutes"}}),
+        serde_json::json!({"notice":"operation_no_page","maker_name":"Scout","changed":false}),
+        serde_json::json!({"notice":"bot_created","maker_name":"Scout","name":"Guide"}),
+    ].into_iter().enumerate(){
+        let words=notice_words(koru_i18n::Lang::En,&reference).unwrap();
+        assert!(words.contains("Scout") && words.contains(["Minutes","no changes","Guide"][i]));
+        let mut message=crate::managed::tests::message((i+1) as u64,Uuid::new_v4());
+        message.kind="setup_note".into();
+        message.content.body.clear();
+        message.content.references=vec![reference];
+        opened.messages.push(message);
+    }
+    let mut surface = ChatSurface::new_owned_at(None);
+    surface.managed_opened(opened);
+    surface.rebuild_managed_notices(320.0);
+    assert_eq!(surface.notice_layouts.len(), 3);
+    assert!(surface.transcript.as_ref().unwrap().messages.is_empty());
+}

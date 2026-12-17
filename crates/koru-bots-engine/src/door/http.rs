@@ -261,15 +261,23 @@ fn rpc(door: &Door, bytes: &[u8]) -> Result<Option<Value>, Error> {
                     // Provider instructions, never UI text. The same answer
                     // covers direct calls outside the advertised allowlist,
                     // a revoked scope and the live reach check.
-                    let reason =
-                        if error == Error::NotAllowed && params["name"] == "list_waiting_cards" {
-                            Some(
+                    let reason = if error == Error::NotAllowed
+                        && params["name"] == "list_waiting_cards"
+                    {
+                        Some(
                             "Reading waiting cards requires a global Bot and a profile-wide task."
                                 .to_owned(),
                         )
-                        } else {
-                            schedule_reason(error, &params)
-                        };
+                    } else if error == Error::NotAllowed
+                        && matches!(
+                            params["name"].as_str(),
+                            Some("create_bot" | "restore_document_version" | "add_image")
+                        )
+                    {
+                        Some("This write requires a global Bot, a profile-wide task and current access to the target.".to_owned())
+                    } else {
+                        schedule_reason(error, &params)
+                    };
                     match reason {
                         Some(reason) => serde_json::json!({
                             "content":[{"type":"text","text":format!("{code}: {reason}")}],

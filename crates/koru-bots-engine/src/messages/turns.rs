@@ -484,6 +484,22 @@ impl Database {
     /// have established that every previous worker incarnation is gone.
     pub fn recover_interrupted_turns(&mut self) -> Result<usize, Error> {
         let tx = self.connection.transaction()?;
+        // No dispatch was granted. Interrupted work may still ask again,
+        // but a completed task must not leave a runnable intent behind.
+        let refusal = crate::operations::Outcome::Refused {
+            stable_code: "task_ended".into(),
+        };
+        tx.execute(
+            "UPDATE operations SET state='refused',outcome=?1
+            WHERE state='recorded' AND lease IS NULL AND EXISTS(
+                SELECT 1 FROM tool_calls c JOIN turns t ON t.id=c.turn
+                WHERE c.binding=operations.recorded_call AND (t.state IN ('answered','stopped')
+                  OR (t.state='interrupted' AND NOT EXISTS(
+                    SELECT 1 FROM deliveries d JOIN delivery_obligations x ON x.delivery=d.id
+                    JOIN obligations o ON o.id=x.obligation
+                    WHERE d.turn=t.id AND o.state IN ('owed','delivered')))))",
+            [encode(&refusal)?],
+        )?;
         tx.execute("UPDATE credentials SET revoked=1 WHERE revoked=0", [])?;
         tx.execute("UPDATE deliveries SET state='unknown' WHERE state='offered' AND turn IN (SELECT id FROM turns WHERE state='running')",[])?;
         let count = tx.execute(

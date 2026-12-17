@@ -252,7 +252,7 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
     let (resolver, secret, _, _) = fixture();
     for global in [true, false] {
         resolver.3.set(global);
-        let count = if global { 44 } else { 43 };
+        let count = if global { 47 } else { 43 };
         let combined = catalog(&resolver, &secret)
             .unwrap()
             .as_array()
@@ -292,8 +292,33 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         }
         assert!(listed.iter().any(|t| t["name"] == "publish_artifact"));
 
+        for name in ["create_bot", "add_image", "restore_document_version"] {
+            assert_eq!(listed.iter().any(|t| t["name"] == name), global);
+            if !global {
+                let raw = serde_json::json!({"name":name,"arguments":{}}).to_string();
+                assert_eq!(door.call(raw.as_bytes()).err(), Some(Error::NotAllowed));
+            }
+        }
+        for tool in &listed {
+            let write = matches!(
+                tool["name"].as_str(),
+                Some(
+                    "create_document" | "edit_document" | "restore_document_version" | "add_image"
+                )
+            );
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["properties"].get("operation_id").is_some(), write);
+            assert_eq!(
+                schema["required"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|v| v == "operation_id")),
+                write
+            );
+            if tool["name"] == "add_image" {
+                assert!(schema["properties"].get("node_id").is_none());
+            }
+        }
         for disallowed in [
-            "create_bot",
             "ensure_file_note",
             "save_document_version",
             "claim_document",
@@ -516,6 +541,8 @@ fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals()
         on_call: Mutex::new(None),
     });
     let boundary = Boundary {
+        state: std::sync::Weak::new(),
+        uploads: koru_mcp_server::ImageUploads::new(),
         attachments: None,
         engine: Engine {
             endpoint: koru_ipc::Endpoint::for_service_channel_root(

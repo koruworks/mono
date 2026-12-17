@@ -58,7 +58,7 @@ pub const TERMINAL_PROGRAMS: &[&str] = &[
 ];
 
 /// The Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
-/// Excludes `create_bot` (Person-only) and `read_bot_memory` (composite
+/// Excludes `create_bot` (gateway) and `read_bot_memory` (composite
 /// engine + Store read routed through `bots_workspace` for Bots and the
 /// gateway adapter for Persons), and gateway-backed `publish_artifact`.
 pub const ENGINE_TOOLS: &[&str] = &[

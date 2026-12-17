@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MPL-2.0
+//! In-memory engine and a real directed conversation for the gateway's
+//! protocol tests. No caller can supply an existing engine or a path.
+use super::*;
+use crate::{
+    Database,
+    authority::{Mint, Secret, Worker},
+    membership::ProfileWorkspaces,
+    messages::{self, Person},
+    reach::{Access, Reach, Task},
+};
+use koru_delegate_core::{BotAccess, CapturedBotPolicy};
+use rusqlite::params;
+
+pub struct Session {
+    pub db: Database,
+    pub worker: Worker,
+    pub thread: Uuid,
+    pub person: Person,
+    profile: ProfileWorkspaces,
+}
+
+impl Session {
+    pub fn new(owner: String, home: WorkspaceId, profile: ProfileWorkspaces) -> Self {
+        let mut db = Database::in_memory().unwrap();
+        let bot = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let worker = Worker {
+            bot,
+            incarnation: Uuid::new_v4(),
+        };
+        let person = Person {
+            owner,
+            sender: "person".into(),
+        };
+        let grant = CapturedBotPolicy {
+            workspace: home,
+            destination: home,
+            access: BotAccess::Workspace,
+            selected_pages: Default::default(),
+            connections: Default::default(),
+        };
+        db.connection.execute("INSERT INTO bots(id,owner,name,settings,access,knowledge_pages,visibility,scope) VALUES (?1,?2,'Maker',x'7b7d',?3,x'5b5d','private','profile')",params![bot.to_string(),person.owner,encode(&grant).unwrap()]).unwrap();
+        db.connection.execute("INSERT INTO threads(id,bot,kind,title,lifecycle) VALUES (?1,?2,'main','','active')",params![thread.to_string(),bot.to_string()]).unwrap();
+        db.connection.execute("INSERT INTO participants(thread,participant,kind) VALUES (?1,'person','person'),(?1,?2,'bot')",params![thread.to_string(),bot.to_string()]).unwrap();
+        db.connection.execute("INSERT INTO workers(bot,incarnation,started_at_ms,last_heard_at_ms) VALUES (?1,?2,0,0)",params![bot.to_string(),worker.incarnation.to_string()]).unwrap();
+        db.accept_at(
+            &person,
+            &messages::Envelope {
+                mentions: Vec::new(),
+                id: Uuid::new_v4(),
+                to: bot,
+                thread: Some(thread),
+                in_reply_to: None,
+                body: "Update the page.".into(),
+                attachments: vec![],
+                references: vec![],
+                deadline_ms: None,
+                reply_to: messages::ReplyTo::Thread,
+            },
+            None,
+            1,
+            Some(profile.workspace),
+            Some(&profile),
+        )
+        .unwrap();
+        Self {
+            db,
+            worker,
+            thread,
+            person,
+            profile,
+        }
+    }
+    pub fn launch(&mut self) -> (Secret, messages::Turn) {
+        let predecessor = self.db.session_head(self.worker, self.thread).unwrap();
+        let issued = self
+            .db
+            .mint_session(
+                self.worker,
+                Mint {
+                    command: Uuid::new_v4(),
+                    thread: self.thread,
+                    predecessor,
+                },
+                2,
+            )
+            .unwrap();
+        let access = Access {
+            proof: Some(&self.profile),
+            expected: Some(Task {
+                workspace: self.profile.workspace,
+                reach: Reach::Profile,
+            }),
+        };
+        let delivery = self
+            .db
+            .claim_launched_session(
+                self.worker,
+                issued.session,
+                messages::Resume::Rebuilt,
+                65536,
+                3,
+                None,
+                access,
+            )
+            .unwrap()
+            .unwrap();
+        self.db
+            .delivery_accepted(delivery.turn, delivery.id)
+            .unwrap();
+        (issued.secret.unwrap(), delivery.turn)
+    }
+    pub fn operation(&self, operation: Uuid) -> Option<Record> {
+        let key = Key {
+            scope: self.person.owner.clone(),
+            bot: self.worker.bot,
+            thread: self.thread,
+            operation,
+        };
+        ledger::load(&self.db.connection, &key).unwrap()
+    }
+    pub fn waiting(&self) -> bool {
+        self.db
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE state='needs_you')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+    pub fn artifacts(&self) -> usize {
+        self.db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM thread_artifacts WHERE thread=?1",
+                [self.thread.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+    pub fn published(&self, message: Uuid) -> usize {
+        self.db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM outputs WHERE message=?1",
+                [message.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+    pub fn notes(&self) -> Vec<Value> {
+        self.db
+            .read_messages(&self.person, self.thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.kind == "setup_note")
+            .flat_map(|m| m.content.references)
+            .collect()
+    }
+    pub fn make_local(&mut self) {
+        self.db
+            .connection
+            .execute(
+                "UPDATE bots SET scope='workspace' WHERE id=?1",
+                [self.worker.bot.to_string()],
+            )
+            .unwrap();
+    }
+}

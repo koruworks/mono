@@ -2,6 +2,7 @@
 
 //! Per-invocation native authority, checked by the existing Store owner at use.
 use super::*;
+mod profile;
 use koru_mcp_server::native::{NativeStoreIdentity, NativeWriteError};
 use koru_store_core::ids::{ProfileId, UserScopeId};
 use koru_store_core::ports::DocumentVersion;
@@ -10,6 +11,7 @@ use koru_store_core::{
     CreationOriginLookup, NativeEffectBinding, NativeEffectKind, ProvenSeededCreation,
 };
 use koru_store_server::{Announcements, WorkerStore};
+pub use profile::{apply_page_edit, page_present, prove_page_edit};
 
 /// Supplied only by trusted Run classification and current AI owner evidence.
 /// These values are not accepted from tool arguments or an HTTP principal.

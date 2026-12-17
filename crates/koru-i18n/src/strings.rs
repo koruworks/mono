@@ -2054,6 +2054,9 @@ pub enum Key {
     BotsEngineCapacityHint,
     BotsEngineStopped,
     BotsEngineInputTooLarge,
+    BotsNotePageSaved,
+    BotsNoteNoChange,
+    BotsNoteCreatedBot,
     BotsWorkspaceUntraced,
     BotsWorkspaceUnavailable,
     // A Bot's tab (Bots P1.8 S4): its header over its conversation.
@@ -6463,7 +6466,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4789] = [
+    pub const ALL: [Key; 4792] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7960,6 +7963,9 @@ impl Key {
         Key::BotsEngineCapacityHint,
         Key::BotsEngineStopped,
         Key::BotsEngineInputTooLarge,
+        Key::BotsNotePageSaved,
+        Key::BotsNoteNoChange,
+        Key::BotsNoteCreatedBot,
         Key::BotsWorkspaceUntraced,
         Key::BotsWorkspaceUnavailable,
         Key::BotsTabUnnamed,
@@ -22335,6 +22341,39 @@ pub const ROWS: &[Row] = &[
         ar: "تتجاوز هذه الرسالة حد إدخال البوت. تم حفظ رسالتك. جرّب إرسال ملفات أو مراجع أقل.",
         zh_hans: "这条消息超过了 Bot 的输入上限。你的消息已保存。请尝试减少文件或引用的数量。",
         ja: "このメッセージは Bot の入力上限を超えています。メッセージは保存されています。ファイルや参照の数を減らしてみてください。",
+    },
+    Row {
+        key: Key::BotsNotePageSaved,
+        en: "{} saved “{}”.",
+        es: "{} guardó «{}».",
+        pt_br: "{} salvou “{}”.",
+        de: "{} hat „{}“ gespeichert.",
+        fr: "{} a enregistré « {} ».",
+        ar: "حفظ {} «{}».",
+        zh_hans: "{} 已保存“{}”。",
+        ja: "{} が「{}」を保存しました。",
+    },
+    Row {
+        key: Key::BotsNoteNoChange,
+        en: "{} made no changes.",
+        es: "{} no hizo cambios.",
+        pt_br: "{} não fez alterações.",
+        de: "{} hat nichts geändert.",
+        fr: "{} n’a rien modifié.",
+        ar: "لم يُجرِ {} أي تغييرات.",
+        zh_hans: "{} 未做任何更改。",
+        ja: "{} は変更を加えませんでした。",
+    },
+    Row {
+        key: Key::BotsNoteCreatedBot,
+        en: "{} created the Bot “{}”.",
+        es: "{} creó el Bot «{}».",
+        pt_br: "{} criou o Bot “{}”.",
+        de: "{} hat den Bot „{}“ erstellt.",
+        fr: "{} a créé le Bot « {} ».",
+        ar: "أنشأ {} البوت «{}».",
+        zh_hans: "{} 创建了 Bot“{}”。",
+        ja: "{} が Bot「{}」を作成しました。",
     },
     Row {
         key: Key::BotsWorkspaceUntraced,

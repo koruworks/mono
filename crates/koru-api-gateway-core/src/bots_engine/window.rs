@@ -518,6 +518,7 @@ impl Gateway {
                     match self.creation_call(
                         owner,
                         c::Command::Begin {
+                            maker: None,
                             request: request_id.as_uuid(),
                             source_hash,
                             bot: bot_id.as_uuid(),

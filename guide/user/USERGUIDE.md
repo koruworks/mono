@@ -7371,6 +7371,16 @@ Saved outputs appear as cards beside the conversation. Main also lists outputs
 from the Bot's other conversations under **Artifacts**. Open a card to view its
 page. A Bot's words alone do not count as a saved output.
 
+When a Bot saves a page, a note in the conversation names the Bot and
+the page. Repeated edits leave one card. In a Room, the last Bot to
+change the page gets credit. If a Bot creates another Bot, the note
+names both Bots and no page card is added.
+
+If a save was interrupted and Koru cannot verify it, the task waits
+for you. Check the page and its version history before choosing
+**Continue**. Koru keeps the original request closed. Ask for a new
+change only if you still need it.
+
 Ask a Bot to create a routine, then choose **Routines** in the context pane to review the
 timing, time zone and separate access. New routines start on; existing paused
 routines stay paused. **Run now** requests one occurrence without changing that setting. History

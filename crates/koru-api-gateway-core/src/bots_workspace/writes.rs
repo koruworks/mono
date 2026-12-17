@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use koru_bots_engine::operations::{
-    self, Admission, Outcome, Record, State,
+    self, Admission, DirectedEdit, Outcome, PageEdit, Record, State,
     control::{Caller, Command, Reply},
 };
 use koru_delegate_core::{NativeResultKind, NativeResultReference};
 use koru_mcp_server::native::{
     NativeStoreIdentity, NativeWriteDescription, NativeWriteError, NativeWriteEvidence,
-    NativeWriteKind,
+    NativeWriteKind, PreparedPageEdit,
 };
 use koru_store_core::NativeEffectKind;
 
@@ -40,6 +40,7 @@ pub(super) fn prepared(
         *byte = u8::from_str_radix(hex, 16).map_err(|_| Error::InvalidRequest)?;
     }
     Ok(operations::Prepared {
+        directed: None,
         kind: match description.kind {
             NativeWriteKind::Created => NativeEffectKind::CreateDocument,
             NativeWriteKind::Edited => NativeEffectKind::EditDocument,
@@ -72,7 +73,15 @@ pub(super) fn outcome(record: &Record, evidence: NativeWriteEvidence) -> Outcome
         },
         version_id: evidence.version_id,
     };
-    let result = serde_json::json!({"status":"applied","operation_id":record.key.operation,"reference":reference});
+    let mut result = serde_json::json!({"status":"applied","operation_id":record.key.operation,"reference":reference,
+        "disposition":{"changed":evidence.changed,"document_kind":evidence.document_kind}});
+    if let Some(d) = record.prepared.directed {
+        let name = match d.edit {
+            PageEdit::Restore => "label",
+            PageEdit::AddImage => "node_id",
+        };
+        result[name] = serde_json::json!(record.key.mark(d.edit));
+    }
     Outcome::Applied {
         evidence: reference,
         result,
@@ -93,8 +102,9 @@ impl Boundary {
     ) -> Result<Value, Error> {
         let call = request.call()?;
         let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
+        let (scope, bot, thread) = (resolved.scope.clone(), resolved.bot, resolved.thread);
         let authority = read_authority(resolved)?.target(&call)?;
-        let backend = self.backend(authority)?;
+
         let mut arguments = call.arguments().clone();
         if authority.directed.is_some() && arguments.get("workspace_id").is_none() {
             arguments["workspace_id"] = serde_json::json!(authority.workspace);
@@ -104,11 +114,8 @@ impl Boundary {
             .and_then(|a| a.remove("operation_id"))
             .and_then(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok()))
             .ok_or(Error::InvalidRequest)?;
-        let native = backend
-            .prepare_native_write(call.tool(), arguments)
-            .map_err(native_error)?;
-        let prepared = prepared(native.description())?;
-        if prepared.workspace != authority.workspace {
+        let profile = matches!(call.tool(), "add_image" | "restore_document_version");
+        if profile && !authority.directed.is_some_and(|(_, task)| task.wide()) {
             return Err(Error::NotAllowed);
         }
         let caller = Caller {
@@ -116,13 +123,92 @@ impl Boundary {
             binding: request.binding,
             descriptor: call.descriptor().clone(),
         };
+        let (native, page, mut prepared) = if profile {
+            let page = PreparedPageEdit::parse(call.tool(), arguments).map_err(native_error)?;
+            let intent = prepared(page.description())?;
+            (None, Some(page), intent)
+        } else {
+            let native =
+                koru_mcp_server::native::PreparedNativeWrite::parse(call.tool(), arguments)
+                    .map_err(native_error)?;
+            let intent = prepared(native.description())?;
+            (Some(native), None, intent)
+        };
+        let grant = match self.store_authority(authority) {
+            Ok(grant) => grant,
+            Err(error) => {
+                // No Record or Acquire when the target cannot be read. A
+                // still-authorized task can learn its prior status only.
+                let key = operations::Key {
+                    scope,
+                    bot,
+                    thread,
+                    operation,
+                };
+                let Ok(Reply::Record(prior)) = control(Command::Get {
+                    caller,
+                    key: key.clone(),
+                }) else {
+                    return Err(error);
+                };
+                if prior.key != key || prior.state != State::Applied {
+                    return Err(error);
+                }
+                prepared.directed = prior.prepared.directed;
+                if !prior.prepared.same(&prepared) {
+                    return Err(Error::OperationConflict);
+                }
+                return Ok(unchecked(operation));
+            }
+        };
+        if let Some(page) = &page {
+            let (home, request) = grant.directed.ok_or(Error::NotAllowed)?;
+            prepared.directed = Some(DirectedEdit {
+                edit: if page.entry().is_some() {
+                    PageEdit::Restore
+                } else {
+                    PageEdit::AddImage
+                },
+                home,
+                request,
+                profile: grant.expected_profile,
+            });
+        }
+        if prepared.workspace != authority.workspace {
+            return Err(Error::NotAllowed);
+        }
         let record = dispatch(
             self.incarnation,
             caller.clone(),
             operation,
             prepared,
             &mut control,
-            |record| backend.execute_native_write(&native, identity(record)),
+            |record| {
+                if let Some(native) = native {
+                    return koru_ai_server::native_store_backend(self.store.clone(), grant.clone())
+                        .execute_native_write(&native, identity(record));
+                }
+                let page = page.expect("validated directed edit");
+                let d = record.prepared.directed.expect("same immutable intent");
+                let image = page
+                    .upload()
+                    .map(|id| {
+                        self.uploads.verified(
+                            &upload_scope(&record.key, authority.workspace),
+                            id,
+                            koru_store_core::Timestamp::now().millis(),
+                        )
+                    })
+                    .transpose()?;
+                koru_ai_server::apply_page_edit(
+                    self.store.clone(),
+                    grant,
+                    record.store.clone(),
+                    &page,
+                    record.key.mark(d.edit),
+                    image.as_ref(),
+                )
+            },
         )?;
         // Returning retained page metadata is a fresh resource use even after
         // a successful write. Reports themselves did not confer that authority.
@@ -133,15 +219,37 @@ impl Boundary {
         else {
             return Err(Error::EngineUnavailable);
         };
-        if matches!(current.state, State::Applied) {
-            koru_ai_server::native_document_title(
-                self.store.clone(),
-                self.store_authority(authority)?,
-                current.store.document,
-            )
-            .map_err(native_error)?;
+        if current.state != State::Applied {
+            return result(current);
         }
-        result(current)
+        let image = current
+            .prepared
+            .directed
+            .filter(|d| d.edit == PageEdit::AddImage)
+            .map(|d| current.key.mark(d.edit));
+        let document = current.store.document;
+        let mut value = result(current)?;
+        let Ok(authority) = self.store_authority(authority) else {
+            return Ok(unchecked(operation));
+        };
+        match koru_ai_server::page_present(self.store.clone(), authority, document, image) {
+            Ok(true) => {}
+            Ok(false) => value["present"] = false.into(),
+            Err(_) => return Ok(unchecked(operation)),
+        }
+        Ok(value)
+    }
+}
+
+fn unchecked(operation: Uuid) -> Value {
+    serde_json::json!({"status":"applied","operation_id":operation,"presence":"could_not_check"})
+}
+
+fn upload_scope(key: &operations::Key, workspace: WorkspaceId) -> koru_mcp_server::UploadScope {
+    koru_mcp_server::UploadScope {
+        tenant: key.scope.clone(),
+        principal: format!("bots:{}:{}", key.bot, key.thread),
+        workspace_id: workspace.to_storage(),
     }
 }
 

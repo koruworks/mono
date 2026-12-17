@@ -3,6 +3,9 @@
 //! Engine-owned native intent and one execution lease. Document semantics and
 //! permanent fences remain with the existing native MCP and Store owners.
 pub mod control;
+#[cfg(feature = "memory-fixture")]
+#[doc(hidden)]
+pub mod fixture;
 mod ledger;
 mod outcomes;
 pub(crate) mod outputs;
@@ -26,11 +29,52 @@ pub struct Key {
     pub operation: Uuid,
 }
 
+/// A proof left by a single-page edit. Older workers reject the added
+/// intent field before recovery, even if the Bot has since lost profile scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageEdit {
+    Restore,
+    AddImage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectedEdit {
+    pub edit: PageEdit,
+    pub profile: koru_store_core::ProfileId,
+    pub home: WorkspaceId,
+    pub request: WorkspaceId,
+}
+
+impl Key {
+    /// Keep marker and block namespaces separate, including across rooms.
+    pub fn mark(&self, edit: PageEdit) -> Uuid {
+        let mut h = blake3::Hasher::new_derive_key("Koru Bots page proof v1");
+        h.update(self.scope.as_bytes());
+        h.update(&[0]);
+        h.update(self.bot.as_bytes());
+        h.update(self.thread.as_bytes());
+        h.update(self.operation.as_bytes());
+        h.update(match edit {
+            PageEdit::Restore => b"restore",
+            PageEdit::AddImage => b"image",
+        });
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&h.finalize().as_bytes()[..16]);
+        id[6] = (id[6] & 15) | 0x40;
+        id[8] = (id[8] & 63) | 0x80;
+        Uuid::from_bytes(id)
+    }
+}
+
 /// Supplied by the gateway's existing semantic builder, before dispatch.
 /// fingerprint is that builder's semantic fingerprint, not a transport hash.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prepared {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directed: Option<DirectedEdit>,
     pub kind: NativeEffectKind,
     pub workspace: WorkspaceId,
     pub document: Option<DocumentId>,
@@ -45,7 +89,9 @@ impl Prepared {
         }
         match self.kind {
             NativeEffectKind::CreateDocument
-                if self.document.is_none() && self.expected_revision.is_none() =>
+                if self.directed.is_none()
+                    && self.document.is_none()
+                    && self.expected_revision.is_none() =>
             {
                 Ok(())
             }
@@ -188,7 +234,8 @@ struct Immutable {
 
 pub(crate) fn understands_intent(bytes: &[u8]) -> bool {
     decode::<Immutable>(bytes).is_ok_and(|intent| {
-        intent.prepared.kind == intent.store.kind
+        intent.prepared.validate().is_ok()
+            && intent.prepared.kind == intent.store.kind
             && matches!(
                 intent.prepared.kind,
                 NativeEffectKind::CreateDocument | NativeEffectKind::EditDocument

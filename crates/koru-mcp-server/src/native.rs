@@ -6,6 +6,8 @@ use super::*;
 use koru_store_core::{CreationOrigin, CreationOriginLookup};
 
 pub mod memory;
+mod profile;
+pub use profile::PreparedPageEdit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeWriteKind {
@@ -78,6 +80,10 @@ impl PreparedNativeWrite {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NativeWriteEvidence {
+    /// Resource disposition from the actual effect owner, never an inference
+    /// from the operation name or provider arguments.
+    pub changed: bool,
+    pub document_kind: String,
     pub kind: NativeWriteKind,
     pub workspace: StoreWorkspaceId,
     pub document: StoreDocumentId,
@@ -245,6 +251,13 @@ impl LocalBackend {
         tool: &str,
         arguments: Value,
     ) -> Result<PreparedNativeWrite, ToolError> {
+        PreparedNativeWrite::parse(tool, arguments)
+    }
+}
+
+impl PreparedNativeWrite {
+    /// Compare a repeat against retained semantic intent without opening a resource.
+    pub fn parse(tool: &str, arguments: Value) -> Result<Self, ToolError> {
         serde_json::to_writer(ArgumentCounter(0), &arguments)
             .map_err(|_| ToolError::invalid("native arguments exceed bound"))?;
         match tool {
@@ -328,7 +341,9 @@ impl LocalBackend {
             _ => Err(ToolError::invalid("unsupported native write")),
         }
     }
+}
 
+impl LocalBackend {
     fn native_store(&self) -> Result<&dyn EmbeddedStore, ToolError> {
         self.embedded.as_deref().ok_or_else(unavailable)
     }
@@ -410,7 +425,8 @@ impl LocalBackend {
                 {
                     return Err(NativeWriteError::Unconfirmed(conflict()));
                 }
-                self.native_page(ws, identity.candidate)
+                let entry = self
+                    .native_page(ws, identity.candidate)
                     .map_err(NativeWriteError::Unconfirmed)?;
                 let retained = store
                     .retain_creation_version(
@@ -424,6 +440,7 @@ impl LocalBackend {
                     identity.candidate,
                     retained,
                     &result.origin.initial_update,
+                    entry.kind,
                 )
                 .map_err(NativeWriteError::Unconfirmed)
             }
@@ -484,6 +501,8 @@ impl LocalBackend {
                     return Err(NativeWriteError::Unconfirmed(conflict()));
                 }
                 Ok(NativeWriteEvidence {
+                    changed: true,
+                    document_kind: page.kind,
                     kind: NativeWriteKind::Edited,
                     workspace: ws,
                     document: id,
@@ -527,12 +546,12 @@ impl LocalBackend {
         if !origin_matches(&origin, &identity, &description.fingerprint) {
             return Err(conflict());
         }
-        if !store
+        let Some(entry) = store
             .document_entry(ws, identity.candidate)?
-            .is_some_and(|entry| entry.kind == "page" && entry.trashed_at.is_none())
-        {
+            .filter(|entry| entry.kind == "page" && entry.trashed_at.is_none())
+        else {
             return Ok(NativeReconciliation::Unconfirmed);
-        }
+        };
         let retained =
             store.retain_creation_version(ws, identity.clone(), description.fingerprint.clone())?;
         Ok(NativeReconciliation::Verified(evidence(
@@ -540,6 +559,7 @@ impl LocalBackend {
             identity.candidate,
             retained,
             &origin.initial_update,
+            entry.kind,
         )?))
     }
 }
@@ -548,12 +568,15 @@ fn evidence(
     id: StoreDocumentId,
     version: koru_store_core::ports::DocumentVersion,
     original: &[u8],
+    document_kind: String,
 ) -> Result<NativeWriteEvidence, ToolError> {
     let doc = WorkspaceDoc::from_snapshot(original)?;
     if version.document != id || strict_version(&version.version_vector)? != doc.version() {
         return Err(conflict());
     }
     Ok(NativeWriteEvidence {
+        changed: true,
+        document_kind,
         kind: NativeWriteKind::Created,
         workspace: description.workspace,
         document: id,
@@ -636,6 +659,14 @@ pub fn native_tool_catalog() -> Vec<WorkspaceTool> {
     native_catalog(crate::registry::CatalogSelection::bot_native())
 }
 
+/// Native page writes whose Bot-facing schema requires an explicit id.
+pub fn requires_operation_id(name: &str) -> bool {
+    matches!(
+        name,
+        "create_document" | "edit_document" | "restore_document_version" | "add_image"
+    )
+}
+
 /// Pre-turn discovery only. Each call still needs a live authorization.
 pub fn global_bot_tool_catalog() -> Vec<WorkspaceTool> {
     native_catalog(crate::registry::CatalogSelection::global_bot_native())
@@ -651,6 +682,19 @@ fn native_catalog(selection: crate::registry::CatalogSelection) -> Vec<Workspace
         })
         .collect::<Vec<_>>();
     for tool in &mut tools {
+        if tool.name == "restore_document_version" {
+            tool.description = "Restore entry_id on one page at its exact base_revision.".into();
+        }
+        if tool.name == "create_bot" {
+            tool.description="Create a local Bot with default access. Reuse idempotency_key for an identical retry.".into();
+        }
+        if tool.name == "add_image" {
+            tool.input_schema["properties"]
+                .as_object_mut()
+                .expect("image fields")
+                .remove("node_id");
+            tool.description="Insert one completed upload at the exact page revision. The operation determines the new node_id.".into();
+        }
         let create = tool.name == "create_document";
         if create || tool.name == "edit_document" {
             let mut schema = if create {

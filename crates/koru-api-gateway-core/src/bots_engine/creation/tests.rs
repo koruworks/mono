@@ -270,6 +270,7 @@ impl Fixture {
             .creation_call(
                 store.owner,
                 c::Command::Begin {
+                    maker: None,
                     request: Uuid::new_v4(),
                     bot: Uuid::new_v4(),
                     source_hash: blake3::hash(b"synthetic request").to_hex().to_string(),
@@ -873,6 +874,7 @@ fn pending_window_listing_follows_byte_limited_pages_without_hiding_creations() 
             .creation_call(
                 f.store.owner,
                 c::Command::Begin {
+                    maker: None,
                     request: Uuid::new_v4(),
                     bot: Uuid::new_v4(),
                     source_hash: blake3::hash(b"synthetic large selection")

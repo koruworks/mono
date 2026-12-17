@@ -39,6 +39,7 @@ impl Fixture {
             id,
             bot,
             begin: Command::Begin {
+                maker: None,
                 request: id,
                 source_hash: blake3::hash(b"synthetic request").to_hex().to_string(),
                 bot,

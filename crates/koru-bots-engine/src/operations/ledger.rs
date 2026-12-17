@@ -50,6 +50,14 @@ fn authorize(
     identity: &Resolution,
     prepared: &Prepared,
 ) -> Result<(), Error> {
+    if let Some(d) = prepared.directed
+        && (!identity
+            .task
+            .is_some_and(|task| task.wide() && task.workspace == d.request.as_uuid())
+            || d.profile.as_uuid().is_nil())
+    {
+        return Err(Error::NotAllowed);
+    }
     let created = match prepared.document {
         None => false,
         Some(document) => connection.query_row(
@@ -61,6 +69,7 @@ fn authorize(
         let grant: CapturedBotPolicy =
             serde_json::from_value(grant.clone()).map_err(|_| Error::NotAllowed)?;
         if !grant.valid()
+            || prepared.directed.is_some_and(|d| d.home != grant.workspace)
             || crate::reach::Task::authorize(
                 identity.task,
                 grant.workspace.as_uuid(),
@@ -82,9 +91,23 @@ fn authorize(
 }
 fn tool_matches(call: &Descriptor, prepared: &Prepared) -> Result<(), Error> {
     if matches!(
-        (call.tool(), prepared.kind),
-        ("create_document", NativeEffectKind::CreateDocument)
-            | ("edit_document", NativeEffectKind::EditDocument)
+        (
+            call.tool(),
+            prepared.kind,
+            prepared.directed.map(|d| d.edit)
+        ),
+        ("create_document", NativeEffectKind::CreateDocument, None)
+            | ("edit_document", NativeEffectKind::EditDocument, None)
+            | (
+                "restore_document_version",
+                NativeEffectKind::EditDocument,
+                Some(PageEdit::Restore)
+            )
+            | (
+                "add_image",
+                NativeEffectKind::EditDocument,
+                Some(PageEdit::AddImage)
+            )
     ) {
         Ok(())
     } else {
@@ -207,7 +230,9 @@ impl Database {
         let subject = format!("boundary:{boundary}");
         let digest = receipts::digest("acquire-operation", &(key, binding, call, fingerprint))?;
         let replayed = receipts::find::<bool>(&tx, &subject, command, &digest)?.is_some();
-        if (record.state == State::Recorded) != record.lease.is_none() {
+        if record.state != State::Refused
+            && (record.state == State::Recorded) != record.lease.is_none()
+        {
             return Err(Error::StorageUnavailable);
         }
         let execute = !replayed && record.state == State::Recorded && record.lease.is_none();

@@ -33,6 +33,7 @@ pub enum Callers {
     Both,
     BotOnly,
     GlobalBotOnly,
+    PersonOrGlobalBot,
     PersonOnly,
 }
 
@@ -42,6 +43,7 @@ impl Callers {
             (Self::Both, _) => true,
             (Self::BotOnly, CallerKind::Bot | CallerKind::GlobalBot) => true,
             (Self::GlobalBotOnly, CallerKind::GlobalBot) => true,
+            (Self::PersonOrGlobalBot, CallerKind::Person | CallerKind::GlobalBot) => true,
             (Self::PersonOnly, CallerKind::Person) => true,
             _ => false,
         }
@@ -214,6 +216,7 @@ impl CatalogSelection {
     pub const fn global_bot_native() -> Self {
         Self {
             caller: CallerKind::GlobalBot,
+            toolsets: Toolsets::all(),
             ..Self::bot_native()
         }
     }
@@ -373,11 +376,11 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         name: "add_image",
         group: Toolset::Docs,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: CREATE_NON_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "replace_image",
@@ -525,11 +528,11 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         name: "restore_document_version",
         group: Toolset::Versions,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: DESTRUCTIVE_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     // ── tasks ───────────────────────────────────────────────────────────────
     ToolSpec {
@@ -798,11 +801,11 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         name: "create_bot",
         group: Toolset::Bots,
-        callers: Callers::PersonOnly,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::BotDomain,
         policy: None,
         safety: WRITE_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "handoff_in_room",

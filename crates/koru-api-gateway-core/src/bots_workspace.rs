@@ -15,6 +15,7 @@ use koru_store_core::{UserScopeId, WorkspaceId, model::Scope};
 use koru_store_server::StoreWorkerClient;
 use serde_json::Value;
 use uuid::Uuid;
+mod creation;
 mod recovery;
 mod writes;
 
@@ -136,6 +137,10 @@ impl ChatReader for koru_ai_server::ChatToolAdapter {
 }
 
 pub struct Boundary {
+    uploads: koru_mcp_server::ImageUploads,
+    // Startup can precede AI readiness. Resolve settings and the live
+    // client at use without extending the lifetime of the gateway.
+    state: std::sync::Weak<GatewayState>,
     attachments: Option<std::sync::Arc<crate::bots_engine::Gateway>>,
     engine: Engine,
     store: StoreWorkerClient,
@@ -143,7 +148,7 @@ pub struct Boundary {
     incarnation: Uuid,
 }
 impl GatewayState {
-    pub fn bots_workspace(&self, engine: Engine) -> Boundary {
+    pub fn bots_workspace(self: &std::sync::Arc<Self>, engine: Engine) -> Boundary {
         let chats = self.ai.as_ref().and_then(|ai| {
             ai.worker.lock().ok().and_then(|guard| {
                 guard.as_ref().map(|handle| {
@@ -154,6 +159,8 @@ impl GatewayState {
             })
         });
         Boundary {
+            uploads: koru_mcp_server::ImageUploads::new(),
+            state: std::sync::Arc::downgrade(self),
             attachments: self.bots_engine.get().cloned(),
             engine,
             store: self.store.client(),
@@ -299,13 +306,19 @@ impl Boundary {
             .input_files(&grant)
     }
     pub fn execute(&self, request: workspace::Request) -> workspace::Reply {
+        if request.tool == "create_bot" {
+            return self
+                .create_bot(request)
+                .map(workspace::Reply::Result)
+                .unwrap_or_else(workspace::Reply::Refused);
+        }
         if request.tool == "publish_artifact" {
             return self
                 .publish_artifact(request)
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
         }
-        if matches!(request.tool.as_str(), "create_document" | "edit_document") {
+        if koru_mcp_server::native::requires_operation_id(&request.tool) {
             return self
                 .write(request)
                 .map(workspace::Reply::Result)
@@ -830,7 +843,7 @@ fn read_catalog(global: bool) -> Vec<Value> {
     };
     tools.into_iter()
         .map(|mut tool| {
-            if matches!(tool.name.as_str(),"create_document"|"edit_document") {
+            if koru_mcp_server::native::requires_operation_id(&tool.name) {
                 tool.input_schema["properties"]["operation_id"]=serde_json::json!({"type":"string","format":"uuid","description":"New UUID v4 for a new logical write. Reuse this exact ID only to query or retry the same intent; never change its arguments."});
                 tool.input_schema["required"].as_array_mut().expect("native tool required fields").push(Value::String("operation_id".into()));
             }

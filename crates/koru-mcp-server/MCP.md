@@ -438,6 +438,7 @@ group (maintainers, 2026-11-02).
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
 | every external toolset on (39 tools) | the whole `tools/list` reply, envelope included | 42,401 | 10,601 | 45,565 |
 | native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,931 | 7,483 | 32,000 |
+| native global Bot catalog (47 tools) | `core` (548), `docs` (7,245), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (587) | 31,899 | 7,975 | 32,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -448,16 +449,17 @@ set at measured +10% (held by `each_toolset_is_within_its_budget` and
 `the_published_tool_list_is_compact_and_within_its_budget`), and the native Bot
 catalogs are measured separately by `bot_default_catalog_is_within_its_budget`
 and `bot_global_catalog_is_measured_separately`. Raising
-one is a decision recorded here. The native row was remeasured on
-2026-12-11 with file publishing, Room handoffs and participant suggestions,
-within its existing limit.
+one is a decision recorded here. Both native rows were measured on
+2026-12-17 with the actual required operation ids, two in the default
+catalog and four in the global one. Both remain within the existing limit.
 
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
 serves both surfaces from one specification:
-- **Native Bots** receive 43 tools, or 44 for a global Bot (`core`, `docs`, `files`,
-  `tasks`, `chat`, `routines`, `memory`, `bots`, excluding `versions` and
-  `mini-apps`) over the private `bots_workspace` IPC boundary.
+- **Native Bots** receive 43 tools (`core`, `docs`, `files`, `tasks`, `chat`,
+  `routines`, `memory`, `bots`) over the private `bots_workspace` IPC boundary.
+  A global Bot receives 47, including restore from `versions`. Mini-apps
+  remain unavailable to both.
 - **External MCP** runs inside the supervised `koru-agent --worker mcp` process
   (with `koru-mcp` acting as a thin stdio relay) and routes the 8 external
   Person Bot tools (`list_bots`, `create_bot`, `read_bot_memory`,
@@ -2250,6 +2252,29 @@ it may read the person's active Bots across workspaces in the same profile.
   access returns an error. These selectors never apply to writes.
 - Removing global access refuses the next call even if the agent still
   displays the old catalog. The next task starts with the ordinary catalog.
+
+### Global Bot writes
+
+On a task with profile reach, a native Bot can restore a page version,
+insert a completed image upload and create a workspace Bot. The caller's
+current access and the target workspace's placement are checked at use.
+An ordinary Bot or a limited task cannot perform these writes.
+
+- `restore_document_version` and `add_image` require a fresh UUID v4 in
+  `operation_id`, as do native `create_document` and `edit_document`.
+  Supply the current `base_revision`. A restore takes the page's own
+  `entry_id`. An image takes an authenticated completed `upload_id` and
+  returns a derived `node_id`. Native Bots cannot choose the block id.
+  Issuing a new upload is not yet available in the native Bot catalog.
+- A retry in the same conversation must use exactly the original arguments
+  and id. A pending attempt is never repeated. A confirmed result is retained.
+  `present: false` means the page or image is gone. `presence: "could_not_check"`
+  means current access or state could not be verified. An unresolved request
+  waits for a person and stays closed even after Continue. Read the page again
+  before asking for a new change under a fresh id.
+- `create_bot` uses `idempotency_key`. A repeat returns the first Bot id
+  even if that Bot has since been deleted. The created Bot has Default
+  access in its own workspace. This call cannot make a Bot global.
 
 ### Publish a generated file or image
 

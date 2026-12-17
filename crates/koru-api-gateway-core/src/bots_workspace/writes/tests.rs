@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod profile;
 use koru_bots_engine::{
     authority::Binding,
     messages::Turn,
@@ -30,6 +31,7 @@ fn fixture() -> (Caller, Record) {
             operation: Uuid::new_v4(),
         },
         prepared: operations::Prepared {
+            directed: None,
             kind: NativeEffectKind::CreateDocument,
             workspace,
             document: None,
@@ -202,6 +204,8 @@ fn execute_dispatches_once_and_reports_exact_evidence() {
         },
         |admitted| {
             Ok(NativeWriteEvidence {
+                changed: true,
+                document_kind: "page".into(),
                 kind: NativeWriteKind::Created,
                 workspace: admitted.store.workspace,
                 document: admitted.store.document,
@@ -243,6 +247,8 @@ fn create_document_follows_the_task_and_rechecks_at_the_store() {
         .unwrap();
     let (caller, record) = fixture();
     let boundary = Boundary {
+        state: std::sync::Weak::new(),
+        uploads: koru_mcp_server::ImageUploads::new(),
         engine: Engine {
             endpoint: koru_ipc::Endpoint::for_service_channel_root(
                 "bots-write-unused",

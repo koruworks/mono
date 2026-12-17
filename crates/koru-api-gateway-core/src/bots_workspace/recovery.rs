@@ -34,6 +34,36 @@ impl Boundary {
                 {
                     return Err(Error::RecoveryPending);
                 }
+                if let Some(directed) = record.prepared.directed {
+                    let grant = koru_ai_server::NativeStoreAuthority {
+                        workspace: record.store.workspace,
+                        owner_scope: record.store.user_scope,
+                        expected_profile: directed.profile,
+                        directed: Some((directed.home, directed.request)),
+                    };
+                    let result = koru_ai_server::prove_page_edit(
+                        self.store.clone(),
+                        grant,
+                        record.store.document,
+                        record.key.mark(directed.edit),
+                        directed.edit == koru_bots_engine::operations::PageEdit::Restore,
+                    );
+                    let proof = match result {
+                        Ok(evidence) => evidence,
+                        Err(e)
+                            if matches!(
+                                e.code.as_str(),
+                                "permission_denied" | "document_not_found" | "not_found"
+                            ) =>
+                        {
+                            None
+                        }
+                        Err(e) => return Err(native_error(e)),
+                    };
+                    return Ok(workspace::RecoveryReply::Evidence(
+                        proof.map(|e| writes::outcome(&record, e)),
+                    ));
+                }
                 let backend = self.backend(ReadAuthority {
                     owner: record.store.user_scope,
                     directed: None,

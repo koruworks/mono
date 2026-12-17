@@ -22,12 +22,12 @@ fn bot_domain_registry_counts_and_eligibility_match_contract() {
     assert!(bot_only.contains(&"suggest_participant"));
     assert!(bot_only.contains(&"publish_artifact"));
 
-    let person_only: Vec<_> = bot_domain
+    let person_and_global: Vec<_> = bot_domain
         .iter()
-        .filter(|spec| spec.callers == Callers::PersonOnly)
+        .filter(|spec| spec.callers == Callers::PersonOrGlobalBot)
         .map(|spec| spec.name)
         .collect();
-    assert_eq!(person_only, vec!["create_bot"]);
+    assert_eq!(person_and_global, vec!["create_bot"]);
 
     let both: Vec<_> = bot_domain
         .iter()
@@ -467,7 +467,9 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     for name in &ext_only_vs_bot {
         let entry = registry::spec(name).unwrap();
         assert!(
-            !entry.bot_supported || !Toolsets::bot_defaults().contains(entry.group),
+            !entry.callers.allows(CallerKind::Bot)
+                || !entry.bot_supported
+                || !Toolsets::bot_defaults().contains(entry.group),
             "unexplained Bot omission: {name}"
         );
     }
@@ -509,11 +511,16 @@ fn waiting_cards_are_read_only_and_exclusive_to_global_bots() {
     let ordinary: BTreeSet<_> = regular.iter().map(|t| t.name.as_str()).collect();
     let all: BTreeSet<_> = global.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(ordinary.len(), 43);
-    assert_eq!(all.len(), 44);
+    assert_eq!(all.len(), 47);
     assert!(ordinary.is_subset(&all));
     assert_eq!(
         all.difference(&ordinary).copied().collect::<Vec<_>>(),
-        ["list_waiting_cards"]
+        [
+            "add_image",
+            "create_bot",
+            "list_waiting_cards",
+            "restore_document_version"
+        ]
     );
     let cards = global
         .iter()
