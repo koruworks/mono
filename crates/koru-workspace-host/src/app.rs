@@ -2938,6 +2938,9 @@ struct App<H: Host> {
     next_image_ticket: u64,
     import_busy: bool,
     import_source: Option<WindowId>,
+    /// Monotonic high-water mark (0.0..=1.0) for the master import progress bar
+    /// so stage transitions and multi-file sub-passes never jump backwards.
+    import_progress_high_water: f32,
     /// The files the running content import was given, so a failure can name
     /// them and offer to try them again.
     import_files: Vec<PathBuf>,
@@ -6880,6 +6883,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             next_image_ticket: 0,
             import_busy: false,
             import_source: None,
+            import_progress_high_water: 0.0,
             import_files: Vec::new(),
             import_format: None,
             import_workspace_count: None,
@@ -11386,6 +11390,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         );
         self.import_busy = true;
         self.import_source = Some(source);
+        self.import_progress_high_water = 0.0;
         self.import_format = Some(format);
         self.import_files = match &import_source {
             koru_import::ImportSource::Files(paths) => paths.clone(),
@@ -11544,6 +11549,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let mut root = None;
                     let mut fallback_root = None;
                     let mut source_roots = std::collections::BTreeMap::new();
+                    let mut source_summaries: std::collections::BTreeMap<
+                        PathBuf,
+                        crate::import_failed::ImportReportSummary,
+                    > = std::collections::BTreeMap::new();
                     let dedups_known_files = crate::formats::import_descriptor(format)
                         .is_some_and(|descriptor| descriptor.dedups_known_files);
                     let mut known_files = if dedups_known_files {
@@ -11587,8 +11596,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 rendered_import_warning(lang, &warning),
                             );
                     }
+                    let total_documents = content.documents.len();
+                    let mut processed_documents = 0usize;
+                    koru_import::ImportProgress::update(
+                        &progress,
+                        koru_import::ImportStage::BuildingBundle,
+                        0,
+                        Some(total_documents),
+                    );
                     let mut storing =
-                        crate::import_log::StoringLog::new(format, content.documents.len());
+                        crate::import_log::StoringLog::new(format, total_documents);
                     // **Stored in batches where the Store takes them.** One
                     // call per document made the Store snapshot, commit and
                     // index the workspace's whole list for every document,
@@ -11626,6 +11643,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 .cloned();
                             if let Some(known) = known {
                                 already_known += 1;
+                                source_summaries
+                                    .entry(document.source.clone())
+                                    .or_default()
+                                    .already_known += 1;
                                 let old = koru_core::DocumentId::from_uuid(document.id.as_uuid());
                                 file_remap.insert(old, known.clone());
                                 files.push((known.document, known.title.clone()));
@@ -11633,6 +11654,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     root.get_or_insert(ContentImportRoot::File(known.document));
                                 }
                                 storing.skipped();
+                                processed_documents += 1;
+                                koru_import::ImportProgress::update(
+                                    &progress,
+                                    koru_import::ImportStage::BuildingBundle,
+                                    processed_documents,
+                                    Some(total_documents),
+                                );
                             } else {
                                 if kind != koru_core::explore::KIND_FILE && !file_remap.is_empty() {
                                     document.snapshot = remap_imported_file_references(
@@ -11754,12 +11782,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     queued.iter().map(|_| Err(error.clone())).collect()
                                 }
                             };
-                            storing.stored(queued.len(), store_began.elapsed(), asked_again);
+                            let batch_count = queued.len();
+                            storing.stored(batch_count, store_began.elapsed(), asked_again);
+                            processed_documents += batch_count;
+                            koru_import::ImportProgress::update(
+                                &progress,
+                                koru_import::ImportStage::BuildingBundle,
+                                processed_documents,
+                                Some(total_documents),
+                            );
                             for (stored, queued) in outcomes.into_iter().zip(queued) {
                                 let kind = queued.kind;
                                 match stored {
                                     Ok(id) => {
                                         succeeded += 1;
+                                        let summary = source_summaries
+                                            .entry(queued.source.clone())
+                                            .or_default();
+                                        if kind == koru_core::explore::KIND_FILE {
+                                            summary.attachments_stored += 1;
+                                        } else if queued.parent.is_some() {
+                                            summary.notes_imported += 1;
+                                        }
                                         let id = koru_core::DocumentId::from_uuid(id.as_uuid());
                                         let imported_root = if kind == koru_core::explore::KIND_FILE
                                         {
@@ -11859,18 +11903,32 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         "the importer completed without a root result".to_string()
                     })?;
                     let had_failures = !warning_groups.is_empty();
+                    let roots_import = crate::formats::import_descriptor(format)
+                        .is_some_and(|descriptor| descriptor.roots_import);
+                    // For single-source rooted imports, include blobs stored
+                    // during conversion (e.g. embedded Evernote images/PDFs)
+                    // when no separate file-kind documents were counted.
+                    if roots_import && source_roots.len() == 1 && blob_times.stored > 0 {
+                        if let Some(only_source) = source_roots.keys().next().cloned() {
+                            let entry = source_summaries.entry(only_source).or_default();
+                            entry.attachments_stored =
+                                entry.attachments_stored.max(blob_times.stored as usize);
+                        }
+                    }
                     let mut warnings = Vec::new();
-                    if had_failures {
+                    if had_failures || roots_import {
                         if koru_import::ImportProgress::cancelled(&progress) {
                             return Err(koru_import::ImportError::cancelled());
                         }
                         let fallback_parent =
                             koru_store_core::ids::DocumentId::from_uuid(root.id().as_uuid());
-                        for failed in crate::import_failed::documents(
+                        for failed in crate::import_failed::documents_with_summary(
                             store_workspace,
                             fallback_parent,
                             &source_roots,
                             warning_groups,
+                            &source_summaries,
+                            roots_import,
                             lang,
                         ) {
                             match failed {
@@ -12109,6 +12167,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         self.import_busy = true;
         self.import_source = Some(source);
+        self.import_progress_high_water = 0.0;
         let tx = self.import_tx.clone();
         let proxy = self.wake_proxy.clone();
         let root = self.gateway_root.clone();
@@ -14254,29 +14313,30 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(source) = self.import_source else {
             return;
         };
-        let stage = match stage {
-            koru_import::ImportStage::Inspecting => "Inspecting",
-            koru_import::ImportStage::Converting => "Converting",
-            koru_import::ImportStage::ReadingMedia => "Reading media",
-            koru_import::ImportStage::BuildingBundle => "Finishing",
+        let (step, stage_label, start, end) = match stage {
+            koru_import::ImportStage::Inspecting => (1u8, "Inspecting", 0.00_f32, 0.10_f32),
+            koru_import::ImportStage::Converting => (2u8, "Converting", 0.10_f32, 0.45_f32),
+            koru_import::ImportStage::ReadingMedia => (3u8, "Reading media", 0.45_f32, 0.75_f32),
+            koru_import::ImportStage::BuildingBundle => (4u8, "Saving", 0.75_f32, 1.00_f32),
         };
-        let (message, progress) = match total.filter(|total| *total > 0) {
+        let stage_fraction = match total.filter(|total| *total > 0) {
+            Some(total) => completed.min(total) as f32 / total as f32,
+            None => 0.0,
+        };
+        let master = (start + (end - start) * stage_fraction).clamp(0.0, 1.0);
+        self.import_progress_high_water = self.import_progress_high_water.max(master);
+        let overall = self.import_progress_high_water;
+        let overall_pct = (overall * 100.0).round() as u8;
+        let message = match total.filter(|total| *total > 1) {
             Some(total) => {
                 let completed = completed.min(total);
-                let fraction = completed as f32 / total as f32;
-                let percent = (fraction * 100.0).round() as u8;
-                let message = if total > 1 {
-                    format!("Importing content… {stage} {completed}/{total} ({percent}%)")
-                } else {
-                    format!("Importing content… {stage} {percent}%")
-                };
-                (message, crate::ImportNoticeProgress::Determinate(fraction))
+                format!(
+                    "Importing… {overall_pct}% — Step {step} of 4: {stage_label} ({completed}/{total})"
+                )
             }
-            None => (
-                format!("Importing content… {stage}"),
-                crate::ImportNoticeProgress::Indeterminate,
-            ),
+            None => format!("Importing… {overall_pct}% — Step {step} of 4: {stage_label}"),
         };
+        let progress = crate::ImportNoticeProgress::Determinate(overall);
         if let Some(pane) = self.panes.get_mut(&source)
             && pane.view.update_import_progress(message, progress)
         {
@@ -14285,6 +14345,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn clear_import_progress(&mut self) {
+        self.import_progress_high_water = 0.0;
         for pane in self.panes.values_mut() {
             if pane.view.clear_import_progress() {
                 pane.window.request_redraw();
