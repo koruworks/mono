@@ -350,7 +350,7 @@ fn progress_page_is_shared_only_while_an_open_directory_asks_for_it() {
     assert!(old.take().unwrap().snapshot.unwrap().progress.is_none());
 }
 fn woke(listener: &Listener) -> bool {
-    let wake = listener.take().is_some_and(|u| u.wake);
+    let wake = listener.take().is_some_and(|u| u.wake.is_some());
     assert!(listener.take().is_none());
     wake
 }
@@ -1013,4 +1013,180 @@ fn room_directory_drops_archives_and_rejects_stale_partial_or_foreign_pages() {
         worker::room_replies(clock, &rooms, |_| Ok((clock.stamp, vec![]))),
         Err(Problem::Offline)
     );
+}
+
+use crate::bubble::Bubble;
+
+impl Fixture {
+    fn icon(&mut self) -> Bubble {
+        let mut b = Bubble::new(self.scope);
+        b.connect_fixture(self.list());
+        self.step();
+        b.collect_fixture(true, false);
+        assert!(self.service.requests.is_empty());
+        assert_eq!(self.hub.visits[&self.scope].listeners.len(), 1);
+        b
+    }
+    fn hidden_icon(&mut self, total: u64) -> Bubble {
+        let mut b = self.icon();
+        b.hide_fixture(total);
+        self.step();
+        b.collect_fixture(false, false);
+        assert_eq!(self.book().held(), Some(self.service.marks.len()));
+        b
+    }
+    fn returns_once(&mut self, b: &mut Bubble) {
+        self.changed();
+        b.collect_fixture(true, true);
+        assert_eq!(self.book().held(), None);
+        let requests = self.service.requests.len();
+        self.changed();
+        b.collect_fixture(true, false);
+        assert_eq!(self.service.requests.len(), requests);
+    }
+}
+
+#[test]
+fn only_hidden_icon_uses_identities_across_services_and_past_two_hundred() {
+    for (cards, settle, earlier) in [
+        (0, None, false),
+        (2, Some(0), false),
+        (2, Some(1), false),
+        (17, Some(3), true),
+        (201, None, false),
+    ] {
+        let mut f = Fixture::new(cards);
+        let mut b = f.hidden_icon(cards as u64);
+        if let Some(index) = settle {
+            f.service.marks.remove(index);
+            f.changed();
+            b.collect_fixture(false, false);
+        }
+        if earlier {
+            f.service.at_ms -= 500;
+        }
+        f.service.marks.push(result(cards + 1));
+        f.returns_once(&mut b);
+    }
+    for restart in [false, true] {
+        let mut f = Fixture::new(201);
+        let mut b = f.hidden_icon(201);
+        f.service.marks[200] = result(1000);
+        if restart {
+            f.service.restart(0);
+        }
+        f.returns_once(&mut b);
+        assert_eq!(f.shown().total.to_read, 201);
+        assert_eq!(f.shown().rows.len(), 200);
+    }
+}
+
+#[test]
+fn only_hidden_icon_ignores_outages_levels_and_unchanged_restart_then_wakes_for_side_reply() {
+    let mut f = Fixture::new(0);
+    let side = Uuid::new_v4().as_u128();
+    f.service.marks.extend([reply(100, 1), reply(side, 7)]);
+    let mut b = f.hidden_icon(0);
+    f.service.problem = Some(Problem::Offline);
+    for _ in 0..6 {
+        f.step();
+        b.collect_fixture(false, false);
+    }
+    f.service.problem = None;
+    f.service.restart(0);
+    f.step();
+    b.collect_fixture(false, false);
+    f.service.level = Level::High;
+    f.changed();
+    b.collect_fixture(false, false);
+    f.service.marks.retain(|m| m != &reply(side, 7));
+    f.service.marks.push(reply(side, 8));
+    f.returns_once(&mut b);
+    b.assert_reply_dot(side, 8);
+}
+
+#[test]
+fn only_hidden_icon_counts_late_leadless_pause_and_wakes_for_trash_restore() {
+    // A handover is older than the displayed result and not a card until paused.
+    let mut f = Fixture::new(1);
+    f.service.at_ms = 5000;
+    let mut b = f.hidden_icon(1);
+    f.service.at_ms = 100;
+    f.service.marks.push(pause(None, 1));
+    f.returns_once(&mut b);
+    b.hide_fixture(2);
+    f.step();
+    b.collect_fixture(false, false);
+    f.service.marks.retain(|m| m != &result(1));
+    f.changed();
+    b.collect_fixture(false, false);
+    f.service.marks.push(result(1));
+    f.returns_once(&mut b);
+}
+
+#[test]
+fn only_hidden_icon_arms_workspace_b_quietly_and_hears_its_next_reply() {
+    let mut f = Fixture::new(1);
+    let mut b = f.hidden_icon(1);
+    // A's late wake was enqueued before switching but has not been consumed.
+    f.service.marks.push(result(2));
+    f.changed();
+    let a = f.scope;
+    f.scope.workspace = WorkspaceId::new();
+    b.connect_fixture(f.list());
+    f.service.marks = vec![result(3), reply(20, 1)];
+    f.changed();
+    b.collect_fixture(false, false);
+    assert!(!f.hub.visits.contains_key(&a));
+    f.step();
+    b.collect_fixture(false, false);
+    assert_eq!(f.book().held(), Some(2));
+    f.service.marks = vec![result(3), reply(20, 2)];
+    f.returns_once(&mut b);
+    b.hide_fixture(1);
+    drop(b);
+    f.step();
+    assert!(f.hub.visits.is_empty());
+    let mut fresh = Bubble::new(f.scope);
+    fresh.connect_fixture(f.list());
+    f.step();
+    fresh.collect_fixture(true, false);
+}
+
+#[test]
+fn only_hidden_icon_early_arrival_or_settlement_and_five_failed_mark_reads() {
+    for settle in [false, true] {
+        let mut f = Fixture::new(4097);
+        let mut b = f.icon();
+        b.hide_fixture(4097);
+        f.service.during = Some(Box::new(move |s| {
+            if settle {
+                s.marks.pop();
+            } else {
+                s.marks.push(result(5000));
+            }
+            s.advance();
+        }));
+        f.step();
+        b.collect_fixture(false, false);
+        f.step();
+        b.collect_fixture(true, true);
+        b.hide_fixture(f.service.marks.len() as u64);
+        f.step();
+        f.service.marks.pop();
+        f.changed();
+        b.collect_fixture(false, false);
+    }
+    let mut f = Fixture::new(1);
+    let mut b = f.icon();
+    b.hide_fixture(1);
+    f.service.failures = 5;
+    for _ in 0..4 {
+        f.step();
+        b.collect_fixture(false, false);
+    }
+    f.step();
+    b.collect_fixture(true, true);
+    f.step();
+    b.collect_fixture(true, false);
 }

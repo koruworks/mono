@@ -14,11 +14,47 @@ impl MainView {
             .collect();
         self.open_subject_menu(subject, items, at)
     }
+    pub(super) fn window_commands(&self) -> Vec<MenuAction> {
+        use koru_i18n::Key;
+        let mut items = vec![MenuAction::ChatsWindow];
+        if koru_window::non_activating::is_supported() {
+            if self.launched.floating {
+                items.extend([
+                    MenuAction::FloatChat(Key::FloatChatOn),
+                    MenuAction::FloatChat(Key::FloatChatFocus),
+                ]);
+            } else {
+                items.push(MenuAction::FloatChat(Key::FloatChatOpen));
+            }
+        }
+        items
+    }
+
     pub(super) fn choose_bot_roster_action(
         &mut self,
         bot: Option<BotId>,
         action: MenuAction,
     ) -> bool {
+        if bot.is_none()
+            && let MenuAction::FloatChat(word) = action
+        {
+            use koru_i18n::Key;
+            use koru_workspace_host::FloatCommand;
+            let Some(workspace) = self.current_workspace() else {
+                return false;
+            };
+            if !self.window_commands().contains(&action) {
+                return false;
+            }
+            let command = match word {
+                Key::FloatChatOpen => FloatCommand::Show,
+                Key::FloatChatOn => FloatCommand::Dock,
+                Key::FloatChatFocus => FloatCommand::Focus,
+                _ => return false,
+            };
+            self.launched.float_request = Some((workspace, command));
+            return true;
+        }
         if bot.is_none() && action == MenuAction::ChatsWindow {
             return self.ask_chats_window();
         }
@@ -154,10 +190,12 @@ impl MainView {
                 items
             } else {
                 let roster = self.explore.bots();
-                context_menu::bots_menu_items(
+                let mut items = context_menu::bots_menu_items(
                     roster.archived_open(),
                     roster.team().control().map(|control| control.words),
-                )
+                );
+                items.splice(0..1, self.window_commands());
+                items
             };
             let at = at.unwrap_or_else(|| self.explore.bots_menu_anchor(self.explore_area(), bot));
             changed |= self.open_subject_menu_hung(

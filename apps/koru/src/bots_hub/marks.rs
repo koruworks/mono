@@ -4,7 +4,7 @@
 //! workspace before replacing any of its groups. A change of lead can put a
 //! pause in a different page, but it cannot make that pause new.
 
-use super::{Groups, Id, Problem, Reader};
+use super::{Groups, Id, Problem, Reader, Wake};
 use koru_ai_core::{WorkspaceId, bots::queue::*};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -144,26 +144,29 @@ impl Book {
         }
     }
 
-    pub(super) fn release(&mut self) -> Vec<Id> {
+    pub(super) fn release(&mut self) -> Vec<(Id, Wake)> {
         self.kept = None;
         self.retry = false;
-        self.hidden.drain().map(|(id, _)| id).collect()
+        self.hidden
+            .drain()
+            .map(|(id, _)| (id, Wake::Unavailable))
+            .collect()
     }
 
     pub(super) fn pending(&self) -> bool {
         self.retry || self.hidden.values().any(|hidden| hidden.observed.is_some())
     }
 
-    pub(super) fn failed(&mut self) -> Vec<Id> {
+    pub(super) fn failed(&mut self) -> Vec<(Id, Wake)> {
         self.retry = true;
         let mut wake = Vec::new();
         for (&id, hidden) in &mut self.hidden {
             hidden.failures += 1;
             if hidden.failures == 5 {
-                wake.push(id);
+                wake.push((id, Wake::Incomplete));
             }
         }
-        for &id in &wake {
+        for &(id, _) in &wake {
             self.show(id);
         }
         wake
@@ -174,7 +177,7 @@ impl Book {
         workspace: WorkspaceId,
         rows: &Rows,
         reader: &mut impl Reader,
-    ) -> Result<Vec<Id>, Problem> {
+    ) -> Result<Vec<(Id, Wake)>, Problem> {
         if self.hidden.is_empty() {
             return Ok(Vec::new());
         }
@@ -239,11 +242,18 @@ impl Book {
         }
         // The transport may yield groups in either order. Compare every
         // changed group to the same old set before removing any identities.
-        let mut arrivals = std::collections::HashSet::new();
+        let mut arrivals = HashMap::new();
         if let Some(old) = prior {
             for mark in &read.marks {
                 if old.new_mark(mark) {
-                    arrivals.insert(mark.bot);
+                    match mark.mark {
+                        Mark::Reply { thread, position } => {
+                            arrivals.insert(mark.bot, Wake::Reply { thread, position });
+                        }
+                        Mark::Card(_) => {
+                            arrivals.entry(mark.bot).or_insert(Wake::Card);
+                        }
+                    }
                 }
             }
         }
@@ -251,17 +261,21 @@ impl Book {
         for (&id, hidden) in &mut self.hidden {
             hidden.failures = 0;
             let new = match hidden.observed.take() {
-                Some(observed) => {
-                    observed != digests(&rows.groups, |bot| hidden.groups.includes(bot))
-                }
-                None => arrivals.iter().any(|bot| hidden.groups.includes(*bot)),
+                Some(observed) => (observed
+                    != digests(&rows.groups, |bot| hidden.groups.includes(bot)))
+                .then_some(Wake::DuringBaseline),
+                None => arrivals
+                    .iter()
+                    .filter(|(bot, _)| hidden.groups.includes(**bot))
+                    .map(|(_, reason)| *reason)
+                    .max_by_key(|reason| matches!(reason, Wake::Reply { .. })),
             };
-            if new {
-                wake.push(id);
+            if let Some(reason) = new {
+                wake.push((id, reason));
             }
         }
         self.retry = false;
-        for &id in &wake {
+        for &(id, _) in &wake {
             self.show(id);
         }
         if self.hidden.is_empty() {

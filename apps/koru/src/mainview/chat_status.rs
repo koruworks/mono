@@ -51,6 +51,7 @@ struct Book {
     replies: ReplyBook,
     reply_line: Option<String>,
     revision: u64,
+    seen_revision: u64,
     line: Option<String>,
 }
 
@@ -63,6 +64,7 @@ fn with<R>(f: impl FnOnce(&mut Book) -> R) -> R {
         replies: ReplyBook::default(),
         reply_line: None,
         revision: 0,
+        seen_revision: 0,
         line: None,
     }))
 }
@@ -74,6 +76,7 @@ fn change_book<R>(f: impl FnOnce(&mut SeenBook) -> (R, bool)) -> R {
         let (answer, moved) = f(&mut book.book);
         if moved {
             book.line = None;
+            book.seen_revision = book.seen_revision.wrapping_add(1);
         }
         answer
     })
@@ -480,6 +483,65 @@ impl MainView {
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn read_revision() -> (u64, u64) {
+    with(|book| (book.seen_revision, book.revision))
+}
+
+/// Observe only on delivery. A proven reply arrival can precede the first
+/// visit to a side thread. Initialize the mark before its new reply then.
+/// The ordinary first visit still starts with existing replies read.
+pub(crate) fn observe_bubble(snapshot: &crate::bots_hub::Snapshot, arrival: Option<(ChatId, u64)>) {
+    with(|book| {
+        let mut moved = false;
+        if let Some((thread, position)) = arrival {
+            moved |= book.replies.observe(thread, position.saturating_sub(1));
+        }
+        for &(id, position) in &snapshot.room_replies {
+            moved |= book.replies.observe(id, position);
+        }
+        if moved {
+            book.reply_line = None;
+            book.revision = book.revision.wrapping_add(1);
+        }
+        for bot in &snapshot.bots {
+            if book.book.mark(bot.main_chat).is_none() {
+                let at = bot
+                    .summary
+                    .as_ref()
+                    .and_then(|s| s.latest.as_ref())
+                    .map_or(0, |m| m.at_ms);
+                if book.book.seen(bot.main_chat, at, None) {
+                    book.line = None;
+                    book.seen_revision = book.seen_revision.wrapping_add(1);
+                }
+            }
+        }
+    });
+}
+
+pub(crate) fn bubble_unread(
+    snapshot: &crate::bots_hub::Snapshot,
+    arrival: Option<(ChatId, u64)>,
+) -> bool {
+    with(|book| {
+        arrival.is_some_and(|(thread, position)| book.replies.unread(thread, position))
+            || snapshot
+                .room_replies
+                .iter()
+                .any(|&(id, position)| book.replies.unread(id, position))
+            || snapshot.bots.iter().any(|bot| {
+                bot.summary
+                    .as_ref()
+                    .and_then(|s| s.latest.as_ref())
+                    .is_some_and(|m| {
+                        book.book
+                            .mark(bot.main_chat)
+                            .is_some_and(|seen| seen.at_ms < m.at_ms)
+                    })
+            })
+    })
+}
+
 fn rooms(roster: &mut crate::bots::BotsRoster) -> HashSet<ChatId> {
     let (replies, observe) = roster.room_replies();
     with(|book| {
@@ -503,7 +565,7 @@ fn rooms(roster: &mut crate::bots::BotsRoster) -> HashSet<ChatId> {
 pub(super) fn for_peer(
     roster: &mut crate::bots::BotsRoster,
     open: Option<ChatId>,
-    visible: Option<&crate::ai_chat_view::AiChatView>,
+    visible: Option<&koru_ai_ui::ChatSurface>,
 ) -> bool {
     let mut changed = false;
     if let Some(chat) = open

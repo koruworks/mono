@@ -102,6 +102,34 @@ fn ranked_page(b: &Bot, stamp: Stamp, ids: &[ChatId], assigned: ChatId) -> BotCh
 }
 
 impl BotsRoster {
+    pub(crate) fn compact_threads_fixture(
+        &mut self,
+        view: &mut BotView,
+        b: &Bot,
+        ids: &[ChatId],
+        position: u64,
+    ) {
+        self.set_shown(true);
+        view.know_bot_for_test(b.clone());
+        let stamp = access(self, position, 0);
+        self.sync_threads(view);
+        let assigned = *ids.last().unwrap();
+        let mut supplied = ranked_page(b, stamp, ids, assigned);
+        supplied
+            .chats
+            .last_mut()
+            .unwrap()
+            .activity
+            .as_mut()
+            .unwrap()
+            .newest_reply = Some(ranked::ReplyPosition {
+            id: Uuid::new_v4(),
+            position,
+        });
+        view.listed_for_test(supplied);
+        self.sync_threads(view);
+    }
+
     pub(crate) fn thread_fixture(&mut self, view: &mut BotView, b: &Bot, assigned: ChatId) {
         self.set_lang(Lang::En);
         self.set_shown(true);

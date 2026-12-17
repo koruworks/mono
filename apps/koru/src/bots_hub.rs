@@ -91,13 +91,24 @@ pub(crate) struct Snapshot {
     pub waiting: Option<queue::Rows>,
 }
 
+/// The native host needs a reply position even if this thread is outside
+/// every visible page. This is only an arrival, never the held mark set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wake {
+    Card,
+    Reply { thread: Uuid, position: u64 },
+    DuringBaseline,
+    Incomplete,
+    Unavailable,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Update {
     pub features: Features,
     pub revision: Option<Stamp>,
     pub snapshot: Option<Arc<Snapshot>>,
     pub problem: Option<Problem>,
-    pub wake: bool,
+    pub wake: Option<Wake>,
 }
 
 /// A pill needs the shared clock, never a list read of its own.
@@ -223,7 +234,7 @@ impl Visit {
             .any(|(interest, _)| *interest != Interest::Clock)
     }
 
-    fn publish(&self, id: Id, wake: bool) {
+    fn publish(&self, id: Id, wake: Option<Wake>) {
         let Some((interest, mail)) = self.listeners.get(&id) else {
             return;
         };
@@ -242,13 +253,18 @@ impl Visit {
             },
             problem: self.problem,
             // Coalesce frames without losing a wake that has not been taken.
-            wake: wake || slot.as_ref().is_some_and(|prior| prior.wake),
+            wake: wake.or_else(|| slot.as_ref().and_then(|prior| prior.wake)),
         });
     }
 
-    fn deliver(&self, woken: &[Id]) {
+    fn deliver(&self, woken: &[(Id, Wake)]) {
         for &id in self.listeners.keys() {
-            self.publish(id, woken.contains(&id));
+            self.publish(
+                id,
+                woken
+                    .iter()
+                    .find_map(|&(key, reason)| (key == id).then_some(reason)),
+            );
         }
     }
 
@@ -347,7 +363,7 @@ impl BotsHub {
                 let visit = self.visits.entry(scope).or_default();
                 visit.listeners.insert(id, (interest, mail));
                 if visit.clock.is_some() || visit.problem.is_some() {
-                    visit.publish(id, false);
+                    visit.publish(id, None);
                 }
                 if (interest != Interest::Clock && visit.snapshot.is_none())
                     || (interest == Interest::Directory

@@ -378,6 +378,80 @@ impl Widget for DateStory {
     }
 }
 
+/// Paint the shared icon in place. A click changes its open state without
+/// creating a window, installing a native region or starting a listener.
+pub(super) struct BubbleStory;
+impl Widget for BubbleStory {
+    fn id(&self) -> &'static str {
+        registry::FLOATING_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        (c == Control::Style).then(|| {
+            [
+                ("Quiet", Key::BotsTitle),
+                ("Unread", Key::ChatsStatusUnread),
+                ("Waiting", Key::ChatsStatusNeedsYou),
+                ("Working", Key::ChatsStatusWorking),
+                ("Offline", Key::SyncOffline),
+            ]
+            .into_iter()
+            .map(|(part, key)| StoryOption {
+                part,
+                label: OptionLabel::Key(key),
+                selected: false,
+            })
+            .collect()
+        })
+    }
+    fn size(&self, _: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        let side = room.min(koru_chats_ui::bubble::SIZE);
+        (side, side)
+    }
+    fn parts(&self, _: &WidgetStory, _: &mut TextEngine, r: Rect) -> Vec<Part> {
+        vec![Part::button("Bubble", r, text(Key::FloatChatBots))]
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let state = story.choice(Control::Style);
+        let tree = koru_chats_ui::bubble::Bubble {
+            rtl: koru_i18n::current().is_rtl(),
+            count: (state == 2).then(|| "17".to_string()),
+            working: state == 3,
+            unread: state == 1,
+            stale: state == 4,
+            hover: pointed.hovered == Some(0) || pointed.focused == Some(0),
+            open: story.flag(Control::Selected),
+        }
+        .element(text(Key::FloatChatBots).into());
+        let frame = tree.layout(
+            canvas.engine,
+            &mut Default::default(),
+            rect,
+            FrameCx::root(),
+        );
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        if part != 0 {
+            return false;
+        }
+        story.set(
+            Control::Selected,
+            Value::Flag(!story.flag(Control::Selected)),
+        );
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        Some(
+            text(if story.flag(Control::Selected) {
+                Key::ViewerClose
+            } else {
+                Key::FloatChatBots
+            })
+            .into(),
+        )
+    }
+}
+
 pub(super) struct SmallChatStory;
 
 pub(crate) struct ChatCache {

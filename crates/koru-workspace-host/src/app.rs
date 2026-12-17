@@ -25,6 +25,7 @@ mod profile_wait;
 mod reading_rescan;
 mod recording;
 mod trash;
+mod workspace_float;
 mod zoom;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2231,6 +2232,7 @@ struct Pane<V> {
     /// Last successfully installed native clip, including the physical surface
     /// dimensions and paint scale. Reinstall only when one of them changes.
     floating_clip: Option<(koru_window::FloatingShape, (u32, u32), f64)>,
+    floating_place: Option<FloatingWindow>,
     /// Hidden with the rest of Koru in the notification area, and waiting for
     /// [`App::show_from_tray`]. A window opened since is not: it is on screen
     /// while the ones behind it stay where they were.
@@ -2566,7 +2568,10 @@ impl<V: View> Pane<V> {
     }
 
     fn sync_floating_clip(&mut self, size: (u32, u32), scale: f64) -> bool {
-        let shape = self.view.floating_shape();
+        let shape = self
+            .view
+            .floating_shape()
+            .filter(|_| koru_window::non_activating::apply(&self.window));
         if let Some(shape) = shape {
             let next = (shape, size, scale);
             if self.floating_clip == Some(next) {
@@ -8695,6 +8700,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
             }
         }
+        if view.floating_companion() {
+            attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attrs = attrs.with_skip_taskbar(true);
+            }
+        }
         let fixed_width = view.fixed_width();
         if fixed_width {
             attrs =
@@ -8711,40 +8724,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 use winit::platform::windows::WindowAttributesExtWindows;
                 attrs = attrs.with_skip_taskbar(true);
             }
-            let monitors = event_loop
-                .available_monitors()
-                .map(|monitor| (monitor_bounds(&monitor), monitor.scale_factor()));
-            let remembered = self
-                .runtime
-                .settings
-                .restore_floating(which, window_size, monitors);
-            let corner = remembered.or_else(|| {
-                let monitor = self
-                    .primary
-                    .and_then(|id| self.panes.get(&id))
-                    .and_then(|pane| pane.window.current_monitor())
-                    .or(primary_monitor)
-                    .or_else(|| event_loop.available_monitors().next())?;
-                let pos = monitor.position();
-                let size = monitor.size();
-                let scale = monitor.scale_factor();
-                let support = FloatingWindow::Support
-                    .find_in(
-                        self.panes
-                            .values()
-                            .map(|pane| (pane.view.floating_window(), pane)),
-                    )
-                    .filter(|pane| pane.window.is_visible() != Some(false))
-                    .and_then(|pane| pane.view.preferred_window_size())
-                    .map(|((_, h), _)| h);
-                Some(which.corner(
-                    (pos.x, pos.y),
-                    (size.width, size.height),
-                    scale,
-                    window_size,
-                    support,
-                ))
-            });
+            let corner = self.float_corner(event_loop, which, window_size);
             if let Some((x, y)) = corner {
                 attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
             }
@@ -8923,6 +8903,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 inspector_geometry: None,
                 window,
                 floating_clip: None,
+                floating_place: floating,
                 stowed: false,
                 title: title.to_string(),
                 surface,
@@ -9190,7 +9171,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 crate::native_surface::BackgroundIntent::Close => self.close_pane(event_loop, id),
                 crate::native_surface::BackgroundIntent::SetVisible(visible) => {
                     if visible && self.panes.get(&id).is_some_and(|pane| pane.needs_shape()) {
-                        self.reveal_pane(id);
+                        // A new reply ends a temporary hide but must not undo
+                        // an explicit, application-wide Hide Koru command.
+                        if !self.panes[&id].stowed {
+                            self.reveal_pane(id);
+                        }
                     } else if let Some(pane) = self.panes.get(&id) {
                         pane.window.set_visible(visible);
                         if visible {
@@ -17090,12 +17075,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Ctrl-close on the primary leaves an open peer on screen. An
     /// application-wide hide still orders out the entire application.
     fn hide_window_to_tray(&mut self, id: WindowId) -> bool {
-        let alone = stow_primary_only(
-            self.primary == Some(id),
-            self.panes
-                .values()
-                .map(|p| (p.view.window_family(), WindowKind::of(p))),
-        );
+        // A temporary Hide still owns its listener. Stowing the icon here
+        // would keep the next arrival from returning it beside the tray.
+        let alone = self.primary == Some(id)
+            && self.panes.values().any(|p| p.needs_shape() && !p.stowed)
+            || stow_primary_only(
+                self.primary == Some(id),
+                self.panes
+                    .values()
+                    .map(|p| (p.view.window_family(), WindowKind::of(p))),
+            );
         self.stow(alone.then_some(id))
     }
 
@@ -17290,7 +17279,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
         self.collect_task_commands();
-        if self.panes.len() == 1 && !self.may_leave_pending_tasks() {
+        if self
+            .panes
+            .iter()
+            .all(|(&other, p)| other == id || p.needs_shape())
+            && !self.may_leave_pending_tasks()
+        {
             return;
         }
         self.profile_waits.leave(id);
@@ -17333,6 +17327,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.delegate_folder_check = None;
         }
         self.panes.remove(&id);
+        // A passive icon is never a reason to stay running. Retire its
+        // accessibility provider and release the hidden hub visit as well.
+        if !self.panes.is_empty() && self.panes.values().all(|p| p.needs_shape()) {
+            for pane in self.panes.values_mut() {
+                pane.access.retire();
+            }
+            self.panes.clear();
+        }
         if self.panes.is_empty() {
             self.runtime.settings.save_all(
                 &self.runtime.profile_dir,
@@ -18985,6 +18987,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pane.window.set_maximized(true);
         }
         pane.window.set_visible(true);
+        // A winit style rewrite can remove WS_EX_NOACTIVATE at reveal.
+        if pane.needs_shape() && !koru_window::non_activating::apply(&pane.window) {
+            pane.window.set_visible(false);
+            pane.floating_clip = None;
+            return;
+        }
         self.recover_collapsed_pane(id);
     }
 
@@ -21168,7 +21176,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             WindowEvent::Moved(position) => {
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.moved_at = Some(Instant::now());
-                    if let Some(which) = pane.view.floating_window() {
+                    if let Some(which) = pane.floating_place {
                         self.runtime
                             .settings
                             .remember_floating(which, (position.x, position.y));
@@ -22956,6 +22964,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.drain_popouts(event_loop);
             self.drain_session_popouts(event_loop);
             self.drain_new_windows(event_loop);
+            self.sync_workspace_icon(event_loop);
             self.drain_docks(event_loop);
         }
         self.loop_watch.step("settings and popouts");

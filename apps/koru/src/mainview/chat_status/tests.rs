@@ -227,3 +227,41 @@ fn the_book_rides_the_session_line_and_a_restore_only_adds() {
     forget(chat);
     assert!(with_book(|book| book.mark(chat).is_none()));
 }
+
+#[test]
+fn bubble_tracks_a_first_room_reply_and_a_side_reply_without_a_second_watch() {
+    let room = ChatId::new();
+    let side = ChatId::new();
+    let mut snapshot = crate::bots_hub::Snapshot {
+        progress: None,
+        room_replies: vec![(room, 4)],
+        rooms: vec![],
+        features: Default::default(),
+        bots: vec![],
+        creations: crate::bots::link::Listing::all(vec![]),
+        activity: koru_ai_core::bots::BotActivityPage {
+            entries: vec![],
+            rooms: vec![],
+            truncated: false,
+            next_cursor: None,
+        },
+        waiting: None,
+    };
+    observe_bubble(&snapshot, None);
+    assert!(!bubble_unread(&snapshot, None));
+    snapshot.room_replies[0].1 += 1;
+    observe_bubble(&snapshot, None);
+    assert!(bubble_unread(&snapshot, None));
+    let revision = read_revision();
+    assert!(see_reply(room, 5));
+    assert_ne!(read_revision(), revision);
+    assert!(!bubble_unread(&snapshot, None));
+    let arrival = Some((side, 8));
+    observe_bubble(&snapshot, arrival);
+    assert!(bubble_unread(&snapshot, arrival));
+    assert!(see_reply(side, 8));
+    observe_bubble(&snapshot, arrival);
+    assert!(!bubble_unread(&snapshot, arrival));
+    forget(room);
+    forget(side);
+}

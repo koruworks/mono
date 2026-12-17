@@ -396,6 +396,7 @@ pub enum MenuAction {
     BotArchived(bool),
     BotRooms,
     ChatsWindow,
+    FloatChat(koru_i18n::Key),
     /// Open the Trash tab from a navigator header menu (e.g. Bots `…`).
     OpenTrash,
     /// **Move a Bot to Trash** (S14): asks first; its conversations go with
@@ -1343,6 +1344,9 @@ impl MenuAction {
             MenuAction::BotTeamPause(words) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
             }
+            MenuAction::FloatChat(word) => {
+                return Cow::Borrowed(koru_i18n::t(crate::format::lang(), word));
+            }
             MenuAction::ChatsWindow => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1798,6 +1802,7 @@ impl MenuAction {
             }
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
             MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
+            MenuAction::FloatChat(_) => Some(koru_draw::icons::POP_OUT),
             MenuAction::BotRooms | MenuAction::ChatsWindow => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
             MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
@@ -1993,6 +1998,7 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::BotMetrics
                 | Self::BotRooms
                 | Self::ChatsWindow
+                | Self::FloatChat(_)
                 | Self::BotArchived(_)
                 | Self::OpenTrash
                 | Self::BotTeamPause(_)
@@ -2005,6 +2011,7 @@ impl koru_ui::MenuItem for MenuAction {
     }
     fn checked(&self) -> Option<bool> {
         match self {
+            Self::FloatChat(koru_i18n::Key::FloatChatOn) => Some(true),
             Self::BotArchived(on) => Some(*on),
             _ => None,
         }

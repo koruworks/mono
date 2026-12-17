@@ -793,6 +793,11 @@ impl BotsRoster {
                 }
                 Intent::Rename(id) if listed(id) && view.rename_offered(id) => {
                     if let Some(input) = &l.rename {
+                        // A list-only companion has no live transcript. Start
+                        // the same command client only when a rename needs it.
+                        if let Some(chat) = view.conversation_mut() {
+                            chat.activate();
+                        }
                         view.rename_conversation(id, &input.borrow().value());
                     }
                 }

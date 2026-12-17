@@ -216,6 +216,18 @@ pub struct SaveDocumentImage {
     pub title: String,
 }
 pub use settings::FloatingWindow;
+
+/// The shared workspace icon and the window anchored to it. The native
+/// host is responsible for placement and focus, not the content inside.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FloatCommand {
+    Show,
+    Focus,
+    Dock,
+    CloseCompanion,
+}
+
+pub mod hover_label;
 pub use settings::{
     DocViewPrefs, MAX_RECENTS, PinnedTabRef, PopoutClose, SessionRecovery, Settings, TabRef,
     TasksTabRef, TerminalLook,
@@ -2473,6 +2485,16 @@ pub trait View {
         None
     }
 
+    fn take_float_command(&mut self) -> Option<FloatCommand> {
+        None
+    }
+    fn sync_workspace_float(&mut self, _enabled: bool, _open: bool, _reveal: bool) -> bool {
+        false
+    }
+    fn floating_companion(&self) -> bool {
+        false
+    }
+
     /// A small always-on-top, non-activating, fixed-size window. The identity
     /// selects both the existing window to reveal and its saved placement.
     fn floating_window(&self) -> Option<FloatingWindow> {
@@ -4367,6 +4389,16 @@ pub trait Host {
     /// The singleton support window: the chat, and only the chat. `None`
     /// when support is not offered.
     fn open_support(&mut self, _ws: &WorkspaceDoc) -> Option<Self::V> {
+        None
+    }
+
+    /// Create an icon or its compact companion, both bound to this scope.
+    fn workspace_float(
+        &mut self,
+        _workspace: koru_core::WorkspaceId,
+        _profile: koru_core::ProfileId,
+        _companion: bool,
+    ) -> Option<Self::V> {
         None
     }
 

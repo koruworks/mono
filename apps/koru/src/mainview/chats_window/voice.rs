@@ -57,8 +57,7 @@ impl Chats {
             .visits
             .get_mut(&id)
             .and_then(|v| v.conversation_mut())
-            .is_some_and(|v| {
-                let s = v.dictation_surface_mut();
+            .is_some_and(|s| {
                 let handled = compose_chat(s, action);
                 if action.closes() {
                     s.show_dictation(None, Instant::now());
@@ -72,12 +71,7 @@ impl Chats {
     }
     fn recording_surface(&mut self) -> Option<&mut ChatSurface> {
         let (id, _) = self.voice.target?;
-        Some(
-            self.visits
-                .get_mut(&id)?
-                .conversation_mut()?
-                .dictation_surface_mut(),
-        )
+        Some(self.visits.get_mut(&id)?.conversation_mut()?)
     }
     pub(super) fn status(&mut self, status: Option<Status>) -> bool {
         self.recording_surface()
@@ -93,11 +87,20 @@ impl Chats {
         if self.active != Some(id) || !self.body.contains(x, y) {
             return None;
         }
+        let mut x = x - self.body.x;
+        let mut y = y - self.body.y;
+        if let Some(s) = self.small() {
+            let body = s.view.body()?;
+            if !body.contains(x, y) || s.view.showing_card() {
+                return None;
+            }
+            x -= body.x;
+            y -= body.y;
+        }
         self.visits
             .get(&id)?
             .conversation()?
-            .dictation_surface()
-            .dictation_press_at(x - self.body.x, y - self.body.y)
+            .dictation_press_at(x, y)
     }
 }
 
@@ -155,6 +158,6 @@ impl Chats {
         };
         id.and_then(|id| self.visits.get_mut(&id))
             .and_then(Visit::conversation_mut)
-            .is_some_and(|v| v.dictation_surface_mut().set_dictation_download(download))
+            .is_some_and(|v| v.set_dictation_download(download))
     }
 }

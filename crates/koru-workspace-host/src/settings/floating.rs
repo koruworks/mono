@@ -78,6 +78,28 @@ impl FloatingWindow {
 }
 
 impl Settings {
+    pub(crate) fn choose_workspace_float(
+        &mut self,
+        workspace: WorkspaceId,
+        command: Option<crate::FloatCommand>,
+    ) -> bool {
+        use crate::FloatCommand;
+        match command {
+            Some(FloatCommand::Show | FloatCommand::Focus | FloatCommand::Dock) => {
+                self.floating_default = command != Some(FloatCommand::Dock);
+                self.floating_enabled
+                    .insert(workspace, self.floating_default);
+                self.floating_default
+            }
+            _ if self.floating_default => *self.floating_enabled.entry(workspace).or_insert(true),
+            _ => self
+                .floating_enabled
+                .get(&workspace)
+                .copied()
+                .unwrap_or(false),
+        }
+    }
+
     pub fn floating_position(&self, which: FloatingWindow) -> Option<(i32, i32)> {
         match which {
             FloatingWindow::Support => self.floating_pos,

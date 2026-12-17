@@ -28,8 +28,8 @@ from the Android and iOS apps are in the registry and in none of those, and
 no page shows a phone's cell. The macOS share extension and the desktop's
 system surfaces are native and are listed.
 
-**Twenty-two records have a story** including the original nine, the
-shared widgets from L4b and the compact chat composition. A record
+**Twenty-six records have a story** including the original nine, the
+shared widgets from L4b, small chat, the thread row and floating chat. A record
 with a story names the symbol the
 story drives as a `Recipe`: its typed styles, the inputs the properties
 column offers, and the option sets the symbol takes. Its Windows cell is
@@ -62,6 +62,7 @@ column offers, and the option sets the symbol takes. Its Windows cell is
 | `C-DATE-GRID/available` | Date grid | `koru_ui::date_grid::Calendar::elements` with two separated months |
 | `C-AI-SMALL-CHAT/chat` | Small chat | `koru_ai_ui::small_chat::KoruSmallChat::paint` with desktop or page controls and an optional approval |
 | `C-CHAT-THREAD-ROW/rows` | Thread row | `koru_chats_ui::inbox::ThreadRow::element` with six states, narrow and wide |
+| `C-CHAT-BUBBLE/icon` | Floating chat | `koru_chats_ui::bubble::Bubble::element` in five states, press to open and close |
 
 The text input's story drives three of `InputStyle`'s four constructors;
 `bare` draws no box and waits for a story of its own, as do `invalid` and the
@@ -249,14 +250,14 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 406 |
-| domain crate lib.rs modules | 307 |
-| domain crate lib.rs public modules | 131 |
+| domain crate source files | 409 |
+| domain crate lib.rs modules | 309 |
+| domain crate lib.rs public modules | 133 |
 | domain crate modules excluded | 102 |
 | app crates baselined | 5 |
-| app source files | 418 |
+| app source files | 420 |
 | app files baselined | 24 |
-| app modules classified | 320 |
+| app modules classified | 321 |
 | app modules excluded | 177 |
 | records: app crates | 68 |
 | native files: Android | 30 |
@@ -266,38 +267,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 342 |
+| records | 343 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 191 |
-| records: domain crates | 118 |
+| records: application compositions | 192 |
+| records: domain crates | 119 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 61 |
+| kind: domain composition | 62 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2523 |
-| symbols with typed recipes | 26 |
+| symbols | 2535 |
+| symbols with typed recipes | 27 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
-| disposition: story exists | 25 |
+| disposition: story exists | 26 |
 | disposition: no story yet | 195 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
-| symbol story: available | 25 |
-| symbol story: no story yet | 454 |
-| symbol story: nonvisual | 1746 |
+| symbol story: available | 26 |
+| symbol story: no story yet | 456 |
+| symbol story: nonvisual | 1753 |
 | symbol story: platform-only | 134 |
-| symbol story: boundary | 164 |
+| symbol story: boundary | 166 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2471 |
+| A2UI: not supported | 2483 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -306,11 +307,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 25 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 293 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 293 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 200 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 216 | 37 | 6 | 1 |
+| Windows | 26 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 294 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 294 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 201 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 217 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -456,7 +457,7 @@ being private.
 | `koru-appearance-ui` | 1 | 0 | 0 | 1 | 13 | `EmojiColorPanel` | 1 no story yet |
 | `koru-artifacts-ui` | 12 | 9 | 3 | 2 | 40 | — | 2 no story yet |
 | `koru-canvas-ui` | 11 | 10 | 1 | 3 | 31 | — | 1 no story yet, 1 nonvisual, 1 boundary |
-| `koru-chats-ui` | 11 | 10 | 4 | 4 | 45 | — | 1 story, 2 no story yet, 1 nonvisual |
+| `koru-chats-ui` | 12 | 11 | 4 | 5 | 52 | — | 2 stories, 2 no story yet, 1 nonvisual |
 | `koru-runs-ui` | 11 | 10 | 3 | 2 | 47 | — | 1 no story yet, 1 nonvisual |
 | `koru-search-ui` | 12 | 11 | 6 | 3 | 54 | `SearchModal` | 2 no story yet, 1 nonvisual |
 | `koru-settings-ui` | 9 | 8 | 2 | 1 | 40 | — | 1 no story yet |
@@ -485,7 +486,7 @@ cannot collide with another crate's):
 - `koru-canvas-ui`: `C-CANVAS-SURFACE`*, `H-CANVAS-CAMERA`*,
   `C-CANVAS-OBJECTS`* (a boundary: the cards, images, workflow nodes and
   arrows the surface draws as its own content).
-- `koru-chats-ui`: `C-CHATS-LIST`*, `C-CHAT-INBOX`*, `C-CHAT-THREAD-ROW`*, `H-CHAT-STATUS`*.
+- `koru-chats-ui`: `C-CHATS-LIST`*, `C-CHAT-INBOX`*, `C-CHAT-THREAD-ROW`*, `C-CHAT-BUBBLE`*, `H-CHAT-STATUS`*.
 - `koru-runs-ui`: `C-RUNS-SURFACE`*, `H-RUN-SUMMARY`*.
 - `koru-search-ui`: `C-SEARCH-MODAL` (COMPONENTS.md's ID, family
   `C-OVERLAY`), `C-SEARCH-SURFACE`*, `H-ENTITY-SEARCH`*.
@@ -2257,6 +2258,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-CANVAS-SURFACE` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full): a canvas block is drawn as its stored picture |
 | `H-CANVAS-CAMERA` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-CANVAS-OBJECTS` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full): a canvas block is drawn as its stored picture |
+| `C-CHAT-BUBBLE` | unavailable | unavailable | Windows passive chat window, no mobile host |
 | `C-CHATS-LIST` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `H-CHAT-STATUS` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-DOCUMENT-EDITOR` | native partial | native partial | C-ANDROID-DOCUMENT-VIEWER with C-ANDROID-RICH-EDITOR (text editing only); C-IOS-DOCUMENT-VIEW with C-IOS-RICH-TEXT (reading; its edits are refused) |

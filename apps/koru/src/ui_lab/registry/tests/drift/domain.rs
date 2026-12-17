@@ -385,6 +385,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-canvas-ui/src/words.rs"),
     ),
     (
+        "crates/koru-chats-ui/src/bubble.rs",
+        include_str!("../../../../../../../crates/koru-chats-ui/src/bubble.rs"),
+    ),
+    (
         "crates/koru-chats-ui/src/draw.rs",
         include_str!("../../../../../../../crates/koru-chats-ui/src/draw.rs"),
     ),
@@ -1414,6 +1418,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-workspace-host/src/app/trash.rs"),
     ),
     (
+        "crates/koru-workspace-host/src/app/workspace_float.rs",
+        include_str!("../../../../../../../crates/koru-workspace-host/src/app/workspace_float.rs"),
+    ),
+    (
         "crates/koru-workspace-host/src/app/zoom.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/app/zoom.rs"),
     ),
@@ -1464,6 +1472,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-workspace-host/src/formats.rs",
         include_str!("../../../../../../../crates/koru-workspace-host/src/formats.rs"),
+    ),
+    (
+        "crates/koru-workspace-host/src/hover_label.rs",
+        include_str!("../../../../../../../crates/koru-workspace-host/src/hover_label.rs"),
     ),
     (
         "crates/koru-workspace-host/src/image_import.rs",
@@ -1934,6 +1946,7 @@ pub(super) const CRATES: &[Crate] = &[
         lib: "crates/koru-chats-ui/src/lib.rs",
         root: &["C-CHATS-LIST"],
         modules: &[
+            ("bubble", Module::Records(&["C-CHAT-BUBBLE"])),
             ("draw", Module::Records(&["C-CHATS-LIST"])),
             (
                 "gateway",
@@ -2688,6 +2701,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "data: the dictation preferences held as process globals over Settings",
                 ),
             ),
+            ("hover_label", Module::Records(&["C-SYSTEM-MENUS"])),
         ],
     },
 ];

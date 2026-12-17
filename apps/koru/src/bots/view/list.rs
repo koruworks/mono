@@ -725,6 +725,25 @@ impl BotView {
         self.conversations.owe_read();
     }
 
+    /// Single-column companion: keep the same directory, authorization and
+    /// command receipts as the full tab without polling an unseen transcript.
+    /// A rename may have its own reply to drain on the ordinary AI client.
+    pub(crate) fn directory_pass(&mut self, root: Option<std::path::PathBuf>) -> bool {
+        if !self.started_link {
+            self.started_link = true;
+            self.link = super::BotsLink::start(root);
+        }
+        let mut changed = !self.asked && !self.in_flight && self.ask();
+        changed |= self.poll();
+        if let Some(v) = self.conversation.as_mut() {
+            changed |= v.drain_queued_updates();
+            if v.take_chat_list_changed() {
+                self.conversations.owe_read();
+            }
+        }
+        changed | (!self.facts.as_ref().is_some_and(|f| f.trashed) && self.list_pass())
+    }
+
     pub(crate) fn thread_list(&mut self) -> &mut super::conversations::Conversations {
         &mut self.conversations
     }

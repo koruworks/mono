@@ -33,6 +33,7 @@ mod ai_chat_view;
 mod app_menu;
 mod bots;
 mod bots_hub;
+mod bubble;
 mod build_stamp;
 mod canvas_view;
 mod chat_diagrams;
@@ -169,6 +170,27 @@ impl Host for Manager {
             self.agent.update_feed(),
             session,
         ))))
+    }
+
+    fn workspace_float(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        profile: koru_core::ProfileId,
+        companion: bool,
+    ) -> Option<ManagerView> {
+        if !bots::shown() || !koru_window::non_activating::is_supported() {
+            return None;
+        }
+        let scope = bots_hub::Scope {
+            owner: self.agent.account_state().active_scope,
+            profile: profile.as_uuid(),
+            workspace: koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid()),
+        };
+        Some(if companion {
+            ManagerView::Chats(Box::new(mainview::chats_window::Chats::compact(scope)))
+        } else {
+            ManagerView::Bubble(Box::new(bubble::Bubble::new(scope)))
+        })
     }
 
     fn open_fab(&mut self, _ws: &WorkspaceDoc) -> Option<ManagerView> {

@@ -478,3 +478,247 @@ fn a_picker_and_the_import_receipt_stay_with_the_original_composer() {
     assert!(!view.ai_computer_path_chosen(path));
     assert!(!view.ai_workspace_file_imported(op, Ok(koru_core::DocumentId::new())));
 }
+
+fn compact_fixture() -> (Workspace, Chats, RosterBot) {
+    let (_, w, peer, row) = launch();
+    let mut view = Chats::compact(peer.scope.unwrap());
+    view.roster = peer.roster;
+    view.set_window_focused(true);
+    view.seat_accessibility(WindowSlot::from_raw(17), ViewSlot::from_raw(8));
+    (w, view, row)
+}
+
+#[test]
+fn compact_list_stays_pinned_opens_needs_you_and_retires_the_toolbar() {
+    let _theme = crate::tests::lock_theme();
+    use compact::Button;
+    use koru_workspace_host::FloatCommand;
+    let (mut w, mut v, _) = compact_fixture();
+    assert!(v.floating_companion());
+    assert!(v.on_list());
+    assert_eq!(v.window_family(), None);
+    for (width, height) in [(320., 360.), (400., 614.)] {
+        v.set_viewport(width, height);
+        render(&mut v, &w);
+        assert_eq!(v.list.w, width);
+        assert!(v.body_view().is_none());
+        assert_eq!(v.body.w, 0.);
+        assert!(v.chrome.as_ref().unwrap().1.diagnostics.is_empty());
+        for &b in v.buttons() {
+            let rect = v.button_bounds(b).unwrap();
+            assert!(rect.x >= 0. && rect.x + rect.w <= width && rect.y + rect.h <= v.list.y);
+        }
+    }
+    assert_eq!(v.roster.waiting_count(), Some(4));
+    assert!(v.roster.press_key(roster::inbox::UNREAD));
+    render(&mut v, &w);
+    assert!(v.roster.keyboard_stops().contains(&roster::ALL_THREADS));
+    assert!(v.key(
+        &mut w.ws,
+        &Key::Named(NamedKey::F6),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(v.compact_focus, Some(Button::Create));
+    let former = v.accessibility_focus(v.slot).unwrap();
+    assert!(v.nodes(v.slot).iter().any(|n| n.occurrence == former));
+    assert!(v.roster.press_key(roster::ALL_THREADS));
+    assert!(v.requests());
+    render(&mut v, &w);
+    assert!(v.in_queue && v.active.is_none() && v.body_view().is_some());
+    assert_eq!(v.list.w, 0.);
+    assert!(!v.perform(former, accesskit::Action::Click, None));
+    assert!(v.key(
+        &mut w.ws,
+        &Key::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty()
+    ));
+    assert!(v.on_list());
+    assert!(!v.perform(former, accesskit::Action::Click, None));
+    assert!(v.compact_action(Button::Open));
+    assert!(v.take_wants_new_window().unwrap().is::<Open>());
+    assert!(v.compact_action(Button::Dock));
+    assert_eq!(v.take_float_command(), Some(FloatCommand::Dock));
+    assert!(v.compact_action(Button::Close));
+    assert_eq!(v.take_float_command(), Some(FloatCommand::CloseCompanion));
+}
+
+#[test]
+fn compact_back_expands_main_and_three_and_surfaces_a_reply_beyond_the_three() {
+    let _theme = crate::tests::lock_theme();
+    let (mut w, mut v, row) = compact_fixture();
+    let mut bot = crate::bots::tests::bot(row.id, row.home, &row.name, false);
+    bot.main_chat = row.main_chat;
+    assert!(v.open(row.clone(), row.main_chat));
+    render(&mut v, &w);
+    type_words(&mut v, &mut w, "retained");
+    let back = v
+        .small()
+        .unwrap()
+        .view
+        .controls()
+        .into_iter()
+        .find(|(_, label, _, _)| label == t(crate::format::lang(), Words::Back))
+        .unwrap()
+        .0;
+    assert!(
+        v.small_mut()
+            .unwrap()
+            .view
+            .accessible_action(back, accesskit::Action::Click)
+    );
+    assert!(v.requests() && v.on_list());
+    let ids = [
+        row.main_chat,
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+    ];
+    let assigned = ids[4];
+    let rows = |v: &Chats| {
+        v.roster
+            .thread_keys()
+            .into_iter()
+            .filter(|k| k.part == "thread-open")
+            .collect::<Vec<_>>()
+    };
+    let action = |v: &mut Chats, part: &str| {
+        let k = v
+            .roster
+            .thread_keys()
+            .into_iter()
+            .find(|k| k.part == part)
+            .unwrap();
+        assert!(v.roster.press_key(k));
+    };
+    for position in [1, 2] {
+        let lane = v.lane.as_mut().unwrap();
+        v.roster.compact_threads_fixture(lane, &bot, &ids, position);
+        assert_eq!(
+            crate::mainview::thread_unread(&lane.thread_list().activity[&assigned], false),
+            position == 2
+        );
+        render(&mut v, &w);
+        assert_eq!(rows(&v).len(), 4);
+    }
+    action(&mut v, "thread-all");
+    assert_eq!(rows(&v).len(), 5);
+    for part in [
+        "thread-search",
+        "thread-filter-all",
+        "thread-assigned",
+        "thread-routines",
+        "thread-back",
+    ] {
+        assert!(
+            v.roster.thread_keys().iter().any(|k| k.part == part),
+            "{part}"
+        );
+    }
+    let last = rows(&v)[4];
+    assert!(v.roster.press_key(last));
+    assert!(v.requests());
+    assert_eq!(v.active, Some(assigned));
+    render(&mut v, &w);
+    assert!(
+        v.small()
+            .unwrap()
+            .view
+            .controls()
+            .iter()
+            .any(|(_, s, _, _)| s.contains("Current page title"))
+    );
+    assert!(v.back_to_list());
+    action(&mut v, "thread-back");
+    assert_eq!(rows(&v).len(), 4);
+    assert!(v.open(row.clone(), row.main_chat));
+    assert_eq!(
+        v.small()
+            .unwrap()
+            .view
+            .surface()
+            .composer_text_for_host_test(),
+        "retained"
+    );
+    assert!(v.bind(Some(Scope {
+        workspace: koru_store_core::ids::WorkspaceId::new(),
+        ..v.scope.unwrap()
+    })));
+    assert!(v.on_list() && v.lane.is_none() && v.roster.thread_keys().is_empty());
+}
+
+#[test]
+fn compact_card_and_chat_escape_separately_with_a_draft_and_old_controls_retire() {
+    let _theme = crate::tests::lock_theme();
+    let (mut w, mut v, row) = compact_fixture();
+    assert!(v.open(row.clone(), row.main_chat));
+    render(&mut v, &w);
+    type_words(&mut v, &mut w, "remain");
+    let id = koru_ai_core::bots::queue::CardId::Question(uuid::Uuid::new_v4());
+    let s = v.small_mut().unwrap();
+    assert_eq!(s.view.surface().shown_chat_id(), Some(row.main_chat));
+    assert!(s.view.attach(row.main_chat, id));
+    render(&mut v, &w);
+    assert!(v.active_chat().is_none());
+    let retired = v
+        .nodes(v.slot)
+        .into_iter()
+        .find(|n| n.label.as_deref() == Some(t(crate::format::lang(), Words::Back)))
+        .unwrap()
+        .occurrence;
+    assert!(v.key(
+        &mut w.ws,
+        &Key::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty()
+    ));
+    render(&mut v, &w);
+    assert!(!v.perform(retired, accesskit::Action::Click, None));
+    assert_eq!(
+        v.active_chat().unwrap().composer_text_for_host_test(),
+        "remain"
+    );
+    assert!(v.take_float_command().is_none());
+    assert!(v.key(
+        &mut w.ws,
+        &Key::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(
+        v.take_float_command(),
+        Some(koru_workspace_host::FloatCommand::CloseCompanion)
+    );
+}
+
+#[test]
+fn rail_exposes_float_only_on_passive_hosts_and_refuses_stale_actions() {
+    let (mut main, _) = container();
+    use koru_workspace_host::FloatCommand;
+    let open = MenuAction::FloatChat(Words::FloatChatOpen);
+    let focus = MenuAction::FloatChat(Words::FloatChatFocus);
+    let dock = MenuAction::FloatChat(Words::FloatChatOn);
+    let supported = koru_window::non_activating::is_supported();
+    assert_eq!(main.window_commands().contains(&open), supported);
+    assert_eq!(main.choose_bot_roster_action(None, open), supported);
+    assert_eq!(
+        main.take_float_command(),
+        supported.then_some(FloatCommand::Show)
+    );
+    assert!(main.sync_workspace_float(true, false, false));
+    assert!(!main.choose_bot_roster_action(None, open));
+    assert_eq!(main.choose_bot_roster_action(None, focus), supported);
+    assert_eq!(
+        main.take_float_command(),
+        supported.then_some(FloatCommand::Focus)
+    );
+    assert_eq!(main.choose_bot_roster_action(None, dock), supported);
+    assert_eq!(
+        main.take_float_command(),
+        supported.then_some(FloatCommand::Dock)
+    );
+    assert!(main.sync_workspace_float(false, false, false));
+    assert!(!main.choose_bot_roster_action(None, dock));
+}

@@ -83,7 +83,7 @@ mod canvas;
 mod canvas_chain;
 mod canvas_runs;
 pub(crate) mod chat_requests;
-mod chat_status;
+pub(crate) mod chat_status;
 pub(crate) mod chats_window;
 pub(crate) use chat_status::thread_unread;
 mod chrome_debug;
@@ -5309,6 +5309,9 @@ impl MainView {
                     .bots()
                     .row(*bot)
                     .is_some_and(|b| self.explore.bots().visible_bot(b)),
+                (None, action @ MenuAction::FloatChat(_)) => {
+                    self.current_workspace().is_some() && self.window_commands().contains(&action)
+                }
                 (None, MenuAction::ChatsWindow) => {
                     self.current_workspace().is_some() && crate::bots::shown()
                 }
@@ -13682,7 +13685,7 @@ impl View for MainView {
         {
             return self.open_subject_menu_hung(
                 MenuSubject::BotRoster { bot: None },
-                vec![MenuAction::ChatsWindow],
+                self.window_commands(),
                 (x, y),
                 MenuAnchor::Cursor,
             );
@@ -17281,6 +17284,20 @@ impl View for MainView {
     }
 
     /// Another window, and what it opens on.
+    fn take_float_command(&mut self) -> Option<koru_workspace_host::FloatCommand> {
+        self.launched
+            .float_request
+            .take()
+            .filter(|(id, _)| Some(*id) == self.current_workspace())
+            .map(|(_, cmd)| cmd)
+    }
+    fn sync_workspace_float(&mut self, enabled: bool, _: bool, _: bool) -> bool {
+        if self.launched.floating == enabled {
+            return false;
+        }
+        self.launched.floating = enabled;
+        true
+    }
     fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
         if let Some(open) = self.launched.chats.take() {
             return Some(Box::new(open));

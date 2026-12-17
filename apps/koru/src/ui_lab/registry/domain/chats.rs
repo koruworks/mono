@@ -56,6 +56,39 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_chats_ui::text::who_answered"),
         ],
     ),
+    // A native host supplies the same logical shape to the operating system.
+    storied(
+        record(
+            "C-CHAT-BUBBLE",
+            "Bubble",
+            Key::FloatChatOn,
+            Key::FloatChatOpen,
+            Family::Compositions,
+            Kind::DomainComposition,
+            None,
+            &[],
+            source(
+                OWNER,
+                "koru_chats_ui::bubble",
+                "crates/koru-chats-ui/src/bubble.rs",
+            ),
+            DESKTOP_NOT_ON_PHONES,
+            &[
+                support("koru_chats_ui::bubble::SIZE"),
+                support("koru_chats_ui::bubble::RADIUS"),
+                support("koru_chats_ui::bubble::Shape"),
+                support("koru_chats_ui::bubble::Shape::contains"),
+                support("koru_chats_ui::bubble::Bubble"),
+                support("koru_chats_ui::bubble::Bubble::shape"),
+            ],
+        ),
+        &[staged(
+            "koru_chats_ui::bubble::Bubble::element",
+            &[Control::Style, Control::Selected],
+            &[],
+            FLOATING_STORY,
+        )],
+    ),
     // Construction: pure. Hosts supply the participant and read snapshots.
     record(
         "C-CHAT-INBOX",

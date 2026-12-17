@@ -114,6 +114,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/bots_hub/worker.rs"),
     ),
     (
+        "apps/koru/src/bubble.rs",
+        include_str!("../../../../../../../apps/koru/src/bubble.rs"),
+    ),
+    (
         "apps/koru/src/build_stamp.rs",
         include_str!("../../../../../../../apps/koru/src/build_stamp.rs"),
     ),
@@ -364,6 +368,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/chats_window/accessibility.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/chats_window/accessibility.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/compact.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/compact.rs"),
     ),
     (
         "apps/koru/src/mainview/chats_window/interaction.rs",
@@ -1915,6 +1923,7 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: one process reader for Bot summaries and marks, draws nothing",
                 ),
             ),
+            ("bubble", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "build_stamp",
                 Module::Excluded("data: the build's branch, which the caption's branch chip draws"),

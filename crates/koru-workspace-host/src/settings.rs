@@ -948,6 +948,9 @@ pub struct Settings {
     pub peer_sizes: std::collections::BTreeMap<String, (f32, f32)>,
     /// Profile-local bubble positions, in physical pixels.
     pub floating_places: std::collections::BTreeMap<FloatingWindow, (i32, i32)>,
+    /// Explicit workspace choices override the last choice for new workspaces.
+    pub floating_enabled: std::collections::BTreeMap<WorkspaceId, bool>,
+    pub floating_default: bool,
     /// Inner (client) size in logical pixels.
     pub size: (f32, f32),
     /// Whether the window was maximised. Kept separately from `pos`/`size`,
@@ -1593,6 +1596,8 @@ impl Default for Settings {
             floating_pos: None,
             peer_sizes: Default::default(),
             floating_places: Default::default(),
+            floating_enabled: Default::default(),
+            floating_default: false,
             workspace: None,
             size: DEFAULT_WINDOW_SIZE,
             maximized: false,
@@ -2085,6 +2090,7 @@ impl Settings {
         }
         self.floating_places
             .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
+        self.floating_enabled.retain(|id, _| remaining.contains(id));
         self.sessions.retain(|(id, _, _)| remaining.contains(id));
         self.collapsed.retain(|(id, _)| remaining.contains(id));
         self.collapsed_lists
@@ -2469,6 +2475,15 @@ impl Settings {
             };
             let value = value.trim();
             match key.trim() {
+                "floating_default" => s.floating_default = value == "1",
+                "floating_enabled" => {
+                    if let Some((workspace, on @ ("0" | "1"))) = value.split_once(',')
+                        && let Ok(id) = uuid::Uuid::parse_str(workspace)
+                    {
+                        s.floating_enabled
+                            .insert(WorkspaceId::from_uuid(id), on == "1");
+                    }
+                }
                 "peer_size" => {
                     let mut fields = value.split(',');
                     if let (Some(name), Some(w), Some(h), None) =
@@ -2947,6 +2962,16 @@ impl Settings {
 ",
             );
         }
+        if self.floating_default {
+            out.push_str("floating_default=1\n");
+        }
+        for (id, on) in &self.floating_enabled {
+            out.push_str(&format!(
+                "floating_enabled={},{}\n",
+                id.as_uuid(),
+                u8::from(*on)
+            ));
+        }
         self.write_floating_places(&mut out);
         // When each workspace was last opened here.
         for (workspace, at) in &self.opened {
@@ -3108,6 +3133,23 @@ mod tests {
         assert_eq!(bound.pos, Some((120, 80)));
         assert_eq!(bound.size, (1000.0, 700.0));
         assert!(bound.maximized);
+    }
+
+    #[test]
+    fn floating_follows_new_workspaces_and_remembers_explicit_docking_but_never_a_hide() {
+        use crate::FloatCommand;
+        let (a, b, c) = (WorkspaceId::new(), WorkspaceId::new(), WorkspaceId::new());
+        let mut s = Settings::default();
+        assert!(!s.choose_workspace_float(a, None));
+        assert!(s.choose_workspace_float(a, Some(FloatCommand::Show)));
+        assert!(s.choose_workspace_float(b, None));
+        assert!(!s.choose_workspace_float(b, Some(FloatCommand::Dock)));
+        assert!(s.choose_workspace_float(a, Some(FloatCommand::Focus)));
+        let mut restarted = Settings::from_text(&s.profile_body());
+        assert!(restarted.choose_workspace_float(a, None));
+        assert!(!restarted.choose_workspace_float(b, None));
+        assert!(restarted.choose_workspace_float(c, None));
+        assert!(!s.profile_body().contains("floating_hidden="));
     }
 
     #[test]

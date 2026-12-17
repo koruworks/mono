@@ -117,7 +117,10 @@ impl Chats {
         let Some(chat) = self.active else {
             return false;
         };
-        let bot = self.active_bot().and_then(|v| v.bot());
+        let bot = self
+            .active_bot()
+            .and_then(|v| v.bot())
+            .or_else(|| self.small().filter(|s| !s.room).map(|s| s.bot.id));
         self.show_menu(bot, chat, at, false)
     }
     pub(super) fn menu_requests(&mut self) -> bool {

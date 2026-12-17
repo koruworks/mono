@@ -33,6 +33,13 @@ impl Chats {
             lang: crate::format::lang(),
         }
     }
+    // The same controls recur across chats. Retire their actions every time
+    // the user leaves, including when returning to a cached conversation.
+    fn small_id(&self, id: u64) -> u64 {
+        let mut rev = Revision::new();
+        rev.u64(self.visit).u64(id);
+        rev.finish()
+    }
     pub(super) fn revision(&self) -> u64 {
         let mut r = Revision::new();
         r.f32(self.viewport.0)
@@ -52,7 +59,13 @@ impl Chats {
                 .bool(dialog.focused() == Some(koru_ui::confirm::Outcome::Confirm));
         }
         bots::revise(&self.roster, &mut r);
-        r.bool(self.room_chip);
+        r.bool(self.room_chip)
+            .bool(self.in_queue)
+            .bool(self.compact)
+            .str(self.compact_focus.map_or("", compact::Button::part));
+        if let Some(s) = self.small() {
+            s.view.revise(&mut r);
+        }
         if let Some(room) = self.current_room() {
             r.u64(room.revision).str(&room.title);
         }
@@ -137,7 +150,82 @@ impl Chats {
                 .collect();
         }
         let mut out = Vec::new();
-        if !self.panel.floating {
+        if self.compact && !self.panel.floating {
+            if let Some(s) = self.small() {
+                for (id, label, rect, action) in s.view.controls() {
+                    let target = cx.instance("compact-chat", self.small_id(id), ControlPart::ROOT);
+                    let node = if let Some(text) = s.view.field_value(id) {
+                        SemanticNode::new(target, Role::MultilineTextInput)
+                            .with_value(text)
+                            .with_actions([Action::SetValue, Action::Focus, Action::Click])
+                    } else if action {
+                        SemanticNode::new(target, Role::Button)
+                            .with_actions([Action::Click, Action::Focus])
+                    } else {
+                        SemanticNode::new(target, Role::Heading)
+                    };
+                    out.push(node.with_label(label).with_bounds(rect));
+                }
+                if !s.view.showing_card()
+                    && let Some(body) = s.view.body()
+                {
+                    let mut composer = s.view.surface().composer_box();
+                    composer.x += body.x;
+                    composer.y += body.y;
+                    out.push(
+                        SemanticNode::new(
+                            cx.instance("compact-composer", self.visit, ControlPart::ROOT),
+                            Role::MultilineTextInput,
+                        )
+                        .with_label(t(cx.lang, Words::AiReplyReply))
+                        .with_bounds(composer)
+                        .with_action(Action::Focus),
+                    );
+                }
+            } else {
+                if let Some((_, frame)) = &self.chrome
+                    && let Some(n) = frame.node(el::Key::surface("compact-chat", "heading"))
+                {
+                    out.push(
+                        SemanticNode::new(
+                            cx.surface("compact-chat", ControlPart::new("heading")),
+                            Role::Heading,
+                        )
+                        .with_label(t(
+                            cx.lang,
+                            self.voice.notice.map_or(self.compact_title(), |n| n.0),
+                        ))
+                        .with_bounds(n.rect),
+                    );
+                }
+                for &b in self.buttons() {
+                    if let Some(rect) = self.button_bounds(b) {
+                        out.push(
+                            SemanticNode::new(
+                                cx.instance(
+                                    "compact-button",
+                                    self.visit,
+                                    ControlPart::new(b.part()),
+                                ),
+                                Role::Button,
+                            )
+                            .with_label(t(cx.lang, b.label(self.in_queue)))
+                            .with_bounds(rect)
+                            .with_actions([Action::Focus, Action::Click]),
+                        );
+                    }
+                }
+                if self.on_list() {
+                    out.extend(bots::semantics(
+                        &self.roster,
+                        &self.list_cx(view),
+                        self.list.y,
+                    ));
+                } else if let Some(q) = &self.queue {
+                    out.extend(queue_nodes(&cx, q, self.body));
+                }
+            }
+        } else if !self.panel.floating {
             out.push(
                 SemanticNode::new(
                     cx.surface("chats-window", ControlPart::new("title")),
@@ -199,6 +287,18 @@ impl Chats {
                 m.popup.row_instance(m.popup.hover?),
                 ControlPart::ROOT,
             ));
+        }
+        if let Some(b) = self.compact_focus {
+            return Some(cx.instance("compact-button", self.visit, ControlPart::new(b.part())));
+        }
+        if self.focus == Focus::Chat
+            && let Some(s) = self.small()
+        {
+            if let Some(id) = s.view.focused_id() {
+                return Some(cx.instance("compact-chat", self.small_id(id), ControlPart::ROOT));
+            }
+            return (!s.view.showing_card() && s.view.body().is_some())
+                .then(|| cx.instance("compact-composer", self.visit, ControlPart::ROOT));
         }
         if self.room_chip {
             return Some(cx.instance("room-chip", self.visit, ControlPart::ROOT));
@@ -281,6 +381,56 @@ impl Chats {
         if self.panel.floating {
             return false;
         }
+        if let Some(id) = instance_of(target, "compact-button") {
+            if id != self.visit {
+                return false;
+            }
+            let Some(&b) = self
+                .buttons()
+                .iter()
+                .find(|b| target.part == ControlPart::new(b.part()))
+            else {
+                return false;
+            };
+            return match action {
+                Action::Focus => {
+                    self.compact_focus = Some(b);
+                    true
+                }
+                Action::Click => self.compact_action(b),
+                _ => false,
+            };
+        }
+        if let Some(id) = instance_of(target, "compact-composer") {
+            if id != self.visit || action != Action::Focus {
+                return false;
+            }
+            let Some(s) = self
+                .small_mut()
+                .filter(|s| !s.view.showing_card() && s.view.body().is_some())
+            else {
+                return false;
+            };
+            s.view.focus_composer();
+            self.focus_on(Focus::Chat);
+            return true;
+        }
+        if let Some(id) = instance_of(target, "compact-chat") {
+            let Some((key, _, _, _)) = self.small().and_then(|s| {
+                s.view
+                    .controls()
+                    .into_iter()
+                    .find(|(key, _, _, active)| *active && self.small_id(*key) == id)
+            }) else {
+                return false;
+            };
+            let s = self.small_mut().unwrap();
+            return if let (Action::SetValue, Some(ActionData::Value(text))) = (action, data) {
+                s.view.set_value(key, text)
+            } else {
+                s.view.accessible_action(key, action)
+            };
+        }
         if let Some(id) = instance_of(target, "room-chip") {
             let Some(rect) = self.room_button().filter(|_| id == self.visit) else {
                 return false;
@@ -295,7 +445,7 @@ impl Chats {
             };
         }
         if let Some(id) = instance_of(target, "bot-queue") {
-            if self.active.is_some() {
+            if self.active.is_some() || self.on_list() {
                 return false;
             }
             let Some(page) = &mut self.queue else {
@@ -307,11 +457,15 @@ impl Chats {
                 page.accessible_action(id, action)
             };
             if ok {
+                self.compact_focus = None;
                 self.focus_on(Focus::Chat);
             }
             return ok;
         }
-        if bots::action(&mut self.roster, self.list, target, action).is_some() {
+        if (!self.compact || self.on_list())
+            && bots::action(&mut self.roster, self.list, target, action).is_some()
+        {
+            self.compact_focus = None;
             self.focus_on(Focus::List);
             return true;
         }

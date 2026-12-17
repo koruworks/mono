@@ -26,7 +26,16 @@ const TITLE: el::Key = el::Key::surface("chats-window", "title");
 
 impl Chats {
     fn header(&self) -> Rect {
-        Rect::new(0., 0., self.viewport.0, theme::CAPTION_H)
+        let height = if self.compact {
+            if self.active.is_none() {
+                compact::HEIGHT.value
+            } else {
+                0.
+            }
+        } else {
+            theme::CAPTION_H
+        };
+        Rect::new(0., 0., self.viewport.0, height)
     }
     pub(super) fn room_label(&self) -> Option<(String, String)> {
         let r = self.current_room()?;
@@ -68,6 +77,9 @@ impl Chats {
         self.layout();
     }
     fn shell(&self) -> el::El {
+        if self.compact {
+            return self.compact_shell();
+        }
         let lang = crate::format::lang();
         let title = self.voice.notice.map_or(Words::ChatsTitle, |v| v.0);
         let name = t(lang, title);
@@ -164,8 +176,9 @@ impl Chats {
                 hot: None,
             }),
         );
-        self.list = frame.rect_of("Chats list").unwrap_or(bounds);
-        self.body = frame.rect_of("Chats content").unwrap_or(bounds);
+        let empty = Rect::new(0., 0., 0., 0.);
+        self.list = frame.rect_of("Chats list").unwrap_or(empty);
+        self.body = frame.rect_of("Chats content").unwrap_or(empty);
         let body = self.body;
         if let Some(view) = self.body_view_mut() {
             view.set_viewport(body.w, body.h);
@@ -223,6 +236,15 @@ impl Chats {
     }
 
     fn cycle(&mut self, reverse: bool) -> bool {
+        if self.compact {
+            self.compact_focus = if reverse {
+                self.buttons().last()
+            } else {
+                self.buttons().first()
+            }
+            .copied();
+            return true;
+        }
         if self.panel.floating {
             return true;
         }
@@ -280,8 +302,21 @@ impl Chats {
         if crate::mainview::keys::resolve(key, text, mods)
             == Some(crate::mainview::keys::Chord::CloseTab)
         {
+            if self.compact {
+                return self.close_compact();
+            }
             self.outgoing = Some(WindowRequest::Close);
             return true;
+        }
+        if self.compact {
+            if self.compact_key(key, mods) {
+                return true;
+            }
+            if self.small().is_some() && self.focus == Focus::Chat {
+                return self
+                    .body_view_mut()
+                    .is_some_and(|v| v.key(ws, key, text, mods));
+            }
         }
         if matches!(key, Key::Named(NamedKey::F6)) {
             return self.cycle(mods.shift_key());
@@ -317,6 +352,9 @@ impl Chats {
                     return self.cycle(mods.shift_key());
                 }
                 if escape {
+                    if self.compact {
+                        return self.close_compact();
+                    }
                     self.focus_on(Focus::Chat);
                     return true;
                 }
@@ -344,6 +382,9 @@ impl Chats {
                 {
                     return true;
                 }
+                if escape && self.in_queue {
+                    return self.back_to_list();
+                }
                 if escape && self.section.is_some() {
                     return self.pane_action(library::Action::Escape);
                 }
@@ -367,10 +408,22 @@ impl Chats {
 
 impl View for Chats {
     fn window_family(&self) -> Option<&'static str> {
-        Some("chats")
+        (!self.compact).then_some("chats")
+    }
+    fn floating_companion(&self) -> bool {
+        self.compact
     }
     fn preferred_window_size(&self) -> Option<((f32, f32), (f32, f32))> {
+        if self.compact {
+            return Some(((400., 614.), (320., 360.)));
+        }
         Some(((1280., 760.), (720., 440.)))
+    }
+    fn take_wants_new_window(&mut self) -> Option<Box<dyn Any>> {
+        Some(Box::new(self.pop_out.take()?))
+    }
+    fn take_float_command(&mut self) -> Option<koru_workspace_host::FloatCommand> {
+        self.compact_command.take()
     }
     fn take_window_request(&mut self) -> Option<WindowRequest> {
         self.outgoing.take()
@@ -482,6 +535,7 @@ impl View for Chats {
         if self.focus != Focus::Chat
             || self.menu.is_some()
             || self.voice.consent.is_some()
+            || self.compact_focus.is_some()
             || self.room_chip
         {
             return None;
@@ -509,11 +563,26 @@ impl View for Chats {
             let i = menu.popup.item_at(self.viewport, x, y);
             return self.choose(i);
         }
+        if self.compact {
+            self.compact_focus = None;
+            if let Some(b) = self
+                .buttons()
+                .iter()
+                .copied()
+                .find(|&b| self.button_bounds(b).is_some_and(|r| r.contains(x, y)))
+            {
+                return self.compact_action(b);
+            }
+            if self.active.is_none() && self.header().contains(x, y) {
+                self.outgoing = Some(WindowRequest::Drag);
+                return true;
+            }
+        }
         if self.room_button().is_some_and(|r| r.contains(x, y)) {
             self.focus_chip();
             return self.current_menu((x, y));
         }
-        if self.header().contains(x, y) {
+        if !self.compact && self.header().contains(x, y) {
             return self.caption_press(x, y);
         }
         let zone = self.region(x, y);
@@ -592,7 +661,10 @@ impl View for Chats {
         if self.voice.consent.is_some() {
             return true;
         }
-        if self.header().contains(x, y) && caption::direct_hit(self.header(), x, y).is_none() {
+        if !self.compact
+            && self.header().contains(x, y)
+            && caption::direct_hit(self.header(), x, y).is_none()
+        {
             self.outgoing = Some(WindowRequest::ToggleMaximise);
             return true;
         }
@@ -681,24 +753,40 @@ impl View for Chats {
     ) {
         let bounds = scene::rect(0., 0., self.viewport.0, self.viewport.1);
         let _scope = koru_draw::inspect::scope("Chats window", "container", root, bounds, |_| {});
-        scene::fill(scene, root, theme::p().canvas, &bounds);
+        if self.compact {
+            scene::floating_panel(
+                scene,
+                root,
+                0.,
+                0.,
+                self.viewport.0,
+                self.viewport.1,
+                &scene::Panel::popover(theme::NAV_PAD),
+            );
+        } else {
+            scene::fill(scene, root, theme::p().canvas, &bounds);
+        }
         let header = self.header();
         if let Some((tree, frame)) = &self.chrome {
             frame.paint(tree, scene, root, &mut self.engine);
         }
-        caption::draw_direct_controls(
-            scene,
-            root,
-            &mut self.engine,
-            header,
-            caption::State {
-                hovered: caption::direct_hit(header, pointer.0, pointer.1),
-                maximized: self.maximized,
-                menu: caption::MenuVisual::Static,
-            },
-        );
+        if self.compact {
+            self.draw_buttons(scene, root);
+        } else {
+            caption::draw_direct_controls(
+                scene,
+                root,
+                &mut self.engine,
+                header,
+                caption::State {
+                    hovered: caption::direct_hit(header, pointer.0, pointer.1),
+                    maximized: self.maximized,
+                    menu: caption::MenuVisual::Static,
+                },
+            );
+        }
         let list = self.list;
-        {
+        if list.w > 0. {
             let bounds = scene::rect(list.x, list.y, list.w, list.h);
             let _list =
                 koru_draw::inspect::scope("Chats sidebar", "navigation", root, bounds, |_| {});
@@ -707,7 +795,10 @@ impl View for Chats {
                 .draw(scene, root, &mut self.engine, list, list.y);
         }
         let r = self.body;
-        let caret = caret && self.focus == Focus::Chat && self.menu.is_none();
+        let caret = caret
+            && self.focus == Focus::Chat
+            && self.menu.is_none()
+            && self.compact_focus.is_none();
         if let Some(body) = self.body_view_mut() {
             let bounds = scene::rect(r.x, r.y, r.w, r.h);
             let _body =
@@ -821,7 +912,7 @@ impl View for Chats {
         self.active
             .and_then(|id| self.visits.get(&id))
             .and_then(Visit::conversation)
-            .is_some_and(|v| v.dictation_surface().microphone_meter_wanted())
+            .is_some_and(|v| v.microphone_meter_wanted())
     }
     fn voice_meter_level(&mut self, level: u8) -> bool {
         self.active_chat()
@@ -900,6 +991,9 @@ impl View for Chats {
     }
 
     fn window_command_bounds(&self) -> CaptionGeometry {
+        if self.compact {
+            return Default::default();
+        }
         let [minimize, maximize, close] = caption::direct_controls(self.header()).map(|c| c.rect);
         CaptionGeometry {
             minimize: Some(minimize),

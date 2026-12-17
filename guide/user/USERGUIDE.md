@@ -7229,6 +7229,33 @@ words. Switching workspaces changes the list and clears the search and
 filters. Return to the original workspace and select the conversation
 to resume your draft while the window is open.
 
+#### Keep Chats above other apps on Windows
+
+Right-click **Bots** on the rail and choose **Open as floating chat**.
+Drag the bubble to move it. Hover to check the workspace and how many
+cards are waiting. The number includes low-priority results and pauses
+in Rooms without a lead. Click to open Chats or close its small window.
+You can also choose **Focus floating chat** on the rail.
+
+**All threads** stays at the top even with **Only unread** on. Open it
+to start at **Needs you**. Reading a conversation leaves its cards
+waiting. Go back from a Bot’s chat to see its main chat and up to three
+more threads. Open the full list under that Bot to search older threads.
+Use F6 to reach the window controls, then Tab and Enter to choose one.
+Escape dismisses an open menu or card before leaving the chat.
+
+Switching workspaces takes the small window back to the list. Koru
+remembers where you placed the bubble in each workspace. Right-click
+the bubble and choose **Dock back to rail** to turn it off there.
+**Hide until a new card or reply** takes it off the screen temporarily.
+It comes back when a card or reply arrives, even in another thread of
+a Bot. It also comes back if Koru cannot finish checking for changes.
+On the next launch the bubble is visible again.
+
+With a notification area, Ctrl-click the main window’s close button to
+hide that window while you keep using the bubble. Closing the last
+ordinary window exits Koru even when the bubble is still on screen.
+
 #### Review what needs you
 
 Choose **All threads** at the top of Chats. The number beside **Needs you**

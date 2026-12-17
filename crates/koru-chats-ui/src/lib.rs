@@ -74,6 +74,7 @@ pub use koru_ai_core::Chat;
 use koru_ai_wire::{AgentProviderView, Failure};
 use koru_i18n::Lang;
 
+pub mod bubble;
 mod draw;
 mod gateway;
 pub mod inbox;
