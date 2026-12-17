@@ -43,6 +43,7 @@ enum ActorCommand {
         crate::authority::Secret,
         Uuid,
         crate::authority::Descriptor,
+        Option<super::MemoryRead>,
         mpsc::SyncSender<Reply>,
     ),
     WakeBot(uuid::Uuid, mpsc::SyncSender<Reply>),
@@ -315,7 +316,13 @@ pub(super) fn serve(
             ActorCommand::SessionCatalog(secret, reply) => {
                 let result = database
                     .boundary_catalog_grant(&secret)
-                    .map(|grant| Reply::Catalog(CatalogGrant(grant)))
+                    .map(|(grant, global)| {
+                        if global {
+                            Reply::GlobalCatalog(CatalogGrant(grant))
+                        } else {
+                            Reply::Catalog(CatalogGrant(grant))
+                        }
+                    })
                     .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
@@ -333,30 +340,15 @@ pub(super) fn serve(
                     .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
-            ActorCommand::ResolveBotMemory(secret, binding, descriptor, reply) => {
-                let result = database
-                    .resolve_descriptor(&secret, binding, &descriptor)
-                    .and_then(|resolution| {
-                        let raw_memory: Option<String> = database
-                            .connection
-                            .query_row(
-                                "SELECT memory_page FROM bots WHERE id=?1 AND lifecycle='active'",
-                                [resolution.bot.to_string()],
-                                |row| row.get(0),
-                            )
-                            .map_err(|_| Error::NotAllowed)?;
-                        let memory_page = raw_memory
-                            .map(|id| Uuid::parse_str(&id).map_err(|_| Error::StorageUnavailable))
-                            .transpose()?;
-                        let seen_lists =
-                            crate::seen::bot_lists(&database.connection, resolution.bot)?;
-                        Ok(Reply::BotMemory {
-                            resolution,
-                            memory_page,
-                            seen_lists,
-                        })
-                    })
-                    .unwrap_or_else(Reply::Refused);
+            ActorCommand::ResolveBotMemory(secret, binding, descriptor, selection, reply) => {
+                let result = crate::own_tools::memory(
+                    &mut database,
+                    &secret,
+                    binding,
+                    &descriptor,
+                    selection,
+                )
+                .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
             ActorCommand::Hello(reply) => {
@@ -553,11 +545,12 @@ fn exchange(
                 secret,
                 binding,
                 descriptor,
+                selection,
             } => {
                 let (reply, answer) = mpsc::sync_channel(1);
                 if actor
                     .try_send(ActorCommand::ResolveBotMemory(
-                        secret, binding, descriptor, reply,
+                        secret, binding, descriptor, selection, reply,
                     ))
                     .is_err()
                 {

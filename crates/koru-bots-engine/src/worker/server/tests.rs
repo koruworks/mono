@@ -132,3 +132,28 @@ fn failed_worker_report_can_be_retried_without_losing_its_incarnation() {
     record_worker_event(&mut db, &ended).unwrap();
     assert_eq!(db.status().unwrap().awake_bots, 0);
 }
+
+#[test]
+fn old_memory_and_catalog_messages_never_grant_a_profile() {
+    let call =
+        crate::authority::Call::parse(Uuid::new_v4(), "read_bot_memory".into(), b"{}").unwrap();
+    let normal = serde_json::json!({"resolve_bot_memory":{"secret":"ab".repeat(32),"binding":Uuid::new_v4(),"descriptor":call.descriptor()}});
+    let command: Command = serde_json::from_value(normal.clone()).unwrap();
+    assert!(matches!(
+        &command,
+        Command::ResolveBotMemory {
+            selection: None,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(&command).unwrap(), normal);
+    for key in ["Catalog", "GlobalCatalog"] {
+        let encoded = serde_json::json!({(key):{"example":true}});
+        let reply: Reply = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(
+            matches!(&reply, Reply::GlobalCatalog(_)),
+            key == "GlobalCatalog"
+        );
+        assert_eq!(serde_json::to_value(reply).unwrap(), encoded);
+    }
+}

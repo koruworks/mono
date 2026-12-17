@@ -4,6 +4,7 @@
 use super::*;
 use crate::reach::{Access, Launch, Reach, Task};
 use person::ProfileWorkspaces;
+mod reads;
 
 fn profile(a: Uuid, b: Uuid) -> ProfileWorkspaces {
     ProfileWorkspaces {
@@ -116,6 +117,23 @@ fn assignment_and_conversation_reads_obey_the_live_task() {
                 .unwrap();
         crate::own_tools::execute_scoped(&mut f.db, &secret, binding.id, &call, 12, Some(proof))
     };
+    for (name, args) in [
+        ("list_waiting_cards", json!({})),
+        ("list_seen", json!({"bot_id":scout})),
+        ("list_routines", json!({"bot_id":scout})),
+        ("list_conversations", json!({"bot_id":scout})),
+        (
+            "read_conversation",
+            json!({"bot_id":scout,"conversation":room}),
+        ),
+        ("list_bots", json!({"workspace_id":b})),
+    ] {
+        assert_eq!(
+            invoke(name, args, &p).err(),
+            Some(Error::NotAllowed),
+            "{name}"
+        );
+    }
     let list = invoke("list_conversations", json!({}), &p).unwrap();
     let list = list["items"].as_array().unwrap();
     assert_eq!(list.len(), 2);

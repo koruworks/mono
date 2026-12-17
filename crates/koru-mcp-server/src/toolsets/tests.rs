@@ -173,8 +173,16 @@ fn each_toolset_is_within_its_budget() {
 /// native writes), measured per group and held under `BOT_DEFAULT_BUDGET`.
 #[test]
 fn bot_default_catalog_is_within_its_budget() {
-    let mut tools = crate::native::native_tool_catalog();
-    assert_eq!(tools.len(), 43);
+    measure_bot_catalog(crate::native::native_tool_catalog(), 43);
+}
+
+#[test]
+fn bot_global_catalog_is_measured_separately() {
+    measure_bot_catalog(crate::native::global_bot_tool_catalog(), 44);
+}
+
+fn measure_bot_catalog(mut tools: Vec<crate::WorkspaceTool>, count: usize) {
+    assert_eq!(tools.len(), count);
     let mut by_group: std::collections::BTreeMap<&'static str, (usize, usize)> =
         std::collections::BTreeMap::new();
     let mut total_bytes = 0usize;
@@ -215,6 +223,6 @@ fn bot_default_catalog_is_within_its_budget() {
     );
     assert!(
         total_bytes <= BOT_DEFAULT_BUDGET,
-        "Bot-default M2 catalog is {total_bytes} bytes, over its {BOT_DEFAULT_BUDGET}-byte budget"
+        "The {count}-tool Bot catalog is {total_bytes} bytes, over its {BOT_DEFAULT_BUDGET}-byte budget"
     );
 }

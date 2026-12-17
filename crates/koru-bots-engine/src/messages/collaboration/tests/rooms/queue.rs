@@ -389,6 +389,13 @@ fn profile_mixed_room_requires_live_room_access_and_only_carries_global_cards() 
         )
         .map(|r| r.0)
     };
+    let profile_count = |f: &Fixture| {
+        crate::person::queue::profile_cards(&f.db, &f.person, &proof, Uuid::new_v4(), None).unwrap()
+            ["cards"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
     let pending = |f: &mut Fixture| -> Rows {
         serde_json::from_value(
             read(
@@ -457,6 +464,11 @@ fn profile_mixed_room_requires_live_room_access_and_only_carries_global_cards() 
             .unwrap();
         let page = pending(&mut f);
         assert_eq!(page.rows.len(), usize::from(lead == Some(b)));
+        assert_eq!(
+            profile_count(&f),
+            1,
+            "profile sees each pause once with or without a lead"
+        );
         if let Some(row) = page.rows.first() {
             assert_eq!(
                 row.first.order.id,
@@ -532,6 +544,7 @@ fn profile_mixed_room_requires_live_room_access_and_only_carries_global_cards() 
             .unwrap();
         let page = pending(&mut f);
         assert_eq!(page.rows.len(), usize::from(bot == b));
+        assert_eq!(profile_count(&f), 1);
         if bot == a {
             f.db.connection
                 .execute(
@@ -552,6 +565,7 @@ fn profile_mixed_room_requires_live_room_access_and_only_carries_global_cards() 
             .unwrap();
         let expected = usize::from(source == f.workspace.as_uuid());
         assert_eq!(rooms(&mut f), expected);
+        assert_eq!(profile_count(&f), expected);
         assert_eq!(pending(&mut f).rows.len(), expected);
     }
     f.db.connection
@@ -562,6 +576,7 @@ fn profile_mixed_room_requires_live_room_access_and_only_carries_global_cards() 
         .unwrap();
     assert_eq!(rooms(&mut f), 0);
     assert!(pending(&mut f).rows.is_empty());
+    assert_eq!(profile_count(&f), 0);
 }
 
 #[test]

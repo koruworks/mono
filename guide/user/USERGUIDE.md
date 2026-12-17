@@ -7532,6 +7532,13 @@ a send after switching workspaces keeps the original destination. Work
 on a page or in a Room stays associated with that page or Room. A Bot
 can only save to places where you can write.
 
+On a request that can use the whole profile, you can ask a Bot what
+needs your attention across workspaces. It can read each waiting card
+once, including questions and Routine results. You still choose how
+to answer. It can also look up another active Bot’s Memory page, seen
+lists, Routines and conversations in that profile. These reads do not
+give it permission to change that Bot’s settings or Routines.
+
 When a Bot passes along work limited to one workspace, the next Bot
 keeps that limit. If a workspace is no longer available, check the
 conversation for the reason the request couldn’t run.

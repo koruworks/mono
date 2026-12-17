@@ -190,14 +190,20 @@ impl Database {
 
     /// The Agent-authenticated gateway may discover a session's static grant.
     /// This is not resource authorization and never resolves a tool call.
-    pub fn boundary_catalog_grant(&self, secret: &Secret) -> Result<serde_json::Value, Error> {
+    pub fn boundary_catalog_grant(
+        &self,
+        secret: &Secret,
+    ) -> Result<(serde_json::Value, bool), Error> {
         let identity = identity(&self.connection, secret)?;
-        let grant: Vec<u8> = self.connection.query_row(
-            "SELECT grant FROM credentials WHERE session=?1",
+        // Discovery follows the Bot's current scope before a task exists.
+        // Leave both stored grants (and their digests) untouched.
+        let (grant, global): (Vec<u8>, bool) = self.connection.query_row(
+            "SELECT c.grant,b.scope='profile' FROM credentials c JOIN bots b ON b.id=c.bot
+             WHERE c.session=?1 AND b.lifecycle='active'",
             [identity.session.to_string()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        decode(&grant)
+        Ok((decode(&grant)?, global))
     }
 
     /// The only persisted secret material is its digest. A retry returns the

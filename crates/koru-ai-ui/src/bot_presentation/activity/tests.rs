@@ -87,6 +87,8 @@ fn known_operations_are_live_localized_actions_for_direct_and_native_rows() {
         ("run_routine", "Requesting a routine run…"),
         ("clear_routine_reviews", "Clearing routine reviews…"),
         ("list_bots", "Finding available Bots…"),
+        ("list_waiting_cards", "Reading…"),
+        ("read_bot_memory", "Reading memory…"),
         ("message_bot", "Asking a Bot…"),
     ] {
         let direct = call(tool, None, None);
@@ -107,6 +109,8 @@ fn known_operations_are_live_localized_actions_for_direct_and_native_rows() {
 fn bot_server_aliases_match_the_actual_codex_and_claude_envelopes() {
     for (tool, key) in [
         ("list_bots", Key::AiActivityListBots),
+        ("list_waiting_cards", Key::AiStepReading),
+        ("read_bot_memory", Key::AiActivityReadMemory),
         ("read_document", Key::AiActivityReadPage),
         ("create_routine", Key::AiActivityCreateRoutine),
         ("list_routines", Key::AiActivityListRoutines),

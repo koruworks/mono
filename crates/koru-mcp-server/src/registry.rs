@@ -24,6 +24,7 @@ use crate::{
 pub enum CallerKind {
     Person,
     Bot,
+    GlobalBot,
 }
 
 /// Which authenticated caller kind may see or invoke a registered tool.
@@ -31,6 +32,7 @@ pub enum CallerKind {
 pub enum Callers {
     Both,
     BotOnly,
+    GlobalBotOnly,
     PersonOnly,
 }
 
@@ -38,7 +40,8 @@ impl Callers {
     pub const fn allows(self, caller: CallerKind) -> bool {
         match (self, caller) {
             (Self::Both, _) => true,
-            (Self::BotOnly, CallerKind::Bot) => true,
+            (Self::BotOnly, CallerKind::Bot | CallerKind::GlobalBot) => true,
+            (Self::GlobalBotOnly, CallerKind::GlobalBot) => true,
             (Self::PersonOnly, CallerKind::Person) => true,
             _ => false,
         }
@@ -205,6 +208,13 @@ impl CatalogSelection {
             capabilities,
             families: HandlerFamilies::hosted(),
             toolsets: Toolsets::all(),
+        }
+    }
+
+    pub const fn global_bot_native() -> Self {
+        Self {
+            caller: CallerKind::GlobalBot,
+            ..Self::bot_native()
         }
     }
 
@@ -768,6 +778,15 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // ── bots ────────────────────────────────────────────────────────────────
     ToolSpec {
+        name: "list_waiting_cards",
+        group: Toolset::Bots,
+        callers: Callers::GlobalBotOnly,
+        family: HandlerFamily::BotDomain,
+        policy: None,
+        safety: READ_SAFETY,
+        bot_supported: true,
+    },
+    ToolSpec {
         name: "list_bots",
         group: Toolset::Bots,
         callers: Callers::Both,
@@ -883,7 +902,7 @@ pub fn is_eligible(entry: &ToolSpec, selection: &CatalogSelection) -> bool {
     if !selection.capabilities.allows(entry.name) {
         return false;
     }
-    if selection.caller == CallerKind::Bot && !entry.bot_supported {
+    if selection.caller != CallerKind::Person && !entry.bot_supported {
         return false;
     }
     if !entry.callers.allows(selection.caller) {

@@ -6,6 +6,7 @@ use crate::GatewayState;
 use koru_bots_engine::{
     Error,
     authority::{Call, Resolution, Secret},
+    person::ProfileWorkspaces,
     reach::{Launch, Task},
     worker, workspace,
 };
@@ -23,18 +24,25 @@ pub struct Engine {
     /// Private Agent bootstrap authority, never included in worker requests.
     pub authority: Secret,
 }
+struct MemoryBinding {
+    resolution: Resolution,
+    target_home: Option<Uuid>,
+    page: Option<Uuid>,
+    lists: Vec<koru_bots_engine::seen::List>,
+}
 trait Resolver {
-    fn catalog(&self, secret: &Secret) -> Result<Value, Error>;
+    fn catalog(&self, secret: &Secret) -> Result<(Value, bool), Error>;
     fn resolve(&self, secret: &Secret, binding: Uuid, call: &Call) -> Result<Resolution, Error>;
     fn resolve_bot_memory(
         &self,
         secret: &Secret,
         binding: Uuid,
         call: &Call,
-    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error>;
+        profile: Option<&ProfileWorkspaces>,
+    ) -> Result<MemoryBinding, Error>;
 }
 impl Resolver for Engine {
-    fn catalog(&self, secret: &Secret) -> Result<Value, Error> {
+    fn catalog(&self, secret: &Secret) -> Result<(Value, bool), Error> {
         match worker::request(
             &self.endpoint,
             self.authority.expose(),
@@ -42,7 +50,8 @@ impl Resolver for Engine {
                 secret: secret.clone(),
             },
         )? {
-            worker::Reply::Catalog(grant) => Ok(grant.0),
+            worker::Reply::Catalog(grant) => Ok((grant.0, false)),
+            worker::Reply::GlobalCatalog(grant) => Ok((grant.0, true)),
             worker::Reply::Refused(error) => Err(error),
             _ => Err(Error::EngineUnavailable),
         }
@@ -67,11 +76,16 @@ impl Resolver for Engine {
         secret: &Secret,
         binding: Uuid,
         call: &Call,
-    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error> {
+        profile: Option<&ProfileWorkspaces>,
+    ) -> Result<MemoryBinding, Error> {
         match worker::request(
             &self.endpoint,
             self.authority.expose(),
             worker::Command::ResolveBotMemory {
+                selection: Some(worker::MemoryRead {
+                    arguments: call.arguments().clone(),
+                    profile: profile.cloned(),
+                }),
                 secret: secret.clone(),
                 binding,
                 descriptor: call.descriptor().clone(),
@@ -79,9 +93,15 @@ impl Resolver for Engine {
         )? {
             worker::Reply::BotMemory {
                 resolution,
+                target_home,
                 memory_page,
                 seen_lists,
-            } => Ok((resolution, memory_page, seen_lists)),
+            } => Ok(MemoryBinding {
+                resolution,
+                target_home,
+                page: memory_page,
+                lists: seen_lists,
+            }),
             worker::Reply::Refused(error) => Err(error),
             _ => Err(Error::EngineUnavailable),
         }
@@ -158,9 +178,13 @@ impl Boundary {
                     UserScopeId::from_uuid(owner),
                     WorkspaceId::from_uuid(home),
                 ) {
-                    Ok((profile, homes)) => workspace::Reply::Result(
-                        serde_json::json!({"workspace":home,"profile":profile,"homes":homes}),
-                    ),
+                    Ok((profile, mut homes)) => {
+                        // A profile cursor tracks membership, never catalog display order.
+                        homes.sort_unstable_by_key(|w| w.as_uuid());
+                        workspace::Reply::Result(
+                            serde_json::json!({"workspace":home,"profile":profile,"homes":homes}),
+                        )
+                    }
                     Err(koru_ai_core::bots::BotError::Forbidden) => {
                         workspace::Reply::Refused(Error::NotAllowed)
                     }
@@ -299,22 +323,56 @@ impl Boundary {
                 .and_then(|call| self.engine.resolve(&request.secret, request.binding, &call))
                 .and_then(read_authority)
                 .and_then(ReadAuthority::memory)
-                .and_then(|id| self.store_authority(id));
-            if let Err(e) = checked {
-                return workspace::Reply::Refused(e);
-            }
-            return execute_read_bot_memory(&self.engine, request, |identity, page| {
-                let arguments = serde_json::json!({
-                    "workspace_id": identity.workspace.to_storage(),
-                    "document_id": page.to_string(),
+                .and_then(|id| {
+                    self.store_authority(id)?;
+                    if id.directed.is_none() {
+                        return Ok(None);
+                    }
+                    let (profile, homes) = koru_ai_server::BotAuthorityAdapter::profile_snapshot(
+                        &self.store,
+                        id.owner,
+                        id.workspace,
+                    )
+                    .map_err(|e| match e {
+                        koru_ai_core::bots::BotError::Forbidden => Error::NotAllowed,
+                        _ => Error::StorageUnavailable,
+                    })?;
+                    Ok(Some(ProfileWorkspaces {
+                        workspace: id.workspace.as_uuid(),
+                        profile: profile.as_uuid(),
+                        homes: homes.into_iter().map(|id| id.as_uuid()).collect(),
+                    }))
                 });
-                let read_call = Call::parse(
-                    Uuid::new_v4(),
-                    "read_document".into(),
-                    &serde_json::to_vec(&arguments).map_err(|_| Error::InvalidRequest)?,
-                )?;
-                self.read(identity, &read_call)
-            })
+            let profile = match checked {
+                Ok(p) => p,
+                Err(e) => return workspace::Reply::Refused(e),
+            };
+            return execute_read_bot_memory(
+                &self.engine,
+                request,
+                profile.as_ref(),
+                |identity, page| {
+                    if let Some(profile) = &profile
+                        && self.store_authority(identity)?.expected_profile.as_uuid()
+                            != profile.profile
+                    {
+                        return Err(Error::NotAllowed);
+                    }
+                    let Some(page) = page else {
+                        return Ok(Value::Null);
+                    };
+                    let arguments = serde_json::json!({
+                        "workspace_id": identity.workspace.to_storage(),
+                        "document_id": page.to_string(),
+                    });
+                    let read_call = Call::parse(
+                        Uuid::new_v4(),
+                        "read_document".into(),
+                        &serde_json::to_vec(&arguments).map_err(|_| Error::InvalidRequest)?,
+                    )?;
+                    self.read(identity, &read_call)
+                },
+            )
             .map(workspace::Reply::Result)
             .unwrap_or_else(workspace::Reply::Refused);
         }
@@ -625,14 +683,14 @@ fn execute(
     read(identity.target(&call)?, &call)
 }
 
-/// Composite Bot self-only `read_bot_memory` handler (TECHNICAL.final Part 2
-/// closing review #1): combines engine Memory binding + seen-list summaries
+/// Combine engine Memory binding and seen-list summaries
 /// with the live Store `read_document` check, without giving the engine a Store
 /// dependency.
 fn execute_read_bot_memory(
     resolver: &dyn Resolver,
     request: workspace::Request,
-    read_page: impl FnOnce(ReadAuthority, Uuid) -> Result<Value, Error>,
+    profile: Option<&ProfileWorkspaces>,
+    read_page: impl FnOnce(ReadAuthority, Option<Uuid>) -> Result<Value, Error>,
 ) -> Result<Value, Error> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -646,18 +704,35 @@ fn execute_read_bot_memory(
     }
     let args: Arguments =
         serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
-    let (resolved, memory_page, seen_lists) =
-        resolver.resolve_bot_memory(&request.secret, request.binding, &call)?;
-    if args.bot_id.is_some_and(|id| id != resolved.bot) {
-        return Err(Error::NotAllowed);
+    let MemoryBinding {
+        resolution,
+        target_home,
+        page,
+        lists,
+    } = resolver.resolve_bot_memory(&request.secret, request.binding, &call, profile)?;
+    let bot_id = args.bot_id.unwrap_or(resolution.bot);
+    let named = bot_id != resolution.bot;
+    let mut identity = read_authority(resolution)?.memory()?;
+    if named {
+        let home = target_home.ok_or(Error::NotAllowed)?;
+        let (caller, task) = identity.directed.ok_or(Error::NotAllowed)?;
+        let proof = profile.ok_or(Error::NotAllowed)?;
+        if !task.wide()
+            || caller.as_uuid() != proof.workspace
+            || ![home, task.workspace, proof.workspace]
+                .iter()
+                .all(|id| proof.homes.contains(id))
+        {
+            return Err(Error::NotAllowed);
+        }
+        identity.workspace = WorkspaceId::from_uuid(home);
     }
-    let bot_id = resolved.bot;
-    let identity = read_authority(resolved)?.memory()?;
-    let page = match memory_page {
-        None => Value::Null,
-        Some(doc_id) => read_page(identity, doc_id)?,
+    let page = if page.is_some() || identity.directed.is_some() {
+        read_page(identity, page)?
+    } else {
+        Value::Null
     };
-    let summaries: Vec<Value> = seen_lists
+    let summaries: Vec<Value> = lists
         .into_iter()
         .map(|entry| {
             serde_json::json!({
@@ -747,8 +822,13 @@ fn read_authority(resolved: Resolution) -> Result<ReadAuthority, Error> {
 
 /// Discovery has no resource content. The worker filters this static catalog
 /// with its captured grant, and every execution is freshly resolved above.
-fn read_catalog() -> Vec<Value> {
-    koru_mcp_server::native::native_tool_catalog().into_iter()
+fn read_catalog(global: bool) -> Vec<Value> {
+    let tools = if global {
+        koru_mcp_server::native::global_bot_tool_catalog()
+    } else {
+        koru_mcp_server::native::native_tool_catalog()
+    };
+    tools.into_iter()
         .map(|mut tool| {
             if matches!(tool.name.as_str(),"create_document"|"edit_document") {
                 tool.input_schema["properties"]["operation_id"]=serde_json::json!({"type":"string","format":"uuid","description":"New UUID v4 for a new logical write. Reuse this exact ID only to query or retry the same intent; never change its arguments."});
@@ -760,12 +840,12 @@ fn read_catalog() -> Vec<Value> {
 }
 
 fn catalog(resolver: &dyn Resolver, secret: &Secret) -> Result<Value, Error> {
-    let grant: CapturedBotPolicy =
-        serde_json::from_value(resolver.catalog(secret)?).map_err(|_| Error::NotAllowed)?;
+    let (policy, global) = resolver.catalog(secret)?;
+    let grant: CapturedBotPolicy = serde_json::from_value(policy).map_err(|_| Error::NotAllowed)?;
     if !grant.valid() {
         return Err(Error::NotAllowed);
     }
-    Ok(Value::Array(read_catalog()))
+    Ok(Value::Array(read_catalog(global)))
 }
 
 #[cfg(test)]

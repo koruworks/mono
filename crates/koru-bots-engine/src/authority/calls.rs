@@ -31,6 +31,23 @@ impl Descriptor {
             Ok(())
         }
     }
+    pub(crate) fn memory_target(
+        &self,
+        arguments: serde_json::Value,
+    ) -> Result<Option<Uuid>, Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Arguments {
+            bot_id: Option<Uuid>,
+        }
+        let call = Call::from_value(self.door_call, "read_bot_memory".into(), arguments)?;
+        if call.descriptor() != self {
+            return Err(Error::NotAllowed);
+        }
+        let args: Arguments =
+            serde_json::from_value(call.arguments).map_err(|_| Error::InvalidRequest)?;
+        Ok(args.bot_id)
+    }
     pub fn tool(&self) -> &str {
         &self.tool
     }

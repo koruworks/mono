@@ -17,23 +17,25 @@ mod tests;
 // Keep thread visibility aligned with messages::authorize_thread. A
 // between-Bots exchange belongs to its owner even before they intervene.
 // A room survives the loss of its lead, including an archived original Bot.
+// Only profile_cards can supply the third bind element. It selects every
+// eligible home and Room once in the same query, including leadless pauses.
 pub(super) const VISIBLE: &str = concat!(
     "WITH active AS MATERIALIZED (
  SELECT id,scope FROM bots WHERE owner=?1 AND lifecycle='active'
- AND ",
+ AND (",
     bot_workspace!(listed "access", "scope"),
-    "
+    " OR (json_extract(?2,'$[2]') IS 1 AND ",bot_workspace!(home "access")," IN (SELECT value FROM json_each(?2,'$[1]'))))
 ), visible AS (
  SELECT th.id,rf.thread IS NOT NULL AS room,
-        rf.thread IS NULL OR rf.workspace_id=json_extract(?2,'$[0]') AS local
+        rf.thread IS NULL OR rf.workspace_id=json_extract(?2,'$[0]') OR json_extract(?2,'$[2]') IS 1 AS local
  FROM threads th LEFT JOIN bots b ON b.id=th.bot
  LEFT JOIN room_floor rf ON rf.thread=th.id
  WHERE th.lifecycle='active' AND COALESCE(b.owner,rf.owner)=?1
  AND ((rf.thread IS NULL AND th.bot IN (SELECT id FROM active))
       OR (rf.owner=?1 AND (rf.workspace_id=json_extract(?2,'$[0]')
-          OR (rf.workspace_id IN (SELECT value FROM json_each(?2,'$[1]')) AND EXISTS(
+          OR (rf.workspace_id IN (SELECT value FROM json_each(?2,'$[1]')) AND (json_extract(?2,'$[2]') IS 1 OR EXISTS(
               SELECT 1 FROM participants pm JOIN active a ON a.id=pm.participant
-              WHERE pm.thread=th.id AND pm.kind='bot' AND a.scope='profile')))))
+              WHERE pm.thread=th.id AND pm.kind='bot' AND a.scope='profile'))))))
  AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p
       WHERE p.thread=th.id AND p.kind='person' AND p.participant=?3))
  AND ",
@@ -619,6 +621,64 @@ pub(super) fn cards<'access>(
         request.workspace,
         request.cursor.map(|c| c.stamp),
     )?;
+    card_page(scope, request)
+}
+
+/// One read across the person's profile. Only the engine constructs this
+/// selection after validating the current turn and a live placement proof.
+/// A continuation belongs to that same turn, profile and queue revision.
+pub(crate) fn profile_cards(
+    db: &Database,
+    who: &Person,
+    proof: &crate::membership::ProfileWorkspaces,
+    turn: Uuid,
+    cursor: Option<&str>,
+) -> Result<serde_json::Value, Error> {
+    let cursor: Option<Cursor> = cursor
+        .map(|raw| {
+            if raw.len() > 2048 {
+                return Err(Error::InvalidRequest);
+            }
+            serde_json::from_str(raw).map_err(|_| Error::InvalidRequest)
+        })
+        .transpose()?;
+    let workspace = WorkspaceId::from_uuid(proof.workspace);
+    let mut scope = Scope::new(
+        db,
+        who,
+        crate::membership::ReadAccess {
+            boot: turn,
+            profile: Some(proof),
+        },
+        workspace,
+        cursor.map(|c| c.stamp),
+    )?;
+    if cursor.is_some_and(|c| c.stamp != scope.stamp) {
+        return Err(Error::InvalidRequest);
+    }
+    scope.workspace = serde_json::to_string(&(proof.workspace, &proof.homes, true))
+        .map_err(|_| Error::InvalidRequest)?;
+    let page = card_page(
+        scope,
+        WaitingCards {
+            workspace,
+            cursor,
+            start: None,
+            filter: None,
+            include_global: false,
+        },
+    )?;
+    let next = page
+        .next
+        .map(|c| serde_json::to_string(&c))
+        .transpose()
+        .map_err(|_| Error::InvalidRequest)?;
+    tracing::debug!(target:"koru_bots::scope",%turn,count=page.cards.len(),"read waiting cards");
+    Ok(serde_json::json!({"cards":page.cards,"next":next}))
+}
+
+fn card_page(scope: Scope<'_>, request: WaitingCards) -> Result<Cards<review::Item>, Error> {
+    let who = scope.who;
     let addresses = scope.addresses(request.filter)?;
     let mut page = Cards {
         stamp: scope.stamp,

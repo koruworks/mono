@@ -7,13 +7,15 @@ pub(super) struct ResolverFixture(
     pub(super) RefCell<Result<Resolution, Error>>,
     RefCell<usize>,
     RefCell<(Option<Uuid>, Vec<koru_bots_engine::seen::List>)>,
+    std::cell::Cell<bool>,
+    std::cell::Cell<Option<Uuid>>,
 );
 impl Resolver for ResolverFixture {
-    fn catalog(&self, _: &Secret) -> Result<Value, Error> {
+    fn catalog(&self, _: &Secret) -> Result<(Value, bool), Error> {
         self.0
             .borrow()
             .clone()
-            .map(|resolved| resolved.captured_grant)
+            .map(|resolved| (resolved.captured_grant, self.3.get()))
     }
     fn resolve(&self, _: &Secret, _: Uuid, _: &Call) -> Result<Resolution, Error> {
         *self.1.borrow_mut() += 1;
@@ -24,11 +26,17 @@ impl Resolver for ResolverFixture {
         _: &Secret,
         _: Uuid,
         _: &Call,
-    ) -> Result<(Resolution, Option<Uuid>, Vec<koru_bots_engine::seen::List>), Error> {
+        _: Option<&ProfileWorkspaces>,
+    ) -> Result<MemoryBinding, Error> {
         *self.1.borrow_mut() += 1;
         let resolved = self.0.borrow().clone()?;
         let (page, lists) = self.2.borrow().clone();
-        Ok((resolved, page, lists))
+        Ok(MemoryBinding {
+            resolution: resolved,
+            target_home: self.4.get(),
+            page,
+            lists,
+        })
     }
 }
 
@@ -41,7 +49,10 @@ fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
         koru_mcp_server::native::NATIVE_READ_TOOLS.len()
             + koru_mcp_server::native::NATIVE_WRITE_TOOLS.len()
             + koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.len()
-            + koru_mcp_server::bot_tools::ENGINE_TOOLS.len()
+            + koru_mcp_server::bot_tools::engine_tools_for(
+                koru_mcp_server::registry::CallerKind::Bot
+            )
+            .count()
             + 2 // read_bot_memory and publish_artifact (gateway)
     );
     for tool in tools.as_array().unwrap() {
@@ -105,6 +116,8 @@ pub(super) fn fixture() -> (ResolverFixture, Secret, Uuid, Call) {
             RefCell::new(Ok(resolved)),
             RefCell::new(0),
             RefCell::new((None, Vec::new())),
+            Default::default(),
+            Default::default(),
         ),
         Secret::parse("ab".repeat(32)).unwrap(),
         binding.id,
@@ -163,6 +176,7 @@ fn no_mutation_or_unsupported_tool_can_use_the_read_adapter() {
         "show_document",
         "claim_document",
         "remember_memory",
+        "list_waiting_cards",
         "unknown",
     ] {
         let (resolver, secret, binding, _) = fixture();
@@ -236,80 +250,88 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
     use koru_session_protocol::{DelegationLaunch, McpToolAllowlist, McpToolName};
 
     let (resolver, secret, _, _) = fixture();
-    let combined = catalog(&resolver, &secret)
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(combined.len(), 43);
+    for global in [true, false] {
+        resolver.3.set(global);
+        let count = if global { 44 } else { 43 };
+        let combined = catalog(&resolver, &secret)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(combined.len(), count);
 
-    struct StaticDoorPort(Vec<Value>);
-    impl Port for StaticDoorPort {
-        fn catalog(&self, _: &Secret) -> Result<Vec<Value>, Error> {
-            Ok(self.0.clone())
+        struct StaticDoorPort(Vec<Value>);
+        impl Port for StaticDoorPort {
+            fn catalog(&self, _: &Secret) -> Result<Vec<Value>, Error> {
+                Ok(self.0.clone())
+            }
+            fn bind(&self, _: &Secret, _: Uuid, _: &Call) -> Result<Binding, Error> {
+                Err(Error::NoTurn)
+            }
+            fn execute(&self, _: &Secret, _: Binding, _: &Call) -> Result<Value, Error> {
+                Err(Error::NotAllowed)
+            }
+            fn journal(&self, _: Binding, _: &str) -> Result<(), Error> {
+                Ok(())
+            }
         }
-        fn bind(&self, _: &Secret, _: Uuid, _: &Call) -> Result<Binding, Error> {
-            Err(Error::NoTurn)
-        }
-        fn execute(&self, _: &Secret, _: Binding, _: &Call) -> Result<Value, Error> {
-            Err(Error::NotAllowed)
-        }
-        fn journal(&self, _: Binding, _: &str) -> Result<(), Error> {
-            Ok(())
-        }
-    }
 
-    let door = Door::open(
-        secret.clone(),
-        std::sync::Arc::new(StaticDoorPort(combined)),
-    )
-    .expect("door accepts the complete 43-tool Bot catalog");
-    let listed = door.catalog().unwrap();
-    assert_eq!(listed.len(), 43);
-    for name in ["handoff_in_room", "suggest_participant"] {
-        assert!(listed.iter().any(|t| t["name"] == name));
-    }
-    assert!(listed.iter().any(|t| t["name"] == "publish_artifact"));
-
-    for disallowed in [
-        "create_bot",
-        "ensure_file_note",
-        "save_document_version",
-        "claim_document",
-        "nonexistent_tool",
-    ] {
-        let raw = serde_json::json!({"name": disallowed, "arguments": {}}).to_string();
+        let door = Door::open(
+            secret.clone(),
+            std::sync::Arc::new(StaticDoorPort(combined)),
+        )
+        .expect("door accepts the complete Bot catalog");
+        let listed = door.catalog().unwrap();
+        assert_eq!(listed.len(), count);
         assert_eq!(
-            door.call(raw.as_bytes()).err(),
-            Some(Error::NotAllowed),
-            "door must reject {disallowed} outside session allowlist"
+            listed.iter().any(|t| t["name"] == "list_waiting_cards"),
+            global
         );
+        for name in ["handoff_in_room", "suggest_participant"] {
+            assert!(listed.iter().any(|t| t["name"] == name));
+        }
+        assert!(listed.iter().any(|t| t["name"] == "publish_artifact"));
+
+        for disallowed in [
+            "create_bot",
+            "ensure_file_note",
+            "save_document_version",
+            "claim_document",
+            "nonexistent_tool",
+        ] {
+            let raw = serde_json::json!({"name": disallowed, "arguments": {}}).to_string();
+            assert_eq!(
+                door.call(raw.as_bytes()).err(),
+                Some(Error::NotAllowed),
+                "door must reject {disallowed} outside session allowlist"
+            );
+        }
+
+        let names: Vec<McpToolName> = listed
+            .iter()
+            .map(|tool| {
+                tool["name"]
+                    .as_str()
+                    .expect("tool name")
+                    .parse::<McpToolName>()
+                    .expect("valid MCP tool name")
+            })
+            .collect();
+        let allowlist = McpToolAllowlist::new(names).expect("Bot tools pass MAX_MCP_TOOLS");
+        assert_eq!(allowlist.len(), count);
+
+        let launch = DelegationLaunch {
+            model: None,
+            mcp_endpoint: "http://127.0.0.1:4200/mcp".parse().unwrap(),
+            credential: None,
+            tools: allowlist.clone(),
+            resume: None,
+            children_allowed: true,
+        };
+        let wire = serde_json::to_vec(&launch).unwrap();
+        let decoded: DelegationLaunch = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(decoded.tools, allowlist);
     }
-
-    let names: Vec<McpToolName> = listed
-        .iter()
-        .map(|tool| {
-            tool["name"]
-                .as_str()
-                .expect("tool name")
-                .parse::<McpToolName>()
-                .expect("valid MCP tool name")
-        })
-        .collect();
-    let allowlist = McpToolAllowlist::new(names).expect("43 tools pass MAX_MCP_TOOLS");
-    assert_eq!(allowlist.len(), 43);
-
-    let launch = DelegationLaunch {
-        model: None,
-        mcp_endpoint: "http://127.0.0.1:4200/mcp".parse().unwrap(),
-        credential: None,
-        tools: allowlist.clone(),
-        resume: None,
-        children_allowed: true,
-    };
-    let wire = serde_json::to_vec(&launch).unwrap();
-    let decoded: DelegationLaunch = serde_json::from_slice(&wire).unwrap();
-    assert_eq!(decoded.tools, allowlist);
 }
 
 #[test]
@@ -539,6 +561,8 @@ fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals()
         RefCell::new(Ok(resolved)),
         RefCell::new(0),
         RefCell::new((None, Vec::new())),
+        Default::default(),
+        Default::default(),
     );
     let secret = Secret::parse("cd".repeat(32)).unwrap();
 
@@ -652,7 +676,7 @@ fn bot_read_bot_memory_enforces_self_null_vs_bound_and_refuses_inaccessible() {
     *resolver.2.borrow_mut() = (None, seen.clone());
     let call_unbound = Call::parse(Uuid::new_v4(), "read_bot_memory".into(), br#"{}"#).unwrap();
     let req = workspace::Request::new(secret.clone(), binding, &call_unbound).unwrap();
-    let answer = execute_read_bot_memory(&resolver, req, |_, _| {
+    let answer = execute_read_bot_memory(&resolver, req, None, |_, _| {
         panic!("unbound memory must not read Store")
     })
     .unwrap();
@@ -667,7 +691,8 @@ fn bot_read_bot_memory_enforces_self_null_vs_bound_and_refuses_inaccessible() {
     let args_self = serde_json::to_vec(&serde_json::json!({"bot_id": self_bot})).unwrap();
     let call_self = Call::parse(Uuid::new_v4(), "read_bot_memory".into(), &args_self).unwrap();
     let req = workspace::Request::new(secret.clone(), binding, &call_self).unwrap();
-    let answer = execute_read_bot_memory(&resolver, req, |_, page_id| {
+    let answer = execute_read_bot_memory(&resolver, req, None, |_, page_id| {
+        let page_id = page_id.unwrap();
         assert_eq!(page_id, mem_page);
         Ok(serde_json::json!({"document_id": page_id.to_string(), "title": "Memory"}))
     })
@@ -677,7 +702,7 @@ fn bot_read_bot_memory_enforces_self_null_vs_bound_and_refuses_inaccessible() {
     // 3. Missing or trashed bound page refuses explicitly — NEVER silently returns null.
     let req = workspace::Request::new(secret.clone(), binding, &call_self).unwrap();
     assert_eq!(
-        execute_read_bot_memory(&resolver, req, |_, _| Err(Error::NotFound)).err(),
+        execute_read_bot_memory(&resolver, req, None, |_, _| Err(Error::NotFound)).err(),
         Some(Error::NotFound)
     );
 
@@ -687,7 +712,7 @@ fn bot_read_bot_memory_enforces_self_null_vs_bound_and_refuses_inaccessible() {
         Call::parse(Uuid::new_v4(), "read_bot_memory".into(), &args_foreign).unwrap();
     let req = workspace::Request::new(secret, binding, &call_foreign).unwrap();
     assert_eq!(
-        execute_read_bot_memory(&resolver, req, |_, _| {
+        execute_read_bot_memory(&resolver, req, None, |_, _| {
             panic!("foreign bot_id must refuse before Store")
         })
         .err(),
@@ -835,4 +860,71 @@ fn task_write_authority_intersects_captured_and_current_page_grants() {
         }
         other => panic!("expected Selected scope, got {other:?}"),
     }
+}
+
+#[test]
+fn global_memory_targets_the_named_home_only_with_profile_reach() {
+    use koru_bots_engine::reach::Reach;
+    let (resolver, secret, binding, _) = fixture();
+    let home = read_authority(resolver.0.borrow().clone().unwrap())
+        .unwrap()
+        .workspace
+        .as_uuid();
+    let workspace = Uuid::new_v4();
+    let target = Uuid::new_v4();
+    let bot = Uuid::new_v4();
+    let page = Uuid::new_v4();
+    let proof = ProfileWorkspaces {
+        workspace: home,
+        profile: Uuid::new_v4(),
+        homes: vec![home, workspace, target],
+    };
+    resolver.4.set(Some(target));
+    resolver.2.borrow_mut().0 = Some(page);
+    let call = Call::parse(
+        Uuid::new_v4(),
+        "read_bot_memory".into(),
+        &serde_json::to_vec(&serde_json::json!({"bot_id":bot})).unwrap(),
+    )
+    .unwrap();
+    let req = || workspace::Request::new(secret.clone(), binding, &call).unwrap();
+    resolver.0.borrow_mut().as_mut().unwrap().task = Some(Task {
+        workspace,
+        reach: Reach::Profile,
+    });
+    let answer = execute_read_bot_memory(&resolver, req(), Some(&proof), |identity, id| {
+        assert_eq!(identity.workspace.as_uuid(), target);
+        assert_eq!(identity.directed.unwrap().0.as_uuid(), home);
+        assert_eq!(identity.directed.unwrap().1.workspace, workspace);
+        assert_eq!(id, Some(page));
+        Ok(serde_json::json!({"document":id}))
+    })
+    .unwrap();
+    assert_eq!(answer["bot_id"], serde_json::json!(bot));
+    assert_eq!(answer["memory_page"]["document"], serde_json::json!(page));
+    resolver.2.borrow_mut().0 = None;
+    assert_eq!(
+        execute_read_bot_memory(&resolver, req(), Some(&proof), |_, id| {
+            assert_eq!(id, None);
+            Err(Error::NotAllowed)
+        })
+        .err(),
+        Some(Error::NotAllowed)
+    );
+    for missing in [workspace, target, home] {
+        let mut lost = proof.clone();
+        lost.homes.retain(|id| *id != missing);
+        assert_eq!(
+            execute_read_bot_memory(&resolver, req(), Some(&lost), |_, _| panic!()).err(),
+            Some(Error::NotAllowed)
+        );
+    }
+    resolver.0.borrow_mut().as_mut().unwrap().task = Some(Task {
+        workspace: home,
+        reach: Reach::Workspace,
+    });
+    assert_eq!(
+        execute_read_bot_memory(&resolver, req(), Some(&proof), |_, _| panic!()).err(),
+        Some(Error::NotAllowed)
+    );
 }

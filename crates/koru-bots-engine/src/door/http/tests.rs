@@ -71,6 +71,24 @@ fn discovery_before_turn_is_static_but_tool_calls_require_a_turn() {
         Some(Error::CredentialRevoked)
     );
 }
+
+#[test]
+fn unlisted_waiting_read_has_explanatory_text_before_binding() {
+    let (port, door) = fixture();
+    port.open.store(true, Ordering::Release);
+    let call=br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_waiting_cards","arguments":{}}}"#;
+    let result = rpc(&door, call).unwrap().unwrap();
+    let result = &result["result"];
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["structuredContent"]["code"], "not_allowed");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("requires a global Bot")
+    );
+    assert_eq!(port.bound.load(Ordering::Relaxed), 0);
+}
 #[test]
 fn duplicate_keys_in_outer_packet_do_not_disappear_before_binding() {
     let (port, door) = fixture();

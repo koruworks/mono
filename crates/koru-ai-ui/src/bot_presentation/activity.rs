@@ -185,7 +185,8 @@ fn operation(tool: &str) -> Option<Key> {
         "read_conversation" => Key::AiActivityReadConversation,
         "message_bot" => Key::AiActivityAskBot,
         "open_terminal" => Key::AiActivityOpenTerminal,
-        "read_older_messages" => Key::AiStepReading,
+        "read_bot_memory" => Key::AiActivityReadMemory,
+        "read_older_messages" | "list_waiting_cards" => Key::AiStepReading,
         _ => return None,
     })
 }

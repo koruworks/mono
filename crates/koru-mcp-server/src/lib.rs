@@ -8189,7 +8189,7 @@ impl ServerHandler for KoruMcp {
             ));
         }
         if let Some(spec) = registry::spec(&request.name)
-            && !self.families.contains(spec.family)
+            && (!self.families.contains(spec.family) || !spec.callers.allows(CallerKind::Person))
         {
             return Ok(rmcp::model::CallToolResponse::Complete(
                 CallToolResult::structured_error(json!({

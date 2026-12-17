@@ -633,12 +633,18 @@ pub const NATIVE_TASK_WRITE_TOOLS: &[&str] = &[
 /// native semantic owner refuses. Transport owners may add their operation
 /// correlation field; they do not own this list.
 pub fn native_tool_catalog() -> Vec<WorkspaceTool> {
-    let selection = crate::registry::CatalogSelection::bot_native();
+    native_catalog(crate::registry::CatalogSelection::bot_native())
+}
+
+/// Pre-turn discovery only. Each call still needs a live authorization.
+pub fn global_bot_tool_catalog() -> Vec<WorkspaceTool> {
+    native_catalog(crate::registry::CatalogSelection::global_bot_native())
+}
+
+fn native_catalog(selection: crate::registry::CatalogSelection) -> Vec<WorkspaceTool> {
     let mut tools = workspace_tool_catalog()
         .into_iter()
-        .chain(crate::bot_tools::definitions(
-            crate::registry::CallerKind::Bot,
-        ))
+        .chain(crate::bot_tools::definitions(selection.caller))
         .filter(|tool| {
             crate::registry::spec(&tool.name)
                 .is_some_and(|entry| crate::registry::is_eligible(entry, &selection))
