@@ -1385,7 +1385,7 @@ fn every_launcher_intent() -> Vec<LauncherIntent> {
             place: place(),
             session: SessionKind::Shell,
             profile_key: Some("bash".into()),
-            working_dir: Some("/home/somebody".into()),
+            working_dir: Some("/srv/somewhere".into()),
         },
         LauncherIntent::OpenSettings {
             place: place(),
