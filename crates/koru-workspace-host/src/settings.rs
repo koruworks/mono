@@ -1129,6 +1129,11 @@ pub struct Settings {
     /// switch and is resolved through the store rather than against whichever
     /// document happens to be under the caret.
     pub recents: Vec<DocumentId>,
+    /// The last clear of Recent this window acted on, as the gateway told it;
+    /// `0` is none. Clearing is profile-wide and can happen while the window
+    /// is closed, so it is compared when the window opens. A token: equal or
+    /// not, never earlier or later.
+    pub recents_cleared_at_ms: i64,
     /// Pinned document tabs in this window, in strip order.
     pub pinned_tabs: Vec<PinnedTabRef>,
     /// Which pin is showing, when the active tab is a pin.
@@ -1629,6 +1634,7 @@ impl Default for Settings {
             pane_tree: None,
             sessions: Vec::new(),
             recents: Vec::new(),
+            recents_cleared_at_ms: 0,
             pinned_tabs: Vec::new(),
             pinned_tab: None,
             pinned_show_title: false,
@@ -2560,6 +2566,9 @@ impl Settings {
                         .take(MAX_RECENTS)
                         .collect();
                 }
+                "recents_cleared_at_ms" => {
+                    s.recents_cleared_at_ms = value.trim().parse().unwrap_or(0);
+                }
                 // `collapsed.<workspace id>`, one line per workspace. A line
                 // whose key does not parse is dropped rather than folded into
                 // somebody else's set: the ids in it are meaningless anywhere
@@ -2846,6 +2855,12 @@ impl Settings {
         }
         let recents: Vec<String> = self.recents.iter().map(DocumentId::to_storage).collect();
         out.push_str(&format!("recents={}\n", recents.join(",")));
+        if self.recents_cleared_at_ms != 0 {
+            out.push_str(&format!(
+                "recents_cleared_at_ms={}\n",
+                self.recents_cleared_at_ms
+            ));
+        }
         // The two that came *in* from `preferences.conf` (ADR-266). Written
         // only when they hold something, so a fresh session file does not grow
         // two empty keys that mean nothing.
@@ -2954,6 +2969,31 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clear this window last heard of is one line, left out until there
+    /// was one; a file without it, or with something unreadable, has none.
+    #[test]
+    fn the_last_clear_of_recent_round_trips() {
+        assert!(
+            !Settings::default()
+                .profile_body()
+                .contains("recents_cleared_at_ms")
+        );
+        let kept = Settings {
+            recents_cleared_at_ms: 1_797_000_000_123,
+            ..Settings::default()
+        };
+        let text = kept.profile_body();
+        assert!(text.contains("recents_cleared_at_ms=1797000000123\n"));
+        assert_eq!(
+            Settings::from_text(&text).recents_cleared_at_ms,
+            1_797_000_000_123
+        );
+        assert_eq!(
+            Settings::from_text("recents_cleared_at_ms=x\n").recents_cleared_at_ms,
+            0
+        );
+    }
 
     /// The Manage tab is `manage`, beside the legacy `workspaces` and
     /// `profiles` words, which keep their own meanings.

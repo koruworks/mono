@@ -202,8 +202,8 @@ impl MainView {
             super::reminder_bell(),
             self.leading(),
         );
-        let taken = self.offline_chip().map(|chip| chip.x);
-        match taken {
+        let taken = self.dock_rect().or_else(|| self.offline_chip());
+        match taken.map(|at| at.x) {
             Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
             None => full,
         }
@@ -1221,7 +1221,7 @@ impl MainView {
 
     /// Open Koru AI as a new main tab, leaving the right-hand pane alone.
     ///
-    /// Used by the caption `+` menu's *Chats ▸ New* row. The tab starts a
+    /// Used by the Launcher's *Chat* tile. The tab starts a
     /// fresh empty chat and attaches workspace context when it is drawn.
     pub(super) fn open_ai_chat_tab(&mut self) -> bool {
         if !koru_features::ai() {
@@ -1268,7 +1268,7 @@ impl MainView {
 
     /// Focus the existing Socials surface or open it in this tab group.
     ///
-    /// **The one door a Socials tab opens by** — the `+` row, Explore's
+    /// **The one door a Socials tab opens by** — the Launcher, Explore's
     /// Socials mode and its chord, *New social post* — so `ENABLE_SOCIALS`
     /// is answered here once (koru-features). The Agent's publisher is not
     /// a door and runs either way (ADR-450).
@@ -1480,8 +1480,8 @@ impl MainView {
             super::reminder_bell(),
             self.leading(),
         );
-        let taken = self.offline_chip().map(|chip| chip.x);
-        match taken {
+        let taken = self.dock_rect().or_else(|| self.offline_chip());
+        match taken.map(|at| at.x) {
             Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
             None => full,
         }

@@ -113,7 +113,6 @@ impl MainView {
             self.nested = None;
             self.submenu = None;
             self.menu = None;
-            self.launcher = None;
             self.place_chooser = None;
             self.tooltip.clear();
             self.explore.clear_focus();
@@ -141,7 +140,6 @@ impl MainView {
         self.nested = None;
         self.submenu = None;
         self.menu = None;
-        self.launcher = None;
         self.place_chooser = None;
         self.tooltip.clear();
         let dialog = match reused {
@@ -995,7 +993,7 @@ fn new_bot_key(target: Occurrence) -> Option<el::Key> {
 /// by its element's own key, so no two can share a node id; placed where the
 /// frame placed it. `name` is the text of a field, which the element does not
 /// hold.
-fn element_node(
+pub(crate) fn element_node(
     cx: &Shell,
     surface: &'static str,
     node: &el::SemNode,

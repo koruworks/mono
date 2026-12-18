@@ -539,9 +539,9 @@ impl ChatComposer {
     }
 
     /// Replace the message with `text` as plain text, line breaks becoming
-    /// paragraphs, the caret after the last character. For tests; a recalled
-    /// message is [`set_message`](Self::set_message), which keeps its chips.
-    #[cfg(test)]
+    /// paragraphs, the caret after the last character: words typed elsewhere.
+    /// A recalled message is [`set_message`](Self::set_message), which keeps
+    /// its chips.
     pub(crate) fn set_text(&mut self, text: &str) {
         self.clear();
         if !text.is_empty() {
@@ -924,6 +924,21 @@ impl ChatComposer {
     /// files as attachments, off the window thread (chat-attachments D9).
     pub(crate) fn take_wants_paste_attachment(&mut self) -> bool {
         std::mem::take(&mut self.editor.view.wants_paste_attachment)
+    }
+
+    /// Whether a pasted text of more than a line is handed out
+    /// ([`take_pasted_aside`](Self::take_pasted_aside)) instead of put here.
+    pub(crate) fn set_long_paste_aside(&mut self, aside: bool) {
+        self.editor.view.sets_long_paste_aside = aside;
+    }
+
+    pub(crate) fn take_pasted_aside(&mut self) -> Option<String> {
+        self.editor.view.wants_paste_aside.take()
+    }
+
+    /// Put `text` at the caret, as a paste does.
+    pub(crate) fn insert_text(&mut self, text: &str) {
+        koru_editor::clipboard::insert_lines(&mut self.editor, &mut self.ws, text);
     }
 
     /// Arm the paste flag as a paste with no text would, for a test that

@@ -114,6 +114,8 @@ fn paint_turning_caret(
 pub mod agent_catalog;
 mod agents;
 mod approval_modes;
+mod asked;
+pub use asked::{Brought, WordsKeeper};
 mod attachments;
 mod bot_presentation;
 mod bot_work;
@@ -821,6 +823,13 @@ pub struct ChatSurface {
     /// current chat, and a tab that wanted a new one must not take it.
     /// Cleared when the chat it asked for arrives.
     fresh_chat_wanted: bool,
+    /// Words handed over to be sent as soon as the chat can ([`asked`]).
+    asked: Option<asked::Asked>,
+    words_keeper: Option<WordsKeeper>,
+    /// What came with them and is not attached yet.
+    brought: Vec<Brought>,
+    /// Whether the chat said that it is waiting.
+    brought_said: bool,
     /// **A new chat not made yet**: the id of the transcript on screen when
     /// it is a stand-in this surface built ([`ChatSurface::begin_unmade_chat`])
     /// rather than one the service holds. Its model, folder, privacy and
@@ -1500,6 +1509,10 @@ impl ChatSurface {
             conversation_hit_rect: Rect::new(14.0, PAD, 432.0, 500.0),
             workspace_search,
             fresh_chat_wanted: false,
+            asked: None,
+            words_keeper: None,
+            brought: Vec::new(),
+            brought_said: false,
             unmade_chat: None,
             paste_after_create: None,
             openai_key,
@@ -2294,6 +2307,8 @@ impl ChatSurface {
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
         changed |= self.drain_updates();
+        changed |= self.maintain_brought();
+        changed |= self.maintain_asked(_now);
         self.maintain_managed(_now);
         changed |= self.maintain_stream_pacing(_now);
         changed |= self.maintain_observation(_now);
@@ -3029,7 +3044,12 @@ impl ChatSurface {
         if self.observing_bot_thread() {
             return false;
         }
+        self.composer.set_long_paste_aside(self.takes_text_aside());
         let handled = self.composer.key(key, text, mods);
+        if let Some(text) = self.composer.take_pasted_aside() {
+            self.bring(Brought::Text(text));
+            return self.begin_attachment_paste() || handled;
+        }
         // A `$` typed, its query grown, or the caret moved out of it (D121).
         let handled = self.sync_skill_list() || handled;
         if self.composer.take_wants_paste_attachment() {
@@ -3869,14 +3889,18 @@ impl ChatSurface {
     }
 
     /// A press on a link's card (D95): **copy** puts the address on the
-    /// clipboard, **open** does what clicking the link does, and the rest
-    /// of the card takes the press so nothing under it does. `None` when
+    /// clipboard, **open** does what clicking the link does, a local
+    /// folder's **shell** button opens the person's usual shell there as a
+    /// tab, and the rest of the card takes the press so nothing under it
+    /// does. `None` when
     /// the press is not on the card.
     fn link_card_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
         use koru_editor::draw::LinkCardHit;
+        let now = Instant::now();
+        let folder = self.link_card.folder(now).cloned();
         let Some((hit, url)) = self
             .link_card
-            .hit(x, y, Instant::now())
+            .hit(x, y, now)
             .map(|(hit, link)| (hit, link.url.clone()))
         else {
             // Any other press lets the card go.
@@ -3899,13 +3923,25 @@ impl ChatSurface {
                 self.link_card.hide();
                 self.follow_link(&url);
             }
+            LinkCardHit::Shell => {
+                self.link_card.hide();
+                if let Some(directory) = folder {
+                    // Empty is the person's usual shell; the host checks
+                    // the folder again before it opens anything.
+                    self.open_terminal_request = Some(OpenTerminal {
+                        directory,
+                        program: String::new(),
+                    });
+                }
+            }
             LinkCardHit::Body | LinkCardHit::None => {}
         }
         Some(true)
     }
 
     /// The buttons on a link's card while it is up, each with its name in
-    /// the person's language — copy, then open (D95) — for a host that
+    /// the person's language — copy, then open (D95), then a local
+    /// folder's open in a terminal — for a host that
     /// publishes the conversation to a screen reader.
     pub fn link_card_buttons(&self) -> Vec<(Rect, &'static str)> {
         self.link_card.buttons(self.lang, Instant::now())
@@ -4773,7 +4809,7 @@ impl ChatSurface {
         }
     }
 
-    fn send_model_prefetch(&mut self, provider: AiProviderId) {
+    pub(crate) fn send_model_prefetch(&mut self, provider: AiProviderId) {
         let Some(reader) = &self.reader else {
             return;
         };
@@ -5038,7 +5074,8 @@ impl ChatSurface {
                 if self.shown_chat_id() == Some(chat) {
                     self.unmade_chat = Some(chat);
                 }
-                if self.paste_after_create == Some(chat) {
+                // What was brought here stays for the chat the next send makes.
+                if self.paste_after_create == Some(chat) && self.brought.is_empty() {
                     self.paste_after_create = None;
                 }
                 self.waiting = false;
@@ -5451,6 +5488,7 @@ impl ChatSurface {
                 self.accept_mini_app_attempt(&accepted, host)
             }
             Update::Accepted(accepted) => {
+                self.words_keeper = None;
                 self.bot_progress =
                     Some((accepted.attempt_id, bot_presentation::Progress::Waiting));
                 self.observed_attempt = None;
@@ -6461,6 +6499,7 @@ impl ChatSurface {
         self.tool_mode_open = false;
         self.approval_mode_open = false;
         self.chat_model_open = true;
+        self.status = None;
         self.refresh_agent_status();
         self.prefetch_agent_models();
         self.reset_picker();
@@ -6703,6 +6742,9 @@ impl ChatSurface {
         // **A provisional dictation is not sent.** The words are still being
         // heard; the send waits for them to become text.
         if self.composer.composing() {
+            return true;
+        }
+        if self.send_once_attached() {
             return true;
         }
         // A reply's or a forward's bar goes into the message as its quote.
@@ -14256,7 +14298,7 @@ fn preferred_openai_model(models: &[String]) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use koru_ai_core::ReasoningLevel;
     use std::time::Duration;
@@ -14274,7 +14316,7 @@ mod tests {
 
     use koru_ai_core::{ProfileId, ToolApproval, UsageTotals};
 
-    fn transcript() -> ChatTranscript {
+    pub(crate) fn transcript() -> ChatTranscript {
         let now = koru_ai_core::Timestamp::from_millis(1);
         let chat_id = ChatId::new();
         ChatTranscript {
@@ -15345,7 +15387,7 @@ mod tests {
 
     /// Settings where nothing was ever chosen: no provider, no OpenAI key,
     /// no Ollama model, and the agents named.
-    fn unchosen_settings(agents: &[&str]) -> ProviderSettingsResponse {
+    pub(crate) fn unchosen_settings(agents: &[&str]) -> ProviderSettingsResponse {
         ProviderSettingsResponse {
             selected_provider: None,
             openai: koru_ai_wire::OpenAiSettingsView {
@@ -15722,6 +15764,101 @@ mod tests {
             Command::Create(request) if request.chat_id == chat
         ));
         assert_eq!(surface.paste_after_create, Some(chat));
+    }
+
+    /// `Enter` right after pasting into a chat that is still being made: the
+    /// message waits for the text and never goes without it.
+    #[test]
+    fn a_message_never_leaves_before_the_text_pasted_into_it() {
+        let (mut surface, commands, _updates) = unmade_claude_chat();
+        while commands.try_recv().is_ok() {}
+        surface.composer.set_text("is this clear?");
+        surface.bring(Brought::Text("one\ntwo".into()));
+        assert!(surface.begin_attachment_paste());
+        assert!(surface.send_composer());
+        let sends = |commands: &std::sync::mpsc::Receiver<Command>| {
+            let sent = |command: &Command| matches!(command, Command::Send(_));
+            commands.try_iter().filter(sent).count()
+        };
+        assert_eq!(sends(&commands), 0);
+        assert_eq!(surface.composer.text(), "is this clear?");
+
+        let made = surface.transcript.clone().unwrap();
+        surface.apply_update(Update::Created(made));
+        assert_eq!(surface.strip().len(), 1);
+        surface.maintain_asked(Instant::now());
+        assert_eq!(sends(&commands), 0, "it is being stored");
+        assert!(surface.asked.is_some());
+    }
+
+    /// With nobody chosen to answer, the chat says that what was brought is
+    /// still coming: the message box shows only the words.
+    #[test]
+    fn a_chat_without_an_agent_says_that_what_was_brought_waits() {
+        let mut surface = ChatSurface::new();
+        let (reader, _commands, _updates) = Reader::test_pair();
+        surface.reader = Some(reader);
+        surface.hand_words("what is this?", true);
+        surface.bring(Brought::Files(vec!["plan.pdf".into()]));
+        assert!(!surface.maintain_brought(), "nobody knows yet who answers");
+        surface.settings = Some(unchosen_settings(&["agent-claude"]));
+        let now = Instant::now();
+        surface.maintain_brought();
+        surface.maintain_asked(now);
+        let waits = koru_i18n::t(surface.lang, koru_i18n::Key::LchBroughtWaits);
+        assert_eq!(surface.status.as_deref(), Some(waits));
+        assert!(surface.waits_for_brought());
+        // Dismissed, it stays away.
+        surface.status = None;
+        assert!(!surface.maintain_brought());
+        assert!(surface.status.is_none());
+    }
+
+    /// The list of agents asks about all of them at once, more than the queue
+    /// takes. That is not the person's to wait for.
+    #[test]
+    fn opening_the_list_of_agents_never_says_that_koru_is_busy() {
+        let (mut surface, _commands, _updates) = unmade_claude_chat();
+        for _ in 0..100 {
+            surface.refresh_agent_status();
+        }
+        assert!(surface.status.is_none());
+    }
+
+    /// Asking about every agent leaves room for what the person does. It was
+    /// refused in that moment, and the chat said that Koru AI is busy.
+    #[test]
+    fn asking_about_every_agent_leaves_room_for_the_person() {
+        let (mut surface, _commands, _updates) = unmade_claude_chat();
+        let agents = ["agent-claude"; 12];
+        surface.settings = Some(unchosen_settings(&agents));
+        // Twice: the answers to the first round may still be on their way.
+        surface.refresh_agent_status();
+        surface.refresh_agent_status();
+        surface.composer.set_text("hello");
+        assert!(surface.send_composer());
+        assert!(surface.status.is_none());
+    }
+
+    /// What the Launcher brings to a new chat makes it too, once, and is
+    /// attached when the service has the chat.
+    #[test]
+    fn what_is_brought_to_a_chat_not_made_yet_makes_it_first() {
+        let (mut surface, commands, _updates) = unmade_claude_chat();
+        while commands.try_recv().is_ok() {}
+        surface.bring(Brought::Files(vec!["plan.pdf".into()]));
+        assert!(surface.maintain_brought());
+        assert!(!surface.maintain_brought(), "asked for once");
+        let made = surface.transcript.clone().unwrap();
+        let creates = commands
+            .try_iter()
+            .filter(|command| matches!(command, Command::Create(_)))
+            .count();
+        assert_eq!(creates, 1);
+        assert!(surface.strip().is_empty());
+        surface.apply_update(Update::Created(made));
+        assert_eq!(surface.strip().len(), 1);
+        assert!(surface.brought.is_empty());
     }
 
     /// **A chat chosen before opens as it did, without being made**: the

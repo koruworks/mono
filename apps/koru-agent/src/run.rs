@@ -233,16 +233,6 @@ pub fn run(
     let waker = mailbox.waker();
     let mut enrollment_network = None;
     let mut enrollment_sync = None;
-    // The tray's Agents menu source: a watcher on the session host's catalog
-    // (see `crate::agents_menu`). Started only beside a serving host, on the
-    // mailbox waker so a catalog read before the loop exists is held rather
-    // than lost.
-    if session_host.is_some()
-        && let Ok(endpoint) = crate::session_endpoint(&paths_for_producers)
-        && let Ok(mut agent) = agent.lock()
-    {
-        agent.set_agents_menu_kick(crate::agents_menu::watch(endpoint, waker.clone()));
-    }
     let sync_identity = agent.lock().ok().and_then(|agent| {
         agent.sync_identity().map(|identity| {
             (
@@ -1202,13 +1192,13 @@ impl koru_window::WindowApp for Host {
                 && let Ok(agent) = self.agent.lock()
             {
                 tray.set_workspaces(&agent.open_workspaces());
-                tray.set_agent_sessions(agent.agents_catalog());
                 // **The registration may already have happened.** The hotkey
                 // thread starts before the loop does, so its answer can be sat
                 // on the agent before this menu exists — and there is no
                 // guarantee of another wake to deliver it afterwards.
                 tray.set_shortcut(agent.shortcut());
                 tray.set_dictation_shortcut(agent.dictation_shortcut());
+                tray.draw();
             }
             if !present {
                 // Not fatal. An agent that refused to run because it could not
@@ -1318,52 +1308,42 @@ impl koru_window::WindowApp for Host {
         // The kind before the dispatch consumes the event — the stall line
         // names what the loop was inside, never what it carried.
         let kind = event.kind();
-        let (
-            changed,
-            workspaces,
-            agents_catalog,
-            store_running,
-            shortcut,
-            dictation_shortcut,
-            voice,
-        ) = match locked(&self.agent) {
-            Ok(mut agent) => {
-                let started = std::time::Instant::now();
-                let changed = agent.wake(event);
-                let took = started.elapsed();
-                if took >= STALL_FLOOR {
-                    tracing::warn!(
-                        target: "koru::stall",
-                        took_ms = took.as_millis() as u64,
-                        kind,
-                        "agent event dispatch stalled"
-                    );
+        let (changed, workspaces, store_running, shortcut, dictation_shortcut, voice) =
+            match locked(&self.agent) {
+                Ok(mut agent) => {
+                    let started = std::time::Instant::now();
+                    let changed = agent.wake(event);
+                    let took = started.elapsed();
+                    if took >= STALL_FLOOR {
+                        tracing::warn!(
+                            target: "koru::stall",
+                            took_ms = took.as_millis() as u64,
+                            kind,
+                            "agent event dispatch stalled"
+                        );
+                    }
+                    (
+                        changed,
+                        agent.open_workspaces(),
+                        agent.store_running(),
+                        agent.shortcut().clone(),
+                        agent.dictation_shortcut().clone(),
+                        Some(agent.voice().clone()),
+                    )
                 }
-                (
-                    changed,
-                    agent.open_workspaces(),
-                    agent.agents_catalog().clone(),
-                    agent.store_running(),
-                    agent.shortcut().clone(),
-                    agent.dictation_shortcut().clone(),
-                    Some(agent.voice().clone()),
-                )
-            }
-            Err(_) => (
-                false,
-                Vec::new(),
-                crate::agents_menu::AgentsCatalog::default(),
-                None,
-                crate::tray::Shortcut::Unknown,
-                crate::tray::Shortcut::Unknown,
-                // Nothing is known through a poisoned lock, and a row
-                // relabelled on no information is worse than a stale one.
-                None,
-            ),
-        };
+                Err(_) => (
+                    false,
+                    Vec::new(),
+                    None,
+                    crate::tray::Shortcut::Unknown,
+                    crate::tray::Shortcut::Unknown,
+                    // Nothing is known through a poisoned lock, and a row
+                    // relabelled on no information is worse than a stale one.
+                    None,
+                ),
+            };
         if let Some(tray) = &mut self.tray {
             tray.set_workspaces(&workspaces);
-            tray.set_agent_sessions(&agents_catalog);
             if let Some(store_running) = store_running {
                 tray.set_store_running(store_running);
             }
@@ -1387,6 +1367,7 @@ impl koru_window::WindowApp for Host {
             // state, tracked event-driven in the network status snapshot —
             // this is one cheap clone per wake, never a poll loop.
             tray.set_relay_status(crate::tray::relay_connection());
+            tray.draw();
         }
         changed
     }

@@ -26,12 +26,12 @@ use crate::panes::explore::NavigatorMode;
 /// What a container-level chord asks for.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Chord {
-    /// Close every tab. What is left is one welcome tab, the same as closing
-    /// the last one by hand — never an empty window.
-    CloseAllTabs,
+    /// Close every tab but the one showing: *Close Other Tabs* in a tab's
+    /// menu, which shows this chord.
+    CloseOtherTabs,
     NewTab,
-    /// Open the New… launcher, the tab strip's `+`.
-    New,
+    /// Another window, on a New Tab of its own.
+    NewWindow,
     CloseTab,
     /// Ctrl+K or Ctrl+Shift+F — global search in this window.
     Search,
@@ -233,7 +233,7 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
     // not "fix" a failure there by relaxing the assertion.
     if mods.shift_key() {
         return match ctrl_letter(key, text)? {
-            'w' => Some(Chord::CloseAllTabs),
+            'w' => Some(Chord::CloseOtherTabs),
             'e' => Some(Chord::ToggleSidebar),
             'o' => Some(Chord::ManageWorkspaces),
             'f' => Some(Chord::Search),
@@ -250,9 +250,7 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
     let c = ctrl_letter(key, text)?;
     match c {
         't' => Some(Chord::NewTab),
-        // The New… launcher. The shell gave Ctrl+N up when New window lost
-        // its chord: a second window is the tab menu's *Move to New Window*.
-        'n' => Some(Chord::New),
+        'n' => Some(Chord::NewWindow),
         'w' => Some(Chord::CloseTab),
         'j' => Some(Chord::ToggleContext),
         'k' => Some(Chord::Search),

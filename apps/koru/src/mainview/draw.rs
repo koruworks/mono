@@ -167,6 +167,7 @@ impl MainView {
         self.task_events.set_client(workspace.store_client());
         // The Welcome ticks come off a worker thread too; no request here.
         self.welcome_progress.set_client(workspace.store_client());
+        self.opened.set_client(workspace.store_client());
         // A Welcome tab made anywhere (a closed last tab, + → Welcome, a
         // restore) learns who it greets the first time it is in front. Each
         // tab compares before it re-measures, so a frame with nothing new
@@ -380,6 +381,15 @@ impl MainView {
                     TabView::Settings(s) => {
                         View::draw(s, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::NewTab(n) => View::draw(
+                        n.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::BotMetrics(f) => View::draw(
                         f.as_mut(),
                         scene,
@@ -817,7 +827,6 @@ impl MainView {
         // Where the menu would be: it is opened in a menu's place, and its
         // targets' names are tooltips drawn after it.
         self.draw_place_chooser(scene, root);
-        self.draw_launcher(scene, root);
         // After the menu, because a menu control's chip must not end up under
         // the panel it belongs to. See `draw_tooltip`.
         self.draw_tooltip(scene, root);
@@ -1320,6 +1329,9 @@ impl MainView {
             );
         }
         self.draw_offline_chip(scene, root);
+        if let Some(at) = self.dock_rect() {
+            self.dock.draw(scene, root, &mut self.engine, at);
+        }
 
         if WINDOW_BUTTONS {
             self.draw_window_buttons(scene, root, cap);

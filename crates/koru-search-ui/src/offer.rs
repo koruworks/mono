@@ -69,6 +69,8 @@
 //! Escape leaves the line without clearing the query. Anything else gives the
 //! keyboard back and is handled as it would have been.
 
+pub(crate) mod band;
+
 use std::time::{Duration, Instant};
 
 use koru_i18n::{Key, Lang, fill, number, t};
@@ -487,7 +489,6 @@ pub(crate) struct Offer {
     catalog_polls: u32,
     /// The action the keyboard is on, when it is on the line.
     pub(crate) focus: Option<usize>,
-    pub(crate) hover: Option<usize>,
 }
 
 impl Offer {
@@ -592,4 +593,4 @@ impl Offer {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
