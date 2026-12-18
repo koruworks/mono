@@ -3166,9 +3166,12 @@ impl SettingsSurface {
                 let current = self
                     .agent_accounts
                     .iter()
-                    .flat_map(|agent| &agent.rows)
-                    .find(|row| row.id.as_deref() == Some(id.as_str()))
-                    .map(|row| row.label.clone())
+                    .flat_map(|agent| agent.rows.iter().map(move |row| (agent.key.as_str(), row)))
+                    .find(|(key, row)| {
+                        row.id.as_deref() == Some(id.as_str())
+                            || (row.id.is_none() && id.strip_prefix("default:") == Some(*key))
+                    })
+                    .map(|(_, row)| row.label.clone())
                     .unwrap_or_default();
                 let mut field = TextInput::new(&mut self.engine, theme::role::row());
                 field.set_text(&mut self.engine, &current);

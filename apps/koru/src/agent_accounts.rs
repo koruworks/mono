@@ -592,6 +592,14 @@ fn start_sign_in(id: &str) {
     let Some(accounts) = service().accounts.clone() else {
         return;
     };
+    // Grant foreground activation rights before spawning the hidden CLI so the
+    // browser window it launches comes to the foreground instead of opening
+    // behind Koru.
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
     let signin = match accounts.start_sign_in(id) {
         Ok(signin) => Arc::new(Mutex::new(signin)),
         Err(error) => {
@@ -1092,7 +1100,15 @@ pub(crate) fn picker_choices(
         resets: limit.resets,
         low: limit.low,
     };
-    let own = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned();
+    let own = registry
+        .default_name(kind)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned()
+        });
+    let own_color = registry
+        .default_color(kind)
+        .and_then(koru_draw::theme::workspace_color);
     let (own_limits, own_note) = limits(&(kind.to_owned(), None));
     let mut choices = Vec::new();
     // *Default*, unless the person removed it from Koru.
@@ -1100,7 +1116,7 @@ pub(crate) fn picker_choices(
         choices.push(AccountChoice {
             id: None,
             letter: tile_letter(&own),
-            color: None,
+            color: own_color,
             detail: None,
             label: own,
             active: chosen.is_none(),
