@@ -1852,6 +1852,8 @@ impl ExploreView {
         // being typed in. The container drops its field on the same press.
         self.rail.end_new_list();
         self.rail.clear_queue_focus();
+        self.empty_cta = None;
+        self.empty_subscribe = None;
         self.clear_hover();
         self.rebuild_manifest_rows();
     }
@@ -6204,7 +6206,7 @@ impl ExploreView {
         }
 
         // The empty-state button, which stands where the rows would be.
-        if self.empty_cta.is_some_and(|cta| cta.contains(x, y)) {
+        if self.rows.is_empty() && self.empty_cta.is_some_and(|cta| cta.contains(x, y)) {
             return self.empty_state().2;
         }
         if koru_features::cloud_sync() && self.empty_subscribe.is_some_and(|cta| cta.contains(x, y))
@@ -6959,7 +6961,9 @@ impl ExploreView {
         } else {
             self.footer_at(area, x, y)
         };
-        let on_cta = popover.is_none() && self.empty_cta.is_some_and(|c| c.contains(x, y));
+        let on_cta = popover.is_none()
+            && self.rows.is_empty()
+            && self.empty_cta.is_some_and(|c| c.contains(x, y));
         let on_subscribe =
             popover.is_none() && self.empty_subscribe.is_some_and(|c| c.contains(x, y));
         let scrollbar =
@@ -8098,12 +8102,14 @@ impl ExploreView {
         if self.workspace_waiting.is_some() {
             return ("", "", Outcome::Consumed);
         }
+        if self.mode == NavigatorMode::Code {
+            return ("No projects yet", "New project", Outcome::NewAgentProject);
+        }
         if matches!(
             self.mode,
             NavigatorMode::Home
                 | NavigatorMode::Tasks
                 | NavigatorMode::Chats
-                | NavigatorMode::Code
                 | NavigatorMode::Socials
                 | NavigatorMode::Artifacts
         ) {
@@ -8377,9 +8383,9 @@ impl ExploreView {
                 return;
             }
             if self.mode == NavigatorMode::Code {
-                self.empty_cta = None;
                 self.empty_subscribe = None;
-                self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
+                self.empty_cta =
+                    self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
                 return;
             }
             let (hint_text, cta_label, _) = self.empty_state();
@@ -8562,6 +8568,7 @@ impl ExploreView {
 
     /// Dashed-border empty state shown beneath the `Projects` heading in Code
     /// mode when no projects exist yet (Frame 1 of `koru-code-experience.pen`).
+    /// Clicking anywhere inside the card opens the same New project action as `+`.
     fn draw_code_empty_projects_card(
         &self,
         scene: &mut Scene,
@@ -8570,12 +8577,12 @@ impl ExploreView {
         area: Rect,
         top: f32,
         p: &theme::Palette,
-    ) {
+    ) -> Option<Rect> {
         let inner = self.content_area(area);
         let pad_x = 12.0_f32;
         let card_w = (inner.w - pad_x * 2.0).max(0.0);
         if card_w < 80.0 {
-            return;
+            return None;
         }
         let card_x = inner.x + pad_x;
         let card_y = top + 8.0;
@@ -8602,8 +8609,16 @@ impl ExploreView {
         );
 
         let rr = scene::rrect(card_rect.x, card_rect.y, card_rect.w, card_rect.h, 8.0);
+        if self.cta_hover {
+            scene::fill(scene, root, p.hover_tint, &rr);
+        }
         let dashed = vello::kurbo::Stroke::new(1.0).with_dashes(0.0, [4.0, 4.0]);
-        scene.stroke(&dashed, root, p.panel_border, None, &rr);
+        let border = if self.cta_hover {
+            p.control_border
+        } else {
+            p.panel_border
+        };
+        scene.stroke(&dashed, root, border, None, &rr);
 
         let mut cy = card_rect.y + pad_y;
 
@@ -8634,6 +8649,7 @@ impl ExploreView {
         // Subtitle ("Projects you open or clone will appear here.")
         let sx = card_rect.x + (card_rect.w - inner_text_w) * 0.5;
         scene::draw_layout(scene, root, &subtitle, sx, cy, Some(p.text_dim));
+        Some(card_rect)
     }
 
     /// The pinned Trash row at the foot of the column.

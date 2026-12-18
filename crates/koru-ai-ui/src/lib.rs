@@ -4119,9 +4119,12 @@ impl ChatSurface {
         let queue_changed = !self.showing_setup() && self.queue_hover(x, y);
         let queue_hover_changed = !self.showing_setup()
             && self.queue_hit_at(old_pointer.0, old_pointer.1) != self.queue_hit_at(x, y);
+        let nav_hover_changed = !self.showing_setup()
+            && self.managed_navigation_hover_changed(old_pointer, (x, y), covered);
         dragged
             || queue_changed
             || queue_hover_changed
+            || nav_hover_changed
             || pill_changed
             || response_dragged
             || review_changed

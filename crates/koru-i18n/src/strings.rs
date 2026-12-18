@@ -6236,13 +6236,25 @@ pub enum Key {
     MetricsAccountWide,
     MetricsResets,
     MetricsNoQuota,
+    /// Collapsed consecutive routine runs in a Bot's main chat: `{}` is the count.
+    BotsRoutineTimelineRuns,
+    /// Collapsed consecutive runs of a single routine when all finished cleanly: `{}` is the count.
+    BotsRoutineTimelineRunsDone,
+    /// Count of completed runs in an expanded routine group header: `{}` is the count.
+    BotsRoutineTimelineDoneCount,
+    /// Collapse button in an expanded routine group header.
+    BotsRoutineTimelineCollapse,
+    /// Footer action revealing more runs in an expanded routine group: `{}` is the count.
+    BotsRoutineTimelineShowMore,
+    /// Footer action revealing one remaining run in an expanded routine group.
+    BotsRoutineTimelineShowOneMore,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4578] = [
+    pub const ALL: [Key; 4584] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10821,6 +10833,12 @@ impl Key {
         Key::MetricsAccountWide,
         Key::MetricsResets,
         Key::MetricsNoQuota,
+        Key::BotsRoutineTimelineRuns,
+        Key::BotsRoutineTimelineRunsDone,
+        Key::BotsRoutineTimelineDoneCount,
+        Key::BotsRoutineTimelineCollapse,
+        Key::BotsRoutineTimelineShowMore,
+        Key::BotsRoutineTimelineShowOneMore,
     ];
 }
 
@@ -28035,4 +28053,10 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::MetricsAccountWide, en: "Account-wide quota", es: "Cuota de toda la cuenta", pt_br: "Cota da conta inteira", de: "Limit für das gesamte Konto", fr: "Quota du compte entier", ar: "حصة الحساب بالكامل", zh_hans: "整个账户的配额", ja: "アカウント全体の利用枠" },
     Row { key: Key::MetricsResets, en: "Resets", es: "Se restablece", pt_br: "Reinicia", de: "Zurücksetzung", fr: "Réinitialisation", ar: "إعادة الضبط", zh_hans: "重置时间", ja: "リセット" },
     Row { key: Key::MetricsNoQuota, en: "Quota unavailable", es: "Cuota no disponible", pt_br: "Cota indisponível", de: "Limit nicht verfügbar", fr: "Quota indisponible", ar: "الحصة غير متاحة", zh_hans: "配额不可用", ja: "利用枠を取得できません" },
+    Row { key: Key::BotsRoutineTimelineRuns, en: "{} routine runs", es: "{} ejecuciones de rutina", pt_br: "{} execuções de rotina", de: "{} Routine-Läufe", fr: "{} exécutions de routine", ar: "{} عمليات تشغيل للمهام الدورية", zh_hans: "{} 次例行运行", ja: "{} 件のルーティン実行" },
+    Row { key: Key::BotsRoutineTimelineRunsDone, en: "{} runs done", es: "{} ejecuciones listas", pt_br: "{} execuções concluídas", de: "{} Läufe fertig", fr: "{} exécutions terminées", ar: "{} عمليات تشغيل مكتملة", zh_hans: "{} 次运行已完成", ja: "{} 回の実行が完了" },
+    Row { key: Key::BotsRoutineTimelineDoneCount, en: "{} done", es: "{} listas", pt_br: "{} concluídas", de: "{} fertig", fr: "{} terminées", ar: "{} مكتملة", zh_hans: "{} 项完成", ja: "{} 件完了" },
+    Row { key: Key::BotsRoutineTimelineCollapse, en: "Collapse", es: "Contraer", pt_br: "Recolher", de: "Einklappen", fr: "Replier", ar: "طي", zh_hans: "收起", ja: "折りたたむ" },
+    Row { key: Key::BotsRoutineTimelineShowMore, en: "Show {} more runs", es: "Mostrar {} ejecuciones más", pt_br: "Mostrar mais {} execuções", de: "{} weitere Läufe anzeigen", fr: "Afficher {} exécutions de plus", ar: "عرض {} عمليات تشغيل إضافية", zh_hans: "显示其余 {} 次运行", ja: "さらに {} 件の実行を表示" },
+    Row { key: Key::BotsRoutineTimelineShowOneMore, en: "Show 1 more run", es: "Mostrar 1 ejecución más", pt_br: "Mostrar mais 1 execução", de: "1 weiteren Lauf anzeigen", fr: "Afficher 1 exécution de plus", ar: "عرض عملية تشغيل إضافية واحدة", zh_hans: "显示其余 1 次运行", ja: "さらに 1 件の実行を表示" },
 ];

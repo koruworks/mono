@@ -6193,14 +6193,25 @@ fn schedules_are_omitted_from_the_code_sidebar() {
 fn empty_code_sidebar_and_long_arabic_project_names_stay_inside_the_column() {
     let (mut view, here) = agents_pane();
     let a = area();
-    // Empty state: no rows + dashed empty card renders.
+    // Empty state: no rows + dashed empty card renders and clicks like `+` (New project).
     view.set_agent_projects(Vec::new());
     assert_eq!(agent_labels(&view), Vec::<(&str, u16)>::new());
     draw_once(&mut view, a);
+    let card = view
+        .empty_cta
+        .expect("empty Projects card registers as clickable");
+    assert!(view.mouse_move(a, VIEW, card.centre().0, card.centre().1));
+    assert!(view.cta_hover);
+    assert_eq!(
+        view.mouse_down(a, VIEW, card.centre().0, card.centre().1, false),
+        Outcome::NewAgentProject
+    );
 
     // Long RTL project name stays inside the label lane.
     let long = "كل يوم اثنين في الساعة التاسعة صباحا حسب توقيت الجهاز الحالي ".repeat(12);
     view.set_agent_projects(vec![a_project(&long, Some(here))]);
+    draw_once(&mut view, a);
+    assert_eq!(view.empty_cta, None);
 
     let mut engine = TextEngine::new();
     for (index, rect) in view.row_rects(a) {
