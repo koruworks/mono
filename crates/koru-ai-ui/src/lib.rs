@@ -9957,6 +9957,17 @@ impl ChatSurface {
                 tile.measure_chip(&mut self.engine, message.wrap_width);
             }
         }
+        let prior_selection = self.response_selection.as_ref().map(|selection| {
+            let anchor_id = self
+                .message_layouts
+                .get(selection.anchor.message)
+                .and_then(|message| message.id);
+            let focus_id = self
+                .message_layouts
+                .get(selection.focus.message)
+                .and_then(|message| message.id);
+            (anchor_id, focus_id)
+        });
         self.diagrams.sync(&mut messages);
         self.message_layouts = messages;
         self.ensure_bot_activity(width);
@@ -9976,7 +9987,7 @@ impl ChatSurface {
         }
         self.message_width = width;
         self.messages_dirty = false;
-        self.response_selection = None;
+        self.reconcile_response_selection(prior_selection);
         let image_urls = self
             .message_layouts
             .iter()
@@ -11608,6 +11619,56 @@ impl ChatSurface {
             return false;
         };
         self.scroll_conversation_to(self.conversation_scroll + delta)
+    }
+
+    fn reconcile_response_selection(
+        &mut self,
+        prior: Option<(Option<MessageId>, Option<MessageId>)>,
+    ) {
+        let Some((anchor_id, focus_id)) = prior else {
+            return;
+        };
+        let Some(selection) = self.response_selection.as_ref() else {
+            return;
+        };
+        let remap =
+            |pos: ResponsePosition, old_id: Option<MessageId>| -> Option<ResponsePosition> {
+                let new_message = match old_id {
+                    Some(id) => self
+                        .message_layouts
+                        .iter()
+                        .position(|message| message.id == Some(id))?,
+                    None => {
+                        let message = self.message_layouts.get(pos.message)?;
+                        if message.id.is_some() {
+                            return None;
+                        }
+                        pos.message
+                    }
+                };
+                let text = self.response_text(new_message, pos.block)?;
+                let byte = text.floor_char_boundary(pos.byte.min(text.len()));
+                Some(ResponsePosition {
+                    message: new_message,
+                    block: pos.block,
+                    byte,
+                    affinity: pos.affinity,
+                })
+            };
+        match (
+            remap(selection.anchor, anchor_id),
+            remap(selection.focus, focus_id),
+        ) {
+            (Some(anchor), Some(focus)) => {
+                if let Some(selection) = self.response_selection.as_mut() {
+                    selection.anchor = anchor;
+                    selection.focus = focus;
+                }
+            }
+            _ => {
+                self.response_selection = None;
+            }
+        }
     }
 
     fn selected_response_text(&self) -> Option<String> {
