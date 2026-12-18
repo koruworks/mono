@@ -3889,14 +3889,18 @@ impl ChatSurface {
     }
 
     /// A press on a link's card (D95): **copy** puts the address on the
-    /// clipboard, **open** does what clicking the link does, and the rest
-    /// of the card takes the press so nothing under it does. `None` when
+    /// clipboard, **open** does what clicking the link does, a local
+    /// folder's **shell** button opens the person's usual shell there as a
+    /// tab, and the rest of the card takes the press so nothing under it
+    /// does. `None` when
     /// the press is not on the card.
     fn link_card_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
         use koru_editor::draw::LinkCardHit;
+        let now = Instant::now();
+        let folder = self.link_card.folder(now).cloned();
         let Some((hit, url)) = self
             .link_card
-            .hit(x, y, Instant::now())
+            .hit(x, y, now)
             .map(|(hit, link)| (hit, link.url.clone()))
         else {
             // Any other press lets the card go.
@@ -3919,13 +3923,25 @@ impl ChatSurface {
                 self.link_card.hide();
                 self.follow_link(&url);
             }
+            LinkCardHit::Shell => {
+                self.link_card.hide();
+                if let Some(directory) = folder {
+                    // Empty is the person's usual shell; the host checks
+                    // the folder again before it opens anything.
+                    self.open_terminal_request = Some(OpenTerminal {
+                        directory,
+                        program: String::new(),
+                    });
+                }
+            }
             LinkCardHit::Body | LinkCardHit::None => {}
         }
         Some(true)
     }
 
     /// The buttons on a link's card while it is up, each with its name in
-    /// the person's language — copy, then open (D95) — for a host that
+    /// the person's language — copy, then open (D95), then a local
+    /// folder's open in a terminal — for a host that
     /// publishes the conversation to a screen reader.
     pub fn link_card_buttons(&self) -> Vec<(Rect, &'static str)> {
         self.link_card.buttons(self.lang, Instant::now())

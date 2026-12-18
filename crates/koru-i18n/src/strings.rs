@@ -419,6 +419,7 @@ pub enum Key {
     // A reply link's card (koru-ai D95): its two buttons, and what copy says.
     AiLinkCopy,
     AiLinkOpen,
+    AiLinkOpenInTerminal,
     AiLinkCopied,
     AiTooManyDocuments,
     AiOpenDocumentFailed,
@@ -6375,7 +6376,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4701] = [
+    pub const ALL: [Key; 4702] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6665,6 +6666,7 @@ impl Key {
         Key::AiFindCount,
         Key::AiLinkCopy,
         Key::AiLinkOpen,
+        Key::AiLinkOpenInTerminal,
         Key::AiLinkCopied,
         Key::AiTooManyDocuments,
         Key::AiOpenDocumentFailed,
@@ -13953,6 +13955,17 @@ pub const ROWS: &[Row] = &[
         ar: "فتح الرابط",
         zh_hans: "打开链接",
         ja: "リンクを開く",
+    },
+    Row {
+        key: Key::AiLinkOpenInTerminal,
+        en: "Open in terminal",
+        es: "Abrir en la terminal",
+        pt_br: "Abrir no terminal",
+        de: "Im Terminal öffnen",
+        fr: "Ouvrir dans le terminal",
+        ar: "فتح في الطرفية",
+        zh_hans: "在终端中打开",
+        ja: "ターミナルで開く",
     },
     Row {
         key: Key::AiLinkCopied,

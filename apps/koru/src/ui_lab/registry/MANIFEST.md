@@ -275,7 +275,7 @@ batch's counts.
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2479 |
+| symbols | 2481 |
 | symbols with typed recipes | 22 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
@@ -286,14 +286,14 @@ batch's counts.
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
 | symbol story: no story yet | 439 |
-| symbol story: nonvisual | 1721 |
+| symbol story: nonvisual | 1723 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2427 |
+| A2UI: not supported | 2429 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
