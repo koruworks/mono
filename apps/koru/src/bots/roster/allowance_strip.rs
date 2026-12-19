@@ -84,8 +84,8 @@ impl Default for AllowanceState {
             hand_over_main: true,
             rerun_missed: true,
             pending_action: None,
-            last_accounts_gen: 0,
-            last_allowance_gen: 0,
+            last_accounts_gen: crate::agent_accounts::generation(),
+            last_allowance_gen: crate::bots::allowance::generation(),
         }
     }
 }
