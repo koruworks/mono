@@ -912,9 +912,7 @@ impl BotView {
         self.create.is_none().then_some(self.chat)
     }
 
-    /// What the tab knows of its Bot. Test only: the window reads a tab's
-    /// home through [`Self::home`], which a create tab answers too (S8).
-    #[cfg(test)]
+    /// What the tab knows of its Bot.
     pub(crate) fn facts(&self) -> Option<&BotFacts> {
         self.facts.as_ref()
     }

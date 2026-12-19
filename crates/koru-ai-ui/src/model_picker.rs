@@ -942,7 +942,8 @@ impl crate::ChatSurface {
         let key = agent_key(provider)?;
         let choice = self
             .agent_accounts
-            .get(key)?
+            .iter()
+            .find(|view| view.key == key)?
             .choices
             .iter()
             .find(|choice| &choice.id == account)?;
