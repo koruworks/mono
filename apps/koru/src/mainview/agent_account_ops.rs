@@ -38,12 +38,16 @@ impl MainView {
             .filter(|row| row.on && agent_accounts::supported(&row.key))
             .map(|row| {
                 let active = registry.active.get(&row.key).cloned();
-                let own_label = t(lang, Key::AgentAccountSystemDefault).to_owned();
+                let own_label = registry
+                    .default_name(&row.key)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| t(lang, Key::AgentAccountSystemDefault).to_owned());
+                let own_color = registry.default_color(&row.key).map(str::to_owned);
                 let own: Who = (row.key.clone(), None);
                 let mut rows = vec![AgentAccountRow {
                     id: None,
                     letter: agent_accounts::tile_letter(&own_label),
-                    color: None,
+                    color: own_color,
                     label: own_label.clone(),
                     detail: detail(
                         active.is_none(),

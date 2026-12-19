@@ -1692,7 +1692,7 @@ impl ChatSurface {
                 .insert(group.id, timeline::INITIAL_VISIBLE);
         }
         nav.target_cursor = 0;
-        self.refresh_managed_navigation_layout();
+        self.refresh_managed_navigation_layout((!was_expanded).then_some(group.id));
     }
 
     fn show_more_routine_group(&mut self, group: &timeline::Group) {
@@ -1702,10 +1702,10 @@ impl ChatSurface {
             nav.expanded_groups.remove(&run.card_id);
         }
         nav.expanded_groups.insert(group.id, next_limit);
-        self.refresh_managed_navigation_layout();
+        self.refresh_managed_navigation_layout(Some(group.id));
     }
 
-    fn refresh_managed_navigation_layout(&mut self) {
+    fn refresh_managed_navigation_layout(&mut self, reveal_group: Option<Uuid>) {
         let width = if self.message_width > 0.0 {
             self.message_width
         } else if self.conversation_hit_rect.w > 0.0 {
@@ -1724,8 +1724,34 @@ impl ChatSurface {
         } else {
             self.conversation_rect().h
         };
+        let content_extent = self.conversation_content_extent();
+        self.conversation_extent = self
+            .pending_question_anchor
+            .into_iter()
+            .chain(self.question_navigation_anchor)
+            .fold(content_extent, |extent, top| extent.max(top + viewport_h));
         if viewport_h > 0.0 {
-            let max_scroll = (self.conversation_content_extent() - viewport_h).max(0.0);
+            if let Some(group_id) = reveal_group
+                && let Some((row_top, row_bottom)) = self
+                    .navigation()
+                    .rows
+                    .iter()
+                    .find(|row| {
+                        row.top.is_finite()
+                            && row
+                                .routine_group
+                                .as_ref()
+                                .is_some_and(|group| group.id == group_id)
+                    })
+                    .map(|row| (row.top, row.top + row.height + CARD_GAP))
+                && row_bottom > self.conversation_scroll + viewport_h
+            {
+                let target = (row_bottom - viewport_h)
+                    .min(row_top)
+                    .max(self.conversation_scroll);
+                self.conversation_scroll = target;
+            }
+            let max_scroll = (self.conversation_extent - viewport_h).max(0.0);
             self.conversation_scroll = self.conversation_scroll.clamp(0.0, max_scroll);
         }
     }
