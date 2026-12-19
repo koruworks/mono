@@ -333,6 +333,7 @@ fn apply_settings(settings: &Settings) {
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
     theme::set_app_text_size(settings.app_text_size);
+    apply_logo_colors(settings.logo_color_light, settings.logo_color_dark);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -373,6 +374,12 @@ fn wheel_scaled(
     }
 }
 
+/// The Koru logo tone for each theme, `None` showing the colorful mark.
+fn apply_logo_colors(light: Option<u32>, dark: Option<u32>) {
+    theme::set_logo_color(false, light);
+    theme::set_logo_color(true, dark);
+}
+
 /// The window's base color for each theme, `None` following the theme.
 ///
 /// Split out of [`apply_settings`] so a test can prove it without moving
@@ -405,6 +412,7 @@ fn apply_pre_identity_preferences(settings: &PreIdentityPreferences) {
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
     theme::set_app_text_size(settings.app_text_size);
+    apply_logo_colors(settings.logo_color_light, settings.logo_color_dark);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -434,17 +442,11 @@ fn theme_debug_startup() {
 
 /// The shared product mark used by the taskbar, dock, and window switcher.
 ///
-/// The PNG is embedded so installed builds do not depend on the repository's
-/// `assets/` directory being present beside the executable. Tinted for the
-/// channel so a nightly window in the taskbar looks nightly — the same recipe
-/// the embedded `.ico` went through in `scripts/icons/set-logo.py`.
+/// Follows the active theme's Appearance logo tone: untinted colorful when
+/// `None`, or monochrome-tinted using the mark's alpha channel when chosen.
 fn app_icon() -> Option<Icon> {
-    let rgba = image::load_from_memory(include_bytes!("../../../assets/logo.png"))
-        .ok()?
-        .to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let mut pixels = rgba.into_raw();
-    koru_channel::tint::apply(&mut pixels, koru_channel::tint::tint());
+    let tone = theme::logo_color(theme::is_dark());
+    let (pixels, width, height) = koru_draw::brand::logo_icon_rgba(128, tone);
     Icon::from_rgba(pixels, width, height).ok()
 }
 
@@ -3056,6 +3058,9 @@ struct App<H: Host> {
     name: String,
     /// Last theme pushed to the OS titlebar, so it is only set on change.
     titlebar_dark: Option<bool>,
+    /// Last logo tone pushed to open windows and the taskbar/Dock, so OS icons
+    /// are only rebuilt when the effective tone changes.
+    window_icon_tone: Option<Option<u32>>,
     /// Which update file this instance owns, and which settings file. Two
     /// names, because they are two things — see [`session::Instance`].
     instance: session::Instance,
@@ -4211,7 +4216,12 @@ impl<H: Host> OnboardingApp<H> {
                 .with_fullsize_content_view(true);
         }
         if let Some(icon) = self.host.window_icon().or_else(app_icon) {
-            attributes = attributes.with_window_icon(Some(icon));
+            attributes = attributes.with_window_icon(Some(icon.clone()));
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attributes = attributes.with_taskbar_icon(Some(icon));
+            }
         }
         let attributes = frame::with_shadow(attributes);
         let window = match event_loop.create_window(attributes) {
@@ -6932,6 +6942,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             from_the_agent: Vec::new(),
             last_agent_pins: Vec::new(),
             titlebar_dark: None,
+            window_icon_tone: None,
             zoom: theme::zoom(),
             context: warmed.context,
             renderers: warmed.renderer.into_iter().collect(),
@@ -8592,9 +8603,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         } else {
             fit_window_size_to_monitor(self.runtime.settings.size, min_window_size, primary_logical)
         };
+        let icon = self.host.window_icon().or_else(app_icon);
         let mut attrs = Window::default_attributes()
             .with_title(title.to_string())
-            .with_window_icon(self.host.window_icon().or_else(app_icon))
+            .with_window_icon(icon.clone())
             // **Hidden until the first frame is presented.** Shader compilation
             // and the first layout both happen after the window exists, and a
             // visible window during that interval is the blank rectangle the
@@ -8603,6 +8615,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // `koru-window`'s search panel has always used.
             .with_visible(false)
             .with_inner_size(winit::dpi::LogicalSize::new(window_size.0, window_size.1));
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_taskbar_icon(icon);
+        }
         attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(
             min_window_size.0,
             min_window_size.1,
@@ -16881,6 +16898,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Answers whether anything was done.
     fn show_appearance_change(&mut self, before: &AppearanceShown) -> bool {
         let now = AppearanceShown::now();
+        if now.logo != before.logo {
+            self.sync_window_icons();
+        }
         if now.typography_moved(before) {
             self.invalidate_everywhere();
             true
@@ -17024,6 +17044,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The size chosen, not one Settings is previewing; `None` follows.
         self.runtime.settings.doc_text_size = theme::chosen_doc_text_size();
         self.runtime.settings.app_text_size = theme::chosen_app_text_size();
+        self.runtime.settings.logo_color_light = theme::logo_color(false);
+        self.runtime.settings.logo_color_dark = theme::logo_color(true);
         self.runtime.settings.base_color_light = theme::base_color(false);
         self.runtime.settings.base_color_dark = theme::base_color(true);
         self.runtime.settings.accent_color_light = theme::accent_color(false);
@@ -18001,6 +18023,30 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // The hairline flips with it for free — it is drawn each frame from
             // the live palette. Corners stay on maximised state, not flush.
             frame::apply(&pane.window, border, pane.window.is_maximized());
+        }
+        self.sync_window_icons();
+    }
+
+    /// Push the active theme's Appearance logo tone to every open window's
+    /// taskbar/window icon and the running macOS Dock icon, only when the
+    /// effective tone changed.
+    fn sync_window_icons(&mut self) {
+        let tone = theme::logo_color(theme::is_dark());
+        if self.window_icon_tone == Some(tone) {
+            return;
+        }
+        self.window_icon_tone = Some(tone);
+        if self.host.window_icon().is_none() {
+            let icon = app_icon();
+            for pane in self.panes.values() {
+                pane.window.set_window_icon(icon.clone());
+                #[cfg(windows)]
+                {
+                    use winit::platform::windows::WindowExtWindows;
+                    pane.window.set_taskbar_icon(icon.clone());
+                }
+            }
+            set_dock_icon();
         }
     }
 
@@ -20750,6 +20796,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             set_dock_icon();
         }
         self.titlebar_dark = Some(theme::is_dark());
+        self.window_icon_tone = Some(theme::logo_color(theme::is_dark()));
         self.request_redraw(id);
         // A process launched for a new workspace has been granted foreground
         // permission by its parent, but Windows still requires the destination
@@ -21481,6 +21528,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let voice_moved = crate::voice_prefs::snapshot() != was_voice;
                 let spelling_moved = crate::spelling::prefs_version() != was_spelling;
                 let choice_moved = shown.choice_moved(&was_shown);
+                if shown.logo != was_shown.logo {
+                    self.sync_window_icons();
+                }
                 if !typography_moved && shown.paint_moved(&was_shown) {
                     self.repaint_everywhere();
                 }
@@ -21942,6 +21992,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // committed — a second later is a second in which the
                         // app can be closed, and a preference that did not
                         // survive that is a preference nobody trusts.
+                        if shown.logo != was_shown.logo {
+                            self.sync_window_icons();
+                        }
                         if shown.paint_moved(&was_shown) {
                             self.repaint_everywhere();
                         }
@@ -24331,6 +24384,16 @@ mod tests {
         assert_eq!(theme::accent_color(true), None);
     }
 
+    #[test]
+    fn applying_settings_sets_each_themes_logo_color() {
+        apply_logo_colors(Some(0x191919), Some(0xF5F5F5));
+        assert_eq!(theme::logo_color(false), Some(0x191919));
+        assert_eq!(theme::logo_color(true), Some(0xF5F5F5));
+        apply_logo_colors(None, None);
+        assert_eq!(theme::logo_color(false), None);
+        assert_eq!(theme::logo_color(true), None);
+    }
+
     /// **A Chat font change lays every window out again** (koru-ai D79), as
     /// an App font change does — the chat's finished messages included,
     /// which `ChatSurface::invalidate` lays out afresh — and it is a choice
@@ -25596,6 +25659,9 @@ struct AppearanceShown {
     app_text_size: f32,
     density: theme::Density,
     icon_paint: koru_draw::icons::IconPack,
+    /// The Koru logo tone per theme: paint only, like the base color, and
+    /// a saved choice.
+    logo: [Option<u32>; 2],
     /// The base color per theme: paint only, like the icons' artwork, and
     /// a saved choice, which the icons' artwork is not.
     base: [Option<u32>; 2],
@@ -25630,6 +25696,7 @@ impl AppearanceShown {
             app_text_size: theme::app_text_size(),
             density: theme::density(),
             icon_paint: koru_draw::icons::rendered_pack(),
+            logo: [theme::logo_color(false), theme::logo_color(true)],
             base: [theme::base_color(false), theme::base_color(true)],
             accent: [theme::accent_color(false), theme::accent_color(true)],
             choices: (
@@ -25659,6 +25726,7 @@ impl AppearanceShown {
     /// Artwork, backgrounds and text rasterization need paint, never layout.
     fn paint_moved(&self, before: &Self) -> bool {
         self.icon_paint != before.icon_paint
+            || self.logo != before.logo
             || self.base != before.base
             || self.raster != before.raster
     }
@@ -25668,6 +25736,7 @@ impl AppearanceShown {
     fn choice_moved(&self, before: &Self) -> bool {
         self.choices != before.choices
             || self.saved_text != before.saved_text
+            || self.logo != before.logo
             || self.base != before.base
             || self.accent != before.accent
     }

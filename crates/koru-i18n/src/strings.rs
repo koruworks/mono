@@ -3622,6 +3622,7 @@ pub enum Key {
     SettingsDocumentTextSize,
     SettingsSizePx,
     SettingsSizeDefault,
+    SettingsLogoTone,
     SettingsBaseColorLight,
     SettingsBaseColorDark,
     SettingsAccentColorLight,
@@ -6388,7 +6389,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4708] = [
+    pub const ALL: [Key; 4709] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -8893,6 +8894,7 @@ impl Key {
         Key::SettingsDocumentTextSize,
         Key::SettingsSizePx,
         Key::SettingsSizeDefault,
+        Key::SettingsLogoTone,
         Key::SettingsBaseColorLight,
         Key::SettingsBaseColorDark,
         Key::SettingsAccentColorLight,
@@ -25657,6 +25659,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SettingsDocumentTextSize, en: "Size", es: "Tamaño", pt_br: "Tamanho", de: "Größe", fr: "Taille", ar: "الحجم", zh_hans: "大小", ja: "サイズ" },
     Row { key: Key::SettingsSizePx, en: "{} px", es: "{} px", pt_br: "{} px", de: "{} px", fr: "{} px", ar: "{} px", zh_hans: "{} px", ja: "{} px" },
     Row { key: Key::SettingsSizeDefault, en: "{} (default)", es: "{} (predeterminado)", pt_br: "{} (padrão)", de: "{} (Standard)", fr: "{} (par défaut)", ar: "{} (افتراضي)", zh_hans: "{}（默认）", ja: "{}（既定）" },
+    Row { key: Key::SettingsLogoTone, en: "Logo tone", es: "Tono del logo", pt_br: "Tom do logotipo", de: "Logo-Farbton", fr: "Ton du logo", ar: "درجة لون الشعار", zh_hans: "徽标色调", ja: "ロゴの色調" },
     Row { key: Key::SettingsBaseColorLight, en: "Base color", es: "Color base", pt_br: "Cor base", de: "Grundfarbe", fr: "Couleur de base", ar: "اللون الأساسي", zh_hans: "基础颜色", ja: "ベースカラー" },
     Row { key: Key::SettingsBaseColorDark, en: "Base color", es: "Color base", pt_br: "Cor base", de: "Grundfarbe", fr: "Couleur de base", ar: "اللون الأساسي", zh_hans: "基础颜色", ja: "ベースカラー" },
     Row { key: Key::SettingsAccentColorLight, en: "Accent color", es: "Color de acento", pt_br: "Cor de destaque", de: "Akzentfarbe", fr: "Couleur d'accent", ar: "لون التمييز", zh_hans: "强调色", ja: "アクセントカラー" },

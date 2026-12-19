@@ -309,6 +309,26 @@ pub const REGISTRY: &[SettingSpec] = &[
               (16).",
     },
     SettingSpec {
+        field: "logo_color_light",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Nullable,
+        doc: "The Koru logo tone in the light theme, written as `logo_color_light=#rrggbb`. \
+              Any `#rrggbb`, not only the swatches offered. Absent, or `null` in a patch, \
+              shows the colorful logo.",
+    },
+    SettingSpec {
+        field: "logo_color_dark",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Nullable,
+        doc: "The Koru logo tone in the dark theme, written as `logo_color_dark=#rrggbb`. \
+              Kept apart from the light one. Absent, or `null` in a patch, shows the colorful \
+              logo.",
+    },
+    SettingSpec {
         field: "base_color_light",
         section: Section::Global,
         storage: StorageClass::Roaming,

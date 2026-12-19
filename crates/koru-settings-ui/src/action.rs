@@ -120,6 +120,9 @@ pub(crate) enum Action {
     DocTextSize(u8),
     /// The app's own text size, in px, from `AppTextSize::ALL`.
     AppTextSize(u8),
+    /// The Koru logo tone for the light (`false`) or dark (`true`) theme:
+    /// `0xRRGGBB`, or `None` for the colorful mark.
+    LogoColor(bool, Option<u32>),
     /// The base colour — the window's frame — for the light (`false`) or
     /// dark (`true`) theme:
     /// `0xRRGGBB`, or `None` for the theme's own.
