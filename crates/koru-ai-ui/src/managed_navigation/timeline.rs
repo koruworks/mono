@@ -548,7 +548,20 @@ fn collapsed_group_tree(
         engine.simple_layout(&detail, role::meta()).width()
     };
 
-    let base_chrome = pad_x * 2.0 + face_size + chevron_size + gap * 2.0;
+    let missed_count = group
+        .runs
+        .iter()
+        .filter(|r| r.status == Status::Missed)
+        .count();
+    let missed_label = (missed_count > 0).then(|| {
+        let count_str = missed_count.to_string();
+        koru_i18n::fill(t(group.lang, Words::BotsAllowanceOutMissed), &[&count_str])
+    });
+    let missed_w = missed_label.as_deref().map_or(0.0, |label| {
+        engine.simple_layout(label, lead_style).width() + gap
+    });
+
+    let base_chrome = pad_x * 2.0 + face_size + chevron_size + gap * 2.0 + missed_w;
     let text_budget = (max_pill - base_chrome).max(1.0);
     let show_detail = !detail.is_empty() && text_budget > lead_nat + gap + 24.0;
     let lead_w = if show_detail {
@@ -602,6 +615,18 @@ fn collapsed_group_tree(
                     detail_w,
                     "measured routine group breakdown",
                 ))
+                .truncate(),
+        );
+    }
+    if let Some(missed) = missed_label {
+        let w = engine.simple_layout(&missed, lead_style).width();
+        pill = pill.child(
+            text(missed)
+                .named("Routine group missed badge")
+                .role(roles::META)
+                .ink(Ink::Notice)
+                .emphasis(true)
+                .w(Length::Runtime(w, "measured routine group missed badge"))
                 .truncate(),
         );
     }

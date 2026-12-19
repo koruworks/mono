@@ -113,6 +113,8 @@ fn paint_turning_caret(
 
 pub mod agent_catalog;
 mod agents;
+mod allowance_banner;
+pub use allowance_banner::{AllowanceBannerAction, AllowanceBannerView};
 mod approval_modes;
 mod asked;
 pub use asked::{Brought, WordsKeeper};
@@ -1089,6 +1091,7 @@ pub struct ChatSurface {
     failure_links: Vec<(managed_failure::FailureAction, Rect)>,
     pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
+    allowance_banner: allowance_banner::AllowanceBannerState,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
     destinations: Vec<DestinationOption>,
@@ -1647,6 +1650,7 @@ impl ChatSurface {
             failure_links: Vec::new(),
             pending_memory_trash_action: None,
             footer: Default::default(),
+            allowance_banner: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
             destinations: Vec::new(),
@@ -3574,6 +3578,9 @@ impl ChatSurface {
         }
         if let Some(action) = self.failure_link_at(x, y) {
             return self.run_failure_action(action);
+        }
+        if self.allowance_banner_mouse_down(x, y) {
+            return true;
         }
         if self
             .footer_dismiss_rect()
@@ -7816,12 +7823,14 @@ impl ChatSurface {
                 self.footer_height(words.height())
             })
             + 5.0;
+        let allowance_h = self.allowance_banner_h(content.w);
         let top = self.chat_top();
         let rect = Rect::new(
             content.x,
             top,
             content.w,
-            (composer.y - COMPOSER_GAP - self.queue_band_h() - footer_h - top).max(1.0),
+            (composer.y - COMPOSER_GAP - self.queue_band_h() - allowance_h - footer_h - top)
+                .max(1.0),
         );
         self.conversation_hit_rect = rect;
         rect
@@ -8643,6 +8652,9 @@ impl ChatSurface {
             }
             None
         } else {
+            if self.allowance_banner_contains(x, y) {
+                return Some((19, 0));
+            }
             if self
                 .footer_dismiss_rect()
                 .is_some_and(|rect| rect.contains(x, y))
@@ -8913,6 +8925,17 @@ impl ChatSurface {
                 );
             }
             ProgressRing::new(progress).draw(canvas, root, model_button);
+            if self.allowance_exhausted() {
+                let r = (model_button.w.min(model_button.h) * 0.5 - 1.0).max(4.0);
+                let circle = vello::kurbo::Circle::new(
+                    (
+                        (model_button.x + model_button.w * 0.5) as f64,
+                        (model_button.y + model_button.h * 0.5) as f64,
+                    ),
+                    r as f64,
+                );
+                scene::stroke(canvas, root, theme::p().notice_fg, 1.75, &circle);
+            }
             let mark_size = theme::IconSize::S.px(theme::Profile::Desktop);
             let mark = Rect::new(
                 model_button.x + (model_button.w - mark_size) * 0.5,
@@ -9251,6 +9274,7 @@ impl ChatSurface {
             _ => self.draw_greeting(canvas, root),
         }
         self.draw_queue(canvas, root);
+        self.draw_allowance_banner(canvas, root, composer);
         self.draw_footer(canvas, root, composer);
         // The shell frame resolves the box, band, editor and toolbar from
         // current state. Its ancestry stays open while each mutable host part

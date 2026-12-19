@@ -908,6 +908,17 @@ impl AiChatView {
         self.surface.take_account_request()
     }
 
+    pub fn set_allowance_banner(
+        &mut self,
+        banner: Option<koru_ai_ui::AllowanceBannerView>,
+    ) -> bool {
+        self.surface.set_allowance_banner(banner)
+    }
+
+    pub fn take_allowance_banner_action(&mut self) -> Option<koru_ai_ui::AllowanceBannerAction> {
+        self.surface.take_allowance_banner_action()
+    }
+
     /// The `(agent_kind, account_id)` currently displayed in the open picker.
     pub fn model_picker_shown_account(&self) -> Option<(String, Option<String>)> {
         self.surface.model_picker_shown_account()

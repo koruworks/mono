@@ -4844,6 +4844,19 @@ pub enum Key {
     // ------------------------------------ the team pause (M8, contract 6.1)
     /// The roster's control that pauses every Bot (M8), its dialog's answer and its accessible name.
     BotsTeamPauseAll,
+    BotsAllowanceOutTitle,
+    BotsAllowanceOutChatTitle,
+    BotsAllowanceOutSub,
+    BotsAllowanceOutSubOne,
+    BotsAllowanceOutMissed,
+    BotsAllowanceOutAddOrWait,
+    BotsAllowanceOutSwitchLabel,
+    BotsAllowanceOutHandOverMain,
+    BotsAllowanceOutHandOverMainOne,
+    BotsAllowanceOutRerunMissed,
+    BotsAllowanceOutRestartHint,
+    BotsAllowanceOutBotPaused,
+    BotsAllowanceOutBotPausedMissed,
     /// The same control once every Bot is paused, and its accessible name.
     BotsTeamResumeAll,
     /// The control, disabled, while the pause is not confirmed yet.
@@ -6389,7 +6402,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4709] = [
+    pub const ALL: [Key; 4722] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -9698,6 +9711,19 @@ impl Key {
         Key::RunStepWaitingForBot,
         Key::BotsChildRequests,
         Key::BotsTeamPauseAll,
+        Key::BotsAllowanceOutTitle,
+        Key::BotsAllowanceOutChatTitle,
+        Key::BotsAllowanceOutSub,
+        Key::BotsAllowanceOutSubOne,
+        Key::BotsAllowanceOutMissed,
+        Key::BotsAllowanceOutAddOrWait,
+        Key::BotsAllowanceOutSwitchLabel,
+        Key::BotsAllowanceOutHandOverMain,
+        Key::BotsAllowanceOutHandOverMainOne,
+        Key::BotsAllowanceOutRerunMissed,
+        Key::BotsAllowanceOutRestartHint,
+        Key::BotsAllowanceOutBotPaused,
+        Key::BotsAllowanceOutBotPausedMissed,
         Key::BotsTeamResumeAll,
         Key::BotsTeamPausing,
         Key::BotsTeamResuming,
@@ -26878,6 +26904,19 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsChildRequests, en: "Requests to other bots", es: "Solicitudes a otros bots", pt_br: "Solicitações a outros bots", de: "Anfragen an andere Bots", fr: "Demandes à d’autres bots", ar: "طلبات إلى بوتات أخرى", zh_hans: "给其他机器人的请求", ja: "他のボットへの依頼" },
     // ------------------------------------ the team pause (M8, contract 6.1)
     Row { key: Key::BotsTeamPauseAll, en: "Pause all bots", es: "Pausar todos los bots", pt_br: "Pausar todos os bots", de: "Alle Bots pausieren", fr: "Mettre tous les bots en pause", ar: "إيقاف كل البوتات مؤقتًا", zh_hans: "暂停所有机器人", ja: "すべてのボットを一時停止" },
+    Row { key: Key::BotsAllowanceOutTitle, en: "{} ({}) out of allowance", es: "{} ({}) sin cuota", pt_br: "{} ({}) sem cota", de: "{} ({}) Kontingent aufgebraucht", fr: "{} ({}) quota épuisé", ar: "{} ({}) نفد الرصيد", zh_hans: "{} ({}) 额度已用完", ja: "{} ({}) の利用枠が上限に達しました" },
+    Row { key: Key::BotsAllowanceOutChatTitle, en: "{} ({}) is out of allowance — routines paused", es: "{} ({}) se quedó sin cuota — rutinas en pausa", pt_br: "{} ({}) ficou sem cota — rotinas pausadas", de: "{} ({}) Kontingent aufgebraucht — Routinen pausiert", fr: "{} ({}) quota épuisé — routines en pause", ar: "{} ({}) نفد رصيده — المهام الدورية متوقفة", zh_hans: "{} ({}) 额度已用完 — 例行任务已暂停", ja: "{} ({}) の利用枠が上限に達しました — ルーティンを一時停止中" },
+    Row { key: Key::BotsAllowanceOutSub, en: "{} Bots · {} routines paused", es: "{} bots · {} rutinas en pausa", pt_br: "{} bots · {} rotinas pausadas", de: "{} Bots · {} Routinen pausiert", fr: "{} bots · {} routines en pause", ar: "{} بوتات · {} مهام دورية متوقفة", zh_hans: "{} 个机器人 · {} 个例行任务已暂停", ja: "{} 件のボット · {} 件のルーティンを一時停止中" },
+    Row { key: Key::BotsAllowanceOutSubOne, en: "1 Bot · {} routines paused", es: "1 bot · {} rutinas en pausa", pt_br: "1 bot · {} rotinas pausadas", de: "1 Bot · {} Routinen pausiert", fr: "1 bot · {} routines en pause", ar: "بوت واحد · {} مهام دورية متوقفة", zh_hans: "1 个机器人 · {} 个例行任务已暂停", ja: "1 件のボット · {} 件のルーティンを一時停止中" },
+    Row { key: Key::BotsAllowanceOutMissed, en: "{} missed", es: "{} omitidas", pt_br: "{} perdidas", de: "{} verpasst", fr: "{} manquées", ar: "{} فائتة", zh_hans: "错过 {} 次", ja: "{} 件未実行" },
+    Row { key: Key::BotsAllowanceOutAddOrWait, en: "Add an account or wait for reset ({})", es: "Añade una cuenta o espera al reinicio ({})", pt_br: "Adicione uma conta ou aguarde a redefinição ({})", de: "Konto hinzufügen oder auf Zurücksetzung warten ({})", fr: "Ajoutez un compte ou attendez la réinitialisation ({})", ar: "أضف حسابًا أو انتظر إعادة التعيين ({})", zh_hans: "添加账号或等待重置（{}）", ja: "アカウントを追加するかリセットをお待ちください（{}）" },
+    Row { key: Key::BotsAllowanceOutSwitchLabel, en: "Switch:", es: "Cambiar:", pt_br: "Trocar:", de: "Wechseln:", fr: "Changer :", ar: "تبديل:", zh_hans: "切换：", ja: "切り替え：" },
+    Row { key: Key::BotsAllowanceOutHandOverMain, en: "Hand over main chats (restarts {} Bots)", es: "Transferir chats principales (reinicia {} bots)", pt_br: "Transferir chats principais (reinicia {} bots)", de: "Hauptchats übergeben (startet {} Bots neu)", fr: "Transférer les discussions principales (redémarre {} bots)", ar: "تسليم المحادثات الرئيسية (يعيد تشغيل {} بوتات)", zh_hans: "交接主对话（重启 {} 个机器人）", ja: "メインチャットを引き継ぐ（{} 件のボットを再起動）" },
+    Row { key: Key::BotsAllowanceOutHandOverMainOne, en: "Hand over main chat (restarts 1 Bot)", es: "Transferir chat principal (reinicia 1 bot)", pt_br: "Transferir chat principal (reinicia 1 bot)", de: "Hauptchat übergeben (startet 1 Bot neu)", fr: "Transférer la discussion principale (redémarre 1 bot)", ar: "تسليم المحادثة الرئيسية (يعيد تشغيل بوت واحد)", zh_hans: "交接主对话（重启 1 个机器人）", ja: "メインチャットを引き継ぐ（1 件のボットを再起動）" },
+    Row { key: Key::BotsAllowanceOutRerunMissed, en: "Rerun missed routines ({})", es: "Volver a ejecutar rutinas omitidas ({})", pt_br: "Reexecutar rotinas perdidas ({})", de: "Verpasste Routinen erneut ausführen ({})", fr: "Relancer les routines manquées ({})", ar: "إعادة تشغيل المهام الدورية الفائتة ({})", zh_hans: "重新运行错过的例行任务（{}）", ja: "未実行のルーティンを再実行（{}）" },
+    Row { key: Key::BotsAllowanceOutRestartHint, en: "Switching hands over this Bot's main chat (restarts its session).", es: "Al cambiar se transfiere el chat principal de este bot (reinicia su sesión).", pt_br: "A troca transfere o chat principal deste bot (reinicia a sessão).", de: "Beim Wechseln wird der Hauptchat dieses Bots übergeben (startet seine Sitzung neu).", fr: "Le changement transfère la discussion principale de ce bot (redémarre sa session).", ar: "يؤدي التبديل إلى تسليم المحادثة الرئيسية لهذا البوت (يعيد تشغيل جلسته).", zh_hans: "切换将交接此机器人的主对话（重启其会话）。", ja: "切り替えるとこのボットのメインチャットが引き継がれます（セッションを再起動）。" },
+    Row { key: Key::BotsAllowanceOutBotPaused, en: "Paused · Out of allowance", es: "En pausa · Sin cuota", pt_br: "Pausado · Sem cota", de: "Pausiert · Kontingent aufgebraucht", fr: "En pause · Quota épuisé", ar: "متوقف · نفد الرصيد", zh_hans: "已暂停 · 额度已用完", ja: "一時停止 · 利用枠上限" },
+    Row { key: Key::BotsAllowanceOutBotPausedMissed, en: "Paused · Out of allowance · {} missed", es: "En pausa · Sin cuota · {} omitidas", pt_br: "Pausado · Sem cota · {} perdidas", de: "Pausiert · Kontingent aufgebraucht · {} verpasst", fr: "En pause · Quota épuisé · {} manquées", ar: "متوقف · نفد الرصيد · {} فائتة", zh_hans: "已暂停 · 额度已用完 · 错过 {} 次", ja: "一時停止 · 利用枠上限 · {} 件未実行" },
     Row { key: Key::BotsTeamResumeAll, en: "Resume all bots", es: "Reanudar todos los bots", pt_br: "Retomar todos os bots", de: "Alle Bots fortsetzen", fr: "Reprendre tous les bots", ar: "استئناف كل البوتات", zh_hans: "恢复所有机器人", ja: "すべてのボットを再開" },
     Row { key: Key::BotsTeamPausing, en: "Pausing…", es: "Pausando…", pt_br: "Pausando…", de: "Wird pausiert…", fr: "Mise en pause…", ar: "جارٍ الإيقاف المؤقت…", zh_hans: "正在暂停…", ja: "一時停止しています…" },
     Row { key: Key::BotsTeamResuming, en: "Resuming…", es: "Reanudando…", pt_br: "Retomando…", de: "Wird fortgesetzt…", fr: "Reprise…", ar: "جارٍ الاستئناف…", zh_hans: "正在恢复…", ja: "再開しています…" },
