@@ -100,6 +100,8 @@ pub(crate) const OWNED_PREFERENCE_KEYS: &[&str] = &[
     "heading_weight",
     "doc_text_size",
     "app_text_size",
+    "logo_color_light",
+    "logo_color_dark",
     "base_color_light",
     "base_color_dark",
     "accent_color_light",
@@ -179,6 +181,8 @@ pub fn apply_preferences(text: &str, into: &mut GlobalSettings) -> PreferencesFi
             }
             // Any `#rrggbb` is a choice, not only a swatch offered today.
             // Anything else follows the theme, like a size not offered.
+            "logo_color_light" => into.logo_color_light = RgbColor::parse(value),
+            "logo_color_dark" => into.logo_color_dark = RgbColor::parse(value),
             "base_color_light" => into.base_color_light = RgbColor::parse(value),
             "base_color_dark" => into.base_color_dark = RgbColor::parse(value),
             "accent_color_light" => into.accent_color_light = RgbColor::parse(value),
@@ -328,6 +332,8 @@ pub fn render_preferences(settings: &GlobalSettings, file: &PreferencesFile) -> 
     // A base color is written only once chosen: following the theme is no
     // key, so a file that never chose one is byte-identical to before.
     for (key, color) in [
+        ("logo_color_light", settings.logo_color_light),
+        ("logo_color_dark", settings.logo_color_dark),
         ("base_color_light", settings.base_color_light),
         ("base_color_dark", settings.base_color_dark),
         ("accent_color_light", settings.accent_color_light),

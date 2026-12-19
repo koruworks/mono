@@ -769,6 +769,44 @@ pub fn terminal_dim(foreground: Color, background: Color) -> Color {
     ])
 }
 
+// ------------------------------------------------------- the logo tone
+//
+// The Koru mark's tone per theme, never derived from the other: a dark ink
+// logo reads on light and disappears on dark, and a white one does the
+// reverse. `None` draws the colorful mark; `Some(rgb)` tints the mark's alpha
+// to that color. Saved as `logo_color_light=` / `logo_color_dark=` in
+// `preferences.conf`.
+
+/// `0` draws the colorful mark; otherwise `0xFF00_0000 | rgb`. Light, then dark.
+static LOGO_COLOR: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// The monochrome and accent tones Settings offers for the Koru logo after
+/// Colorful: theme ink first, then the accent hues (blue, teal, green, violet,
+/// rose, amber), tuned per theme.
+pub const LOGO_TONES_LIGHT: [u32; 7] = [
+    0x191919, 0x3B6BB5, 0x1F7A7A, 0x2D7A48, 0x6B4FB3, 0xB3416E, 0xA65A12,
+];
+pub const LOGO_TONES_DARK: [u32; 7] = [
+    0xF5F5F5, 0x6FA3D8, 0x5CB8B2, 0x78CC91, 0xA88BD6, 0xD683B2, 0xE0A060,
+];
+
+/// Set the Koru logo tone for the light or the dark theme, or `None` for the
+/// colorful mark.
+pub fn set_logo_color(dark: bool, rgb: Option<u32>) {
+    LOGO_COLOR[usize::from(dark)].store(
+        rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF)),
+        Ordering::Relaxed,
+    );
+}
+
+/// The Koru logo tone chosen for the light or the dark theme, if any.
+pub fn logo_color(dark: bool) -> Option<u32> {
+    match LOGO_COLOR[usize::from(dark)].load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value & 0xFF_FFFF),
+    }
+}
+
 // ------------------------------------------------------- the base color
 //
 // One color per theme, never derived from the other: a tint that sits well

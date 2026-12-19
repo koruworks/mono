@@ -7319,7 +7319,57 @@ impl MainView {
             ),
             None => false,
         };
-        changed || opened || created || asked || page || navigation_changed
+        let allowance_acted = match self.explore.bots_mut().take_allowance_action() {
+            Some(crate::bots::roster::AllowanceAction::AddAccount(kind)) => {
+                self.add_agent_account(&kind)
+            }
+            Some(crate::bots::roster::AllowanceAction::Switch {
+                episode,
+                kind,
+                from_label,
+                target_account,
+                target_label,
+                bots,
+                bot_chats,
+                hand_over_main,
+                missed_routines,
+            }) => {
+                // Set the chosen account as default for this provider and pin
+                // every affected Bot to it.
+                let mut any = crate::agent_accounts::use_account(&kind, target_account.as_deref());
+                for bot_id in &bots {
+                    let holder_id = bot_id.as_uuid().hyphenated().to_string();
+                    any |= crate::agent_accounts::switch(
+                        &kind,
+                        koru_agent_accounts::Holder::Bot(&holder_id),
+                        target_account.as_deref(),
+                    );
+                }
+                if hand_over_main {
+                    let targets = bot_chats
+                        .into_iter()
+                        .map(
+                            |(bot_id, main_chat)| crate::bots::allowance::HandoverTarget {
+                                bot_id,
+                                main_chat,
+                                from_label: from_label.clone(),
+                                to_label: target_label.clone(),
+                                target_account: target_account.clone(),
+                            },
+                        )
+                        .collect();
+                    crate::bots::allowance::hand_over_main_chats(targets);
+                }
+                if !missed_routines.is_empty() {
+                    crate::bots::allowance::rerun_missed_routines(missed_routines);
+                }
+                crate::bots::allowance::clear_episode(&episode);
+                self.maintain_agent_accounts();
+                any || hand_over_main
+            }
+            None => false,
+        };
+        changed || opened || created || asked || page || navigation_changed || allowance_acted
     }
 
     /// **The Chats view's own pass** (AGENTUX I5).

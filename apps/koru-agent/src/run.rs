@@ -682,6 +682,7 @@ pub fn run(
         tray_waker,
         show_tray,
         tray_root,
+        shown_logo_color: None,
     });
     // **The loop has ended, so there is nobody left to answer.** A quit asks
     // the gateway to stop on its own lifecycle thread and the winit thread
@@ -1084,6 +1085,22 @@ struct Host {
     /// Named only for an explicitly rooted interactive agent. Ordinary agents
     /// keep the compact channel tooltip.
     tray_root: Option<std::path::PathBuf>,
+    /// Last logo tone pushed to the Dock icon, so `set_dock_icon` runs only
+    /// when the effective tone changes.
+    shown_logo_color: Option<Option<u32>>,
+}
+
+impl Host {
+    fn sync_logo_icon(&mut self) {
+        let tone = koru_draw::theme::logo_color(koru_draw::theme::is_dark());
+        if let Some(tray) = &mut self.tray {
+            tray.set_logo_color(tone);
+        }
+        if self.shown_logo_color != Some(tone) {
+            self.shown_logo_color = Some(tone);
+            koru_window::set_dock_icon();
+        }
+    }
 }
 
 /// A single lock wait or event dispatch longer than this is written down,
@@ -1172,6 +1189,8 @@ impl koru_window::WindowApp for Host {
         // policy were ever reverted — without it, a bare binary wears the
         // generic black `exec` tile). A no-op off macOS, and here because
         // `attach` is the winit thread, which AppKit requires.
+        let tone = koru_draw::theme::logo_color(koru_draw::theme::is_dark());
+        self.shown_logo_color = Some(tone);
         koru_window::set_dock_icon();
         // On the winit thread, and only now — the handlers wake through the
         // proxy that has just been installed.
@@ -1198,6 +1217,7 @@ impl koru_window::WindowApp for Host {
                 // guarantee of another wake to deliver it afterwards.
                 tray.set_shortcut(agent.shortcut());
                 tray.set_dictation_shortcut(agent.dictation_shortcut());
+                tray.set_logo_color(tone);
                 tray.draw();
             }
             if !present {
@@ -1342,6 +1362,7 @@ impl koru_window::WindowApp for Host {
                     None,
                 ),
             };
+        self.sync_logo_icon();
         if let Some(tray) = &mut self.tray {
             tray.set_workspaces(&workspaces);
             if let Some(store_running) = store_running {
@@ -1425,7 +1446,14 @@ impl koru_window::WindowApp for Host {
     fn system_theme_changed(&mut self, _dark: bool) -> bool {
         // winit's value is only a wake-up. Windows has reported it inverted;
         // Agent re-reads the same OS preference used at cold start.
-        on_agent!(self, |agent| agent.system_theme_changed())
+        let changed = on_agent!(self, |agent| agent.system_theme_changed());
+        if changed {
+            self.sync_logo_icon();
+            if let Some(tray) = &mut self.tray {
+                tray.draw();
+            }
+        }
+        changed
     }
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
         on_agent!(self, |agent| agent.maintenance_deadline())

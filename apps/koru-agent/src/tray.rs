@@ -84,7 +84,7 @@ pub use stub::Tray;
 /// The tray picture on macOS and Linux, compiled in — tracked in git, not a
 /// fetched asset, so a fresh clone builds. See the icon note in
 /// `imp::Tray::show`.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(test)]
 pub(crate) const ICON_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
 
 /// **Linux: a StatusNotifierItem**, served over D-Bus by `ksni`.
@@ -271,12 +271,10 @@ mod linux {
         label.replace('_', "__")
     }
 
-    /// The same compiled-in picture macOS uses, as the ARGB32 big-endian
-    /// pixmap the protocol carries.
-    fn icon() -> Option<ksni::Icon> {
-        let rgba = image::load_from_memory(super::ICON_PNG).ok()?.to_rgba8();
-        let (width, height) = rgba.dimensions();
-        let mut data = rgba.into_raw();
+    /// The Koru mark for the active Appearance logo tone, as the ARGB32
+    /// big-endian pixmap the protocol carries.
+    fn icon(logo_color: Option<u32>) -> Option<ksni::Icon> {
+        let (mut data, width, height) = koru_draw::brand::logo_icon_rgba(64, logo_color);
         for pixel in data.chunks_exact_mut(4) {
             pixel.rotate_right(1);
         }
@@ -299,6 +297,8 @@ mod linux {
         /// diffs it; nothing here should cost a D-Bus conversation when
         /// nothing changed.
         shown: MenuState,
+        logo_color: Option<u32>,
+        shown_logo_color: Option<u32>,
         /// Shared with the service's [`Item`]; see [`Tray::present`].
         present: Arc<AtomicBool>,
     }
@@ -308,6 +308,7 @@ mod linux {
             let info = koru_update::build_info();
             let lang =
                 koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
+            let logo_color = koru_draw::theme::logo_color(koru_draw::theme::is_dark());
             let state = MenuState {
                 lang,
                 surfaces: Surfaces::here(),
@@ -326,7 +327,7 @@ mod linux {
             let item = Item {
                 state: state.clone(),
                 tooltip: super::tooltip(info.version, segment, root, super::branch()),
-                icon: icon(),
+                icon: icon(logo_color),
                 waker,
                 present: Arc::clone(&present),
             };
@@ -335,6 +336,8 @@ mod linux {
                     handle,
                     shown: state.clone(),
                     state,
+                    logo_color,
+                    shown_logo_color: logo_color,
                     present,
                 }),
                 Err(error) => {
@@ -353,12 +356,29 @@ mod linux {
         /// Hand the service what the setters reported. Called once after each
         /// wake; it does nothing when nothing moved.
         pub fn draw(&mut self) {
-            if self.state == self.shown {
+            let state_moved = self.state != self.shown;
+            let logo_moved = self.logo_color != self.shown_logo_color;
+            if !state_moved && !logo_moved {
                 return;
             }
-            let state = self.state.clone();
-            let _ = self.handle.update(move |item| item.state = state);
-            self.shown = self.state.clone();
+            let state = state_moved.then(|| self.state.clone());
+            let next_icon = logo_moved.then(|| icon(self.logo_color));
+            let _ = self.handle.update(move |item| {
+                if let Some(state) = state {
+                    item.state = state;
+                }
+                if let Some(next_icon) = next_icon {
+                    item.icon = next_icon;
+                }
+            });
+            if state_moved {
+                self.shown = self.state.clone();
+            }
+            self.shown_logo_color = self.logo_color;
+        }
+
+        pub fn set_logo_color(&mut self, color: Option<u32>) {
+            self.logo_color = color;
         }
 
         pub fn set_workspaces(&mut self, rows: &[OpenWorkspace]) {
@@ -440,6 +460,7 @@ mod stub {
             false
         }
         pub fn draw(&mut self) {}
+        pub fn set_logo_color(&mut self, _color: Option<u32>) {}
         pub fn set_workspaces(&mut self, _rows: &[OpenWorkspace]) {}
         pub fn set_store_running(&mut self, _running: bool) {}
         pub fn set_voice(&mut self, _state: &super::VoiceMenu) {}

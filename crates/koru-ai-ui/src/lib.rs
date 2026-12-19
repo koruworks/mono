@@ -113,6 +113,8 @@ fn paint_turning_caret(
 
 pub mod agent_catalog;
 mod agents;
+mod allowance_banner;
+pub use allowance_banner::{AllowanceBannerAction, AllowanceBannerView};
 mod approval_modes;
 mod asked;
 pub use asked::{Brought, WordsKeeper};
@@ -1089,6 +1091,7 @@ pub struct ChatSurface {
     failure_links: Vec<(managed_failure::FailureAction, Rect)>,
     pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
+    allowance_banner: allowance_banner::AllowanceBannerState,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
     destinations: Vec<DestinationOption>,
@@ -1647,6 +1650,7 @@ impl ChatSurface {
             failure_links: Vec::new(),
             pending_memory_trash_action: None,
             footer: Default::default(),
+            allowance_banner: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
             destinations: Vec::new(),
@@ -3575,6 +3579,9 @@ impl ChatSurface {
         if let Some(action) = self.failure_link_at(x, y) {
             return self.run_failure_action(action);
         }
+        if self.allowance_banner_mouse_down(x, y) {
+            return true;
+        }
         if self
             .footer_dismiss_rect()
             .is_some_and(|rect| rect.contains(x, y))
@@ -3889,14 +3896,18 @@ impl ChatSurface {
     }
 
     /// A press on a link's card (D95): **copy** puts the address on the
-    /// clipboard, **open** does what clicking the link does, and the rest
-    /// of the card takes the press so nothing under it does. `None` when
+    /// clipboard, **open** does what clicking the link does, a local
+    /// folder's **shell** button opens the person's usual shell there as a
+    /// tab, and the rest of the card takes the press so nothing under it
+    /// does. `None` when
     /// the press is not on the card.
     fn link_card_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
         use koru_editor::draw::LinkCardHit;
+        let now = Instant::now();
+        let folder = self.link_card.folder(now).cloned();
         let Some((hit, url)) = self
             .link_card
-            .hit(x, y, Instant::now())
+            .hit(x, y, now)
             .map(|(hit, link)| (hit, link.url.clone()))
         else {
             // Any other press lets the card go.
@@ -3919,13 +3930,25 @@ impl ChatSurface {
                 self.link_card.hide();
                 self.follow_link(&url);
             }
+            LinkCardHit::Shell => {
+                self.link_card.hide();
+                if let Some(directory) = folder {
+                    // Empty is the person's usual shell; the host checks
+                    // the folder again before it opens anything.
+                    self.open_terminal_request = Some(OpenTerminal {
+                        directory,
+                        program: String::new(),
+                    });
+                }
+            }
             LinkCardHit::Body | LinkCardHit::None => {}
         }
         Some(true)
     }
 
     /// The buttons on a link's card while it is up, each with its name in
-    /// the person's language — copy, then open (D95) — for a host that
+    /// the person's language — copy, then open (D95), then a local
+    /// folder's open in a terminal — for a host that
     /// publishes the conversation to a screen reader.
     pub fn link_card_buttons(&self) -> Vec<(Rect, &'static str)> {
         self.link_card.buttons(self.lang, Instant::now())
@@ -4139,9 +4162,12 @@ impl ChatSurface {
         let queue_changed = !self.showing_setup() && self.queue_hover(x, y);
         let queue_hover_changed = !self.showing_setup()
             && self.queue_hit_at(old_pointer.0, old_pointer.1) != self.queue_hit_at(x, y);
+        let nav_hover_changed = !self.showing_setup()
+            && self.managed_navigation_hover_changed(old_pointer, (x, y), covered);
         dragged
             || queue_changed
             || queue_hover_changed
+            || nav_hover_changed
             || pill_changed
             || response_dragged
             || review_changed
@@ -7797,12 +7823,14 @@ impl ChatSurface {
                 self.footer_height(words.height())
             })
             + 5.0;
+        let allowance_h = self.allowance_banner_h(content.w);
         let top = self.chat_top();
         let rect = Rect::new(
             content.x,
             top,
             content.w,
-            (composer.y - COMPOSER_GAP - self.queue_band_h() - footer_h - top).max(1.0),
+            (composer.y - COMPOSER_GAP - self.queue_band_h() - allowance_h - footer_h - top)
+                .max(1.0),
         );
         self.conversation_hit_rect = rect;
         rect
@@ -8624,6 +8652,9 @@ impl ChatSurface {
             }
             None
         } else {
+            if self.allowance_banner_contains(x, y) {
+                return Some((19, 0));
+            }
             if self
                 .footer_dismiss_rect()
                 .is_some_and(|rect| rect.contains(x, y))
@@ -8894,6 +8925,17 @@ impl ChatSurface {
                 );
             }
             ProgressRing::new(progress).draw(canvas, root, model_button);
+            if self.allowance_exhausted() {
+                let r = (model_button.w.min(model_button.h) * 0.5 - 1.0).max(4.0);
+                let circle = vello::kurbo::Circle::new(
+                    (
+                        (model_button.x + model_button.w * 0.5) as f64,
+                        (model_button.y + model_button.h * 0.5) as f64,
+                    ),
+                    r as f64,
+                );
+                scene::stroke(canvas, root, theme::p().notice_fg, 1.75, &circle);
+            }
             let mark_size = theme::IconSize::S.px(theme::Profile::Desktop);
             let mark = Rect::new(
                 model_button.x + (model_button.w - mark_size) * 0.5,
@@ -9232,6 +9274,7 @@ impl ChatSurface {
             _ => self.draw_greeting(canvas, root),
         }
         self.draw_queue(canvas, root);
+        self.draw_allowance_banner(canvas, root, composer);
         self.draw_footer(canvas, root, composer);
         // The shell frame resolves the box, band, editor and toolbar from
         // current state. Its ancestry stays open while each mutable host part
@@ -10091,6 +10134,17 @@ impl ChatSurface {
                 tile.measure_chip(&mut self.engine, message.wrap_width);
             }
         }
+        let prior_selection = self.response_selection.as_ref().map(|selection| {
+            let anchor_id = self
+                .message_layouts
+                .get(selection.anchor.message)
+                .and_then(|message| message.id);
+            let focus_id = self
+                .message_layouts
+                .get(selection.focus.message)
+                .and_then(|message| message.id);
+            (anchor_id, focus_id)
+        });
         self.diagrams.sync(&mut messages);
         self.message_layouts = messages;
         self.ensure_bot_activity(width);
@@ -10110,7 +10164,7 @@ impl ChatSurface {
         }
         self.message_width = width;
         self.messages_dirty = false;
-        self.response_selection = None;
+        self.reconcile_response_selection(prior_selection);
         let image_urls = self
             .message_layouts
             .iter()
@@ -11742,6 +11796,56 @@ impl ChatSurface {
             return false;
         };
         self.scroll_conversation_to(self.conversation_scroll + delta)
+    }
+
+    fn reconcile_response_selection(
+        &mut self,
+        prior: Option<(Option<MessageId>, Option<MessageId>)>,
+    ) {
+        let Some((anchor_id, focus_id)) = prior else {
+            return;
+        };
+        let Some(selection) = self.response_selection.as_ref() else {
+            return;
+        };
+        let remap =
+            |pos: ResponsePosition, old_id: Option<MessageId>| -> Option<ResponsePosition> {
+                let new_message = match old_id {
+                    Some(id) => self
+                        .message_layouts
+                        .iter()
+                        .position(|message| message.id == Some(id))?,
+                    None => {
+                        let message = self.message_layouts.get(pos.message)?;
+                        if message.id.is_some() {
+                            return None;
+                        }
+                        pos.message
+                    }
+                };
+                let text = self.response_text(new_message, pos.block)?;
+                let byte = text.floor_char_boundary(pos.byte.min(text.len()));
+                Some(ResponsePosition {
+                    message: new_message,
+                    block: pos.block,
+                    byte,
+                    affinity: pos.affinity,
+                })
+            };
+        match (
+            remap(selection.anchor, anchor_id),
+            remap(selection.focus, focus_id),
+        ) {
+            (Some(anchor), Some(focus)) => {
+                if let Some(selection) = self.response_selection.as_mut() {
+                    selection.anchor = anchor;
+                    selection.focus = focus;
+                }
+            }
+            _ => {
+                self.response_selection = None;
+            }
+        }
     }
 
     fn selected_response_text(&self) -> Option<String> {
