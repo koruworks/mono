@@ -45,9 +45,9 @@ pub(crate) struct State {
     scan: Vec<wire::Card>,
     pub next: Option<Uuid>,
     rows: Vec<Row>,
-    /// Expanded consecutive routine timeline groups, keyed by a member card's
-    /// id and holding the current visible row limit.
-    expanded_groups: HashMap<Uuid, usize>,
+    /// Expanded consecutive quiet timeline groups, keyed by a member card's
+    /// id and holding the current visible row limit and active kind filter.
+    expanded_groups: HashMap<Uuid, timeline::ExpandedState>,
     // Scope native actions to this reader, including in a split view
     // showing the same Room twice.
     room_token: Uuid,
@@ -76,7 +76,7 @@ enum Action {
         rtl: bool,
     },
     Timeline(koru_ai_core::bots::BotId, String, ChatId),
-    RoutineGroup,
+    TimelineGroup,
     Thread(koru_ai_core::bots::BotId, String, ChatId),
     Document(DocumentId),
     /// **A file on this computer**, opened as a changed file's path is: a
@@ -98,8 +98,9 @@ struct Row {
     targets: Vec<exchange::Target>,
     replies: Vec<reply::Reply>,
     routine: bool,
-    /// Consecutive quiet routine runs collapsed into one inline control.
-    routine_group: Option<timeline::Group>,
+    /// Consecutive quiet timeline events (messages, routine runs, assigned
+    /// threads) collapsed into one inline control.
+    timeline_group: Option<timeline::Group>,
     /// A recipient's turn that could not start: the row offers *Retry*.
     stalled: Option<exchange::Stalled>,
     /// **A document a Bot made, drawn as its tile** (2026-12-01).
@@ -143,12 +144,12 @@ impl Row {
     fn compact(&self) -> bool {
         self.tile.is_some()
             || self.handoff.is_some()
-            || self.routine_group.is_some()
+            || self.timeline_group.is_some()
             || matches!(
                 self.action,
                 Some(
                     Action::Timeline(..)
-                        | Action::RoutineGroup
+                        | Action::TimelineGroup
                         | Action::Thread(..)
                         | Action::Review(..)
                         | Action::RoomPause { .. }
@@ -157,14 +158,14 @@ impl Row {
             )
     }
     fn focus_stops(&self) -> usize {
-        if let Some(group) = &self.routine_group {
+        if let Some(group) = &self.timeline_group {
             group.focus_stops()
         } else {
             self.targets.len()
         }
     }
     fn focus_key(&self, target_cursor: usize) -> koru_draw::el::Key {
-        if let Some(group) = &self.routine_group {
+        if let Some(group) = &self.timeline_group {
             group.focus_key(target_cursor)
         } else {
             self.targets
@@ -183,7 +184,7 @@ impl Row {
         if let Some(tile) = &self.tile {
             return tile::tree(self, tile);
         }
-        if let Some(group) = &self.routine_group {
+        if let Some(group) = &self.timeline_group {
             return timeline::group_tree(group, engine, faces, width);
         }
         if matches!(self.action, Some(Action::Timeline(..))) {
@@ -531,7 +532,7 @@ impl ChatSurface {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
-                routine_group: None,
+                timeline_group: None,
                 stalled: None,
                 tile: None,
                 handoff: None,
@@ -755,7 +756,7 @@ impl ChatSurface {
                 );
             }
         }
-        let mut routine_runs: HashMap<Uuid, timeline::Run> = HashMap::new();
+        let mut timeline_entries: HashMap<Uuid, timeline::Entry> = HashMap::new();
         for card in &state.navigation.items {
             if state.snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main
                 && card.dispatches.is_empty()
@@ -764,8 +765,8 @@ impl ChatSurface {
                 if !oldest_loaded.is_some_and(|oldest| card.sequence < oldest) {
                     let summary = state.navigation.references.items.get(&card.id);
                     let (heading, body) = timeline::describe(card, summary, lang);
-                    if let Some(run) = timeline::collapsible_run(card, summary, lang, now) {
-                        routine_runs.insert(card.id, run);
+                    if let Some(entry) = timeline::collapsible_entry(card, summary, lang, now) {
+                        timeline_entries.insert(card.id, entry);
                     }
                     push(
                         card.id,
@@ -835,7 +836,7 @@ impl ChatSurface {
                     targets: Vec::new(),
                     replies: Vec::new(),
                     routine: false,
-                    routine_group: None,
+                    timeline_group: None,
                     stalled: None,
                     handoff: None,
                     tile: Some(tile::Tile {
@@ -880,7 +881,7 @@ impl ChatSurface {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
-                routine_group: None,
+                timeline_group: None,
                 stalled: None,
                 handoff: None,
                 tile: Some(tile::Tile {
@@ -930,7 +931,7 @@ impl ChatSurface {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
-                routine_group: None,
+                timeline_group: None,
                 stalled: None,
                 tile: None,
                 handoff: Some(card),
@@ -1013,7 +1014,7 @@ impl ChatSurface {
                         | Action::AddParticipant { .. }
                         | Action::RoomPause { .. }
                         | Action::Timeline(..)
-                        | Action::RoutineGroup
+                        | Action::TimelineGroup
                         | Action::Document(..)
                         | Action::File(..)
                         | Action::Review(..),
@@ -1023,9 +1024,9 @@ impl ChatSurface {
                 sequences.get(&row.id).copied().unwrap_or(0),
             )
         });
-        timeline::collapse_runs(
+        timeline::collapse_entries(
             &mut rows,
-            &mut routine_runs,
+            &mut timeline_entries,
             &state.navigation.expanded_groups,
             lang,
         );
@@ -1111,9 +1112,9 @@ impl ChatSurface {
             if let Some(index) = rows.iter().position(|r| {
                 r.action.is_some()
                     && (r.id == id
-                        || r.routine_group
+                        || r.timeline_group
                             .as_ref()
-                            .is_some_and(|g| g.runs.iter().any(|run| run.card_id == id)))
+                            .is_some_and(|g| g.entries.iter().any(|entry| entry.card_id == id)))
             }) {
                 state.navigation.cursor = index;
                 let stops = rows[index].focus_stops();
@@ -1286,7 +1287,7 @@ impl ChatSurface {
                     }),
                 );
                 frame.paint(&tree, canvas, root, &mut self.engine);
-                if row.routine_group.is_some() {
+                if row.timeline_group.is_some() {
                     timeline::paint_group_border(&frame, canvas, root);
                 }
                 continue;
@@ -1365,7 +1366,7 @@ impl ChatSurface {
                 continue;
             }
             if row.compact() {
-                if let Some(group) = row.routine_group.clone() {
+                if let Some(group) = row.timeline_group.clone() {
                     let tree =
                         timeline::group_tree(&group, &mut self.engine, &self.bot_faces, rect.w);
                     let frame =
@@ -1374,20 +1375,26 @@ impl ChatSurface {
                         return None;
                     };
                     if hit == timeline::group_toggle_key(group.id) {
-                        self.toggle_routine_group(&group);
+                        self.toggle_timeline_group(&group);
                         return Some(true);
+                    }
+                    for (filter, _) in group.filter_options() {
+                        if hit == timeline::group_filter_key(group.id, filter) {
+                            self.set_timeline_group_filter(&group, filter);
+                            return Some(true);
+                        }
                     }
                     if hit == timeline::group_more_key(group.id) {
-                        self.show_more_routine_group(&group);
+                        self.show_more_timeline_group(&group);
                         return Some(true);
                     }
-                    if let Some(run) = group
-                        .visible_runs()
-                        .iter()
-                        .find(|run| timeline::run_key(run.card_id) == hit)
+                    if let Some(entry) = group
+                        .visible_entries()
+                        .into_iter()
+                        .find(|entry| timeline::entry_key(entry.card_id) == hit)
                     {
                         self.navigation_mut().open =
-                            Some((run.bot, run.bot_name.clone(), run.thread));
+                            Some((entry.bot, entry.bot_name.clone(), entry.thread));
                         return Some(true);
                     }
                     return None;
@@ -1568,22 +1575,27 @@ impl ChatSurface {
             .navigation()
             .rows
             .get(index)
-            .and_then(|row| row.routine_group.clone())
+            .and_then(|row| row.timeline_group.clone())
         {
             let cursor = self.navigation().target_cursor;
             if !group.expanded || cursor == 0 {
-                self.toggle_routine_group(&group);
+                self.toggle_timeline_group(&group);
                 return true;
             }
-            let visible = group.visible_count();
-            if cursor <= visible
-                && let Some(run) = group.runs.get(cursor - 1)
-            {
-                self.navigation_mut().open = Some((run.bot, run.bot_name.clone(), run.thread));
+            let filters = group.filter_options();
+            if cursor <= filters.len() {
+                self.set_timeline_group_filter(&group, filters[cursor - 1].0);
+                return true;
+            }
+            let row_idx = cursor - 1 - filters.len();
+            let visible = group.visible_entries();
+            if let Some(entry) = visible.get(row_idx) {
+                self.navigation_mut().open =
+                    Some((entry.bot, entry.bot_name.clone(), entry.thread));
                 return true;
             }
             if group.has_more() {
-                self.show_more_routine_group(&group);
+                self.show_more_timeline_group(&group);
                 return true;
             }
             return false;
@@ -1653,7 +1665,7 @@ impl ChatSurface {
                 }
             }
             Action::Review(bot, occurrence) => return self.open_routine_result(bot, occurrence),
-            Action::RoutineGroup => return false,
+            Action::TimelineGroup => return false,
             Action::Thread(bot, name, chat) | Action::Timeline(bot, name, chat) => {
                 state.navigation.open = Some((bot, name, chat));
                 return true;
@@ -1681,27 +1693,53 @@ impl ChatSurface {
         true
     }
 
-    fn toggle_routine_group(&mut self, group: &timeline::Group) {
+    fn toggle_timeline_group(&mut self, group: &timeline::Group) {
         let nav = self.navigation_mut();
         let was_expanded = group.expanded;
-        for run in &group.runs {
-            nav.expanded_groups.remove(&run.card_id);
+        for entry in &group.entries {
+            nav.expanded_groups.remove(&entry.card_id);
         }
         if !was_expanded {
             nav.expanded_groups
-                .insert(group.id, timeline::INITIAL_VISIBLE);
+                .insert(group.id, timeline::ExpandedState::initial());
         }
         nav.target_cursor = 0;
         self.refresh_managed_navigation_layout((!was_expanded).then_some(group.id));
     }
 
-    fn show_more_routine_group(&mut self, group: &timeline::Group) {
-        let next_limit = group.visible_limit.saturating_add(timeline::PAGE_STEP);
+    fn set_timeline_group_filter(
+        &mut self,
+        group: &timeline::Group,
+        filter: timeline::GroupFilter,
+    ) {
         let nav = self.navigation_mut();
-        for run in &group.runs {
-            nav.expanded_groups.remove(&run.card_id);
+        for entry in &group.entries {
+            nav.expanded_groups.remove(&entry.card_id);
         }
-        nav.expanded_groups.insert(group.id, next_limit);
+        nav.expanded_groups.insert(
+            group.id,
+            timeline::ExpandedState {
+                visible_limit: timeline::INITIAL_VISIBLE,
+                filter,
+            },
+        );
+        self.refresh_managed_navigation_layout(Some(group.id));
+    }
+
+    fn show_more_timeline_group(&mut self, group: &timeline::Group) {
+        let next_limit = group.visible_limit.saturating_add(timeline::PAGE_STEP);
+        let filter = group.active_filter();
+        let nav = self.navigation_mut();
+        for entry in &group.entries {
+            nav.expanded_groups.remove(&entry.card_id);
+        }
+        nav.expanded_groups.insert(
+            group.id,
+            timeline::ExpandedState {
+                visible_limit: next_limit,
+                filter,
+            },
+        );
         self.refresh_managed_navigation_layout(Some(group.id));
     }
 
@@ -1739,7 +1777,7 @@ impl ChatSurface {
                     .find(|row| {
                         row.top.is_finite()
                             && row
-                                .routine_group
+                                .timeline_group
                                 .as_ref()
                                 .is_some_and(|group| group.id == group_id)
                     })
@@ -1775,11 +1813,11 @@ impl ChatSurface {
                 }
                 let scroll = surface.conversation_scroll;
                 let index = surface.navigation().rows.iter().position(|row| {
-                    row.routine_group.is_some() && row.rect(area, scroll).contains(x, y)
+                    row.timeline_group.is_some() && row.rect(area, scroll).contains(x, y)
                 })?;
                 let rect = surface.navigation().rows[index].rect(area, scroll);
                 let group = surface.navigation().rows[index]
-                    .routine_group
+                    .timeline_group
                     .as_ref()?
                     .clone();
                 let tree =
