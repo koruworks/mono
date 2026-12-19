@@ -193,6 +193,13 @@ pub struct GlobalSettings {
     /// The app's own text size. Follows the build's default until chosen.
     #[serde(default)]
     pub app_text_size: AppTextSizeSetting,
+    /// The Koru logo tone for the light theme, as `#rrggbb`; `null` shows the
+    /// colorful mark and is persisted as no key.
+    #[serde(default)]
+    pub logo_color_light: Option<RgbColor>,
+    /// The same for the dark theme, kept apart from the light one.
+    #[serde(default)]
+    pub logo_color_dark: Option<RgbColor>,
     /// The window's base color — the frame around the panes — for the light
     /// theme, as `#rrggbb`. `null` follows the theme, now and later, and is
     /// persisted as no key, like a font role that follows the app.
@@ -365,6 +372,8 @@ impl Default for GlobalSettings {
             text_cutoff_dark: crate::TextRendering::DARK_DEFAULT.cutoff,
             document_text_size: DocTextSizeSetting::FollowDefault,
             app_text_size: AppTextSizeSetting::FollowDefault,
+            logo_color_light: None,
+            logo_color_dark: None,
             base_color_light: None,
             base_color_dark: None,
             accent_color_light: None,
@@ -478,6 +487,13 @@ pub struct GlobalPatch {
     pub document_text_size: Option<DocTextSizeSetting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_text_size: Option<AppTextSizeSetting>,
+    /// `#rrggbb` sets the light theme's Koru logo tone; `null` restores the
+    /// colorful logo, which Settings offers as the row's first swatch.
+    #[serde(skip_serializing_if = "Field::is_unchanged")]
+    pub logo_color_light: Field<RgbColor>,
+    /// The same for the dark theme.
+    #[serde(skip_serializing_if = "Field::is_unchanged")]
+    pub logo_color_dark: Field<RgbColor>,
     /// `#rrggbb` sets the light theme's base color; `null` puts the theme's
     /// own back. Settings offers that as its first swatch, so unlike the text
     /// size this choice can be taken back — which is why this is a [`Field`]
@@ -620,6 +636,8 @@ impl GlobalPatch {
             || self.text_cutoff_dark.is_some()
             || self.document_text_size.is_some()
             || self.app_text_size.is_some()
+            || !self.logo_color_light.is_unchanged()
+            || !self.logo_color_dark.is_unchanged()
             || !self.base_color_light.is_unchanged()
             || !self.base_color_dark.is_unchanged()
             || !self.accent_color_light.is_unchanged()
@@ -913,6 +931,8 @@ impl GlobalPatch {
             default_permission,
             default_permission_other,
         );
+        self.logo_color_light.apply(&mut current.logo_color_light);
+        self.logo_color_dark.apply(&mut current.logo_color_dark);
         self.base_color_light.apply(&mut current.base_color_light);
         self.bots_session_capacity
             .apply(&mut current.bots_session_capacity);

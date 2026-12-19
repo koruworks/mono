@@ -335,6 +335,7 @@ fn apply_settings(settings: &Settings) {
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
     theme::set_app_text_size(settings.app_text_size);
+    apply_logo_colors(settings.logo_color_light, settings.logo_color_dark);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -375,6 +376,12 @@ fn wheel_scaled(
     }
 }
 
+/// The Koru logo tone for each theme, `None` showing the colorful mark.
+fn apply_logo_colors(light: Option<u32>, dark: Option<u32>) {
+    theme::set_logo_color(false, light);
+    theme::set_logo_color(true, dark);
+}
+
 /// The window's base color for each theme, `None` following the theme.
 ///
 /// Split out of [`apply_settings`] so a test can prove it without moving
@@ -407,6 +414,7 @@ fn apply_pre_identity_preferences(settings: &PreIdentityPreferences) {
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
     theme::set_app_text_size(settings.app_text_size);
+    apply_logo_colors(settings.logo_color_light, settings.logo_color_dark);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -436,17 +444,11 @@ fn theme_debug_startup() {
 
 /// The shared product mark used by the taskbar, dock, and window switcher.
 ///
-/// The PNG is embedded so installed builds do not depend on the repository's
-/// `assets/` directory being present beside the executable. Tinted for the
-/// channel so a nightly window in the taskbar looks nightly — the same recipe
-/// the embedded `.ico` went through in `scripts/icons/set-logo.py`.
+/// Follows the active theme's Appearance logo tone: untinted colorful when
+/// `None`, or monochrome-tinted using the mark's alpha channel when chosen.
 fn app_icon() -> Option<Icon> {
-    let rgba = image::load_from_memory(include_bytes!("../../../assets/logo.png"))
-        .ok()?
-        .to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let mut pixels = rgba.into_raw();
-    koru_channel::tint::apply(&mut pixels, koru_channel::tint::tint());
+    let tone = theme::logo_color(theme::is_dark());
+    let (pixels, width, height) = koru_draw::brand::logo_icon_rgba(128, tone);
     Icon::from_rgba(pixels, width, height).ok()
 }
 
@@ -1791,7 +1793,23 @@ fn rendered_import_warning(lang: koru_i18n::Lang, warning: &koru_import::ImportW
         return warning.message.clone();
     };
     let values: Vec<&str> = warning.arguments.iter().map(String::as_str).collect();
-    koru_i18n::fill(koru_i18n::t(lang, key), &values)
+    let rendered = koru_i18n::fill(koru_i18n::t(lang, key), &values);
+    if warning.code == Some(koru_import::ImportWarningCode::EvernoteMissingResource)
+        && let Some(detail) = warning
+            .arguments
+            .first()
+            .map(|detail| detail.trim())
+            .filter(|detail| !detail.is_empty())
+    {
+        if let Some(stem) = rendered.strip_suffix('.') {
+            return format!("{stem} ({detail}).");
+        }
+        if let Some(stem) = rendered.strip_suffix('。') {
+            return format!("{stem} ({detail})。");
+        }
+        return format!("{rendered} ({detail})");
+    }
+    rendered
 }
 
 /// Resolve the stable id on the worker before reading bytes. The currently
@@ -2979,6 +2997,9 @@ struct App<H: Host> {
     next_image_ticket: u64,
     import_busy: bool,
     import_source: Option<WindowId>,
+    /// Monotonic high-water mark (0.0..=1.0) for the master import progress bar
+    /// so stage transitions and multi-file sub-passes never jump backwards.
+    import_progress_high_water: f32,
     /// The files the running content import was given, so a failure can name
     /// them and offer to try them again.
     import_files: Vec<PathBuf>,
@@ -3078,6 +3099,9 @@ struct App<H: Host> {
     name: String,
     /// Last theme pushed to the OS titlebar, so it is only set on change.
     titlebar_dark: Option<bool>,
+    /// Last logo tone pushed to open windows and the taskbar/Dock, so OS icons
+    /// are only rebuilt when the effective tone changes.
+    window_icon_tone: Option<Option<u32>>,
     /// Which update file this instance owns, and which settings file. Two
     /// names, because they are two things — see [`session::Instance`].
     instance: session::Instance,
@@ -4233,7 +4257,12 @@ impl<H: Host> OnboardingApp<H> {
                 .with_fullsize_content_view(true);
         }
         if let Some(icon) = self.host.window_icon().or_else(app_icon) {
-            attributes = attributes.with_window_icon(Some(icon));
+            attributes = attributes.with_window_icon(Some(icon.clone()));
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attributes = attributes.with_taskbar_icon(Some(icon));
+            }
         }
         let attributes = frame::with_shadow(attributes);
         let window = match event_loop.create_window(attributes) {
@@ -6921,6 +6950,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             next_image_ticket: 0,
             import_busy: false,
             import_source: None,
+            import_progress_high_water: 0.0,
             import_files: Vec::new(),
             import_format: None,
             import_workspace_count: None,
@@ -6953,6 +6983,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             from_the_agent: Vec::new(),
             last_agent_pins: Vec::new(),
             titlebar_dark: None,
+            window_icon_tone: None,
             zoom: theme::zoom(),
             context: warmed.context,
             renderers: warmed.renderer.into_iter().collect(),
@@ -8622,9 +8653,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         } else {
             fit_window_size_to_monitor(self.runtime.settings.size, min_window_size, primary_logical)
         };
+        let icon = self.host.window_icon().or_else(app_icon);
         let mut attrs = Window::default_attributes()
             .with_title(title.to_string())
-            .with_window_icon(self.host.window_icon().or_else(app_icon))
+            .with_window_icon(icon.clone())
             // **Hidden until the first frame is presented.** Shader compilation
             // and the first layout both happen after the window exists, and a
             // visible window during that interval is the blank rectangle the
@@ -8633,6 +8665,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // `koru-window`'s search panel has always used.
             .with_visible(false)
             .with_inner_size(winit::dpi::LogicalSize::new(window_size.0, window_size.1));
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_taskbar_icon(icon);
+        }
         attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(
             min_window_size.0,
             min_window_size.1,
@@ -11459,6 +11496,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         );
         self.import_busy = true;
         self.import_source = Some(source);
+        self.import_progress_high_water = 0.0;
         self.import_format = Some(format);
         self.import_files = match &import_source {
             koru_import::ImportSource::Files(paths) => paths.clone(),
@@ -11617,6 +11655,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let mut root = None;
                     let mut fallback_root = None;
                     let mut source_roots = std::collections::BTreeMap::new();
+                    let mut source_summaries: std::collections::BTreeMap<
+                        PathBuf,
+                        crate::import_failed::ImportReportSummary,
+                    > = std::collections::BTreeMap::new();
                     let dedups_known_files = crate::formats::import_descriptor(format)
                         .is_some_and(|descriptor| descriptor.dedups_known_files);
                     let mut known_files = if dedups_known_files {
@@ -11660,8 +11702,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 rendered_import_warning(lang, &warning),
                             );
                     }
+                    let total_documents = content.documents.len();
+                    let mut processed_documents = 0usize;
+                    koru_import::ImportProgress::update(
+                        &progress,
+                        koru_import::ImportStage::BuildingBundle,
+                        0,
+                        Some(total_documents),
+                    );
                     let mut storing =
-                        crate::import_log::StoringLog::new(format, content.documents.len());
+                        crate::import_log::StoringLog::new(format, total_documents);
                     // **Stored in batches where the Store takes them.** One
                     // call per document made the Store snapshot, commit and
                     // index the workspace's whole list for every document,
@@ -11699,6 +11749,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                 .cloned();
                             if let Some(known) = known {
                                 already_known += 1;
+                                source_summaries
+                                    .entry(document.source.clone())
+                                    .or_default()
+                                    .already_known += 1;
                                 let old = koru_core::DocumentId::from_uuid(document.id.as_uuid());
                                 file_remap.insert(old, known.clone());
                                 files.push((known.document, known.title.clone()));
@@ -11706,6 +11760,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     root.get_or_insert(ContentImportRoot::File(known.document));
                                 }
                                 storing.skipped();
+                                processed_documents += 1;
+                                koru_import::ImportProgress::update(
+                                    &progress,
+                                    koru_import::ImportStage::BuildingBundle,
+                                    processed_documents,
+                                    Some(total_documents),
+                                );
                             } else {
                                 if kind != koru_core::explore::KIND_FILE && !file_remap.is_empty() {
                                     document.snapshot = remap_imported_file_references(
@@ -11827,12 +11888,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                     queued.iter().map(|_| Err(error.clone())).collect()
                                 }
                             };
-                            storing.stored(queued.len(), store_began.elapsed(), asked_again);
+                            let batch_count = queued.len();
+                            storing.stored(batch_count, store_began.elapsed(), asked_again);
+                            processed_documents += batch_count;
+                            koru_import::ImportProgress::update(
+                                &progress,
+                                koru_import::ImportStage::BuildingBundle,
+                                processed_documents,
+                                Some(total_documents),
+                            );
                             for (stored, queued) in outcomes.into_iter().zip(queued) {
                                 let kind = queued.kind;
                                 match stored {
                                     Ok(id) => {
                                         succeeded += 1;
+                                        let summary = source_summaries
+                                            .entry(queued.source.clone())
+                                            .or_default();
+                                        if kind == koru_core::explore::KIND_FILE {
+                                            summary.attachments_stored += 1;
+                                        } else if queued.parent.is_some() {
+                                            summary.notes_imported += 1;
+                                        }
                                         let id = koru_core::DocumentId::from_uuid(id.as_uuid());
                                         let imported_root = if kind == koru_core::explore::KIND_FILE
                                         {
@@ -11932,18 +12009,32 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         "the importer completed without a root result".to_string()
                     })?;
                     let had_failures = !warning_groups.is_empty();
+                    let roots_import = crate::formats::import_descriptor(format)
+                        .is_some_and(|descriptor| descriptor.roots_import);
+                    // For single-source rooted imports, include blobs stored
+                    // during conversion (e.g. embedded Evernote images/PDFs)
+                    // when no separate file-kind documents were counted.
+                    if roots_import && source_roots.len() == 1 && blob_times.stored > 0 {
+                        if let Some(only_source) = source_roots.keys().next().cloned() {
+                            let entry = source_summaries.entry(only_source).or_default();
+                            entry.attachments_stored =
+                                entry.attachments_stored.max(blob_times.stored as usize);
+                        }
+                    }
                     let mut warnings = Vec::new();
-                    if had_failures {
+                    if had_failures || roots_import {
                         if koru_import::ImportProgress::cancelled(&progress) {
                             return Err(koru_import::ImportError::cancelled());
                         }
                         let fallback_parent =
                             koru_store_core::ids::DocumentId::from_uuid(root.id().as_uuid());
-                        for failed in crate::import_failed::documents(
+                        for failed in crate::import_failed::documents_with_summary(
                             store_workspace,
                             fallback_parent,
                             &source_roots,
                             warning_groups,
+                            &source_summaries,
+                            roots_import,
                             lang,
                         ) {
                             match failed {
@@ -12182,6 +12273,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         self.import_busy = true;
         self.import_source = Some(source);
+        self.import_progress_high_water = 0.0;
         let tx = self.import_tx.clone();
         let proxy = self.wake_proxy.clone();
         let root = self.gateway_root.clone();
@@ -14331,29 +14423,30 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(source) = self.import_source else {
             return;
         };
-        let stage = match stage {
-            koru_import::ImportStage::Inspecting => "Inspecting",
-            koru_import::ImportStage::Converting => "Converting",
-            koru_import::ImportStage::ReadingMedia => "Reading media",
-            koru_import::ImportStage::BuildingBundle => "Finishing",
+        let (step, stage_label, start, end) = match stage {
+            koru_import::ImportStage::Inspecting => (1u8, "Inspecting", 0.00_f32, 0.10_f32),
+            koru_import::ImportStage::Converting => (2u8, "Converting", 0.10_f32, 0.45_f32),
+            koru_import::ImportStage::ReadingMedia => (3u8, "Reading media", 0.45_f32, 0.75_f32),
+            koru_import::ImportStage::BuildingBundle => (4u8, "Saving", 0.75_f32, 1.00_f32),
         };
-        let (message, progress) = match total.filter(|total| *total > 0) {
+        let stage_fraction = match total.filter(|total| *total > 0) {
+            Some(total) => completed.min(total) as f32 / total as f32,
+            None => 0.0,
+        };
+        let master = (start + (end - start) * stage_fraction).clamp(0.0, 1.0);
+        self.import_progress_high_water = self.import_progress_high_water.max(master);
+        let overall = self.import_progress_high_water;
+        let overall_pct = (overall * 100.0).round() as u8;
+        let message = match total.filter(|total| *total > 1) {
             Some(total) => {
                 let completed = completed.min(total);
-                let fraction = completed as f32 / total as f32;
-                let percent = (fraction * 100.0).round() as u8;
-                let message = if total > 1 {
-                    format!("Importing content… {stage} {completed}/{total} ({percent}%)")
-                } else {
-                    format!("Importing content… {stage} {percent}%")
-                };
-                (message, crate::ImportNoticeProgress::Determinate(fraction))
+                format!(
+                    "Importing… {overall_pct}% — Step {step} of 4: {stage_label} ({completed}/{total})"
+                )
             }
-            None => (
-                format!("Importing content… {stage}"),
-                crate::ImportNoticeProgress::Indeterminate,
-            ),
+            None => format!("Importing… {overall_pct}% — Step {step} of 4: {stage_label}"),
         };
+        let progress = crate::ImportNoticeProgress::Determinate(overall);
         if let Some(pane) = self.panes.get_mut(&source)
             && pane.view.update_import_progress(message, progress)
         {
@@ -14362,6 +14455,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn clear_import_progress(&mut self) {
+        self.import_progress_high_water = 0.0;
         for pane in self.panes.values_mut() {
             if pane.view.clear_import_progress() {
                 pane.window.request_redraw();
@@ -16881,6 +16975,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Answers whether anything was done.
     fn show_appearance_change(&mut self, before: &AppearanceShown) -> bool {
         let now = AppearanceShown::now();
+        if now.logo != before.logo {
+            self.sync_window_icons();
+        }
         if now.typography_moved(before) {
             self.invalidate_everywhere();
             true
@@ -17034,6 +17131,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The size chosen, not one Settings is previewing; `None` follows.
         self.runtime.settings.doc_text_size = theme::chosen_doc_text_size();
         self.runtime.settings.app_text_size = theme::chosen_app_text_size();
+        self.runtime.settings.logo_color_light = theme::logo_color(false);
+        self.runtime.settings.logo_color_dark = theme::logo_color(true);
         self.runtime.settings.base_color_light = theme::base_color(false);
         self.runtime.settings.base_color_dark = theme::base_color(true);
         self.runtime.settings.accent_color_light = theme::accent_color(false);
@@ -18111,6 +18210,30 @@ Nothing was written. The store starts on demand, so this usually means it could 
             } else {
                 frame::apply(&pane.window, border, pane.window.is_maximized());
             }
+        }
+        self.sync_window_icons();
+    }
+
+    /// Push the active theme's Appearance logo tone to every open window's
+    /// taskbar/window icon and the running macOS Dock icon, only when the
+    /// effective tone changed.
+    fn sync_window_icons(&mut self) {
+        let tone = theme::logo_color(theme::is_dark());
+        if self.window_icon_tone == Some(tone) {
+            return;
+        }
+        self.window_icon_tone = Some(tone);
+        if self.host.window_icon().is_none() {
+            let icon = app_icon();
+            for pane in self.panes.values() {
+                pane.window.set_window_icon(icon.clone());
+                #[cfg(windows)]
+                {
+                    use winit::platform::windows::WindowExtWindows;
+                    pane.window.set_taskbar_icon(icon.clone());
+                }
+            }
+            set_dock_icon();
         }
     }
 
@@ -20888,6 +21011,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             set_dock_icon();
         }
         self.titlebar_dark = Some(theme::is_dark());
+        self.window_icon_tone = Some(theme::logo_color(theme::is_dark()));
         self.request_redraw(id);
         // A process launched for a new workspace has been granted foreground
         // permission by its parent, but Windows still requires the destination
@@ -21641,6 +21765,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let voice_moved = crate::voice_prefs::snapshot() != was_voice;
                 let spelling_moved = crate::spelling::prefs_version() != was_spelling;
                 let choice_moved = shown.choice_moved(&was_shown);
+                if shown.logo != was_shown.logo {
+                    self.sync_window_icons();
+                }
                 if !typography_moved && shown.paint_moved(&was_shown) {
                     self.repaint_everywhere();
                 }
@@ -22106,6 +22233,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // committed — a second later is a second in which the
                         // app can be closed, and a preference that did not
                         // survive that is a preference nobody trusts.
+                        if shown.logo != was_shown.logo {
+                            self.sync_window_icons();
+                        }
                         if shown.paint_moved(&was_shown) {
                             self.repaint_everywhere();
                         }
@@ -24519,6 +24649,16 @@ mod tests {
         assert_eq!(theme::accent_color(true), None);
     }
 
+    #[test]
+    fn applying_settings_sets_each_themes_logo_color() {
+        apply_logo_colors(Some(0x191919), Some(0xF5F5F5));
+        assert_eq!(theme::logo_color(false), Some(0x191919));
+        assert_eq!(theme::logo_color(true), Some(0xF5F5F5));
+        apply_logo_colors(None, None);
+        assert_eq!(theme::logo_color(false), None);
+        assert_eq!(theme::logo_color(true), None);
+    }
+
     /// **A Chat font change lays every window out again** (koru-ai D79), as
     /// an App font change does — the chat's finished messages included,
     /// which `ChatSurface::invalidate` lays out afresh — and it is a choice
@@ -25784,6 +25924,9 @@ struct AppearanceShown {
     app_text_size: f32,
     density: theme::Density,
     icon_paint: koru_draw::icons::IconPack,
+    /// The Koru logo tone per theme: paint only, like the base color, and
+    /// a saved choice.
+    logo: [Option<u32>; 2],
     /// The base color per theme: paint only, like the icons' artwork, and
     /// a saved choice, which the icons' artwork is not.
     base: [Option<u32>; 2],
@@ -25818,6 +25961,7 @@ impl AppearanceShown {
             app_text_size: theme::app_text_size(),
             density: theme::density(),
             icon_paint: koru_draw::icons::rendered_pack(),
+            logo: [theme::logo_color(false), theme::logo_color(true)],
             base: [theme::base_color(false), theme::base_color(true)],
             accent: [theme::accent_color(false), theme::accent_color(true)],
             choices: (
@@ -25847,6 +25991,7 @@ impl AppearanceShown {
     /// Artwork, backgrounds and text rasterization need paint, never layout.
     fn paint_moved(&self, before: &Self) -> bool {
         self.icon_paint != before.icon_paint
+            || self.logo != before.logo
             || self.base != before.base
             || self.raster != before.raster
     }
@@ -25856,6 +26001,7 @@ impl AppearanceShown {
     fn choice_moved(&self, before: &Self) -> bool {
         self.choices != before.choices
             || self.saved_text != before.saved_text
+            || self.logo != before.logo
             || self.base != before.base
             || self.accent != before.accent
     }

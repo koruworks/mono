@@ -116,10 +116,11 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
     };
     assert_eq!(
         count(Section::Global, StorageClass::Roaming),
-        45,
+        47,
         "Global roaming: theme, icon pack, four caret values, four fonts and \
          the chat font (koru-ai D79, the user's call 2026-11-04), the \
-         document text size (DOCFONTSIZE, 2026-10-30), the base color per \
+         document text size (DOCFONTSIZE, 2026-10-30), the logo tone per \
+         theme (2026-12-18), the base color per \
          theme (2026-10-31), density, the wheel's scroll speed (the user, \
          2026-11-10: 2x and configurable), the accent \
          per theme (2026-11-10), workspace tabs (2026-11-10), \
@@ -165,7 +166,7 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
         "every AI row is delegated: the authority faces `ai.db` and the vault, \
          it does not own them"
     );
-    assert_eq!(REGISTRY.len(), 80);
+    assert_eq!(REGISTRY.len(), 82);
 }
 
 #[test]

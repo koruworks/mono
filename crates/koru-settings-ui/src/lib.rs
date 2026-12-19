@@ -2640,6 +2640,7 @@ impl SettingsSurface {
                 colors,
                 selected,
                 first,
+                colorful_first,
             } => {
                 if let Some(at) = rects.first() {
                     let row = koru_ui::ColorPickerRow::new(colors)
@@ -2652,6 +2653,23 @@ impl SettingsSurface {
                         .alpha(alpha);
                     let rect = Rect::new(at.x, at.y, row.width(), row.height());
                     row.draw(scene_out, root, &mut self.engine, rect);
+                    if *colorful_first {
+                        const MARK: f32 = 16.0;
+                        let x = at.x + (at.w - MARK) * 0.5;
+                        let y = at.y + (at.h - MARK) * 0.5;
+                        if alpha < 1.0 {
+                            let clip = scene::rrect(at.x, at.y, at.w, at.h, 6.0);
+                            scene::fade_layer(scene_out, root, alpha, &clip);
+                            koru_ui::logo::KoruLogo::new(MARK)
+                                .colorful()
+                                .draw(scene_out, root, x, y);
+                            scene_out.pop_layer();
+                        } else {
+                            koru_ui::logo::KoruLogo::new(MARK)
+                                .colorful()
+                                .draw(scene_out, root, x, y);
+                        }
+                    }
                 }
             }
             Widget::Link { rect, label, hit } => {
@@ -2946,6 +2964,7 @@ impl SettingsSurface {
             Action::Font(role, family) => role.set(family),
             Action::DocTextSize(px) => theme::set_doc_text_size(Some(px)),
             Action::AppTextSize(px) => theme::set_app_text_size(Some(px)),
+            Action::LogoColor(dark, rgb) => theme::set_logo_color(dark, rgb),
             Action::BaseColor(dark, rgb) => theme::set_base_color(dark, rgb),
             Action::AccentColor(dark, rgb) => theme::set_accent_color(dark, rgb),
             Action::FontSetting(role, setting) => theme::set_font_setting(role.slot(), setting),
@@ -3166,9 +3185,12 @@ impl SettingsSurface {
                 let current = self
                     .agent_accounts
                     .iter()
-                    .flat_map(|agent| &agent.rows)
-                    .find(|row| row.id.as_deref() == Some(id.as_str()))
-                    .map(|row| row.label.clone())
+                    .flat_map(|agent| agent.rows.iter().map(move |row| (agent.key.as_str(), row)))
+                    .find(|(key, row)| {
+                        row.id.as_deref() == Some(id.as_str())
+                            || (row.id.is_none() && id.strip_prefix("default:") == Some(*key))
+                    })
+                    .map(|(_, row)| row.label.clone())
                     .unwrap_or_default();
                 let mut field = TextInput::new(&mut self.engine, theme::role::row());
                 field.set_text(&mut self.engine, &current);
@@ -3361,6 +3383,7 @@ fn clone_action(action: &Action) -> Action {
         Action::Font(role, family) => Action::Font(*role, *family),
         Action::DocTextSize(px) => Action::DocTextSize(*px),
         Action::AppTextSize(px) => Action::AppTextSize(*px),
+        Action::LogoColor(dark, rgb) => Action::LogoColor(*dark, *rgb),
         Action::BaseColor(dark, rgb) => Action::BaseColor(*dark, *rgb),
         Action::AccentColor(dark, rgb) => Action::AccentColor(*dark, *rgb),
         Action::FontSetting(role, setting) => Action::FontSetting(*role, setting.clone()),

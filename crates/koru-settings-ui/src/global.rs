@@ -95,6 +95,7 @@ pub(crate) fn appearance(b: &mut Builder<'_>, rows: &Rows<'_>) {
     );
 
     b.card(None);
+    logo_row(b, lang, theme::is_dark());
     base_row(b, lang, theme::is_dark());
     accent_row(b, lang, theme::is_dark());
     text_rendering::rows(b, lang);
@@ -321,6 +322,27 @@ fn document_font_rows(b: &mut Builder<'_>, rows: &Rows<'_>) {
             })
             .collect(),
     );
+}
+
+/// The Koru logo tone for one theme: Colorful first (previewed as the rainbow
+/// mark inside the first swatch), then theme ink and the accent hues tuned for
+/// that theme. Each theme keeps its own; neither is derived from the other.
+fn logo_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
+    let tones = if dark {
+        theme::LOGO_TONES_DARK
+    } else {
+        theme::LOGO_TONES_LIGHT
+    };
+    let now = theme::logo_color(dark);
+    let mut swatches = vec![(Action::LogoColor(dark, None), None, now.is_none())];
+    swatches.extend(tones.iter().map(|&rgb| {
+        (
+            Action::LogoColor(dark, Some(rgb)),
+            Some(theme::rgb_hex(rgb)),
+            now == Some(rgb),
+        )
+    }));
+    b.row_logo_swatches(koru_i18n::t(lang, Key::SettingsLogoTone), None, swatches);
 }
 
 /// The base colour for one theme: the theme's own first, then the tints

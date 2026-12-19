@@ -73,11 +73,13 @@ use vello::kurbo::Affine;
 use super::link::{Answer, BotsLink, Command, Failure, Reread};
 use crate::bots_hub::{Interest, Listener, Problem, Scope, Update};
 
+mod allowance_strip;
 pub(crate) mod inbox;
 mod navigation;
 pub(crate) mod new_room;
 mod summary;
 pub(crate) mod threads;
+pub(crate) use allowance_strip::AllowanceAction;
 pub(crate) use navigation::{float_key, more_key};
 
 /// The surface every key below that names no Bot belongs to.
@@ -469,6 +471,10 @@ pub(crate) struct BotsRoster {
     team: super::team_pause::TeamPause,
     /// *Pause all Bots* was pressed: the window asks first. Taken once.
     wants_team_pause: bool,
+    // ----------------------------------------- allowance exhaustion (2.1)
+    /// Dismissed episodes, staged account switch and options for the Global
+    /// Bots pane allowance strip.
+    allowance: allowance_strip::AllowanceState,
 }
 
 impl BotsRoster {
@@ -856,7 +862,21 @@ impl BotsRoster {
         let room = self.maintain_room_form();
         let activity = !shared && self.ask_activity();
         let team = !self.writes_blocked() && self.ask_team();
-        asked || answered || activity || archived || team || room
+        let acc_gen = crate::agent_accounts::generation();
+        let allow_gen = super::allowance::generation();
+        let allowance_changed = acc_gen != self.allowance.last_accounts_gen
+            || allow_gen != self.allowance.last_allowance_gen;
+        if allowance_changed {
+            self.allowance.last_accounts_gen = acc_gen;
+            self.allowance.last_allowance_gen = allow_gen;
+            *self.cached_frame.borrow_mut() = None;
+        }
+        asked || answered || activity || archived || team || room || allowance_changed
+    }
+
+    /// Pending action from the Global Bots pane allowance strip (`+` or `Switch to …`).
+    pub(crate) fn take_allowance_action(&mut self) -> Option<AllowanceAction> {
+        self.allowance.pending_action.take()
     }
 
     /// Every Bot a row stands for, in the order the roster draws them.
@@ -1828,6 +1848,13 @@ impl BotsRoster {
             self.navigation.menu = Some((Some(bot), None));
             return true;
         }
+        if allowance_strip::AllowanceState::owns_key(key) {
+            if self.allowance.press(key, &self.bots) {
+                *self.cached_frame.borrow_mut() = None;
+                return true;
+            }
+            return false;
+        }
         if key == TEAM_CONTROL {
             return self.press_team();
         }
@@ -1907,6 +1934,14 @@ impl BotsRoster {
             .find(|bot| Some(more_key(*bot)) == hit)
         {
             self.navigation.menu = Some((Some(bot), Some((x, y))));
+            return true;
+        }
+        if let Some(key) = hit
+            && allowance_strip::AllowanceState::owns_key(key)
+        {
+            if self.allowance.press(key, &self.bots) {
+                *self.cached_frame.borrow_mut() = None;
+            }
             return true;
         }
         if hit == Some(TEAM_CONTROL) {
@@ -2079,7 +2114,25 @@ impl BotsRoster {
     fn bot_row(&self, bot: &RosterBot) -> El {
         let key = row_key(bot.id);
         let selected = self.selected == Some(bot.id);
-        let preview = if self.floating(bot.id) {
+        let allowance_exhausted = if !bot.paused && !bot.archived {
+            super::allowance::bot_exhaustion(bot.id, &bot.provider)
+        } else {
+            None
+        };
+        let allowance_subline = allowance_exhausted.as_ref().map(|(_, routines)| {
+            if routines.missed_routines.is_empty() {
+                t(self.lang, Words::BotsAllowanceOutBotPaused).to_owned()
+            } else {
+                let missed = routines.missed_routines.len().to_string();
+                koru_i18n::fill(
+                    t(self.lang, Words::BotsAllowanceOutBotPausedMissed),
+                    &[&missed],
+                )
+            }
+        });
+        let preview = if let Some(status) = allowance_subline {
+            status
+        } else if self.floating(bot.id) {
             t(self.lang, Words::FloatBotActive).into()
         } else if bot.paused {
             t(self.lang, Words::BotsPaused).into()
@@ -2103,7 +2156,12 @@ impl BotsRoster {
         if let Some(button) = self.float_button(bot) {
             tail.push(button);
         }
-        if self.has_unread(bot.id) {
+        if allowance_exhausted.is_some() {
+            tail.push(
+                koru_draw::el::leaf("Bot allowance paused dot", allowance_strip::AmberDotLeaf)
+                    .decorative(),
+            );
+        } else if self.has_unread(bot.id) {
             tail.push(self.unread_mark());
         }
         let primary = koru_chats_ui::inbox::ChatRow {
@@ -2364,6 +2422,11 @@ impl BotsRoster {
             .children(self.chat_filters())
             .children(self.all_threads(false))
             .children(self.team_section());
+        root = root.children(allowance_strip::build(
+            &self.allowance,
+            &self.bots,
+            self.lang,
+        ));
         if self.load == Load::Ready
             && self.bots.is_empty()
             && self.rooms().is_empty()

@@ -146,7 +146,7 @@ impl PageId {
             Self::Bots => "bots capacity limit simultaneous concurrent sessions automatic memory",
             Self::Host(_) => "",
             Self::Appearance => {
-                "theme dark light system font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview rendering hinting antialiasing msaa gamma cutoff offset pixels"
+                "theme dark light system logo tone colorful font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview rendering hinting antialiasing msaa gamma cutoff offset pixels"
             }
             Self::Editor => {
                 "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary link links preview previews web url chat reply replies ip privacy"
@@ -178,6 +178,7 @@ impl PageId {
             Self::Shortcuts => &[Key::SettingsShortcuts, Key::SettingsShortcutsDescription],
             Self::Appearance => &[
                 Key::SettingsTheme,
+                Key::SettingsLogoTone,
                 Key::SettingsIconStyle,
                 Key::SettingsScrollSpeed,
                 Key::SettingsScrollSpeedHint,
@@ -373,6 +374,7 @@ pub(crate) enum Widget {
         colors: Vec<Option<Color>>,
         selected: Option<usize>,
         first: usize,
+        colorful_first: bool,
     },
     Button {
         rect: Rect,
@@ -621,7 +623,10 @@ enum Spec {
     Segmented(Vec<(Action, String, bool)>),
     Dropdown(Vec<(Action, DropdownOption)>),
     Toggle(bool, Action),
-    Swatches(Vec<(Action, Option<Color>, bool)>),
+    Swatches {
+        items: Vec<(Action, Option<Color>, bool)>,
+        colorful_first: bool,
+    },
     Button(Action, String, koru_ui::ActionStyle),
     /// A button with a glyph after its words.
     IconButton(Action, String, koru_ui::ActionStyle, char),
@@ -1043,7 +1048,30 @@ impl<'a> Builder<'a> {
         hint: Option<&str>,
         items: Vec<(Action, Option<Color>, bool)>,
     ) {
-        self.row(label, hint, Spec::Swatches(items));
+        self.row(
+            label,
+            hint,
+            Spec::Swatches {
+                items,
+                colorful_first: false,
+            },
+        );
+    }
+
+    pub(crate) fn row_logo_swatches(
+        &mut self,
+        label: &str,
+        hint: Option<&str>,
+        items: Vec<(Action, Option<Color>, bool)>,
+    ) {
+        self.row(
+            label,
+            hint,
+            Spec::Swatches {
+                items,
+                colorful_first: true,
+            },
+        );
     }
 
     pub(crate) fn row_button(
@@ -1413,7 +1441,7 @@ impl<'a> Builder<'a> {
                 (Dropdown::width_for(self.engine, &options), Dropdown::H)
             }
             Spec::Toggle(..) => (Toggle::new(false).width(), Toggle::H),
-            Spec::Swatches(items) => {
+            Spec::Swatches { items, .. } => {
                 let colors: Vec<_> = items.iter().map(|(_, color, _)| *color).collect();
                 let row = koru_ui::ColorPickerRow::new(&colors);
                 (row.width(), row.height())
@@ -1503,7 +1531,10 @@ impl<'a> Builder<'a> {
                     hit,
                 }
             }
-            Spec::Swatches(items) => {
+            Spec::Swatches {
+                items,
+                colorful_first,
+            } => {
                 let selected = items.iter().position(|(_, _, on)| *on);
                 let first = self.laid.hits.len();
                 let colors: Vec<_> = items.iter().map(|(_, color, _)| *color).collect();
@@ -1518,6 +1549,7 @@ impl<'a> Builder<'a> {
                     colors,
                     selected,
                     first,
+                    colorful_first,
                 }
             }
             Spec::Link(action, label) => {

@@ -55,6 +55,9 @@ fn appearance_colors_follow_the_active_theme_without_changing_the_other() {
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let was_dark = theme::is_dark();
     let was = [theme::caret_color_for(false), theme::caret_color_for(true)];
+    let was_logo = [theme::logo_color(false), theme::logo_color(true)];
+    theme::set_logo_color(false, None);
+    theme::set_logo_color(true, None);
     let mut surface = koru();
     surface.show_page(PageId::Appearance);
     for (dark, color, _active, _hidden) in [
@@ -75,8 +78,14 @@ fn appearance_colors_follow_the_active_theme_without_changing_the_other() {
         surface.relayout();
         let lines = page_lines(&surface);
         let at = |label: &str| lines.iter().position(|line| line == label).unwrap();
-        assert!(at("Theme") < at("Base color"));
+        assert!(at("Theme") < at("Logo tone"));
+        assert!(at("Logo tone") < at("Base color"));
+        assert!(at("Base color") < at("Accent color"));
         assert!(at("Accent color") < at("Text rendering"));
+        assert_eq!(
+            lines.iter().filter(|l| l.as_str() == "Logo tone").count(),
+            1
+        );
         assert_eq!(
             lines.iter().filter(|l| l.as_str() == "Base color").count(),
             1
@@ -88,14 +97,36 @@ fn appearance_colors_follow_the_active_theme_without_changing_the_other() {
                 .count(),
             1
         );
+        let logo_rects = swatches(&surface, "Logo tone");
+        assert_eq!(logo_rects.len(), 1 + theme::LOGO_TONES_LIGHT.len());
+        // Picking a tone in this mode sets only this mode's logo color.
+        assert!(press_rect(&mut surface, logo_rects[1]));
+        let expected_ink = if dark {
+            theme::LOGO_TONES_DARK[0]
+        } else {
+            theme::LOGO_TONES_LIGHT[0]
+        };
+        assert_eq!(theme::logo_color(dark), Some(expected_ink));
         surface.perform(crate::action::Action::CaretColor(color));
     }
+    assert_eq!(theme::logo_color(false), Some(theme::LOGO_TONES_LIGHT[0]));
+    assert_eq!(theme::logo_color(true), Some(theme::LOGO_TONES_DARK[0]));
+    // First swatch restores Colorful (`None`) for the active theme only.
+    theme::set_dark(false);
+    surface.relayout();
+    let light_logo_rects = swatches(&surface, "Logo tone");
+    assert!(press_rect(&mut surface, light_logo_rects[0]));
+    assert_eq!(theme::logo_color(false), None);
+    assert_eq!(theme::logo_color(true), Some(theme::LOGO_TONES_DARK[0]));
+
     theme::set_dark(false);
     assert_eq!(theme::caret_color(), theme::CaretColor::Blue);
     theme::set_dark(true);
     assert_eq!(theme::caret_color(), theme::CaretColor::Violet);
     theme::set_caret_color_for(false, was[0]);
     theme::set_caret_color_for(true, was[1]);
+    theme::set_logo_color(false, was_logo[0]);
+    theme::set_logo_color(true, was_logo[1]);
     theme::set_dark(was_dark);
 }
 

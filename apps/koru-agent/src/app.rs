@@ -8160,25 +8160,13 @@ fn shell_warning(error: &std::io::Error) -> String {
     }
 }
 
-/// The overlay's window icon, decoded from the same `.ico` the exe embeds.
+/// The overlay's window icon, following the active theme's Appearance logo tone.
 ///
-/// Compiled in with `include_bytes!` rather than read from `assets/` at run
-/// time: a bundle with no asset folder must still show the right picture, which
-/// is the same argument `Icon::from_resource` makes for the tray. **Failure is
-/// `None` and never fatal** — a window with the default icon is a cosmetic
-/// disappointment, and one that refused to open would not be.
+/// **Failure is `None` and never fatal** — a window with the default icon is a
+/// cosmetic disappointment, and one that refused to open would not be.
 fn window_icon() -> Option<winit::window::Icon> {
-    const ICO: &[u8] = include_bytes!("../../../assets/koru.ico");
-    // The 64px entry: large enough for Alt+Tab, small enough that the badge is
-    // still the shape it was drawn as rather than a resample of a resample.
-    let decoded = image::load_from_memory_with_format(ICO, image::ImageFormat::Ico).ok()?;
-    let rgba = decoded.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    // The embedded bytes are the brand teal; the channel tint is applied here
-    // rather than by swapping the asset, the same recipe the exe's own
-    // resource icon went through in `scripts/icons/set-logo.py`.
-    let mut pixels = rgba.into_raw();
-    koru_channel::tint::apply(&mut pixels, koru_channel::tint::tint());
+    let tone = theme::logo_color(theme::is_dark());
+    let (pixels, w, h) = koru_draw::brand::logo_icon_rgba(64, tone);
     winit::window::Icon::from_rgba(pixels, w, h).ok()
 }
 

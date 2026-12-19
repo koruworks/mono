@@ -181,6 +181,17 @@ impl MainView {
             Some(super::workspace_rename::Target::BotChat { tab, chat, .. }) => Some((tab, chat)),
             _ => None,
         };
+        let renaming_profile = match self.workspace_rename.as_ref().map(|field| field.target) {
+            Some(super::workspace_rename::Target::Profile(id))
+                if self
+                    .explore
+                    .popover_profile_rect(self.explore_popover_area(), self.viewport, id)
+                    .is_none() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
         let front = self.tabs_mut().active_mut();
         let front_id = front.id;
         if let TabView::Bot(view) = &mut front.view {
@@ -189,6 +200,9 @@ impl MainView {
                     .filter(|(tab, _)| *tab == front_id)
                     .map(|(_, chat)| chat),
             );
+        }
+        if let TabView::Settings(view) = &mut front.view {
+            view.manage.set_renaming_profile(renaming_profile);
         }
         if crate::taskbar::take_new_document() {
             self.prompt_new_document();

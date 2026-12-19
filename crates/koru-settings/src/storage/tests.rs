@@ -289,6 +289,9 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         app_text_size: crate::AppTextSizeSetting::Chosen(
             crate::AppTextSize::new(16).expect("an offered size"),
         ),
+        // And the logo tones that default to colorful.
+        logo_color_light: crate::RgbColor::new(0x191919),
+        logo_color_dark: crate::RgbColor::new(0xF5F5F5),
         // And the base colors that follow the theme.
         base_color_light: crate::RgbColor::new(0xDDE7F6),
         base_color_dark: crate::RgbColor::new(0x293750),
@@ -1283,6 +1286,37 @@ fn accent_colors_round_trip_and_following_the_theme_writes_no_key() {
     }
     .apply(&mut loaded);
     assert_eq!(loaded.accent_color_light, None, "the theme's own is back");
+}
+
+/// **The Koru logo tone per theme round-trips**, and Colorful writes no key.
+#[test]
+fn logo_colors_round_trip_and_colorful_writes_no_key() {
+    let none = render_preferences(&GlobalSettings::default(), &PreferencesFile::default());
+    assert!(!none.contains("logo_color"), "{none}");
+    let mut settings = GlobalSettings::default();
+    crate::GlobalPatch {
+        logo_color_light: crate::Field::Set(crate::RgbColor::new(0x191919).unwrap()),
+        logo_color_dark: crate::Field::Set(crate::RgbColor::new(0xF5F5F5).unwrap()),
+        ..Default::default()
+    }
+    .apply(&mut settings);
+    let written = render_preferences(&settings, &PreferencesFile::default());
+    let mut loaded = GlobalSettings::default();
+    apply_preferences(&written, &mut loaded);
+    assert_eq!(
+        loaded.logo_color_light.map(crate::RgbColor::rgb),
+        Some(0x191919)
+    );
+    assert_eq!(
+        loaded.logo_color_dark.map(crate::RgbColor::rgb),
+        Some(0xF5F5F5)
+    );
+    crate::GlobalPatch {
+        logo_color_light: crate::Field::Clear,
+        ..Default::default()
+    }
+    .apply(&mut loaded);
+    assert_eq!(loaded.logo_color_light, None, "colorful is back");
 }
 
 /// **The app text size is saved as the document size is**: a chosen size is

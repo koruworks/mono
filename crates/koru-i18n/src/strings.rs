@@ -419,6 +419,7 @@ pub enum Key {
     // A reply link's card (koru-ai D95): its two buttons, and what copy says.
     AiLinkCopy,
     AiLinkOpen,
+    AiLinkOpenInTerminal,
     AiLinkCopied,
     AiTooManyDocuments,
     AiOpenDocumentFailed,
@@ -3749,6 +3750,7 @@ pub enum Key {
     SettingsDocumentTextSize,
     SettingsSizePx,
     SettingsSizeDefault,
+    SettingsLogoTone,
     SettingsBaseColorLight,
     SettingsBaseColorDark,
     SettingsAccentColorLight,
@@ -4970,6 +4972,19 @@ pub enum Key {
     // ------------------------------------ the team pause (M8, contract 6.1)
     /// The roster's control that pauses every Bot (M8), its dialog's answer and its accessible name.
     BotsTeamPauseAll,
+    BotsAllowanceOutTitle,
+    BotsAllowanceOutChatTitle,
+    BotsAllowanceOutSub,
+    BotsAllowanceOutSubOne,
+    BotsAllowanceOutMissed,
+    BotsAllowanceOutAddOrWait,
+    BotsAllowanceOutSwitchLabel,
+    BotsAllowanceOutHandOverMain,
+    BotsAllowanceOutHandOverMainOne,
+    BotsAllowanceOutRerunMissed,
+    BotsAllowanceOutRestartHint,
+    BotsAllowanceOutBotPaused,
+    BotsAllowanceOutBotPausedMissed,
     /// The same control once every Bot is paused, and its accessible name.
     BotsTeamResumeAll,
     /// The control, disabled, while the pause is not confirmed yet.
@@ -6497,13 +6512,25 @@ pub enum Key {
     LchFilesSaved,
     // ------------------------------------------------- The Launcher: a chat without an agent
     LchBroughtWaits,
+    /// Collapsed consecutive routine runs in a Bot's main chat: `{}` is the count.
+    BotsRoutineTimelineRuns,
+    /// Collapsed consecutive runs of a single routine when all finished cleanly: `{}` is the count.
+    BotsRoutineTimelineRunsDone,
+    /// Count of completed runs in an expanded routine group header: `{}` is the count.
+    BotsRoutineTimelineDoneCount,
+    /// Collapse button in an expanded routine group header.
+    BotsRoutineTimelineCollapse,
+    /// Footer action revealing more runs in an expanded routine group: `{}` is the count.
+    BotsRoutineTimelineShowMore,
+    /// Footer action revealing one remaining run in an expanded routine group.
+    BotsRoutineTimelineShowOneMore,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4829] = [
+    pub const ALL: [Key; 4850] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -6793,6 +6820,7 @@ impl Key {
         Key::AiFindCount,
         Key::AiLinkCopy,
         Key::AiLinkOpen,
+        Key::AiLinkOpenInTerminal,
         Key::AiLinkCopied,
         Key::AiTooManyDocuments,
         Key::AiOpenDocumentFailed,
@@ -9135,6 +9163,7 @@ impl Key {
         Key::SettingsDocumentTextSize,
         Key::SettingsSizePx,
         Key::SettingsSizeDefault,
+        Key::SettingsLogoTone,
         Key::SettingsBaseColorLight,
         Key::SettingsBaseColorDark,
         Key::SettingsAccentColorLight,
@@ -9938,6 +9967,19 @@ impl Key {
         Key::RunStepWaitingForBot,
         Key::BotsChildRequests,
         Key::BotsTeamPauseAll,
+        Key::BotsAllowanceOutTitle,
+        Key::BotsAllowanceOutChatTitle,
+        Key::BotsAllowanceOutSub,
+        Key::BotsAllowanceOutSubOne,
+        Key::BotsAllowanceOutMissed,
+        Key::BotsAllowanceOutAddOrWait,
+        Key::BotsAllowanceOutSwitchLabel,
+        Key::BotsAllowanceOutHandOverMain,
+        Key::BotsAllowanceOutHandOverMainOne,
+        Key::BotsAllowanceOutRerunMissed,
+        Key::BotsAllowanceOutRestartHint,
+        Key::BotsAllowanceOutBotPaused,
+        Key::BotsAllowanceOutBotPausedMissed,
         Key::BotsTeamResumeAll,
         Key::BotsTeamPausing,
         Key::BotsTeamResuming,
@@ -11333,6 +11375,12 @@ impl Key {
         Key::LchFileSaved,
         Key::LchFilesSaved,
         Key::LchBroughtWaits,
+        Key::BotsRoutineTimelineRuns,
+        Key::BotsRoutineTimelineRunsDone,
+        Key::BotsRoutineTimelineDoneCount,
+        Key::BotsRoutineTimelineCollapse,
+        Key::BotsRoutineTimelineShowMore,
+        Key::BotsRoutineTimelineShowOneMore,
     ];
 }
 
@@ -14209,6 +14257,17 @@ pub const ROWS: &[Row] = &[
         ar: "فتح الرابط",
         zh_hans: "打开链接",
         ja: "リンクを開く",
+    },
+    Row {
+        key: Key::AiLinkOpenInTerminal,
+        en: "Open in terminal",
+        es: "Abrir en la terminal",
+        pt_br: "Abrir no terminal",
+        de: "Im Terminal öffnen",
+        fr: "Ouvrir dans le terminal",
+        ar: "فتح في الطرفية",
+        zh_hans: "在终端中打开",
+        ja: "ターミナルで開く",
     },
     Row {
         key: Key::AiLinkCopied,
@@ -27283,6 +27342,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::SettingsDocumentTextSize, en: "Size", es: "Tamaño", pt_br: "Tamanho", de: "Größe", fr: "Taille", ar: "الحجم", zh_hans: "大小", ja: "サイズ" },
     Row { key: Key::SettingsSizePx, en: "{} px", es: "{} px", pt_br: "{} px", de: "{} px", fr: "{} px", ar: "{} px", zh_hans: "{} px", ja: "{} px" },
     Row { key: Key::SettingsSizeDefault, en: "{} (default)", es: "{} (predeterminado)", pt_br: "{} (padrão)", de: "{} (Standard)", fr: "{} (par défaut)", ar: "{} (افتراضي)", zh_hans: "{}（默认）", ja: "{}（既定）" },
+    Row { key: Key::SettingsLogoTone, en: "Logo tone", es: "Tono del logo", pt_br: "Tom do logotipo", de: "Logo-Farbton", fr: "Ton du logo", ar: "درجة لون الشعار", zh_hans: "徽标色调", ja: "ロゴの色調" },
     Row { key: Key::SettingsBaseColorLight, en: "Base color", es: "Color base", pt_br: "Cor base", de: "Grundfarbe", fr: "Couleur de base", ar: "اللون الأساسي", zh_hans: "基础颜色", ja: "ベースカラー" },
     Row { key: Key::SettingsBaseColorDark, en: "Base color", es: "Color base", pt_br: "Cor base", de: "Grundfarbe", fr: "Couleur de base", ar: "اللون الأساسي", zh_hans: "基础颜色", ja: "ベースカラー" },
     Row { key: Key::SettingsAccentColorLight, en: "Accent color", es: "Color de acento", pt_br: "Cor de destaque", de: "Akzentfarbe", fr: "Couleur d'accent", ar: "لون التمييز", zh_hans: "强调色", ja: "アクセントカラー" },
@@ -28501,6 +28561,19 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsChildRequests, en: "Requests to other bots", es: "Solicitudes a otros bots", pt_br: "Solicitações a outros bots", de: "Anfragen an andere Bots", fr: "Demandes à d’autres bots", ar: "طلبات إلى بوتات أخرى", zh_hans: "给其他机器人的请求", ja: "他のボットへの依頼" },
     // ------------------------------------ the team pause (M8, contract 6.1)
     Row { key: Key::BotsTeamPauseAll, en: "Pause all bots", es: "Pausar todos los bots", pt_br: "Pausar todos os bots", de: "Alle Bots pausieren", fr: "Mettre tous les bots en pause", ar: "إيقاف كل البوتات مؤقتًا", zh_hans: "暂停所有机器人", ja: "すべてのボットを一時停止" },
+    Row { key: Key::BotsAllowanceOutTitle, en: "{} ({}) out of allowance", es: "{} ({}) sin cuota", pt_br: "{} ({}) sem cota", de: "{} ({}) Kontingent aufgebraucht", fr: "{} ({}) quota épuisé", ar: "{} ({}) نفد الرصيد", zh_hans: "{} ({}) 额度已用完", ja: "{} ({}) の利用枠が上限に達しました" },
+    Row { key: Key::BotsAllowanceOutChatTitle, en: "{} ({}) is out of allowance — routines paused", es: "{} ({}) se quedó sin cuota — rutinas en pausa", pt_br: "{} ({}) ficou sem cota — rotinas pausadas", de: "{} ({}) Kontingent aufgebraucht — Routinen pausiert", fr: "{} ({}) quota épuisé — routines en pause", ar: "{} ({}) نفد رصيده — المهام الدورية متوقفة", zh_hans: "{} ({}) 额度已用完 — 例行任务已暂停", ja: "{} ({}) の利用枠が上限に達しました — ルーティンを一時停止中" },
+    Row { key: Key::BotsAllowanceOutSub, en: "{} Bots · {} routines paused", es: "{} bots · {} rutinas en pausa", pt_br: "{} bots · {} rotinas pausadas", de: "{} Bots · {} Routinen pausiert", fr: "{} bots · {} routines en pause", ar: "{} بوتات · {} مهام دورية متوقفة", zh_hans: "{} 个机器人 · {} 个例行任务已暂停", ja: "{} 件のボット · {} 件のルーティンを一時停止中" },
+    Row { key: Key::BotsAllowanceOutSubOne, en: "1 Bot · {} routines paused", es: "1 bot · {} rutinas en pausa", pt_br: "1 bot · {} rotinas pausadas", de: "1 Bot · {} Routinen pausiert", fr: "1 bot · {} routines en pause", ar: "بوت واحد · {} مهام دورية متوقفة", zh_hans: "1 个机器人 · {} 个例行任务已暂停", ja: "1 件のボット · {} 件のルーティンを一時停止中" },
+    Row { key: Key::BotsAllowanceOutMissed, en: "{} missed", es: "{} omitidas", pt_br: "{} perdidas", de: "{} verpasst", fr: "{} manquées", ar: "{} فائتة", zh_hans: "错过 {} 次", ja: "{} 件未実行" },
+    Row { key: Key::BotsAllowanceOutAddOrWait, en: "Add an account or wait for reset ({})", es: "Añade una cuenta o espera al reinicio ({})", pt_br: "Adicione uma conta ou aguarde a redefinição ({})", de: "Konto hinzufügen oder auf Zurücksetzung warten ({})", fr: "Ajoutez un compte ou attendez la réinitialisation ({})", ar: "أضف حسابًا أو انتظر إعادة التعيين ({})", zh_hans: "添加账号或等待重置（{}）", ja: "アカウントを追加するかリセットをお待ちください（{}）" },
+    Row { key: Key::BotsAllowanceOutSwitchLabel, en: "Switch:", es: "Cambiar:", pt_br: "Trocar:", de: "Wechseln:", fr: "Changer :", ar: "تبديل:", zh_hans: "切换：", ja: "切り替え：" },
+    Row { key: Key::BotsAllowanceOutHandOverMain, en: "Hand over main chats (restarts {} Bots)", es: "Transferir chats principales (reinicia {} bots)", pt_br: "Transferir chats principais (reinicia {} bots)", de: "Hauptchats übergeben (startet {} Bots neu)", fr: "Transférer les discussions principales (redémarre {} bots)", ar: "تسليم المحادثات الرئيسية (يعيد تشغيل {} بوتات)", zh_hans: "交接主对话（重启 {} 个机器人）", ja: "メインチャットを引き継ぐ（{} 件のボットを再起動）" },
+    Row { key: Key::BotsAllowanceOutHandOverMainOne, en: "Hand over main chat (restarts 1 Bot)", es: "Transferir chat principal (reinicia 1 bot)", pt_br: "Transferir chat principal (reinicia 1 bot)", de: "Hauptchat übergeben (startet 1 Bot neu)", fr: "Transférer la discussion principale (redémarre 1 bot)", ar: "تسليم المحادثة الرئيسية (يعيد تشغيل بوت واحد)", zh_hans: "交接主对话（重启 1 个机器人）", ja: "メインチャットを引き継ぐ（1 件のボットを再起動）" },
+    Row { key: Key::BotsAllowanceOutRerunMissed, en: "Rerun missed routines ({})", es: "Volver a ejecutar rutinas omitidas ({})", pt_br: "Reexecutar rotinas perdidas ({})", de: "Verpasste Routinen erneut ausführen ({})", fr: "Relancer les routines manquées ({})", ar: "إعادة تشغيل المهام الدورية الفائتة ({})", zh_hans: "重新运行错过的例行任务（{}）", ja: "未実行のルーティンを再実行（{}）" },
+    Row { key: Key::BotsAllowanceOutRestartHint, en: "Switching hands over this Bot's main chat (restarts its session).", es: "Al cambiar se transfiere el chat principal de este bot (reinicia su sesión).", pt_br: "A troca transfere o chat principal deste bot (reinicia a sessão).", de: "Beim Wechseln wird der Hauptchat dieses Bots übergeben (startet seine Sitzung neu).", fr: "Le changement transfère la discussion principale de ce bot (redémarre sa session).", ar: "يؤدي التبديل إلى تسليم المحادثة الرئيسية لهذا البوت (يعيد تشغيل جلسته).", zh_hans: "切换将交接此机器人的主对话（重启其会话）。", ja: "切り替えるとこのボットのメインチャットが引き継がれます（セッションを再起動）。" },
+    Row { key: Key::BotsAllowanceOutBotPaused, en: "Paused · Out of allowance", es: "En pausa · Sin cuota", pt_br: "Pausado · Sem cota", de: "Pausiert · Kontingent aufgebraucht", fr: "En pause · Quota épuisé", ar: "متوقف · نفد الرصيد", zh_hans: "已暂停 · 额度已用完", ja: "一時停止 · 利用枠上限" },
+    Row { key: Key::BotsAllowanceOutBotPausedMissed, en: "Paused · Out of allowance · {} missed", es: "En pausa · Sin cuota · {} omitidas", pt_br: "Pausado · Sem cota · {} perdidas", de: "Pausiert · Kontingent aufgebraucht · {} verpasst", fr: "En pause · Quota épuisé · {} manquées", ar: "متوقف · نفد الرصيد · {} فائتة", zh_hans: "已暂停 · 额度已用完 · 错过 {} 次", ja: "一時停止 · 利用枠上限 · {} 件未実行" },
     Row { key: Key::BotsTeamResumeAll, en: "Resume all bots", es: "Reanudar todos los bots", pt_br: "Retomar todos os bots", de: "Alle Bots fortsetzen", fr: "Reprendre tous les bots", ar: "استئناف كل البوتات", zh_hans: "恢复所有机器人", ja: "すべてのボットを再開" },
     Row { key: Key::BotsTeamPausing, en: "Pausing…", es: "Pausando…", pt_br: "Pausando…", de: "Wird pausiert…", fr: "Mise en pause…", ar: "جارٍ الإيقاف المؤقت…", zh_hans: "正在暂停…", ja: "一時停止しています…" },
     Row { key: Key::BotsTeamResuming, en: "Resuming…", es: "Reanudando…", pt_br: "Retomando…", de: "Wird fortgesetzt…", fr: "Reprise…", ar: "جارٍ الاستئناف…", zh_hans: "正在恢复…", ja: "再開しています…" },
@@ -29906,4 +29979,10 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::LchFileSaved, en: "“{}” is in Files in {}.", es: "«{}» está en Archivos, en {}.", pt_br: "“{}” está em Arquivos, em {}.", de: "„{}“ ist jetzt in {} unter „Dateien“.", fr: "« {} » se trouve dans Fichiers, dans {}.", ar: "«{}» موجود ضمن «الملفات» في {}.", zh_hans: "“{}”已保存到“文件”（{}）。", ja: "「{}」を「ファイル」（{}）に保存しました。" },
     Row { key: Key::LchFilesSaved, en: "{} files are in Files in {}.", es: "{} archivos están en Archivos, en {}.", pt_br: "{} arquivos estão em Arquivos, em {}.", de: "{} Dateien sind jetzt in {} unter „Dateien“.", fr: "{} fichiers se trouvent dans Fichiers, dans {}.", ar: "{} ملفات موجودة ضمن «الملفات» في {}.", zh_hans: "{} 个文件已保存到“文件”（{}）。", ja: "{} 個のファイルを「ファイル」（{}）に保存しました。" },
     Row { key: Key::LchBroughtWaits, en: "What you pasted is added once you choose an agent.", es: "Lo que pegaste se añadirá cuando elijas un agente.", pt_br: "O que você colou será adicionado quando você escolher um agente.", de: "Das Eingefügte wird hinzugefügt, sobald Sie einen Agenten wählen.", fr: "Ce que vous avez collé sera ajouté dès que vous aurez choisi un agent.", ar: "سيُضاف ما لصقته بمجرد اختيار وكيل.", zh_hans: "选择代理后，将添加您粘贴的内容。", ja: "エージェントを選ぶと、貼り付けた内容が追加されます。" },
+    Row { key: Key::BotsRoutineTimelineRuns, en: "{} routine runs", es: "{} ejecuciones de rutina", pt_br: "{} execuções de rotina", de: "{} Routine-Läufe", fr: "{} exécutions de routine", ar: "{} عمليات تشغيل للمهام الدورية", zh_hans: "{} 次例行运行", ja: "{} 件のルーティン実行" },
+    Row { key: Key::BotsRoutineTimelineRunsDone, en: "{} runs done", es: "{} ejecuciones listas", pt_br: "{} execuções concluídas", de: "{} Läufe fertig", fr: "{} exécutions terminées", ar: "{} عمليات تشغيل مكتملة", zh_hans: "{} 次运行已完成", ja: "{} 回の実行が完了" },
+    Row { key: Key::BotsRoutineTimelineDoneCount, en: "{} done", es: "{} listas", pt_br: "{} concluídas", de: "{} fertig", fr: "{} terminées", ar: "{} مكتملة", zh_hans: "{} 项完成", ja: "{} 件完了" },
+    Row { key: Key::BotsRoutineTimelineCollapse, en: "Collapse", es: "Contraer", pt_br: "Recolher", de: "Einklappen", fr: "Replier", ar: "طي", zh_hans: "收起", ja: "折りたたむ" },
+    Row { key: Key::BotsRoutineTimelineShowMore, en: "Show {} more runs", es: "Mostrar {} ejecuciones más", pt_br: "Mostrar mais {} execuções", de: "{} weitere Läufe anzeigen", fr: "Afficher {} exécutions de plus", ar: "عرض {} عمليات تشغيل إضافية", zh_hans: "显示其余 {} 次运行", ja: "さらに {} 件の実行を表示" },
+    Row { key: Key::BotsRoutineTimelineShowOneMore, en: "Show 1 more run", es: "Mostrar 1 ejecución más", pt_br: "Mostrar mais 1 execução", de: "1 weiteren Lauf anzeigen", fr: "Afficher 1 exécution de plus", ar: "عرض عملية تشغيل إضافية واحدة", zh_hans: "显示其余 1 次运行", ja: "さらに 1 件の実行を表示" },
 ];

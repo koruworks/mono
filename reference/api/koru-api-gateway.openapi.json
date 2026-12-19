@@ -21205,6 +21205,22 @@
             "nullable": true,
             "type": "boolean"
           },
+          "logo_color_dark": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Nullable_RgbColor"
+              }
+            ],
+            "description": "The same for the dark theme."
+          },
+          "logo_color_light": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Nullable_RgbColor"
+              }
+            ],
+            "description": "`#rrggbb` sets the light theme's Koru logo tone; `null` restores the\ncolorful logo, which Settings offers as the row's first swatch."
+          },
           "pinned_show_title": {
             "nullable": true,
             "type": "boolean"
@@ -21661,6 +21677,36 @@
             "default": true,
             "description": "**Link previews in chat replies**: a web link in a Bot or AI reply\nshows the linked page's title and site icon, and a hover card with\nits image and description. Koru fetches those pages from this\ncomputer, so the site sees the person's IP address; off fetches\nnothing and links read as written. On by default. Absent from a\nsection written before it existed, which reads as on.",
             "type": "boolean"
+          },
+          "logo_color_dark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RgbColor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "default": null,
+            "description": "The same for the dark theme, kept apart from the light one."
+          },
+          "logo_color_light": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RgbColor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "default": null,
+            "description": "The Koru logo tone for the light theme, as `#rrggbb`; `null` shows the\ncolorful mark and is persisted as no key."
           },
           "pinned_show_title": {
             "type": "boolean"

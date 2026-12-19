@@ -305,10 +305,17 @@ fn drawn(label: &str, chord: Option<&str>) -> (String, Option<Accelerator>) {
     }
 }
 
+/// Render the Koru mark at 64 px for the notification area, following the
+/// active theme's Appearance logo tone (`None` = untinted colorful).
+fn tray_icon_for(logo_color: Option<u32>) -> Option<Icon> {
+    let (pixels, width, height) = koru_draw::brand::logo_icon_rgba(64, logo_color);
+    Icon::from_rgba(pixels, width, height).ok()
+}
+
 /// A live icon. **Dropping it removes the icon**, which is why the agent holds
 /// one.
 pub struct Tray {
-    _icon: tray_icon::TrayIcon,
+    icon: tray_icon::TrayIcon,
     menu: Menu,
     level: Level,
     routes: Arc<Mutex<Routes>>,
@@ -318,6 +325,10 @@ pub struct Tray {
     state: MenuState,
     /// What the native items show.
     shown: MenuState,
+    /// The logo tone reported by the host (`None` = colorful).
+    logo_color: Option<u32>,
+    /// The logo tone currently shown by the notification-area icon.
+    shown_logo_color: Option<u32>,
 }
 
 impl Tray {
@@ -326,21 +337,11 @@ impl Tray {
     /// **Must be called on the winit thread.** `None` means there is none and
     /// the agent carries on without it.
     pub fn show(segment: &str, root: Option<&std::path::Path>, waker: Waker) -> Option<Self> {
-        // The exe's own icon, resource 1, the id `koru.rc` gives it. Read from
-        // the binary and not from `assets/`, so a bundle with a missing asset
-        // folder still shows the right picture and there is no path to
-        // resolve.
+        let logo_color = koru_draw::theme::logo_color(koru_draw::theme::is_dark());
         #[cfg(windows)]
-        let icon = Icon::from_resource(1, None).ok()?;
-        // macOS has no such resource, so the picture is compiled in, for the
-        // same reason: an icon that depends on a path is an icon that goes
-        // missing.
+        let icon = tray_icon_for(logo_color).or_else(|| Icon::from_resource(1, None).ok())?;
         #[cfg(target_os = "macos")]
-        let icon = {
-            let rgba = image::load_from_memory(super::ICON_PNG).ok()?.to_rgba8();
-            let (width, height) = rgba.dimensions();
-            Icon::from_rgba(rgba.into_raw(), width, height).ok()?
-        };
+        let icon = tray_icon_for(logo_color)?;
         let info = koru_update::build_info();
         let state = MenuState {
             lang: koru_i18n::Lang::for_system(
@@ -410,13 +411,15 @@ impl Tray {
         drop(waker);
 
         Some(Self {
-            _icon: built,
+            icon: built,
             menu,
             level,
             routes,
             ticked,
             shown: state.clone(),
             state,
+            logo_color,
+            shown_logo_color: logo_color,
         })
     }
 
@@ -425,10 +428,16 @@ impl Tray {
         true
     }
 
-    /// Bring the native items up to what the setters reported. Called once
-    /// after each wake; it does nothing when nothing moved.
+    /// Bring the native items and tray icon up to what the setters reported.
+    /// Called once after each wake; it does nothing when nothing moved.
     pub fn draw(&mut self) {
         let ticked = self.ticked.swap(false, Ordering::AcqRel);
+        if self.logo_color != self.shown_logo_color {
+            if let Some(icon) = tray_icon_for(self.logo_color) {
+                let _ = self.icon.set_icon(Some(icon));
+            }
+            self.shown_logo_color = self.logo_color;
+        }
         if self.state != self.shown {
             if let Ok(mut routes) = self.routes.lock() {
                 self.level
@@ -439,6 +448,10 @@ impl Tray {
         if ticked {
             self.level.tick();
         }
+    }
+
+    pub fn set_logo_color(&mut self, color: Option<u32>) {
+        self.logo_color = color;
     }
 
     pub fn set_workspaces(&mut self, rows: &[OpenWorkspace]) {
