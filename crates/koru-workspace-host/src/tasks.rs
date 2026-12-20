@@ -658,7 +658,7 @@ fn child_class(class: ChildClass) -> koru_events::TaskChildClass {
 /// nothing between here and the command needs to open a document to carry them.
 ///
 /// [`View::take_wants_create_list`]: crate::View::take_wants_create_list
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum TaskCommand {
     /// Tick or untick, through the canonical lifecycle commands.
     Complete {
@@ -687,6 +687,13 @@ pub enum TaskCommand {
     Remove {
         document: koru_core::DocumentId,
         node: koru_core::NodeId,
+    },
+    /// **Undo a create**: delete the task, unless anything about it has
+    /// changed since it was saved. A receipt that names no write is a task
+    /// that was kept.
+    TakeBack {
+        document: koru_core::DocumentId,
+        planted: Box<koru_workspace::tasks::PlantedTask>,
     },
     /// SPEC §8's native task: a row in the workspace's own tasks document.
     Create {
@@ -815,6 +822,7 @@ impl TaskCommand {
             Self::PinToday { pinned: true, .. } => "pin_today",
             Self::PinToday { pinned: false, .. } => "unpin_today",
             Self::Remove { .. } => "remove",
+            Self::TakeBack { .. } => "take_back",
             Self::Create { .. } => "create",
             Self::SetList { list: Some(_), .. } => "set_list",
             Self::SetList { list: None, .. } => "clear_list",
@@ -849,6 +857,83 @@ fn still_a_task(doc: &WorkspaceDoc, node: koru_core::NodeId) -> bool {
             TaskRefResolution::Found(_)
         )
     })
+}
+
+/// The task title field edits words. Replacing all those words must not
+/// unlink an assignment or turn a pill into a bare word joiner. Keep every
+/// existing anchor in place and edit only the gaps, from the end backwards.
+fn retitle(doc: &mut WorkspaceDoc, node: koru_core::NodeId, title: &str) -> Result<()> {
+    let current = doc.read(node)?;
+    let attrs = current.content.attrs();
+    let Some(old) = current.content.as_text() else {
+        return doc.set_text(node, title);
+    };
+    if !attrs
+        .iter()
+        .any(|attr| attr.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT)
+    {
+        return doc.set_text(node, title);
+    }
+    let runs = doc.runs(node)?;
+    let pills: Vec<_> = runs.iter().filter(|run| run.is_pill()).collect();
+    if !pills.iter().any(|run| {
+        attrs.iter().any(|attr| {
+            run.pill == Some(attr.id) && koru_core::attributes::assignment_thread(attr).is_some()
+        })
+    }) {
+        return doc.set_text(node, title);
+    }
+    if title.contains('\n') {
+        return Err(koru_core::StoreError::Malformed("newline in task title"));
+    }
+    // An edit to part of the title retains the anchor separators. Select-all
+    // and replace can remove them from the field, so let the original pills
+    // follow the new title in their original order.
+    let mut gaps: Vec<_> = title
+        .splitn(pills.len() + 1, koru_core::ANCHOR)
+        .map(str::to_owned)
+        .collect();
+    if gaps.len() <= pills.len() {
+        if let Some(last) = gaps.last_mut()
+            && !last.ends_with(char::is_whitespace)
+        {
+            last.push(' ');
+        }
+        gaps.resize(pills.len(), " ".into());
+        gaps.push(String::new());
+    }
+    for (index, next) in gaps.iter().enumerate().rev() {
+        let start = if index == 0 {
+            0
+        } else {
+            pills[index - 1].end.get()
+        };
+        let end = pills.get(index).map_or(old.len(), |r| r.start.get());
+        let previous = &old[start..end];
+        if previous == next {
+            continue;
+        }
+        // Preserve the marks on both sides of a spelling correction.
+        let left: usize = previous
+            .chars()
+            .zip(next.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(ch, _)| ch.len_utf8())
+            .sum();
+        let right: usize = previous[left..]
+            .chars()
+            .rev()
+            .zip(next[left..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(ch, _)| ch.len_utf8())
+            .sum();
+        doc.replace_text(
+            node,
+            start + left..end - right,
+            &next[left..next.len() - right],
+        )?;
+    }
+    Ok(())
 }
 
 /// A list to make: the rail's inline field, committed.
@@ -1067,6 +1152,16 @@ pub fn serve_with(
             owed(&outcome);
             landed
         }
+        // Nothing is owed: the row is gone, and the surfaces read that from
+        // the write itself.
+        TaskCommand::TakeBack { document, planted } => {
+            workspace
+                .run_task_command(*document, |doc| {
+                    koru_workspace::tasks::take_back(doc, planted)
+                })
+                .map_err(|e| e.to_string())?
+                .1
+        }
         // Nothing is owed: the task is the same task with a home, and the
         // page's own writes happen through the document doors that already
         // report. The receipt is the new document's.
@@ -1240,7 +1335,7 @@ pub fn serve_with(
                     if !still_a_task(doc, node) {
                         return Ok(false);
                     }
-                    koru_core::tasks::compose(doc, |doc| doc.set_text(node, &title))?;
+                    koru_core::tasks::compose(doc, |doc| retitle(doc, node, &title))?;
                     Ok(true)
                 })
                 .map_err(|e| e.to_string())?;

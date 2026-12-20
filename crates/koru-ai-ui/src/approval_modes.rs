@@ -212,9 +212,11 @@ impl crate::ChatSurface {
         )
     }
 
-    /// The shown chat's agent, while its modes are owed: not known, no ask
-    /// out for them, and asks left.
+    /// The shown chat's agent, while its modes are owed: a reader is
+    /// connected, the modes are not known, no ask is out for them, and asks
+    /// remain.
     fn modes_owed(&self) -> Option<AiProviderId> {
+        self.reader.as_ref()?;
         let agent = self.shown_agent()?;
         let owed = !self.agent_modes.contains_key(agent)
             && !self.agent_models_asked.contains(agent)
@@ -304,13 +306,15 @@ impl crate::ChatSurface {
         }
     }
 
-    /// The split send button's menu target when an agent lists modes.
+    /// The send button when an agent lists modes and the composer is not in
+    /// Stop mode: right-clicking or dwelling on it opens the approval-mode
+    /// picker, anchored here.
     pub(crate) fn approval_mode_button(&self) -> Option<Rect> {
         self.chat_modes()?;
         if self.send_mode() == crate::queue::SendMode::Stop {
             return None;
         }
-        self.composer_shell.as_ref()?.mode()
+        Some(self.send_button())
     }
 
     /// **The open list, as the control lays it out** (`ModeList`): the
@@ -394,20 +398,8 @@ impl crate::ChatSurface {
             .map(|_| (5, 13))
     }
 
-    pub(crate) fn close_approval_modes(&mut self) -> bool {
-        let was = self.approval_mode_open;
-        self.approval_mode_open = false;
-        self.approval_mode_focus = None;
-        was
-    }
-
-    /// Entering the badge opens its panel directly; it never selects a mode.
-    pub(crate) fn approval_mode_hover_open(&mut self, old: (f32, f32), x: f32, y: f32) -> bool {
-        if self.approval_mode_open
-            || !self
-                .approval_mode_button()
-                .is_some_and(|button| button.contains(x, y) && !button.contains(old.0, old.1))
-        {
+    pub(crate) fn open_approval_modes(&mut self) -> bool {
+        if self.approval_mode_button().is_none() {
             return false;
         }
         self.tool_access_open = false;
@@ -419,6 +411,13 @@ impl crate::ChatSurface {
         self.approval_mode_open = true;
         self.approval_mode_focus = None;
         true
+    }
+
+    pub(crate) fn close_approval_modes(&mut self) -> bool {
+        let was = self.approval_mode_open;
+        self.approval_mode_open = false;
+        self.approval_mode_focus = None;
+        was
     }
 
     /// **Choose a mode for the chat's next message**. The chip names it; a
@@ -503,11 +502,7 @@ impl crate::ChatSurface {
             })
             .unwrap_or(0);
         match key {
-            Key::Named(NamedKey::Escape) => {
-                let closed = self.close_approval_modes();
-                self.focus = Focus::ModeChevron;
-                Some(closed)
-            }
+            Key::Named(NamedKey::Escape) => Some(self.close_approval_modes()),
             Key::Named(NamedKey::ArrowDown) if !rows.is_empty() => {
                 self.approval_mode_focus = Some((focused + 1) % count);
                 Some(true)
@@ -536,8 +531,9 @@ impl crate::ChatSurface {
         }
     }
 
-    /// A press: the menu target opens and shuts the list, a row chooses its mode,
-    /// and a press anywhere else shuts the list and goes on (`None`).
+    /// A press: a row chooses its mode, *Change default* opens settings, a
+    /// press inside the open panel stays on it, and a press anywhere else
+    /// shuts the list and goes on (`None`).
     pub(crate) fn approval_mode_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
         if self
             .approval_mode_default_rect()
@@ -549,23 +545,10 @@ impl crate::ChatSurface {
             let id = self.approval_mode_rows().get(index)?.id.clone();
             return Some(self.choose_approval_mode(&id));
         }
-        if self
-            .approval_mode_button()
-            .is_some_and(|chip| chip.contains(x, y))
-        {
-            // Hover may already have opened it before this press arrives.
-            let open = true;
-            self.tool_access_open = false;
-            self.tool_mode_open = false;
-            if self.chat_model_open {
-                self.close_picker();
+        if let Some(panel) = self.approval_mode_panel() {
+            if panel.contains(x, y) {
+                return Some(false);
             }
-            self.approval_mode_open = open;
-            self.approval_mode_focus = None;
-            self.focus = Focus::ModeChevron;
-            return Some(true);
-        }
-        if self.approval_mode_panel().is_some() {
             self.close_approval_modes();
         }
         None

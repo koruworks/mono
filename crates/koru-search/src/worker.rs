@@ -60,7 +60,7 @@
 //! the workspace carrying a changed hash, which this module turns into
 //! documents with one read of the projection.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use koru_projection::model::DocumentProjection;
@@ -96,7 +96,15 @@ pub struct Queue(Arc<Mutex<Inner>>);
 
 #[derive(Default)]
 struct Inner {
-    documents: Vec<(WorkspaceId, DocumentId)>,
+    /// High-priority note documents from projection/reconcile — always indexed
+    /// before OCR reading re-index churn.
+    documents: VecDeque<(WorkspaceId, DocumentId)>,
+    /// O(1) dedup companion for `documents`, so bulk imports (tens of thousands
+    /// of notes) do not turn `push_document` into an O(N^2) linear scan.
+    queued_documents: HashSet<DocumentId>,
+    /// Low-priority documents re-queued because an OCR reading landed.
+    reading_documents: VecDeque<(WorkspaceId, DocumentId)>,
+    queued_reading_documents: HashSet<DocumentId>,
     removed: Vec<DocumentId>,
     listings: Vec<WorkspaceId>,
     /// Blob hashes whose reading changed, per workspace, not yet turned into
@@ -111,8 +119,11 @@ impl Queue {
         let inner = self.lock();
         let mut stats = inner.stats.clone();
         stats.schema_version = SEARCH_SCHEMA_VERSION;
-        stats.pending =
-            inner.documents.len() + inner.removed.len() + inner.listings.len() + inner.hashes.len();
+        stats.pending = inner.documents.len()
+            + inner.reading_documents.len()
+            + inner.removed.len()
+            + inner.listings.len()
+            + inner.hashes.len();
         stats
     }
 
@@ -123,6 +134,7 @@ impl Queue {
             .documents
             .iter()
             .map(|(w, _)| *w)
+            .chain(inner.reading_documents.iter().map(|(w, _)| *w))
             .chain(inner.listings.iter().copied())
             .chain(inner.hashes.keys().copied())
             .collect();
@@ -134,6 +146,7 @@ impl Queue {
     pub fn is_empty(&self) -> bool {
         let inner = self.lock();
         inner.documents.is_empty()
+            && inner.reading_documents.is_empty()
             && inner.removed.is_empty()
             && inner.listings.is_empty()
             && inner.hashes.is_empty()
@@ -151,7 +164,7 @@ impl Queue {
     /// and does no I/O. A document already queued is not queued twice. A
     /// document no listing names is dropped by the indexer, as any other is.
     pub fn enqueue_document(&self, workspace: WorkspaceId, document: DocumentId) {
-        self.push_document(workspace, document);
+        self.push_reading_document(workspace, document);
     }
 
     /// **Re-index every document in `workspace` that carries one of
@@ -185,8 +198,21 @@ impl Queue {
 
     fn push_document(&self, workspace: WorkspaceId, document: DocumentId) {
         let mut inner = self.lock();
-        if !inner.documents.iter().any(|(_, d)| *d == document) {
-            inner.documents.push((workspace, document));
+        if inner.queued_reading_documents.remove(&document) {
+            inner.reading_documents.retain(|(_, d)| *d != document);
+        }
+        if inner.queued_documents.insert(document) {
+            inner.documents.push_back((workspace, document));
+        }
+    }
+
+    fn push_reading_document(&self, workspace: WorkspaceId, document: DocumentId) {
+        let mut inner = self.lock();
+        if inner.queued_documents.contains(&document) {
+            return;
+        }
+        if inner.queued_reading_documents.insert(document) {
+            inner.reading_documents.push_back((workspace, document));
         }
     }
 
@@ -199,7 +225,12 @@ impl Queue {
 
     fn push_removed(&self, document: DocumentId) {
         let mut inner = self.lock();
-        inner.documents.retain(|(_, d)| *d != document);
+        if inner.queued_documents.remove(&document) {
+            inner.documents.retain(|(_, d)| *d != document);
+        }
+        if inner.queued_reading_documents.remove(&document) {
+            inner.reading_documents.retain(|(_, d)| *d != document);
+        }
         if !inner.removed.contains(&document) {
             inner.removed.push(document);
         }
@@ -290,9 +321,15 @@ pub struct Indexer {
     unread: HashMap<WorkspaceId, HashMap<DocumentId, Vec<String>>>,
     /// Where a workspace's task lists come from. `None` indexes no list.
     lists: Option<Box<dyn ListNames>>,
-    /// Workspaces whose lists and page-task markers this process has brought
-    /// up to date once ([`bootstrap`](Self::bootstrap)).
-    bootstrapped: HashSet<WorkspaceId>,
+    /// Workspaces whose task lists this process has bootstrapped once
+    /// ([`bootstrap`](Self::bootstrap)). Tracked separately from
+    /// [`task_roots_bootstrapped`](Self::task_roots_bootstrapped) so a
+    /// transiently unavailable list source does not re-run
+    /// `task_root_documents` every `RECONCILE_MILLIS`.
+    lists_bootstrapped: HashSet<WorkspaceId>,
+    /// Workspaces whose page-task root markers this process has checked once
+    /// ([`bootstrap`](Self::bootstrap)).
+    task_roots_bootstrapped: HashSet<WorkspaceId>,
 }
 
 impl Indexer {
@@ -309,7 +346,8 @@ impl Indexer {
             readings: None,
             unread: HashMap::new(),
             lists: None,
-            bootstrapped: HashSet::new(),
+            lists_bootstrapped: HashSet::new(),
+            task_roots_bootstrapped: HashSet::new(),
         }
     }
 
@@ -354,8 +392,9 @@ impl Indexer {
     /// Order matters: removals first, because indexing a document the store has
     /// dropped is work whose only result is a hit nobody can open; then
     /// listings, because a title a document is about to be indexed under should
-    /// be the current one; then changed readings, because they only ever turn
-    /// into documents; then documents.
+    /// be the current one; then documents, so note titles and bodies are always
+    /// searchable before OCR reading churn re-queues carriers; then changed
+    /// readings.
     pub fn tick(&mut self, now_millis: i64) -> bool {
         if self.remove_due() {
             return true;
@@ -363,10 +402,13 @@ impl Indexer {
         if self.listing_due(now_millis) {
             return true;
         }
+        if self.index_due(now_millis) {
+            return true;
+        }
         if self.hashes_due() {
             return true;
         }
-        if self.index_due(now_millis) {
+        if self.reading_index_due(now_millis) {
             return true;
         }
         self.reconcile(now_millis)
@@ -416,6 +458,9 @@ impl Indexer {
             Ok(None) => {
                 if let Err(why) = self.index.remove_workspace(&workspace.to_storage()) {
                     self.failed(why.0);
+                } else {
+                    self.lists_bootstrapped.remove(&workspace);
+                    self.task_roots_bootstrapped.remove(&workspace);
                 }
             }
             Err(why) => self.failed(why.0),
@@ -458,7 +503,7 @@ impl Indexer {
                     "readings changed; re-indexing the documents that carry them"
                 );
                 for document in documents {
-                    self.queue.push_document(workspace, document);
+                    self.queue.push_reading_document(workspace, document);
                 }
             }
             Err(why) => self.failed(why.0),
@@ -469,8 +514,37 @@ impl Indexer {
     fn index_due(&mut self, now_millis: i64) -> bool {
         let batch: Vec<_> = {
             let mut inner = self.queue.lock();
-            let taken = inner.documents.len().min(BATCH);
-            inner.documents.drain(..taken).collect()
+            let mut out = Vec::with_capacity(inner.documents.len().min(BATCH));
+            while out.len() < BATCH {
+                let Some((ws, doc)) = inner.documents.pop_front() else {
+                    break;
+                };
+                inner.queued_documents.remove(&doc);
+                out.push((ws, doc));
+            }
+            out
+        };
+        if batch.is_empty() {
+            return false;
+        }
+        for (workspace, document) in batch {
+            self.index_one(workspace, document, now_millis);
+        }
+        true
+    }
+
+    fn reading_index_due(&mut self, now_millis: i64) -> bool {
+        let batch: Vec<_> = {
+            let mut inner = self.queue.lock();
+            let mut out = Vec::with_capacity(inner.reading_documents.len().min(BATCH));
+            while out.len() < BATCH {
+                let Some((ws, doc)) = inner.reading_documents.pop_front() else {
+                    break;
+                };
+                inner.queued_reading_documents.remove(&doc);
+                out.push((ws, doc));
+            }
+            out
         };
         if batch.is_empty() {
             return false;
@@ -520,7 +594,9 @@ impl Indexer {
         if listed.kind == KIND_SYSTEM {
             self.refresh_tags(workspace);
             // The list table is in the same document, and this is it changing.
-            self.refresh_lists(workspace);
+            if self.refresh_lists(workspace) {
+                self.lists_bootstrapped.insert(workspace);
+            }
         }
         let tags = self.tag_table(workspace);
         // **The `TagNames` shape, for the words read out of this document's
@@ -783,12 +859,16 @@ impl Indexer {
     /// never a workspace walk. A read that fails does nothing and is tried
     /// again at the next reconcile.
     fn bootstrap(&mut self, workspace: WorkspaceId) -> usize {
-        if self.bootstrapped.contains(&workspace) {
+        if !self.lists_bootstrapped.contains(&workspace) {
+            // No source wired at all: nothing will ever answer, and asking every
+            // two seconds for ever is the loop `compare` warns about.
+            if self.lists.is_none() || self.refresh_lists(workspace) {
+                self.lists_bootstrapped.insert(workspace);
+            }
+        }
+        if self.task_roots_bootstrapped.contains(&workspace) {
             return 0;
         }
-        // No source wired at all: nothing will ever answer, and asking every
-        // two seconds for ever is the loop `compare` warns about.
-        let lists_done = self.lists.is_none() || self.refresh_lists(workspace);
         let roots = match self.projections.task_root_documents(workspace) {
             Ok(roots) => roots,
             Err(why) => {
@@ -810,15 +890,14 @@ impl Indexer {
                 }
             }
         }
-        if lists_done {
-            self.bootstrapped.insert(workspace);
-            tracing::debug!(
-                target: "koru_search",
-                %workspace,
-                pages = queued,
-                "bootstrapped task lists and page-task markers"
-            );
-        }
+        self.task_roots_bootstrapped.insert(workspace);
+        tracing::debug!(
+            target: "koru_search",
+            %workspace,
+            pages = queued,
+            lists = self.lists_bootstrapped.contains(&workspace),
+            "bootstrapped page-task markers"
+        );
         queued
     }
 

@@ -112,41 +112,6 @@ pub struct ScrollAnim {
     pub started: Instant,
 }
 
-/// **What a view would hand to an agent**, for the shell to open the modal on.
-///
-/// Deliberately not the container's `DelegationOrigin`: that vocabulary belongs
-/// to the surface's owner, and a view naming it would be linking the delegation
-/// crates to say two facts. These are the two facts.
-/// Not `Copy`: it carries the row's words, which are a person's text and
-/// belong to whoever takes the request rather than to every reader of it.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct DelegateRequest {
-    /// The row the gesture started on, when there is one. `None` on a view
-    /// with nothing focused; the modal then opens with the document alone.
-    pub node: Option<NodeId>,
-    /// Whether the gesture was a document selection's right-click row rather
-    /// than the slash command. The two pre-fill the same modal differently,
-    /// and only the container can tell them apart afterwards.
-    pub from_selection: bool,
-    /// **The words on that row**, when the gesture was made on a row that had
-    /// any. A person right-clicking a line and choosing *Delegate* has
-    /// already written what they want done — asking them to write it again
-    /// into an empty box is the surface refusing to read what is in front of
-    /// it.
-    ///
-    /// **`/delegate` reads the same field**, from the same row, once the
-    /// command itself has been erased: `/delegate` typed at the end of a line
-    /// somebody wrote is the same gesture with the same words behind it, and
-    /// the two arriving with different pre-fills was the only way the two
-    /// document gestures differed. A row holding nothing but the command
-    /// leaves this empty, which is the empty box that gesture always opened.
-    ///
-    /// Read by the view rather than by the container, because the row's text
-    /// is the document's and a container that reached for it would be reading
-    /// a document it does not hold.
-    pub objective: String,
-}
-
 /// Where a document the user asked to open should appear.
 ///
 /// A view can only *ask* — opening a tab needs the tab set and opening a window
@@ -923,6 +888,9 @@ pub struct ViewState {
     /// run's views and never a document tab — a `koru-run` document has no
     /// node tree to draw.
     pub wants_run_open: Option<(koru_core::DocumentId, OpenWhere)>,
+    pub wants_assignment_open: Option<(uuid::Uuid, OpenWhere)>,
+    pub wants_artifact_open: Option<crate::assignments::Split>,
+    pub artifact_selected: bool,
     /// The run a **right-click** landed on. Its menu lists what the run
     /// produced, and this layer can name none of that: an artifact is not a
     /// node and this view holds no catalog. So the ask travels and the
@@ -982,15 +950,8 @@ pub struct ViewState {
     /// a microphone is no more a view's to open than a file dialog is, and one
     /// window asking is one window's session however many are open.
     pub wants_dictation: bool,
-    /// **Hand this work to an agent: open the one delegation modal here.**
-    ///
-    /// Two of the four gestures behind that modal (ROADMAP D7) start inside a
-    /// view — the editor's `/delegate` row and a document selection's
-    /// right-click row — and neither of them may open it. Starting an agent
-    /// needs the gateway, a device and a store, none of which is a view's, so
-    /// the view says *what* it would delegate and the shell opens the surface.
-    /// Cleared by the shell.
-    pub wants_delegate: Option<DelegateRequest>,
+    /// Last selected paragraph, quoted text and optional Bot chosen with @.
+    pub wants_assignment: Option<(NodeId, String, Option<String>)>,
     /// `/remind` requests for the host to drain. Store work never runs from
     /// editor input, layout, or drawing, and one request cannot overwrite
     /// another before maintenance runs.
@@ -1053,6 +1014,12 @@ pub struct ViewState {
     /// Never set in a document, whose pictures go through
     /// [`Self::wants_paste_image`]. Cleared by the host.
     pub wants_paste_attachment: bool,
+    /// The host can keep a pasted text of more than a line beside the message
+    /// instead of in it. Only the composer policy asks.
+    pub sets_long_paste_aside: bool,
+    /// The text that was pasted to stand beside the message. Cleared by the
+    /// host.
+    pub wants_paste_aside: Option<String>,
     /// Text pasted from **outside** that may carry images (a Word document with
     /// inline pictures). Holds the insertion anchor, selection roots, **and the
     /// text itself**: the editor defers the whole paste to the shell (so it
@@ -1240,6 +1207,9 @@ pub struct ViewState {
     /// document app drains it after the press that set it and opens the
     /// viewer over the page with the drawing from `diagrams`.
     pub wants_open_diagram: Option<NodeId>,
+    /// Image node the person double-clicked to inspect in the shared media
+    /// viewer; drained by the document view / host after the click.
+    pub wants_open_image: Option<NodeId>,
     /// *Copy image* asked on a drawn diagram from its own control: which
     /// block's drawing to put on the clipboard. The picture is the shell's
     /// to rasterise, so the editor only asks, the way it asks for *Open*;
@@ -1328,6 +1298,9 @@ impl Default for ViewState {
             wants_chat_open: None,
             wants_place_chooser: None,
             wants_run_open: None,
+            wants_assignment_open: None,
+            wants_artifact_open: None,
+            artifact_selected: false,
             wants_run_menu: None,
             wants_schedule_open: None,
             wants_schedule_menu: None,
@@ -1341,7 +1314,7 @@ impl Default for ViewState {
             wants_attachment: None,
             attachment_at: None,
             wants_dictation: false,
-            wants_delegate: None,
+            wants_assignment: None,
             wants_reminder: std::collections::VecDeque::new(),
             pending_reminder_text: HashMap::new(),
             reminder_chips: HashMap::new(),
@@ -1354,6 +1327,8 @@ impl Default for ViewState {
             wants_copy_image: None,
             wants_paste_image: None,
             wants_paste_attachment: false,
+            sets_long_paste_aside: false,
+            wants_paste_aside: None,
             wants_paste_rich: None,
             wants_copy_html: None,
             last_image_pastes: Vec::new(),
@@ -1386,6 +1361,7 @@ impl Default for ViewState {
             diagram_requests: Vec::new(),
             wants_save_diagram_as: None,
             wants_open_diagram: None,
+            wants_open_image: None,
             wants_copy_diagram: None,
             task_warning: koru_ui::Tooltip::default(),
             copy: koru_ui::CopyAffordance::default(),

@@ -96,3 +96,18 @@ fn notice_can_reappear_for_a_new_retry() {
     surface.status = original;
     assert!(surface.footer_line().is_some());
 }
+
+#[test]
+fn dismissing_a_single_line_notice_keeps_the_footer_row_reserved() {
+    let mut surface = ChatSurface::new();
+    surface.set_viewport(Rect::new(0.0, 0.0, 640.0, 600.0));
+    surface.status = Some("This Bot couldn't start.".into());
+    let with_notice = surface.conversation_rect();
+    assert!(surface.dismiss_footer());
+    assert!(surface.footer_line().is_none());
+    let after_dismiss = surface.conversation_rect();
+    assert_eq!(
+        after_dismiss, with_notice,
+        "dismissing a notice must leave the row reserved instead of collapsing"
+    );
+}

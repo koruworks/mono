@@ -187,10 +187,11 @@ section: [Creating a complete document](#creating-a-complete-document),
 The creation tool's historical name covers both catalogs. These are native Koru host tools, distinct
 from the browser-based MCP Apps document view described under Views.
 They use the existing desktop stdio bridge in registered managed Koru chats:
-Codex, Claude, OpenCode, Kimi, Grok, Antigravity and Devin. The service's managed
+Codex, Claude, OpenCode, Kimi, Grok, Antigravity, Devin, GitHub Copilot, Qwen
+Code and Muse. The service's managed
 provider registry determines eligibility; an arbitrary `agent-` id does not.
 The installed bridge and a supported managed runtime are required. Antigravity
-uses `agy_acp_server`, not a raw `agy` terminal session.
+uses `agy acp --stdio`, not a raw `agy` terminal session.
 For Codex launches Koru disables the inherited `koru` server entry and supplies
 the same bridge under the reserved, explicitly enabled `koru_desktop` alias.
 This avoids merging an inherited HTTP `koru.url` with stdio command fields.
@@ -434,7 +435,7 @@ group (maintainers, 2026-11-02).
 | `docs` | `list_documents`, `search_documents`, `read_document`, `create_document`, `edit_document`, `create_image_upload`, `add_image`, `replace_image`, `extract_to_document` | 13,999 | 3,500 | 15,010 |
 | `files` | `list_files`, `search_files`, `get_file`, `read_file`, `ensure_file_note` | 2,419 | 605 | 2,500 |
 | `versions` | `save_document_version`, `list_document_versions`, `compare_document_versions`, `restore_document_version` | 2,122 | 531 | 2,250 |
-| `tasks` | `list_tasks`, `update_task` | 3,373 | 844 | 3,410 |
+| `tasks` | `list_tasks`, `list_task_lists`, `create_task`, `update_task`, `delete_task`, `create_task_list`, `update_task_list` | 7,810 | 1,953 | 8,600 |
 | `chat` | `list_chats`, `search_chats`, `read_chat` | 1,555 | 389 | 1,710 |
 | `mini-apps` | `create_task_document_app`, `find_task_app_lists`, `update_task_document_app` | 11,810 | 2,953 | 12,900 |
 | `folders` | `list_external_folders`, `list_external_folder`, `search_external_files`, `read_external_file` | 2,188 | 547 | 2,410 |
@@ -443,7 +444,7 @@ group (maintainers, 2026-11-02).
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,201 | 801 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
 | every external toolset on (43 tools) | the whole `tools/list` reply, envelope included | 44,589 | 11,147 | 47,975 |
-| native Bot default catalog (33 tools, including `read_bot_memory`) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (1,731), `chat` (1,219), `routines` (6,219), `memory` (1,860), `bots` (3,364) | 22,788 | 5,697 | 25,060 |
+| native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,931 | 7,483 | 32,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -453,7 +454,9 @@ registry; existing external group budgets are retained, new group ceilings are
 set at measured +10% (held by `each_toolset_is_within_its_budget` and
 `the_published_tool_list_is_compact_and_within_its_budget`), and the native Bot
 default total is held by `bot_default_catalog_is_within_its_budget`. Raising
-one is a decision recorded here.
+one is a decision recorded here. The native row was remeasured on
+2026-12-11 with file publishing, Room handoffs and participant suggestions,
+within its existing limit.
 
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
@@ -577,6 +580,10 @@ and as a test held them against real values. A failure is
 | `list_documents` | `{ documents: [{ id, parent?, ordinal, title, kind, trashed_at?, trashed_by? }] }` |
 | `search_documents` | `{ hits: [{ workspace, workspace_name, document, node?, document_kind, mime?, kind, field, title, breadcrumb, breadcrumb_spans, snippet, spans, lifecycle, trashed_at?, trashed_by?, score, observed_modified_at_ms?, workspace_last_used_at_ms? }], next_offset?, updating_workspaces, corrected_query? }`; a span is `{ start, end }` |
 | `list_tasks` | `{ tasks: [{ task, workspace_id, document_id, node_id, node_kind, title, breadcrumb, lifecycle, due?, priority?, list?, document_trashed, in_trash }], updating_workspaces, next_after?, restarted }` |
+| `list_task_lists` | `{ workspace_id, lists: [{ list_id, name, color?, parent_list_id?, order? }] }` |
+| `create_task_list` | `{ workspace_id, created, list: { list_id, name, color?, parent_list_id?, order? } }` |
+| `update_task_list` | `{ workspace_id, list: { list_id, name, color?, parent_list_id?, order? } }` |
+| `create_task` | the edit's `{ revision, history }` plus `task: { workspace_id, document_id, node_id, title, lifecycle, due?, priority?, list?, color?, today, tags }` |
 | `list_files`, `search_files` | `{ files: [file] }`, a file being `{ file_id, name, mime, size?, hash, root_node_id, note_id? }` |
 | `get_file` | a file |
 | `read_file` | `{ file, offset, length, total_bytes, eof, base64 }` |
@@ -588,7 +595,8 @@ and as a test held them against real values. A failure is
 | `add_image` | the edit's `{ revision, history }` plus `{ node_id, created?, hash, mime, width, height, size }` |
 | `ensure_file_note` | `{ note_id, created }` |
 | `edit_document`, `restore_document_version` | `{ revision, history: entry }`, and `created?` from `edit_document`, an entry being `{ id, document, version, reason, recorded_at, label?, message?, boundary?, pinned }` |
-| `update_task` | the edit's `{ revision, history }` plus `task: { workspace_id, document_id, node_id, title, lifecycle, due?, priority?, list? }`, read from the document after the edit ([Changing a task](#changing-a-task)) |
+| `update_task` | the edit's `{ revision, history }` plus `task: { workspace_id, document_id, node_id, title, lifecycle, due?, priority?, list?, color?, today, tags }`, read from the document after the edit ([Changing a task](#changing-a-task)) |
+| `delete_task` | the edit's `{ revision, history }` plus `{ deleted: true, workspace_id, document_id, node_id }` |
 | `extract_to_document` | `{ document_id, document_revision, source_revision, source_link_node_id, history: { document: entry, source: entry } }` |
 | `save_document_version` | an entry |
 | `list_document_versions` | `{ entries: [entry], next_before_at?, next_before_id? }` |
@@ -679,18 +687,22 @@ or AI worker is unavailable, the chat tool returns a structured error while the
 MCP bridge remains available for its other tools.
 
 Native Koru Bots use the same shared tool semantics through their workspace
-boundary (`bots_workspace.rs`), exposing fifteen workspace/chat tools alongside
-their seventeen engine tools (thirty-two total, within the 128-tool session
-launch bound): `get_documentation`, `list_workspaces`, `list_documents`,
-`search_documents`, `read_document`, `list_tasks`, `list_files`,
-`search_files`, `get_file`, `read_file`, `list_chats`, `search_chats`,
-`read_chat`, plus the narrowed native page writers `create_document` and
-`edit_document`. Workspace, document, task and file reads are scoped strictly
-to the Bot's home workspace with per-call authority and projection pre/post
-checks; chat reads are scoped to the live Profile containing the Bot's home
-workspace, excluding private chats, other Profiles and removed Profiles before
-pagination. Version history, mini apps, views, hosted claims and other write
-tools remain unavailable to Bots.
+boundary (`bots_workspace.rs`), exposing twenty-one workspace/chat tools alongside
+their seventeen engine tools and `read_bot_memory` (thirty-nine total, within
+the 128-tool session launch bound): `get_documentation`, `list_workspaces`,
+`list_documents`, `search_documents`, `read_document`, `list_tasks`,
+`list_task_lists`, `create_task`, `update_task`, `delete_task`,
+`create_task_list`, `update_task_list`, `list_files`, `search_files`,
+`get_file`, `read_file`, `list_chats`, `search_chats`, `read_chat`, plus the
+narrowed native page writers `create_document` and `edit_document`. Workspace,
+document, task and file reads are scoped strictly to the Bot's home workspace
+with per-call authority and projection pre/post checks; chat reads are scoped to
+the live Profile containing the Bot's home workspace, excluding private chats,
+other Profiles and removed Profiles before pagination. Task-list operations and
+standalone task operations (`task-list` and `koru-system` documents) work within
+the Bot's home workspace, while updating or deleting a task embedded in a user
+page requires edit authority on that page. Version history, mini apps, views,
+hosted claims and other write tools remain unavailable to Bots.
 
 ## Access after a workspace moves
 
@@ -1426,18 +1438,47 @@ To change what a list reports, use `update_task` (below), or `edit_document`:
 `set_done` for the lifecycle, `set_attribute` of `koru.due` for the deadline,
 `koru.priority` for the priority.
 
+### Task lists and standalone tasks
+
+Tasks do not require a user document. A workspace keeps standalone tasks in a
+hidden `task-list` document and keeps its named task lists in the hidden
+`koru-system` document:
+
+- **`list_task_lists`** lists all live task lists in a workspace in rail order,
+  returning each list's `list_id`, `name`, `color`, `parent_list_id`, and
+  `order`.
+- **`create_task_list`** creates a task list with `name`, optional swatch
+  `color` (`red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`,
+  `pink`, or `gray`), and optional `parent_list_id`. If a live sibling already
+  has the same folded name, it returns that existing list with `created: false`
+  without modifying it.
+- **`update_task_list`** renames a task list (`name`) and/or sets or clears its
+  swatch `color` (`null` clears to default). Tasks store `list_id`, so renaming
+  a list updates every task in it automatically.
+- **`create_task`** plants a standalone task directly in the workspace without
+  creating a page. It takes `workspace_id` and `title`, with optional `due`,
+  `priority`, `list` (a `list_id`), `color`, `tags`, `today` (`true` pins to
+  Today), and `done`.
+- **`delete_task`** permanently deletes one task (standalone or inside a
+  document) by a `list_tasks` row's `workspace_id`, `document_id`, `node_id`,
+  and `expected` title.
+
 ### Changing a task
 
-`update_task` changes one task by the identity a `list_tasks` row carries, so a
-bridge serving the `tasks` toolset alone can complete what it lists:
+`update_task` changes one task (standalone or inside a document) by the
+identity a `list_tasks` row carries, so a bridge serving the `tasks` toolset
+alone can complete, rename, color, pin to Today, or move what it lists:
 
 ```jsonc
 {"workspace_id": "…", "document_id": "…", "node_id": "…",   // the row's ids
  "expected": "Ship the report",                              // the row's title
+ "title": "Publish the report",                              // optional rename
  "done": true,                                               // or false: reopen
  "due": {"type": "date", "value": "2026-09-11"},             // null: no deadline
  "priority": "high",                                         // null: none
- "list": "0193…000a"}                                        // null: no list
+ "list": "0193…000a",                                        // null: no list
+ "color": "teal",                                            // null: default
+ "today": true}                                              // pin/unpin Today
 ```
 
 - **It is `edit_document`, not a second door.** The changes become the
@@ -2238,6 +2279,30 @@ registry in [`registry.rs`](src/registry.rs) and are delivered to Bots in one
 complete catalog over workspace IPC (`bots_workspace.rs`). Arguments are closed;
 unknown fields are refused.
 
+### Publish a generated file or image
+
+Use `publish_artifact` from a Bot turn to keep a small file with the
+conversation. The gateway derives the destination from the authenticated
+turn. Supply a fresh UUID in `request_id`, a `file_name` with its extension,
+the matching `mime_type` and standard base64 in `bytes`. For example, this
+publishes a CSV with one column and one value.
+
+```json
+{
+  "request_id": "a11a326d-60ff-4dd1-8d2b-acc0eaae600e",
+  "file_name": "answer.csv",
+  "mime_type": "text/csv",
+  "bytes": "YW5zd2VyCjQyCg=="
+}
+```
+
+The complete encoded tool call must fit within 1 MiB. The regular file
+and image checks also apply. Wait for the returned `artifact_id` and
+`attachment_id` before reporting success. To recover a lost response,
+use the original request ID and identical input. Generate a new ID for
+a different result. The tool accepts file contents only. Local paths
+cannot supply a file or select a destination.
+
 ### Memory and seen lists
 
 Role, Knowledge and Memory are ordinary workspace pages in the Bot's Library.
@@ -2245,7 +2310,10 @@ Memory is selected or cleared in the Bot's Library using the existing page
 picker; its page opens in the ordinary editor. Binding or clearing Memory is an
 exact-revision, idempotent native change that preserves the current Role and
 Knowledge, including retries. Reading and editing pages uses the shared native
-workspace operations and their current authority.
+workspace operations and their current authority. Because the person opens
+Memory and Bot state/playbook pages in Koru's editor to review and amend them,
+keep their content cleanly structured with headings, short sections, and bullet
+lists rather than dense walls of plain text.
 
 Seen lists track items a Bot's Routines have already reported (handles, post
 ids, links) so overlapping runs never report the same item twice. Keep durable
@@ -2262,13 +2330,24 @@ facts in Memory, not in seen lists.
 | Tool | Arguments | Result and behavior |
 | --- | --- | --- |
 | `read_older_messages` | `{ after? }`, a nonnegative sequence, default `0` | `{ messages }`, an ordered page from the bound conversation. Use the last sequence as `after` to continue. |
+| `handoff_in_room` | `{ request_id, to, body }` | Bot only. Queue a nonempty message for a different current Room participant. |
+| `suggest_participant` | `{ request_id, to }` | Bot only. Ask the person to add a workspace Bot to this conversation. The suggestion grants no access. |
 | `list_bots` | `{ workspace_id?, after? }`, UUIDs or `null` | `{ team_paused, items: [{ id, name, ... }], next }` (`team_paused` reports whether Pause all Bots is active for the owner; external Person items include `paused`, `lifecycle`, and `main_thread`; Bots omit themselves and `workspace_id` is optional for Bots and must equal their home workspace), at most 64 active Bots with the same owner and workspace. Listing is discovery, not permission to send. |
 | `message_bot` | `{ id, to, source_message, body, thread?, deadline_ms? }` (Bot) / `{ id, to, body, thread?, deadline_ms? }` (Person) | `{ status: "accepted", message, thread, sequence }`, a durable message receipt. Required identities are UUIDs; `body` is nonempty. Omit `thread` to open a side conversation (Bot) or target `main_thread` (Person); if supplied it must be the caller's own active conversation. Messages sent from an outside MCP client carry an `external_sender` attribution derived from the client's MCP `clientInfo.name` and any `--client-name` flag. |
 | `list_conversations` | `{ bot_id?, before? }` | Active conversations, newest activity first for Bots (omitting the current thread, cursor `{ at_ms, id }`) or main-first for Persons (cursor `{ main, updated_at_ms, thread }`). Each entry carries id, kind, title, other Bots, Routine name, message count, and last activity time. Pass `next` as `before` for an older page. |
 | `read_conversation` | `{ bot_id?, conversation, after? }` | Ordered page of messages in a conversation the Bot participates in, each labelled with who sent it. Pass `next` as `after` for another page. Reading changes nothing there; answer the person in the current conversation. |
 | `open_terminal` | `{ directory, program? }` | Opens a terminal tab in an absolute folder on this computer in the person's Koru window (`platform-shell` for Command Prompt on Windows, `powershell`, `bash` for Git Bash, or agent CLIs `claude`, `codex-cli`, `opencode`, `grok`, `kimi`, `copilot`, `qwen`, `antigravity`, `muse`, `devin`). You cannot type into it; tell the person what to run. Opens automatically only in conversations the person is in (`main`, `conversation`, `branch`); elsewhere returns a `koru-terminal:` Markdown link for them to click. |
 
-`source_message` must identify work offered to the current Bot turn. Current
+In an assignment or Room, a Bot cannot use `message_bot` to bring in
+another Bot. Use `list_bots` to find workspace Bot IDs. In a Room,
+`room_member: true` identifies a current participant. Use that ID
+in `to` for a handoff. For someone outside the Room, suggest the
+participant and wait for the person to add them. Both tools take a
+fresh UUID in `request_id`. Retry with identical arguments and the
+same UUID if the response is lost. A successful handoff records the
+request. End your turn to let the next participant respond.
+
+For `message_bot`, `source_message` must identify work offered to the current Bot turn. Current
 collaboration access, the caller's *May ask other bots* setting, and bounded
 conversation accounting are checked by the engine. Reuse `id` and identical
 arguments after an uncertain reply. Acceptance does not mean the recipient has
@@ -2314,16 +2393,20 @@ zone broke one of these rules, and its message names the rule.
 | `set_routine_attention` | `{ id, occurrence, needs_person }` | Declares before finishing a Routine run whether the person needs to review or act on it (`false` hides the review card for purely informational or no-change runs; omission shows a card conservatively). Still finish with your result text. |
 | `read_routine_result` | `{ occurrence, offset? }` | Reads the full retained Routine result attached to a person's message using `routine_context.occurrence`; pass `next` as `offset` until complete. |
 | `show_card` | `{ id, occurrence, card }` | Shows the Routine result as a review card (`title` 1–200 chars, optional `body` ≤2,000 chars Markdown, up to 4 `documents` with label/detail ≤60 chars, optional `draft` ≤4,000 chars editable by default, up to 3 `actions` with at most one `primary`; *Not now* is always supplied). A card always needs the person. When the person presses an action, you receive `'label [id]'` followed by the draft as they left it; do no proposed work before that press. `invalid_card` means a bound was exceeded. |
+| `clear_routine_reviews` | `{ id, routine? }` | `{ cleared, routine }`. Marks your pending Routine review cards read/cleared — all Routines when `routine` is omitted or `null`, or one Routine by UUID from `list_routines`. Open questions and failed starts stay in the queue. |
 
 Mutation identities are UUIDs and revisions are positive integers. Reuse the
 same `id` and exact arguments after uncertainty. Providers cannot choose another
 Bot, owner, working folder or access grant. Optional `model` names one of the
 agent's models (or `default`) and `effort` picks a reasoning level (`default`,
 `off`, `on`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`); omitting
-either leaves the agent's default (or current value on edit). New Routines
-start on; later pause/enable and access changes are the person's controls.
-Explain the task and timing so the person can review them. Do not broaden
-access or restart an existing paused Routine through another tool.
+either leaves the agent's default (or current value on edit). New Routines start on; later pause/enable and access changes are the person's
+controls. A Routine's `objective` opens in **Edit routine** as an editable
+Markdown note, so format it in clean Markdown (short `##` headings, bullet lists
+for steps, rules, and constraints, inline code for IDs/tool names, and short
+paragraphs with blank lines — never one wall of text) so the person can read and
+amend it easily. Explain the task and timing so the person can review them. Do
+not broaden access or restart an existing paused Routine through another tool.
 
 Queued Routine work waits for capacity. Acknowledge its actual receipt and
 finish the main turn; do not perform the Routine objective there or poll while

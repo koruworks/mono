@@ -40,8 +40,9 @@ fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
         tools.as_array().unwrap().len(),
         koru_mcp_server::native::NATIVE_READ_TOOLS.len()
             + koru_mcp_server::native::NATIVE_WRITE_TOOLS.len()
+            + koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.len()
             + koru_mcp_server::bot_tools::ENGINE_TOOLS.len()
-            + 1 // read_bot_memory (composite bots_workspace handler)
+            + 2 // read_bot_memory and publish_artifact (gateway)
     );
     for tool in tools.as_array().unwrap() {
         let write = matches!(
@@ -149,7 +150,11 @@ fn no_mutation_or_unsupported_tool_can_use_the_read_adapter() {
     for tool in [
         "create_document",
         "edit_document",
+        "create_task",
         "update_task",
+        "delete_task",
+        "create_task_list",
+        "update_task_list",
         "ensure_file_note",
         "save_document_version",
         "list_document_versions",
@@ -233,7 +238,7 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(combined.len(), 33);
+    assert_eq!(combined.len(), 43);
 
     struct StaticDoorPort(Vec<Value>);
     impl Port for StaticDoorPort {
@@ -255,13 +260,17 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         secret.clone(),
         std::sync::Arc::new(StaticDoorPort(combined)),
     )
-    .expect("door accepts the complete 33-tool Bot catalog");
+    .expect("door accepts the complete 43-tool Bot catalog");
     let listed = door.catalog().unwrap();
-    assert_eq!(listed.len(), 33);
+    assert_eq!(listed.len(), 43);
+    for name in ["handoff_in_room", "suggest_participant"] {
+        assert!(listed.iter().any(|t| t["name"] == name));
+    }
+    assert!(listed.iter().any(|t| t["name"] == "publish_artifact"));
 
     for disallowed in [
         "create_bot",
-        "update_task",
+        "ensure_file_note",
         "save_document_version",
         "claim_document",
         "nonexistent_tool",
@@ -284,8 +293,8 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
                 .expect("valid MCP tool name")
         })
         .collect();
-    let allowlist = McpToolAllowlist::new(names).expect("33 tools pass MAX_MCP_TOOLS");
-    assert_eq!(allowlist.len(), 33);
+    let allowlist = McpToolAllowlist::new(names).expect("43 tools pass MAX_MCP_TOOLS");
+    assert_eq!(allowlist.len(), 43);
 
     let launch = DelegationLaunch {
         model: None,
@@ -317,6 +326,7 @@ fn engine_handles_and_shared_bounds_match_registry_contract() {
     );
     assert!(!koru_bots_engine::own_tools::handles("create_bot"));
     assert!(!koru_bots_engine::own_tools::handles("read_bot_memory"));
+    assert!(!koru_bots_engine::own_tools::handles("publish_artifact"));
     assert!(!koru_bots_engine::own_tools::handles("read_document"));
     assert!(!koru_bots_engine::own_tools::handles("unknown_tool"));
 
@@ -729,4 +739,91 @@ fn load_context_maps_trashed_memory_page_to_memory_in_trash() {
     })
     .err();
     assert_eq!(err, Some(Error::InTrash));
+}
+
+#[test]
+fn task_write_authority_intersects_captured_and_current_page_grants() {
+    let ws = WorkspaceId::new();
+    let page_a = koru_store_core::DocumentId::new();
+    let page_b = koru_store_core::DocumentId::new();
+    let page_c = koru_store_core::DocumentId::new();
+    let make_res = |captured_access, captured_pages, current_access, current_pages| {
+        let captured = serde_json::to_value(CapturedBotPolicy {
+            workspace: ws,
+            destination: ws,
+            access: captured_access,
+            selected_pages: captured_pages,
+            connections: Default::default(),
+        })
+        .unwrap();
+        let current = serde_json::to_value(CapturedBotPolicy {
+            workspace: ws,
+            destination: ws,
+            access: current_access,
+            selected_pages: current_pages,
+            connections: Default::default(),
+        })
+        .unwrap();
+        Resolution {
+            scope: Uuid::new_v4().to_string(),
+            bot: Uuid::new_v4(),
+            thread: Uuid::new_v4(),
+            binding: Binding {
+                id: Uuid::new_v4(),
+                turn: Turn {
+                    id: Uuid::new_v4(),
+                    generation: 1,
+                    worker: Uuid::new_v4(),
+                    session: Uuid::new_v4(),
+                },
+            },
+            captured_grant: captured,
+            current_grant: current,
+        }
+    };
+
+    // Both Workspace -> Workspace scope.
+    let (_, scope) = task_write_authority(make_res(
+        koru_delegate_core::BotAccess::Workspace,
+        Default::default(),
+        koru_delegate_core::BotAccess::Workspace,
+        Default::default(),
+    ))
+    .unwrap();
+    assert!(matches!(
+        scope,
+        koru_ai_server::NativePageEditScope::Workspace
+    ));
+
+    // Narrowing from Workspace to Default intersects to current selected_pages.
+    let (_, scope) = task_write_authority(make_res(
+        koru_delegate_core::BotAccess::Workspace,
+        Default::default(),
+        koru_delegate_core::BotAccess::Default,
+        [page_a].into_iter().collect(),
+    ))
+    .unwrap();
+    match scope {
+        koru_ai_server::NativePageEditScope::Selected(pages) => {
+            assert!(pages.contains(&page_a));
+            assert!(!pages.contains(&page_b));
+        }
+        other => panic!("expected Selected scope, got {other:?}"),
+    }
+
+    // Both Default -> intersection of selected_pages.
+    let (_, scope) = task_write_authority(make_res(
+        koru_delegate_core::BotAccess::Default,
+        [page_a, page_b].into_iter().collect(),
+        koru_delegate_core::BotAccess::Default,
+        [page_b, page_c].into_iter().collect(),
+    ))
+    .unwrap();
+    match scope {
+        koru_ai_server::NativePageEditScope::Selected(pages) => {
+            assert_eq!(pages.len(), 1);
+            assert!(pages.contains(&page_b));
+        }
+        other => panic!("expected Selected scope, got {other:?}"),
+    }
 }

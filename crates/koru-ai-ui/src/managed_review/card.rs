@@ -4,7 +4,159 @@
 //! (a drag, a double click, `Ctrl+C`, `Ctrl+L`), and the reply actions a
 //! chat reply has — copy the whole result, save it as a document.
 use super::*;
+use koru_draw::el::Key as Control;
 use parley::editing::Selection;
+
+impl ChatSurface {
+    fn attention_key(&self, part: Part) -> Control {
+        // The same choice index in a replacement prompt is a different
+        // action, even when the label and bounds happen to be identical.
+        Control::model(
+            self.review.token.as_u128() ^ u128::from(part.code()),
+            part.name(),
+        )
+    }
+
+    /// Native controls are projected from the same measured button targets
+    /// the pointer uses. The composer remains a sibling and keeps input focus.
+    pub fn attention_card_semantics(&self) -> Option<BotWorkSemantics> {
+        if !self.review.open {
+            return self.room_controls();
+        }
+        if !self.assignment_item() {
+            return None;
+        }
+        let detail = self.review_displayed()?;
+        let bounds = self.review.panel?;
+        let actions = self.review_actions();
+        let controls = self
+            .review
+            .targets
+            .iter()
+            .filter_map(|&(part, bounds, enabled)| {
+                if !enabled
+                    || bounds.w <= 0.
+                    || bounds.h <= 0.
+                    || self.review.menu != matches!(part, Part::Show(_))
+                    || (self.review.answer.is_some() && part != Part::Close)
+                {
+                    return None;
+                }
+                let name = match part {
+                    Part::Close => self.review_back_label().to_owned(),
+                    Part::Previous => t(self.lang, Words::BotsReviewPrevious).into(),
+                    Part::Next => t(self.lang, Words::BotsReviewNext).into(),
+                    Part::Count => koru_i18n::fill(
+                        t(self.lang, Words::AiFindCount),
+                        &[
+                            &self.number(self.review_position()? as u64 + 1),
+                            &self.number(self.review_total()),
+                        ],
+                    ),
+                    Part::Show(i) => {
+                        review_item_title(self.lang, self.review.items.get(usize::from(i))?)
+                    }
+                    Part::Copy => t(self.lang, Words::AiReplyCopy).into(),
+                    Part::Save => t(self.lang, Words::AiReplySave).into(),
+                    _ => actions.iter().find(|a| a.0 == part)?.1.clone(),
+                };
+                Some(BotWorkControl {
+                    key: self.attention_key(part),
+                    bounds,
+                    name,
+                })
+            })
+            .collect();
+        Some(BotWorkSemantics {
+            bounds,
+            name: format!(
+                "{} · {}",
+                t(self.lang, Words::AssignmentNeedsYou),
+                review_item_title(self.lang, &detail.item)
+            ),
+            details: format!("{}\n{}", self.review_words().0, detail.text),
+            focus: if self.focus == Focus::RoutineReview {
+                self.attention_key(self.review.cursor)
+            } else {
+                Control::model(self.review.token.as_u128(), "review-composer")
+            },
+            controls,
+        })
+    }
+
+    pub fn attention_card_revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if !self.review.open {
+            let Some(room) = self.room_controls() else {
+                return 0;
+            };
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            room.focus.hash(&mut hash);
+            room.name.hash(&mut hash);
+            room.details.hash(&mut hash);
+            for c in room.controls {
+                c.key.hash(&mut hash);
+                c.name.hash(&mut hash);
+                [c.bounds.x, c.bounds.y, c.bounds.w, c.bounds.h]
+                    .map(f32::to_bits)
+                    .hash(&mut hash);
+            }
+            return hash.finish();
+        }
+        if !self.assignment_item() {
+            return 0;
+        }
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.review.token.hash(&mut hash);
+        self.review.cursor.code().hash(&mut hash);
+        (self.focus == Focus::RoutineReview).hash(&mut hash);
+        self.review.menu.hash(&mut hash);
+        self.review.count.hash(&mut hash);
+        self.review.answer.hash(&mut hash);
+        for &(part, bounds, enabled) in &self.review.targets {
+            part.code().hash(&mut hash);
+            enabled.hash(&mut hash);
+            [bounds.x, bounds.y, bounds.w, bounds.h]
+                .map(f32::to_bits)
+                .hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    pub fn attention_card_focus(&mut self, target: Control) -> bool {
+        if !self.review.open {
+            return self.room_focus(target, false);
+        }
+        if !self
+            .attention_card_semantics()
+            .is_some_and(|s| s.controls.iter().any(|c| c.key == target))
+        {
+            return false;
+        }
+        let Some(part) = self
+            .review
+            .targets
+            .iter()
+            .find(|(part, _, _)| self.attention_key(*part) == target)
+            .map(|t| t.0)
+        else {
+            return false;
+        };
+        self.review.cursor = part;
+        self.focus = Focus::RoutineReview;
+        true
+    }
+
+    pub fn attention_card_activate(&mut self, target: Control) -> bool {
+        if !self.review.open {
+            return self.room_focus(target, true);
+        }
+        if !self.attention_card_focus(target) {
+            return false;
+        }
+        self.review_action(self.review.cursor)
+    }
+}
 
 /// One block of the result, laid out as a chat reply's block is.
 pub(crate) struct CardBlock {
@@ -28,6 +180,8 @@ impl CardBlock {
 pub(crate) struct WordsLayout {
     pub source: String,
     pub width: f32,
+    pub link_previews: bool,
+    pub previews_seen: u64,
     /// The blocks' text, joined as their copy reads: what a selection
     /// indexes, in bytes.
     pub text: String,
@@ -36,7 +190,14 @@ pub(crate) struct WordsLayout {
 }
 
 impl WordsLayout {
-    fn new(engine: &mut TextEngine, source: &str, width: f32) -> Self {
+    fn new(
+        engine: &mut TextEngine,
+        source: &str,
+        width: f32,
+        previews: Option<&std::collections::HashMap<String, crate::ImageLoad>>,
+    ) -> Self {
+        let link_previews = previews.is_some();
+        let previews_seen = crate::link_preview::generation();
         let mut text = String::new();
         let mut top = 0.0;
         let mut blocks: Vec<CardBlock> = Vec::new();
@@ -44,7 +205,12 @@ impl WordsLayout {
             if let Some(previous) = blocks.last() {
                 top += previous.block.gap_after();
             }
-            let block = crate::render_chat_block(engine, block.id, &block.markdown, width);
+            let markdown = if let Some(images) = previews {
+                crate::link_preview::for_display(&block.markdown, images)
+            } else {
+                std::borrow::Cow::Borrowed(block.markdown.as_str())
+            };
+            let block = crate::render_chat_block(engine, block.id, markdown.as_ref(), width);
             let card = CardBlock {
                 start: 0,
                 top,
@@ -69,6 +235,8 @@ impl WordsLayout {
         Self {
             source: source.to_owned(),
             width,
+            link_previews,
+            previews_seen,
             text,
             blocks: std::rc::Rc::new(blocks),
             height: top,
@@ -103,19 +271,41 @@ impl ChatSurface {
         self.review.selected.as_ref().or(self.review.shown.as_ref())
     }
 
+    pub(crate) fn review_words_stale(&self, generation: u64) -> bool {
+        self.review.open
+            && self
+                .review
+                .words
+                .as_ref()
+                .is_some_and(|words| words.previews_seen != generation)
+    }
+
+    pub(crate) fn invalidate_review_words(&mut self) {
+        self.review.words = None;
+    }
+
     /// The result laid out at `width`, reused while neither changes.
     pub(super) fn review_words_layout(
         &mut self,
         source: &str,
         width: f32,
     ) -> (std::rc::Rc<Vec<CardBlock>>, f32) {
-        let fresh = self
-            .review
-            .words
-            .as_ref()
-            .is_some_and(|words| words.source == source && (words.width - width).abs() < 0.5);
+        let generation = crate::link_preview::generation();
+        let fresh = self.review.words.as_ref().is_some_and(|words| {
+            words.source == source
+                && (words.width - width).abs() < 0.5
+                && words.link_previews == self.link_previews
+                && (!self.link_previews || words.previews_seen == generation)
+        });
         if !fresh {
-            self.review.words = Some(WordsLayout::new(&mut self.engine, source, width));
+            self.review.words = Some(WordsLayout::new(
+                &mut self.engine,
+                source,
+                width,
+                self.link_previews.then_some(&self.images),
+            ));
+            let blocks = self.review.words.as_ref().unwrap().blocks.clone();
+            self.ensure_block_link_icons(blocks.iter().map(|card| &card.block));
         }
         let words = self.review.words.as_ref().unwrap();
         (words.blocks.clone(), words.height)
@@ -199,12 +389,23 @@ impl ChatSurface {
         Some((at.x + caret.x0 as f32, top, at.y + caret.y1 as f32))
     }
 
-    /// **The link in the result's words under `(x, y)`**, on the card's
-    /// visible body: asked through the same [`BlockLayout::link_at`] a chat
-    /// reply's links are.
+    /// **The link in the result's words under `(x, y)`** with its line box,
+    /// for hover underline and the OpenGraph link card — asked through the
+    /// same [`BlockLayout::link_at`] a chat reply's links are.
     ///
     /// [`BlockLayout::link_at`]: crate::layout_cache::BlockLayout::link_at
-    pub(crate) fn review_link_at(&self, x: f32, y: f32) -> Option<String> {
+    pub(crate) fn review_conversation_link_at(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<crate::link_card::ConversationLink> {
+        if !self.review.open
+            || self
+                .review_menu_at()
+                .is_some_and(|menu| menu.contains(x, y))
+        {
+            return None;
+        }
         let at = self.review.words_at?;
         let body = self.review.body?;
         if !at.contains(x, y) || !body.contains(x, y) {
@@ -216,10 +417,22 @@ impl ChatSurface {
             .blocks
             .iter()
             .find(|block| local >= block.top && local < block.top + block.block.height())?;
-        block
-            .block
-            .link_at(x - at.x, local - block.top)
-            .map(|hit| hit.url.to_owned())
+        let origin = (at.x, at.y + block.top);
+        let hit = block.block.link_at(x - origin.0, y - origin.1)?;
+        Some(crate::link_card::ConversationLink::from_hit(
+            &hit,
+            origin,
+            (x, y),
+        ))
+    }
+
+    /// **The link in the result's words under `(x, y)`**, on the card's
+    /// visible body: asked through the same [`BlockLayout::link_at`] a chat
+    /// reply's links are.
+    ///
+    /// [`BlockLayout::link_at`]: crate::layout_cache::BlockLayout::link_at
+    pub(crate) fn review_link_at(&self, x: f32, y: f32) -> Option<String> {
+        self.review_conversation_link_at(x, y).map(|link| link.url)
     }
 
     /// A press in the result's words starts a selection there.
@@ -279,7 +492,8 @@ impl ChatSurface {
     /// control under it changes its hover. `true` when either repaints.
     pub(crate) fn review_pointer(&mut self, old: (f32, f32), x: f32, y: f32) -> bool {
         if !self.review.open {
-            return false;
+            return self.review.menu
+                && self.review_target_at(old.0, old.1) != self.review_target_at(x, y);
         }
         // Dragging the top edge: up grows the card, down shrinks it.
         if let Some((from, height)) = self.review.resizing {
@@ -303,7 +517,9 @@ impl ChatSurface {
             self.review.selection = Some((anchor, index));
             changed = true;
         }
-        changed || self.review_target_at(old.0, old.1) != self.review_target_at(x, y)
+        changed
+            || self.review_target_at(old.0, old.1) != self.review_target_at(x, y)
+            || self.review_link_at(old.0, old.1) != self.review_link_at(x, y)
     }
 
     /// A drag in the words ended: *Add to chat* is offered over what it
@@ -368,6 +584,7 @@ impl ChatSurface {
             Part::Close => (Words::ViewerClose, None),
             Part::Expand => (Words::BotsReviewFullView, None),
             Part::Collapse => (Words::BotsReviewLeaveFullView, None),
+            Part::RoutineMetrics => (Words::MetricsView, None),
             Part::EditRoutine => (Words::BotsRoutineInstructions, None),
             Part::Copy => (Words::AiReplyCopy, None),
             Part::Save => (Words::AiReplySave, None),
@@ -391,6 +608,7 @@ impl ChatSurface {
             | Part::Action(_)
             | Part::Open(_)
             | Part::OpenConversation
+            | Part::StopWaiting
             | Part::RunDetails
             | Part::RunFailedOnly
             | Part::RunShowAll => return None,

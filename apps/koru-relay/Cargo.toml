@@ -22,7 +22,8 @@ koru-log = { path = "../../crates/koru-log" }
 # caller — see the workspace manifest's note on this dependency.
 rustls = { workspace = true }
 serde = { workspace = true }
-tokio = { workspace = true }
+# io-util: `captive` reads and writes its sockets directly.
+tokio = { workspace = true, features = ["io-util"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 

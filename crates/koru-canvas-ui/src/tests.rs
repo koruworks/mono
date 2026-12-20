@@ -607,7 +607,7 @@ fn the_canvas_menu_adds_what_it_says_where_it_was_opened() {
             "Add start node",
             "Add agent node",
             "Add output node",
-            "Insert image…"
+            "Insert image"
         ]
     );
     s.menu = None;
@@ -658,8 +658,8 @@ fn an_agent_nodes_menu_rows_send_their_requests() {
         vec![
             "Edit",
             "Run",
-            "Choose agent…",
-            "Connect to…",
+            "Choose agent",
+            "Connect to",
             "Bring to front",
             "Send to back",
             "Delete"
@@ -911,7 +911,7 @@ fn without_workflows_nodes_draw_but_offer_nothing_that_runs() {
         menu_labels(&s),
         vec![
             "Edit",
-            "Connect to…",
+            "Connect to",
             "Bring to front",
             "Send to back",
             "Delete"
@@ -919,7 +919,7 @@ fn without_workflows_nodes_draw_but_offer_nothing_that_runs() {
     );
     s.menu = None;
     assert!(s.context_menu(900.0, 700.0));
-    assert_eq!(menu_labels(&s), vec!["Add card", "Insert image…"]);
+    assert_eq!(menu_labels(&s), vec!["Add card", "Insert image"]);
     s.menu = None;
     // Back on, the buttons return without a new scene.
     s.set_workflows(true);

@@ -634,3 +634,89 @@ fn tab_max_width_is_150_and_long_labels_elide_with_ellipsis() {
         "elided tab label fits inside the 150 px tab"
     );
 }
+
+#[test]
+fn spinner_slots_returns_tight_bounds_and_falls_back_when_dragging_or_clipped() {
+    let s = strip();
+    let widths = [120.0, 120.0];
+    let spinner = crate::status_mark::StatusMark::Spinner {
+        phase: Some(0.25),
+        color: theme::p().accent,
+    };
+    let mut tabs = [
+        Tab {
+            label: "Idle",
+            icon: None,
+            closable: true,
+            slide: 0.0,
+            dragging: false,
+            gap_after: 0.0,
+            status: None,
+        },
+        Tab {
+            label: "Working",
+            icon: None,
+            closable: true,
+            slide: 0.0,
+            dragging: false,
+            gap_after: 0.0,
+            status: Some(spinner),
+        },
+    ];
+    let slots = spinner_slots(s, &tabs, &widths, 0.0, 1, None).expect("visible spinner patch");
+    assert_eq!(slots.len(), 1);
+    assert!(
+        slots[0].fill_tint.is_some(),
+        "active tab keeps tab_chosen tint"
+    );
+    assert!(slots[0].patch_rect.w <= 20.0 && slots[0].patch_rect.h <= 20.0);
+
+    // Scrolled completely off-screen in a narrow strip produces zero patches.
+    let narrow = Rect::new(0.0, 0.0, 180.0, theme::CAPTION_H);
+    let many_widths = [120.0, 120.0, 120.0, 120.0];
+    let many_tabs = [
+        Tab {
+            label: "One",
+            icon: None,
+            closable: true,
+            slide: 0.0,
+            dragging: false,
+            gap_after: 0.0,
+            status: None,
+        },
+        Tab {
+            label: "Two",
+            icon: None,
+            closable: true,
+            slide: 0.0,
+            dragging: false,
+            gap_after: 0.0,
+            status: None,
+        },
+        Tab {
+            label: "Three",
+            icon: None,
+            closable: true,
+            slide: 0.0,
+            dragging: false,
+            gap_after: 0.0,
+            status: None,
+        },
+        Tab {
+            label: "Working",
+            icon: None,
+            closable: true,
+            slide: 0.0,
+            dragging: false,
+            gap_after: 0.0,
+            status: Some(spinner),
+        },
+    ];
+    let off =
+        spinner_slots(narrow, &many_tabs, &many_widths, 0.0, 0, None).expect("off-screen skipped");
+    assert!(off.is_empty());
+
+    // Dragging tab falls back to full draw.
+    tabs[1].dragging = true;
+    assert!(spinner_slots(s, &tabs, &widths, 0.0, 1, None).is_none());
+}

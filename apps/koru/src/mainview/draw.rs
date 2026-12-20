@@ -134,6 +134,9 @@ impl MainView {
                 scene::rect(pane.x, pane.y, pane.w, pane.h),
                 |_| {},
             );
+            if self.menu.is_none() {
+                self.explore.close_row_menu();
+            }
             self.explore.draw(scene, root, &mut self.engine, pane);
         }
         self.draw_lane(scene, root, sidebar);
@@ -150,6 +153,9 @@ impl MainView {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
+        // A new tab can be pushed without going through select(). Restore
+        // a borrowed conversation before that tab's very first frame.
+        self.dismiss_stale_assignment_pane();
         // The pages Bots made, read since the last frame, drawn once for
         // their tiles before any chat draws.
         self.draw_document_previews(images);
@@ -162,6 +168,7 @@ impl MainView {
         // The Welcome ticks come off a worker thread too; no request here.
         self.welcome_progress.set_client(workspace.store_client());
         self.library_previews.set_client(workspace.store_client());
+        self.opened.set_client(workspace.store_client());
         // A Welcome tab made anywhere (a closed last tab, + → Welcome, a
         // restore) learns who it greets the first time it is in front. Each
         // tab compares before it re-measures, so a frame with nothing new
@@ -175,6 +182,17 @@ impl MainView {
             Some(super::workspace_rename::Target::BotChat { tab, chat, .. }) => Some((tab, chat)),
             _ => None,
         };
+        let renaming_profile = match self.workspace_rename.as_ref().map(|field| field.target) {
+            Some(super::workspace_rename::Target::Profile(id))
+                if self
+                    .explore
+                    .popover_profile_rect(self.explore_popover_area(), self.viewport, id)
+                    .is_none() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
         let front = self.tabs_mut().active_mut();
         let front_id = front.id;
         if let TabView::Bot(view) = &mut front.view {
@@ -183,6 +201,9 @@ impl MainView {
                     .filter(|(tab, _)| *tab == front_id)
                     .map(|(_, chat)| chat),
             );
+        }
+        if let TabView::Settings(view) = &mut front.view {
+            view.manage.set_renaming_profile(renaming_profile);
         }
         if crate::taskbar::take_new_document() {
             self.prompt_new_document();
@@ -282,20 +303,32 @@ impl MainView {
         );
         scene.push_clip_layer(Fill::NonZero, root, &clip);
         let inspect_content_clip = koru_draw::inspect::clip(root, clip);
-        let recent_chat_documents: Vec<_> = self
-            .recent_documents()
-            .into_iter()
-            .map(|(title, document)| {
-                (
-                    koru_store_core::ids::DocumentId::from_uuid(document.as_uuid()),
-                    title,
-                )
-            })
-            .collect();
+        let needs_recent_chat_documents = (self.ai_rect().w > 0.0 && !self.assignment_slot.open())
+            || (!self.profile_wait_visible()
+                && !self.bots_empty_visible()
+                && self.panes.iter_groups().any(|(_, group)| {
+                    matches!(
+                        group.tabs().active_tab().view,
+                        TabView::AiChat(_) | TabView::Bot(_)
+                    )
+                }));
+        let recent_chat_documents: Vec<_> = if needs_recent_chat_documents {
+            self.recent_documents()
+                .into_iter()
+                .map(|(title, document)| {
+                    (
+                        koru_store_core::ids::DocumentId::from_uuid(document.as_uuid()),
+                        title,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if self.profile_wait_visible() {
             self.draw_profile_wait(scene, root);
         } else if self.bots_empty_visible() {
-            // No Bot yet (O155): what a Bot is, in the tabs' place.
+            // No Bot yet (O155): the embedded New bot surface, in the tabs' place.
             self.draw_bots_empty(scene, root);
         } else {
             for (path, rect) in self.panes.leaf_rects(self.content()) {
@@ -372,8 +405,35 @@ impl MainView {
                     TabView::Settings(s) => {
                         View::draw(s, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::NewTab(n) => View::draw(
+                        n.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
+                    TabView::BotMetrics(f) => View::draw(
+                        f.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Feedback(f) => {
                         View::draw(f, scene, workspace, images, leaf_root, caret_on, local)
+                    }
+                    TabView::CodeHome(c) => {
+                        View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
+                    }
+                    TabView::CodeWorktree(c) => {
+                        View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
+                    }
+                    TabView::CodeFile(c) => {
+                        View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
                     }
                     TabView::Diff(d) => {
                         View::draw(d, scene, workspace, images, leaf_root, caret_on, local)
@@ -593,6 +653,9 @@ impl MainView {
                 // A chat row being renamed stands aside for the field drawn
                 // over it (koru-ai D89), said from the one field the window
                 // holds.
+                if self.menu.is_none() {
+                    self.explore.close_row_menu();
+                }
                 self.explore.draw(scene, root, &mut self.engine, pane);
             }
             // The lane, over the column's top band: window chrome, so it is
@@ -603,7 +666,9 @@ impl MainView {
             self.draw_lane(scene, root, sb);
         }
         let ai = self.ai_rect();
-        if ai.w > 0.0 {
+        if ai.w > 0.0 && self.assignment_slot.open() {
+            self.draw_assignment_pane(scene, root, ai, caret_on);
+        } else if ai.w > 0.0 {
             let current_workspace = self
                 .current_workspace()
                 .map(|workspace| koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid()));
@@ -686,6 +751,14 @@ impl MainView {
             let subject = self.document_root();
             self.context_view
                 .draw(scene, root, &mut self.engine, cx, subject, &workspace.ws);
+        } else if let Some(area) = self.empty_context_rect() {
+            self.context_view.draw_empty(
+                scene,
+                root,
+                &mut self.engine,
+                area,
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::ContextPaneEmpty),
+            );
         }
         // Paint the right/bottom ground lanes, card borders and rounded corners
         // after every column so nothing overwrites the corner arcs.
@@ -730,6 +803,9 @@ impl MainView {
                     .borderless(),
             );
             scene.push_clip_layer(Fill::NonZero, root, &shape);
+            if self.menu.is_none() {
+                self.explore.close_row_menu();
+            }
             self.explore.draw(scene, root, &mut self.engine, drawn);
             scene.pop_layer();
             scene::stroke(
@@ -778,7 +854,6 @@ impl MainView {
         // Where the menu would be: it is opened in a menu's place, and its
         // targets' names are tooltips drawn after it.
         self.draw_place_chooser(scene, root);
-        self.draw_launcher(scene, root);
         // After the menu, because a menu control's chip must not end up under
         // the panel it belongs to. See `draw_tooltip`.
         self.draw_tooltip(scene, root);
@@ -851,6 +926,7 @@ impl MainView {
         if let Some(dialog) = self.new_document.as_mut() {
             dialog.draw(scene, root, &mut self.engine, self.viewport);
         }
+        self.draw_code_modals(scene, root);
     }
 
     /// The Ctrl+S snapshot prompt, the same modal footing as the name prompt.
@@ -1240,7 +1316,9 @@ impl MainView {
         // document action and normally lives on the title block; this remains
         // behind the zero-width product switch for compatible chrome geometry.
         if CONTEXT_TOGGLE {
-            let disabled = !self.context_has_sections();
+            let code_files = self.active_tab_has_code_files_pane();
+            let code_files_open = self.code.files_pane_open;
+            let disabled = !(self.context_has_sections() || code_files);
             koru_ui::icon_button::draw(
                 scene,
                 root,
@@ -1254,7 +1332,7 @@ impl MainView {
                 icons::PANEL_RIGHT,
                 koru_ui::icon_button::State {
                     hovered: hovered(Hit::ToggleContext),
-                    active: false,
+                    active: code_files && code_files_open,
                     // Dimmed, never hidden, while the column has nothing to
                     // show (DESIGN.md: a disabled control explains itself).
                     disabled,
@@ -1278,6 +1356,9 @@ impl MainView {
             );
         }
         self.draw_offline_chip(scene, root);
+        if let Some(at) = self.dock_rect() {
+            self.dock.draw(scene, root, &mut self.engine, at);
+        }
 
         if WINDOW_BUTTONS {
             self.draw_window_buttons(scene, root, cap);
@@ -1520,7 +1601,7 @@ impl MainView {
         if self.sidebar_drag.is_none() {
             return;
         }
-        let w = self.sidebar.full();
+        let w = self.sidebar_full_width();
         // Monospace: the digits hold still while the number changes under them.
         let badge =
             koru_ui::KoruMeasurementBadge::measure(&mut self.engine, &format!("{w:.0}px"), 1.0);

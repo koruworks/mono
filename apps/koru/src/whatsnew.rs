@@ -88,7 +88,8 @@ pub fn notes_beside_the_exe() -> Option<String> {
 /// The first thing the tab says, as Markdown.
 ///
 /// **A link rather than a bare address**, so clicking it in the page opens the
-/// releases site. In-app Feedback is the overflow-menu destination.
+/// releases site. Feedback is named by where it is: the profile menu, under
+/// *Help and feedback*. It used to say "the app menu", where it no longer is.
 ///
 /// English, like the notes underneath it. `koru-i18n` covers the first-run
 /// screens and nothing else, and a translated sentence sitting on top of
@@ -97,7 +98,8 @@ pub fn notes_beside_the_exe() -> Option<String> {
 pub fn greeting(version: &str) -> String {
     format!(
         "Updated to Koru {version}. See what changed on the [releases page]({url}). \
-         Feedback is always welcome — use Feedback in the app menu.",
+         Feedback is always welcome: open the profile menu, then Help and feedback, then \
+         Send feedback.",
         url = "https://www.koru.do/releases",
     )
 }

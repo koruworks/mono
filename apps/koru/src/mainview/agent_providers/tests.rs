@@ -19,6 +19,26 @@ fn bots_capacity_uses_the_existing_global_owner_and_preserves_other_settings() {
     assert_eq!(view.delegate_folder.authoritative(), &expected);
 }
 
+/// **The page's own switches are saved through the window's one Global
+/// link**, and only the fields the page named move.
+#[test]
+fn a_settings_page_switch_is_saved_through_the_windows_global_link() {
+    let mut view = MainView::new();
+    let before = view.delegate_folder.authoritative().clone();
+    let chord = koru_settings::DictationShortcut::try_new("Ctrl+Alt+M").unwrap();
+    view.perform_settings_request(koru_settings_ui::Request::SaveGlobal(Box::new(
+        koru_settings::GlobalPatch {
+            global_dictation_enabled: Some(true),
+            global_dictation_shortcut: Some(chord.clone()),
+            ..Default::default()
+        },
+    )));
+    let mut expected = before;
+    expected.global_dictation_enabled = Some(true);
+    expected.global_dictation_shortcut = chord;
+    assert_eq!(view.delegate_folder.authoritative(), &expected);
+}
+
 fn profile(key: &str) -> LaunchProfile {
     koru_session_profiles::coding_agents()
         .into_iter()
@@ -84,7 +104,7 @@ fn an_agents_status_comes_from_the_probe_and_the_readiness_row() {
         AgentProviderStatus::NeedsAttention(AgentAttention::UnsupportedVersion {
             found: None,
             needed: None,
-            update: None,
+            update: Some("codex update".into()),
             desktop_app: None,
         })
     );
@@ -97,7 +117,7 @@ fn an_agents_status_comes_from_the_probe_and_the_readiness_row() {
     assert_eq!(
         status("antigravity", Some(true)),
         AgentProviderStatus::NeedsAttention(AgentAttention::AdapterMissing {
-            program: "agy_acp_server".into()
+            program: "agy".into()
         })
     );
     assert_eq!(
@@ -151,8 +171,11 @@ fn devins_attention_rows_name_the_command_to_run() {
             .ends_with("If you use the Devin desktop app, its copy updates with the app.")
     );
     assert!(words("devin", &signed_out).contains("Run `devin auth login` to sign in."));
-    // Codex knows no such command here: the row reads as it always did.
-    assert!(words("codex", &incompatible).ends_with("This version isn't one Koru supports yet."));
+    assert!(words("codex", &incompatible).contains("Run `codex update` to update it."));
+    // OpenCode knows no self-update command: the row reads as it always did.
+    assert!(
+        words("opencode", &incompatible).ends_with("This version isn't one Koru supports yet.")
+    );
     assert!(words("kimi", &signed_out).contains("Run `kimi login` to sign in."));
     // An agent with no sign-in command of its own says where to sign in.
     assert!(words("grok", &signed_out).ends_with("Sign in from the agent's own CLI."));
@@ -636,7 +659,7 @@ fn a_refused_version_and_a_crashed_version_command_say_what_happened() {
         AgentProviderStatus::NeedsAttention(AgentAttention::UnsupportedVersion {
             found: Some("0.167.0".into()),
             needed: Some(NeededVersion::CheckedUpTo("0.166.0".into())),
-            update: None,
+            update: Some("codex update".into()),
             desktop_app: None,
         })
     );
@@ -671,6 +694,6 @@ fn a_refused_version_and_a_crashed_version_command_say_what_happened() {
     )];
     assert_eq!(
         agent_status(&profile("codex"), Some(true), Some(&older)).words(lang),
-        "Needs attention — Found 0.155.0, which Koru hasn't checked; the newest it supports is 0.166.0."
+        "Needs attention — Found 0.155.0, which Koru hasn't checked; the newest it supports is 0.166.0. Run `codex update` to update it."
     );
 }

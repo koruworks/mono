@@ -15,15 +15,15 @@
 //! control that would lead nowhere: there is no permanent delete of a Bot,
 //! which is not built.
 //!
-//! **The first Bot** (QUESTIONS O155): with no Bot the main area says what
-//! one is ([`empty`]); *New bot* opens a small dialog over the window that
-//! asks for a name, a face and where the Bot runs
-//! ([`view::new_bot`], its defaults in [`first_bot`]) and creates through
-//! the create form's own commands; every Bot wears its face in its row and
-//! its tab's header ([`faces`]), moving only while it works. A new Bot's
-//! empty main conversation opens on a greeting and a two-step setup card
-//! ([`onboard`], [`view::onboard`]): a presentation over the chat, never a
-//! message in it.
+//! **The first Bot** (QUESTIONS O155): with no Bot the main area embeds the
+//! *New bot* create surface directly ([`view::new_bot`], its defaults in
+//! [`first_bot`]); once Bots exist (or from another view), *New bot* opens the
+//! same surface as a modal dialog over the window. Both ask for a name, a face
+//! and where the Bot runs and create through the create form's own commands;
+//! every Bot wears its face in its row and its tab's header ([`faces`]), moving
+//! only while it works. A new Bot's empty main conversation opens on a greeting
+//! and a two-step setup card ([`onboard`], [`view::onboard`]): a presentation
+//! over the chat, never a message in it.
 //!
 //! Two rules it is built under, the Chats view's:
 //!
@@ -33,10 +33,10 @@
 //! - **A hidden roster does no work.** It asks nothing and lays nothing out
 //!   while another view is showing; being shown again asks once.
 
+pub(crate) mod allowance;
 pub(crate) mod artifacts;
 pub(crate) mod catalog;
 pub(crate) mod creation;
-pub(crate) mod empty;
 pub(crate) mod faces;
 pub(crate) mod first_bot;
 pub(crate) mod labels;
@@ -44,6 +44,7 @@ pub(crate) mod library;
 pub(crate) mod lifecycle;
 pub(crate) mod link;
 pub(crate) mod mentions;
+pub(crate) mod metrics;
 pub(crate) mod onboard;
 pub(crate) mod roster;
 pub(crate) mod routine_note;

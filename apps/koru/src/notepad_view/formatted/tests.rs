@@ -9,18 +9,13 @@ use winit::keyboard::{Key, ModifiersState};
 const FILE: &str = "Notes\n=====\n\n* first\n* second\n\nLast line.\n";
 
 fn engine() -> TextEngine {
-    TextEngine {
-        font_cx: parley::FontContext {
-            collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
-                system_fonts: false,
-                ..Default::default()
-            }),
-            source_cache: Default::default(),
-        },
-        layout_cx: parley::LayoutContext::new(),
-        pills: Default::default(),
-        attr_chips: Default::default(),
-    }
+    TextEngine::from_font_cx(parley::FontContext {
+        collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+            system_fonts: false,
+            ..Default::default()
+        }),
+        source_cache: Default::default(),
+    })
 }
 
 fn opened(name: &str, text: &str) -> NotepadView {

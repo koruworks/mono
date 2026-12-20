@@ -80,9 +80,11 @@ fn toolsets_parse_strictly_and_always_include_core() {
         1
     );
     assert!(
-        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps,folders,routines,memory,bots")
-            .expect("every name")
-            .is_all()
+        Toolsets::parse(
+            "core,docs,files,versions,tasks,chat,mini-apps,folders,routines,memory,bots"
+        )
+        .expect("every name")
+        .is_all()
     );
     assert!(Toolsets::default().is_all());
     for bad in ["", ",", "docs,", "doc", "docs,Tasks", "all", "conversation"] {
@@ -168,13 +170,13 @@ fn each_toolset_is_within_its_budget() {
     }
 }
 
-/// Complete M3 Bot-default catalog (33 tools: 15 native workspace/chat + 17
-/// engine tools + `read_bot_memory`, including `operation_id` on narrowed
+/// Complete Bot-default catalog (43 tools: 21 native workspace/chat/task tools
+/// + 20 engine tools + 2 gateway tools, including `operation_id` on narrowed
 /// native writes), measured per group and held under `BOT_DEFAULT_BUDGET`.
 #[test]
 fn bot_default_catalog_is_within_its_budget() {
     let mut tools = crate::native::native_tool_catalog();
-    assert_eq!(tools.len(), 33);
+    assert_eq!(tools.len(), 43);
     let mut by_group: std::collections::BTreeMap<&'static str, (usize, usize)> =
         std::collections::BTreeMap::new();
     let mut total_bytes = 0usize;

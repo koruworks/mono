@@ -34,15 +34,15 @@ pub use koru_store_wire::search::{
 pub use koru_store_wire::tasks::{TaskQuery, TaskQueryResponse, TaskRow};
 pub use koru_store_wire::{
     AssociateBlob, BeginProfileRemoval, BindProfileAccount, CaptureHistory, ClearProfileAccount,
-    Created, DocumentLocation, DocumentOutline, EnsuredFileNote, Failure, HistoryEntry,
-    HistoryPage, HistoryQuery, ImportQuery, LocalProfileRemoval, LocalProfileRestoration,
-    ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading, PersonalAttributeValue,
-    PersonalAttributesResponse, PersonalDictionaryResponse, ProfileAccountBindingOutcome,
-    ProfileAccountClearOutcome, ProfileAppearance, ProfileLifecycleInventory,
-    ProfileRemovalAttempt, RelabelHistory, RemovalKind, RemovalMark, RenameProfile,
-    RenameWorkspace, SeedDocumentRequest, SeedDocumentWithCandidateRequest, SetDictionaryWord,
-    SetPersonalAttribute, Status, Stopping, StoreBackup, StoreBackupResult, WorkspaceAppearance,
-    WorkspaceOrder, WorkspaceUsage,
+    Created, DocumentLocation, DocumentOutline, EnsuredFileNote, Failure, FileLocality,
+    HistoryEntry, HistoryPage, HistoryQuery, ImportQuery, LocalProfileRemoval,
+    LocalProfileRestoration, ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading,
+    PersonalAttributeValue, PersonalAttributesResponse, PersonalDictionaryResponse,
+    ProfileAccountBindingOutcome, ProfileAccountClearOutcome, ProfileAppearance,
+    ProfileLifecycleInventory, ProfileRemovalAttempt, RelabelHistory, RemovalKind, RemovalMark,
+    RenameProfile, RenameWorkspace, SeedDocumentRequest, SeedDocumentWithCandidateRequest,
+    SetDictionaryWord, SetPersonalAttribute, Status, Stopping, StoreBackup, StoreBackupResult,
+    WorkspaceAppearance, WorkspaceOrder, WorkspaceUsage,
 };
 
 /// The Store's durable answer to content-first document creation.
@@ -300,6 +300,26 @@ fn shared_hydration_http() -> reqwest::blocking::Client {
                 .expect("build the bounded Store hydration client")
         })
         .clone()
+}
+
+/// No fallback to zero. A missing header can mean a legacy server or a
+/// recovered replica with no verified durable position.
+fn document_seq(headers: &reqwest::header::HeaderMap) -> Result<u64> {
+    let mut values = headers.get_all(koru_store_wire::DOCUMENT_SEQ_HEADER).iter();
+    let seq = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse().ok());
+    seq.filter(|_| values.next().is_none())
+        .ok_or_else(|| Error::bare(Code::VersionUnavailable))
+}
+
+fn document_body(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
+    response
+        .bytes()
+        .map(|bytes| bytes.to_vec())
+        .map_err(|e| Error::new(Code::StorageFailed, e.to_string()))
 }
 
 impl Client {
@@ -1543,7 +1563,7 @@ impl Client {
     ///
     /// Importers normally preserve their source order by registering parents
     /// before children and appending each child. Synthetic diagnostics are the
-    /// exception: `FAILED` belongs first beneath the imported root so it is not
+    /// exception: `Import report` belongs first beneath the imported root so it is not
     /// buried after a large notebook.
     #[allow(clippy::too_many_arguments)]
     pub fn import_document_at_position(
@@ -1591,6 +1611,56 @@ impl Client {
             },
         )?;
         Ok(created.id)
+    }
+
+    /// Register many imported documents as one change to the workspace's
+    /// list (`documents-import-batch-v1`).
+    ///
+    /// One answer per document, in order. A refused document is an `Err` in
+    /// its own place and the others are stored; the call itself fails only
+    /// when the Store could not be reached or could not commit the list, and
+    /// then none of the batch was stored.
+    pub fn import_documents(
+        &self,
+        workspace: WorkspaceId,
+        documents: Vec<ImportingDocument>,
+    ) -> Result<Vec<Result<DocumentId>>> {
+        let sent = documents.len();
+        let answer: koru_store_wire::ImportedDocuments = self.post(
+            &format!("/v1/workspaces/{}/documents/import", workspace.to_storage()),
+            &koru_store_wire::ImportDocuments {
+                documents: documents
+                    .into_iter()
+                    .map(|document| NewDocument {
+                        id: Some(document.id),
+                        title: document.title,
+                        kind: document.kind,
+                        mime: document.mime,
+                        parent: document.parent,
+                        index: document.index,
+                        trashed_at: document.trashed_at,
+                        snapshot: Some(document.snapshot),
+                    })
+                    .collect(),
+            },
+        )?;
+        if answer.documents.len() != sent {
+            return Err(Error::new(
+                Code::Internal,
+                "the Store answered for a different number of documents than it was sent",
+            ));
+        }
+        Ok(answer
+            .documents
+            .into_iter()
+            .map(|document| match (document.id, document.code) {
+                (Some(id), None) => Ok(id),
+                (_, code) => Err(Error::new(
+                    code.as_deref().map_or(Code::Internal, code_from),
+                    document.message.unwrap_or_default(),
+                )),
+            })
+            .collect())
     }
 
     /// The one note a file carries, creating it when it has none.
@@ -1926,6 +1996,17 @@ impl Client {
         self.post("/v1/previews/times", query)
     }
 
+    /// A workspace's live task lists, in rail order.
+    pub fn task_lists(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<koru_store_wire::tasks::TaskListSummary>> {
+        self.get(&format!(
+            "/v1/workspaces/{}/task-lists",
+            workspace.to_storage()
+        ))
+    }
+
     /// The document a client joins to see what a workspace contains.
     pub fn manifest(&self, workspace: WorkspaceId) -> Result<DocumentId> {
         let reference: ManifestRef = self.get(&format!(
@@ -2140,23 +2221,80 @@ impl Client {
         self.get(&format!("/v1/workspaces/{}/blobs", workspace.to_storage()))
     }
 
+    /// Which of a workspace's listed files this device does not hold, in one
+    /// request.
+    pub fn file_locality(&self, workspace: WorkspaceId) -> Result<FileLocality> {
+        self.get(&format!(
+            "/v1/workspaces/{}/file-locality",
+            workspace.to_storage()
+        ))
+    }
+
     /// A document's whole state, as bytes ready to `import`.
     pub fn snapshot(&self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
+        document_body(self.read_document(workspace, document, None)?)
+    }
+
+    /// A cold replica paired with the durable local journal sequence.
+    pub fn snapshot_with_seq(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(Vec<u8>, u64)> {
+        self.read_document_with_seq(workspace, document, None)
+    }
+
+    /// Incremental updates after an encoded Loro version vector. An empty
+    /// response means this replica is current and there is nothing to import.
+    pub fn updates_since_with_seq(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from_vv: &[u8],
+    ) -> Result<(Vec<u8>, u64)> {
+        self.read_document_with_seq(workspace, document, Some(from_vv))
+    }
+
+    fn read_document_with_seq(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from_vv: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, u64)> {
+        let response = self.read_document(workspace, document, from_vv)?;
+        let seq = document_seq(response.headers())?;
+        Ok((document_body(response)?, seq))
+    }
+
+    fn read_document(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from_vv: Option<&[u8]>,
+    ) -> Result<reqwest::blocking::Response> {
+        let route = if from_vv.is_some() {
+            "updates-since"
+        } else {
+            "snapshot"
+        };
         let response = self.send_with_retry(|discovery| {
-            self.http
+            let request = self
+                .http
                 .post(format!(
-                    "{}/v1/workspaces/{}/snapshot/{}",
+                    "{}/v1/workspaces/{}/{route}/{}",
                     discovery.base_url(),
                     workspace.to_storage(),
                     document.to_storage()
                 ))
-                .bearer_auth(&discovery.token)
+                .bearer_auth(&discovery.token);
+            match from_vv {
+                Some(bytes) => request
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(bytes.to_vec()),
+                None => request,
+            }
         })?;
-        let response = self.check(response)?;
-        response
-            .bytes()
-            .map(|b| b.to_vec())
-            .map_err(|e| Error::new(Code::StorageFailed, e.to_string()))
+        self.check(response)
     }
 
     pub fn capture_history(
@@ -2805,6 +2943,22 @@ impl Client {
         // 1's peer sentence.
         .with_hold(failure.hold))
     }
+}
+
+/// One document of [`Client::import_documents`].
+#[derive(Clone, Debug)]
+pub struct ImportingDocument {
+    pub id: DocumentId,
+    pub title: String,
+    pub kind: String,
+    pub mime: Option<String>,
+    /// `None` is the workspace's root; may be an earlier document of the
+    /// same batch.
+    pub parent: Option<DocumentId>,
+    /// Where among the parent's children; `None` is the end.
+    pub index: Option<usize>,
+    pub trashed_at: Option<koru_store_core::model::Timestamp>,
+    pub snapshot: Vec<u8>,
 }
 
 /// Map a stable token back to this build's [`Code`].

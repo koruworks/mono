@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use koru_core::ids::{DocRef, DocumentReference, Ref};
 use koru_core::node::{Attr, AttrValue, BlobHash, Heading, Kind, ListStyle, Node};
 use koru_core::schema::{Parent, WorkspaceDoc};
-use koru_core::text::Mark;
+use koru_core::text::{Mark, Script};
 use koru_core::{NodeId, WorkspaceId};
 use koru_import::{ImportError, ImportWarning, ImportWarningCode, ImportedDocument};
 use koru_store_core::ids::DocumentId as StoreDocumentId;
@@ -15,10 +15,24 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::GuidIndex;
-use crate::enex::{NoExternalEntityFetcher, XmlSecurityError, validate_xml};
+use crate::enex::{NoExternalEntityFetcher, XmlSecurityError, validate_note_xml};
+use crate::resources::SpoolSet;
+
+mod clip;
 
 const MAX_ENML_DEPTH: usize = 128;
 const ENCRYPTED_PLACEHOLDER: &str = "Imported encrypted content";
+/// Left where a picture was that the note only pointed at, somewhere the
+/// importer cannot follow: a file on the computer it was written on, or an
+/// address with nothing in front of it.
+const PICTURE_ELSEWHERE: &str = "[Picture not imported: it was not stored in the note]";
+/// Left where a picture was whose data in the note could not be read.
+const PICTURE_UNREADABLE: &str = "[Picture not imported: its data could not be read]";
+/// A picture's address is kept as a link only up to this length; a longer one
+/// is not an address anybody follows.
+const MAX_PICTURE_ADDRESS: usize = 2048;
+/// What a clipped page is stored as.
+const CLIP_MIME: &str = "text/html";
 
 #[derive(Clone, Copy)]
 pub(crate) struct LinkContext<'a> {
@@ -31,6 +45,21 @@ pub(crate) struct ConvertedNote {
     pub warnings: Vec<ImportWarning>,
     pub files: Vec<ImportedDocument>,
     pub bindings: Vec<PendingResourceBinding>,
+    pub inline_pictures: Vec<InlinePicture>,
+}
+
+/// A picture a note carries inside its own markup (`<img src="data:...">`)
+/// instead of as an attached resource. The note was read whole, so its bytes
+/// are here; the caller spools them beside the attached resources and binds
+/// `node` to that spool, and from there it is stored like any other picture.
+/// `document` is the document `node` is in: the note for a picture, or the
+/// file made for a drawing that is kept as an attachment.
+pub(crate) struct InlinePicture {
+    pub document: StoreDocumentId,
+    pub node: NodeId,
+    pub mime: &'static str,
+    pub filename: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +165,14 @@ impl EnmlElement {
 struct InlineState {
     marks: Vec<Mark>,
     highlight: Option<String>,
+    script: Option<Script>,
+}
+
+#[derive(Clone)]
+struct ScriptSpan {
+    start: usize,
+    end: usize,
+    script: Script,
 }
 
 #[derive(Clone)]
@@ -164,6 +201,7 @@ struct InlineBuffer {
     text: String,
     marks: Vec<MarkSpan>,
     highlights: Vec<HighlightSpan>,
+    scripts: Vec<ScriptSpan>,
     links: Vec<LinkSpan>,
 }
 
@@ -191,7 +229,40 @@ impl InlineBuffer {
                 color: color.clone(),
             });
         }
+        if let Some(script) = state.script {
+            self.scripts.push(ScriptSpan { start, end, script });
+        }
     }
+}
+
+/// The links to place in one text, last first, none inside another.
+///
+/// **A link inside a link is dropped, and the outer one kept.** A picture
+/// that is a web address leaves its address as a link, and a web clip very
+/// often wraps that picture in a link of its own, so the two spans overlap.
+/// Each link replaces its text with one pill, which moves everything after
+/// it: placing the inner one first left the outer span pointing past the end
+/// of the text, and the whole note failed to build. The outer link is what a
+/// click did in the source, and its label still shows the picture's address.
+///
+/// A span that is empty, runs past the text or does not fall on character
+/// boundaries is dropped as well: a link is not worth a note.
+fn outermost_links(mut links: Vec<LinkSpan>, text: &str) -> Vec<LinkSpan> {
+    links.retain(|link| {
+        link.start < link.end
+            && link.end <= text.len()
+            && text.is_char_boundary(link.start)
+            && text.is_char_boundary(link.end)
+    });
+    links.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    let mut kept: Vec<LinkSpan> = Vec::with_capacity(links.len());
+    for link in links {
+        if kept.last().is_none_or(|last| link.start >= last.end) {
+            kept.push(link);
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 /// Text with every line break folded into the space it stands for.
@@ -249,6 +320,7 @@ pub(crate) fn convert_note(
         source,
         &[],
         None,
+        None,
     )
 }
 
@@ -260,6 +332,7 @@ pub(crate) fn convert_note_with_resources(
     enml: &str,
     source: &Path,
     resources: &[NoteResource],
+    spools: Option<&SpoolSet>,
     links: Option<LinkContext<'_>>,
 ) -> Result<ConvertedNote, EnmlError> {
     let root = parse_enml(enml)?;
@@ -280,11 +353,15 @@ pub(crate) fn convert_note_with_resources(
         workspace,
         document_id,
         note_ordinal,
+        title,
         resources,
+        spools,
+        clips: 0,
         used_resources: BTreeSet::new(),
         files: Vec::new(),
         file_by_resource: BTreeMap::new(),
         bindings: Vec::new(),
+        inline_pictures: Vec::new(),
         links,
     };
     if contains_modern_task_payload(&root) {
@@ -293,7 +370,9 @@ pub(crate) fn convert_note_with_resources(
             "Evernote task payload was preserved without task semantics",
         );
     }
-    if !root.hidden() {
+    if clip::is_clip(&root) {
+        converter.render_clip(&root, title_row)?;
+    } else if !root.hidden() {
         converter.render_flow(&root.children, title_row, false)?;
     }
     converter.render_unreferenced(title_row)?;
@@ -303,6 +382,7 @@ pub(crate) fn convert_note_with_resources(
         warnings: converter.warnings,
         files: converter.files,
         bindings: converter.bindings,
+        inline_pictures: converter.inline_pictures,
     })
 }
 
@@ -311,7 +391,7 @@ fn build_error(error: impl std::fmt::Display) -> EnmlError {
 }
 
 fn parse_enml(enml: &str) -> Result<EnmlElement, EnmlError> {
-    validate_xml(Cursor::new(enml.as_bytes()), &NoExternalEntityFetcher).map_err(|error| {
+    validate_note_xml(Cursor::new(enml.as_bytes()), &NoExternalEntityFetcher).map_err(|error| {
         match error {
             XmlSecurityError::Malformed(message) => EnmlError::Malformed(message),
             unsafe_xml @ (XmlSecurityError::ForbiddenDoctype
@@ -459,11 +539,18 @@ struct Converter<'a> {
     workspace: WorkspaceId,
     document_id: StoreDocumentId,
     note_ordinal: usize,
+    title: &'a str,
     resources: &'a [NoteResource],
+    /// Where the note's resources are held, for the few that are read while
+    /// the note is converted. `None` when there is nothing to read from.
+    spools: Option<&'a SpoolSet>,
+    /// How many clipped pages this note has been given a file for.
+    clips: usize,
     used_resources: BTreeSet<usize>,
     files: Vec<ImportedDocument>,
     file_by_resource: BTreeMap<usize, (StoreDocumentId, NodeId, String)>,
     bindings: Vec<PendingResourceBinding>,
+    inline_pictures: Vec<InlinePicture>,
     links: Option<LinkContext<'a>>,
 }
 
@@ -506,6 +593,9 @@ impl Converter<'_> {
         if element.hidden() {
             return Ok(false);
         }
+        if clip::is_clip(element) {
+            return self.render_clip(element, parent);
+        }
         match element.name.as_str() {
             "table" => self.render_table(element, parent),
             "en-crypt" => {
@@ -518,9 +608,11 @@ impl Converter<'_> {
                 Ok(true)
             }
             "en-media" => self.render_media(element, parent),
-            "p" if element.children.iter().any(
-                |child| matches!(child, EnmlNode::Element(child) if child.name == "en-media"),
-            ) =>
+            "img" if is_inline_picture(element) => self.render_inline_picture(element, parent),
+            "p" if element.children.iter().any(|child| {
+                matches!(child, EnmlNode::Element(child)
+                    if child.name == "en-media" || is_inline_picture(child))
+            }) =>
             {
                 self.render_flow(&element.children, parent, true)?;
                 Ok(true)
@@ -557,6 +649,21 @@ impl Converter<'_> {
                     .insert(Parent::Node(parent), Node::divider().map_err(build_error)?)
                     .map_err(build_error)?;
                 Ok(true)
+            }
+            // A list of terms and what they mean: each term is a bold line
+            // and each meaning the plain line, or the blocks, under it.
+            "dl" | "dd" => {
+                self.render_flow(&element.children, parent, false)?;
+                Ok(has_content(element))
+            }
+            "dt" => {
+                let term = EnmlElement {
+                    name: "strong".into(),
+                    attributes: Vec::new(),
+                    children: element.children.clone(),
+                };
+                self.render_flow(&[EnmlNode::Element(term)], parent, false)?;
+                Ok(has_content(element))
             }
             _ if element.has_element_child() => {
                 self.render_flow(&element.children, parent, false)?;
@@ -620,6 +727,21 @@ impl Converter<'_> {
             })
             .collect::<Vec<_>>();
         rendered.insert(1, format!("| {} |", vec!["---"; width].join(" | ")));
+        // A table's caption is a bold line above it: Koru's tables have no
+        // caption of their own, and the words say what the table is.
+        for child in &table.children {
+            if let EnmlNode::Element(caption) = child
+                && caption.name == "caption"
+                && !textual_content(caption).trim().is_empty()
+            {
+                let line = EnmlElement {
+                    name: "strong".into(),
+                    attributes: Vec::new(),
+                    children: caption.children.clone(),
+                };
+                self.render_flow(&[EnmlNode::Element(line)], parent, false)?;
+            }
+        }
         self.document
             .insert(
                 Parent::Node(parent),
@@ -635,12 +757,96 @@ impl Converter<'_> {
         Ok(true)
     }
 
+    /// **A clipped web page becomes a file of its own**, an HTML page that
+    /// holds its pictures, attached where the clip stood, under a link to
+    /// the address it was clipped from. Nothing in the clip is turned into
+    /// rows of the note: see [`clip`] for why.
+    ///
+    /// A picture placed in the file is not listed in the note again. Anything
+    /// else the clip names (another kind of file, or a picture too large for
+    /// the page) is named in the page and listed in the note as an
+    /// attachment, since the page cannot hold it.
+    fn render_clip(&mut self, element: &EnmlElement, parent: NodeId) -> Result<bool, EnmlError> {
+        let from = clip::clipped_from(element);
+        let (resources, spools, note_ordinal) = (self.resources, self.spools, self.note_ordinal);
+        let mut budget = clip::PICTURE_BUDGET;
+        let mut placed = Vec::new();
+        let mut missing = Vec::new();
+        let bytes = clip::page_with_missing(
+            self.title,
+            from.as_deref(),
+            element,
+            &mut missing,
+            &mut |hash| {
+                let Some(resource) = resources
+                    .iter()
+                    .find(|resource| resource.md5.as_deref() == Some(hash))
+                else {
+                    return clip::Held::Elsewhere(None);
+                };
+                let name = resource.filename.clone().unwrap_or_else(|| {
+                    generated_filename(note_ordinal, resource.ordinal, &resource.mime)
+                });
+                if !resource.mime.starts_with("image/") || resource.attachment {
+                    return clip::Held::Elsewhere(Some(name));
+                }
+                let (Some(spools), Some(spool)) = (spools, resource.spool) else {
+                    return clip::Held::Elsewhere(Some(name));
+                };
+                match spools.read_within(spool, budget) {
+                    Ok(bytes) => {
+                        budget -= bytes.len() as u64;
+                        placed.push(resource.ordinal);
+                        clip::Held::Picture(clip::Picture {
+                            mime: resource.mime.clone(),
+                            bytes,
+                        })
+                    }
+                    Err(_) => clip::Held::Elsewhere(Some(name)),
+                }
+            },
+        );
+        self.used_resources.extend(placed);
+        for detail in missing {
+            self.warn_missing_resource(detail);
+        }
+
+        let ordinal = self.inline_pictures.len();
+        let filename = clip::filename(self.title, self.note_ordinal, self.clips);
+        self.clips += 1;
+        let (file_id, root_id) =
+            self.push_file(&filename, inline_pending_hash(ordinal), CLIP_MIME)?;
+        self.inline_pictures.push(InlinePicture {
+            document: file_id,
+            node: root_id,
+            mime: CLIP_MIME,
+            filename: filename.clone(),
+            bytes,
+        });
+        if let Some(from) = from {
+            let link = EnmlElement {
+                name: "a".into(),
+                attributes: vec![("href".into(), from.clone())],
+                children: vec![EnmlNode::Text(from)],
+            };
+            self.flush_inline(
+                &[EnmlNode::Element(link)],
+                parent,
+                Kind::Paragraph,
+                None,
+                false,
+            )?;
+        }
+        self.attach_pill(parent, file_id, root_id, filename)?;
+        Ok(true)
+    }
+
     fn render_media(&mut self, element: &EnmlElement, parent: NodeId) -> Result<bool, EnmlError> {
         let Some(hash) = element
             .attribute("hash")
             .map(|hash| hash.trim().to_ascii_lowercase())
         else {
-            return self.render_missing(parent);
+            return self.render_missing(parent, media_detail(element));
         };
         let Some(resource) = self
             .resources
@@ -648,7 +854,7 @@ impl Converter<'_> {
             .find(|resource| resource.md5.as_deref() == Some(hash.as_str()))
             .cloned()
         else {
-            return self.render_missing(parent);
+            return self.render_missing(parent, media_detail(element));
         };
         self.used_resources.insert(resource.ordinal);
         if let Some(media_type) = element.attribute("type")
@@ -656,24 +862,196 @@ impl Converter<'_> {
         {
             self.warn_resource(
                 ImportWarningCode::EvernoteMimeMismatch,
-                "Evernote media MIME did not match its resource",
+                &format!(
+                    "media marked {} points at a {} resource",
+                    crate::resources::log_token(media_type),
+                    crate::resources::log_token(&resource.mime)
+                ),
             );
         }
         self.render_resource(&resource, parent)?;
         Ok(true)
     }
 
-    fn render_missing(&mut self, parent: NodeId) -> Result<bool, EnmlError> {
+    /// A picture held in the note's own markup becomes an image row, the
+    /// same row an attached picture makes. What the markup says the data is
+    /// does not decide what is stored as a picture: only the kinds the
+    /// importer recognizes from their first bytes are, and an icon file is
+    /// converted to one of them. A drawing (SVG) is kept as a file at the
+    /// same place, since Koru does not draw one. Anything else leaves a line
+    /// saying a picture was there.
+    fn render_inline_picture(
+        &mut self,
+        element: &EnmlElement,
+        parent: NodeId,
+    ) -> Result<bool, EnmlError> {
+        let ordinal = self.inline_pictures.len();
+        match inline_data(element.attribute("src").unwrap_or("")) {
+            Ok(InlineData::Picture(mime, bytes)) => {
+                let node = self
+                    .document
+                    .insert(
+                        Parent::Node(parent),
+                        Node::image(inline_pending_hash(ordinal), mime, None, None)
+                            .map_err(build_error)?,
+                    )
+                    .map_err(build_error)?;
+                let filename = self.inline_filename("picture", ordinal, mime);
+                let _ = self.document.set_name(node, Some(&filename));
+                self.inline_pictures.push(InlinePicture {
+                    document: self.document_id,
+                    node,
+                    mime,
+                    filename,
+                    bytes,
+                });
+            }
+            Ok(InlineData::Drawing(bytes)) => {
+                let filename = self.inline_filename("drawing", ordinal, DRAWING_MIME);
+                let (file_id, root_id) =
+                    self.push_file(&filename, inline_pending_hash(ordinal), DRAWING_MIME)?;
+                self.inline_pictures.push(InlinePicture {
+                    document: file_id,
+                    node: root_id,
+                    mime: DRAWING_MIME,
+                    filename: filename.clone(),
+                    bytes,
+                });
+                self.attach_pill(parent, file_id, root_id, filename)?;
+            }
+            Err(why) => {
+                self.warn_resource(
+                    ImportWarningCode::EvernoteUnknownElement,
+                    &format!("an inline picture was left out: {why}"),
+                );
+                self.document
+                    .insert(
+                        Parent::Node(parent),
+                        Node::paragraph(PICTURE_UNREADABLE).map_err(build_error)?,
+                    )
+                    .map_err(build_error)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn inline_filename(&self, stem: &str, ordinal: usize, mime: &str) -> String {
+        format!(
+            "{stem}-{}-{}.{}",
+            self.note_ordinal + 1,
+            ordinal + 1,
+            extension_for_mime(mime)
+        )
+    }
+
+    /// A file document of its own for an attachment, staged beside the note.
+    fn push_file(
+        &mut self,
+        filename: &str,
+        hash: BlobHash,
+        mime: &str,
+    ) -> Result<(StoreDocumentId, NodeId), EnmlError> {
+        let file_id = StoreDocumentId::new();
+        let root_id = NodeId::from_uuid(file_id.as_uuid());
+        let mut file = WorkspaceDoc::create(self.workspace, filename).map_err(build_error)?;
+        let mut root = Node::file(filename, hash, mime.to_owned()).map_err(build_error)?;
+        root.id = root_id;
+        file.insert(Parent::Root, root).map_err(build_error)?;
+        self.files.push(ImportedDocument {
+            id: file_id,
+            source: self.source.clone(),
+            title: filename.to_owned(),
+            kind: koru_core::explore::KIND_FILE.to_owned(),
+            mime: Some(mime.to_owned()),
+            parent: None,
+            trashed: false,
+            trashed_at: None,
+            snapshot: file.export_snapshot().map_err(build_error)?,
+        });
+        Ok((file_id, root_id))
+    }
+
+    /// A line in the note that holds the attachment's pill.
+    fn attach_pill(
+        &mut self,
+        parent: NodeId,
+        file_id: StoreDocumentId,
+        root_id: NodeId,
+        label: String,
+    ) -> Result<NodeId, EnmlError> {
+        let paragraph = self
+            .document
+            .insert(
+                Parent::Node(parent),
+                Node::paragraph("").map_err(build_error)?,
+            )
+            .map_err(build_error)?;
+        let target = Ref::in_doc(
+            root_id,
+            DocRef::Document(koru_core::DocumentId::from_uuid(file_id.as_uuid())),
+        );
+        let attr = Attr::labelled("attachment", AttrValue::Ref(target), label);
+        self.document
+            .insert_pill(paragraph, 0, &attr)
+            .map_err(build_error)?;
+        Ok(paragraph)
+    }
+
+    /// What stands in the text where a picture was that the note only
+    /// pointed at. A web address is kept as a link, so the picture can still
+    /// be reached; the importer fetches nothing. Anything else leaves a line
+    /// saying a picture was there. A picture one pixel wide or high is a
+    /// spacer or a tracker, never something a reader saw, and leaves nothing.
+    fn place_picture_address(
+        &mut self,
+        element: &EnmlElement,
+        state: &InlineState,
+        segments: &mut [InlineBuffer],
+    ) {
+        let invisible = ["width", "height"].iter().any(|side| {
+            element
+                .attribute(side)
+                .is_some_and(|size| matches!(size.trim(), "0" | "1" | "0px" | "1px"))
+        });
+        if invisible {
+            return;
+        }
+        let segment = segments
+            .last_mut()
+            .expect("inline collection starts with a segment");
+        if !segment.text.is_empty() && !segment.text.ends_with(char::is_whitespace) {
+            segment.append(" ", state);
+        }
+        match element.attribute("src").map(str::trim).filter(|address| {
+            is_web_address(address)
+                && address.len() <= MAX_PICTURE_ADDRESS
+                && !address.contains(char::is_whitespace)
+        }) {
+            Some(address) => {
+                let start = segment.text.len();
+                segment.append(address, state);
+                segment.links.push(LinkSpan {
+                    start,
+                    end: segment.text.len(),
+                    target: address.to_owned(),
+                });
+            }
+            None => segment.append(PICTURE_ELSEWHERE, state),
+        }
+    }
+
+    fn render_missing(
+        &mut self,
+        parent: NodeId,
+        detail: Option<String>,
+    ) -> Result<bool, EnmlError> {
         self.document
             .insert(
                 Parent::Node(parent),
-                Node::paragraph("Missing attachment").map_err(build_error)?,
+                Node::paragraph(missing_placeholder(detail.as_deref())).map_err(build_error)?,
             )
             .map_err(build_error)?;
-        self.warn_resource(
-            ImportWarningCode::EvernoteMissingResource,
-            "Evernote media referenced a missing resource",
-        );
+        self.warn_missing_resource(detail);
         Ok(true)
     }
 
@@ -683,7 +1061,7 @@ impl Converter<'_> {
         parent: NodeId,
     ) -> Result<NodeId, EnmlError> {
         let Some(spool) = resource.spool else {
-            self.render_missing(parent)?;
+            self.render_missing(parent, resource_detail(resource))?;
             return Ok(parent);
         };
         let filename = resource.filename.clone().unwrap_or_else(|| {
@@ -714,56 +1092,24 @@ impl Converter<'_> {
             return Ok(node);
         }
 
-        let (file_id, root_id, label) = if let Some(existing) =
-            self.file_by_resource.get(&resource.ordinal)
-        {
-            existing.clone()
-        } else {
-            let file_id = StoreDocumentId::new();
-            let root_id = NodeId::from_uuid(file_id.as_uuid());
-            let mut file = WorkspaceDoc::create(self.workspace, &filename).map_err(build_error)?;
-            let mut root = Node::file(&filename, pending_hash(spool), resource.mime.clone())
-                .map_err(build_error)?;
-            root.id = root_id;
-            file.insert(Parent::Root, root).map_err(build_error)?;
-            self.files.push(ImportedDocument {
-                id: file_id,
-                source: self.source.clone(),
-                title: filename.clone(),
-                kind: koru_core::explore::KIND_FILE.to_owned(),
-                mime: Some(resource.mime.clone()),
-                parent: None,
-                trashed: false,
-                trashed_at: None,
-                snapshot: file.export_snapshot().map_err(build_error)?,
-            });
-            self.bindings.push(PendingResourceBinding {
-                document: file_id,
-                node: root_id,
-                spool,
-                mime: resource.mime.clone(),
-                filename: Some(filename.clone()),
-            });
-            self.file_by_resource
-                .insert(resource.ordinal, (file_id, root_id, filename.clone()));
-            (file_id, root_id, filename)
-        };
-        let paragraph = self
-            .document
-            .insert(
-                Parent::Node(parent),
-                Node::paragraph("").map_err(build_error)?,
-            )
-            .map_err(build_error)?;
-        let target = Ref::in_doc(
-            root_id,
-            DocRef::Document(koru_core::DocumentId::from_uuid(file_id.as_uuid())),
-        );
-        let attr = Attr::labelled("attachment", AttrValue::Ref(target), label);
-        self.document
-            .insert_pill(paragraph, 0, &attr)
-            .map_err(build_error)?;
-        Ok(paragraph)
+        let (file_id, root_id, label) =
+            if let Some(existing) = self.file_by_resource.get(&resource.ordinal) {
+                existing.clone()
+            } else {
+                let (file_id, root_id) =
+                    self.push_file(&filename, pending_hash(spool), &resource.mime)?;
+                self.bindings.push(PendingResourceBinding {
+                    document: file_id,
+                    node: root_id,
+                    spool,
+                    mime: resource.mime.clone(),
+                    filename: Some(filename.clone()),
+                });
+                self.file_by_resource
+                    .insert(resource.ordinal, (file_id, root_id, filename.clone()));
+                (file_id, root_id, filename)
+            };
+        self.attach_pill(parent, file_id, root_id, label)
     }
 
     fn render_unreferenced(&mut self, parent: NodeId) -> Result<(), EnmlError> {
@@ -795,10 +1141,25 @@ impl Converter<'_> {
 
     fn warn_resource(&mut self, code: ImportWarningCode, message: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(code),
             arguments: Vec::new(),
             message: message.to_owned(),
+        });
+    }
+
+    fn warn_missing_resource(&mut self, detail: Option<String>) {
+        let message = match detail.as_deref() {
+            Some(detail) => format!("Evernote media referenced a missing resource ({detail})"),
+            None => "Evernote media referenced a missing resource".to_owned(),
+        };
+        self.warnings.push(ImportWarning {
+            subject: None,
+            source: self.source.clone(),
+            code: Some(ImportWarningCode::EvernoteMissingResource),
+            arguments: detail.into_iter().collect(),
+            message,
         });
     }
 
@@ -953,6 +1314,7 @@ impl Converter<'_> {
                     .expect("inline collection starts with a segment")
                     .append(if checked { "☑" } else { "☐" }, state);
                 self.warnings.push(ImportWarning {
+                    subject: None,
                     source: self.source.clone(),
                     code: Some(ImportWarningCode::InlineCheckboxSimplified),
                     arguments: Vec::new(),
@@ -972,11 +1334,23 @@ impl Converter<'_> {
                 if let Some(highlight) = highlight_for(element) {
                     nested.highlight = Some(highlight);
                 }
+                if let Some(script) = script_for(element) {
+                    nested.script = Some(script);
+                }
 
                 let link_segment = segments.len() - 1;
                 let link_start = segments[link_segment].text.len();
+                // A short quotation is its words in quotation marks, which
+                // is how the source showed it.
+                let quoted = element.name == "q" && !textual_content(element).trim().is_empty();
+                if quoted && let Some(current) = segments.last_mut() {
+                    current.append("\u{201c}", &nested);
+                }
                 for child in &element.children {
                     self.collect_inline(child, &nested, segments);
+                }
+                if quoted && let Some(current) = segments.last_mut() {
+                    current.append("\u{201d}", &nested);
                 }
                 if element.name == "a" {
                     self.finish_link(element, segments, link_segment, link_start);
@@ -985,6 +1359,11 @@ impl Converter<'_> {
                     && !textual_content(element).trim().is_empty()
                 {
                     self.warn_unknown(&element.name);
+                } else if let Some(what) = left_out_media(element) {
+                    if element.name == "img" {
+                        self.place_picture_address(element, state, segments);
+                    }
+                    self.warn_resource(ImportWarningCode::EvernoteUnknownElement, &what);
                 }
             }
         }
@@ -1050,9 +1429,12 @@ impl Converter<'_> {
                 .set_highlight(id, span.start..span.end, Some(&span.color))
                 .map_err(build_error)?;
         }
-        let mut links = inline.links;
-        links.sort_by_key(|link| std::cmp::Reverse(link.start));
-        for link in links {
+        for span in inline.scripts {
+            self.document
+                .set_script(id, span.start..span.end, Some(span.script))
+                .map_err(build_error)?;
+        }
+        for link in outermost_links(inline.links, &inline.text) {
             let label = inline
                 .text
                 .get(link.start..link.end)
@@ -1071,10 +1453,14 @@ impl Converter<'_> {
 
     fn warn_unknown(&mut self, element: &str) {
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(ImportWarningCode::EvernoteUnknownElement),
             arguments: Vec::new(),
-            message: format!("unsupported Evernote element <{element}> was simplified"),
+            message: format!(
+                "unsupported Evernote element <{}> was simplified",
+                crate::resources::log_token(element)
+            ),
         });
     }
 
@@ -1087,6 +1473,7 @@ impl Converter<'_> {
             return;
         }
         self.warnings.push(ImportWarning {
+            subject: None,
             source: self.source.clone(),
             code: Some(code),
             arguments: Vec::new(),
@@ -1153,6 +1540,11 @@ fn todo_checked(element: &EnmlElement) -> bool {
         })
 }
 
+/// Whether a block holds anything a row could show.
+fn has_content(element: &EnmlElement) -> bool {
+    element.has_element_child() || !textual_content(element).trim().is_empty()
+}
+
 fn textual_content(element: &EnmlElement) -> String {
     fn append(nodes: &[EnmlNode], output: &mut String) {
         for node in nodes {
@@ -1185,10 +1577,14 @@ fn collect_code_text(nodes: &[EnmlNode], output: &mut String) {
 }
 
 fn is_block(element: &EnmlElement) -> bool {
+    if clip::is_clip(element) {
+        return true;
+    }
     match element.name.as_str() {
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" | "ul" | "ol"
-        | "hr" | "en-media" | "table" | "en-crypt" => true,
+        | "hr" | "en-media" | "table" | "en-crypt" | "dl" | "dt" | "dd" => true,
         "code" => true,
+        "img" => is_inline_picture(element),
         "div" => !element.style_value("display").is_some_and(|value| {
             matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -1201,6 +1597,203 @@ fn is_block(element: &EnmlElement) -> bool {
             .any(|child| matches!(child, EnmlNode::Element(child) if is_block(child))),
         _ => false,
     }
+}
+
+/// An `<img>` whose picture is in the markup itself. One that points at an
+/// address is not this: the importer fetches nothing.
+fn is_inline_picture(element: &EnmlElement) -> bool {
+    element.name == "img"
+        && element.attribute("src").is_some_and(|source| {
+            source
+                .trim_start()
+                .get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        })
+}
+
+/// An element that holds something other than text and is dropped without a
+/// trace in the note: a picture at an address, a video, an embedded page.
+/// Nothing in the note says it was there, so the log has to. The address is
+/// never written, only the kind of address it is.
+fn left_out_media(element: &EnmlElement) -> Option<String> {
+    if !matches!(
+        element.name.as_str(),
+        "img" | "video" | "audio" | "object" | "embed" | "iframe" | "svg"
+    ) || is_inline_picture(element)
+    {
+        return None;
+    }
+    let address = element
+        .attribute("src")
+        .or_else(|| element.attribute("data"));
+    let kind = address
+        .map(|address| match address.trim().split_once(':') {
+            Some((scheme, _)) if scheme.len() <= 16 => {
+                format!("a {} address", crate::resources::log_token(scheme))
+            }
+            _ => "a relative address".to_owned(),
+        })
+        .unwrap_or_else(|| "no address".to_owned());
+    let outcome = if element.name == "img" && address.is_some_and(is_web_address) {
+        "kept as a link"
+    } else {
+        "left out"
+    };
+    Some(format!(
+        "<{}> with {kind} was {outcome}; nothing is fetched{}",
+        element.name,
+        left_out_detail(element, address)
+    ))
+}
+
+/// What the log adds about a left-out element whose reason alone does not
+/// say what to build: the attributes of one with no address, and what a
+/// `data:` address that was not read as a picture says it holds. Names and
+/// types only, cleaned for the log; never a value, an address or the data.
+fn left_out_detail(element: &EnmlElement, address: Option<&str>) -> String {
+    let Some(address) = address else {
+        let mut names: Vec<String> = element
+            .attributes
+            .iter()
+            .map(|(name, _)| crate::resources::log_token(name))
+            .collect();
+        names.sort();
+        names.dedup();
+        names.truncate(8);
+        return if names.is_empty() {
+            " (no attributes)".to_owned()
+        } else {
+            format!(" (attributes: {})", names.join(" "))
+        };
+    };
+    let address = address.trim();
+    let is_data = address
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+    if !is_data {
+        return String::new();
+    }
+    let header = address[5..].split(',').next().unwrap_or("");
+    let declared = header.split(';').next().unwrap_or("");
+    let size = match address.len() {
+        0..=1_024 => "under 1 KB",
+        1_025..=102_400 => "under 100 KB",
+        _ => "over 100 KB",
+    };
+    format!(
+        " (declared {}, {size}, in the {} attribute)",
+        crate::resources::log_token(declared),
+        if element.attribute("src").is_some() {
+            "src"
+        } else {
+            "data"
+        }
+    )
+}
+
+fn is_web_address(address: &str) -> bool {
+    address.trim().split_once(':').is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
+/// What Koru calls a drawing kept as a file.
+const DRAWING_MIME: &str = "image/svg+xml";
+
+fn inline_pending_hash(ordinal: usize) -> BlobHash {
+    BlobHash(format!("pending-evernote-inline-{ordinal}"))
+}
+
+/// What a `data:` address in a note holds.
+enum InlineData {
+    /// A picture Koru shows, and the type its first bytes say it is.
+    Picture(&'static str, Vec<u8>),
+    /// An SVG drawing, kept as a file.
+    Drawing(Vec<u8>),
+}
+
+/// The data a `data:` address holds, if it is something the importer keeps.
+/// The error says why it was not, for the log; it never quotes the data.
+fn inline_data(source: &str) -> Result<InlineData, String> {
+    use base64::Engine as _;
+
+    let (header, payload) = source
+        .trim()
+        .get(5..)
+        .and_then(|rest| rest.split_once(','))
+        .ok_or("its address has no data")?;
+    let declared = crate::resources::log_token(header.split(';').next().unwrap_or(""));
+    let base64 = header
+        .rsplit(';')
+        .next()
+        .is_some_and(|encoding| encoding.trim().eq_ignore_ascii_case("base64"));
+    if !base64 {
+        // A drawing is text, and is often written into the address as text.
+        let bytes = percent_decoded(payload);
+        return if is_drawing(&bytes) {
+            Ok(InlineData::Drawing(bytes))
+        } else {
+            Err(format!("{declared} data that is not Base64"))
+        };
+    }
+    let compact: Vec<u8> = payload
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&compact)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact))
+        .map_err(|_| format!("{declared} data whose Base64 is invalid"))?;
+    match crate::resources::sniff_mime(&bytes) {
+        Some(crate::icon::MIME) => crate::icon::to_png(&bytes)
+            .map(|png| InlineData::Picture("image/png", png))
+            .map_err(|why| format!("{declared} data that holds {why}")),
+        Some(mime) if mime.starts_with("image/") => Ok(InlineData::Picture(mime, bytes)),
+        Some(mime) => Err(format!("{declared} data that holds {mime}")),
+        None if is_drawing(&bytes) => Ok(InlineData::Drawing(bytes)),
+        None => Err(format!(
+            "{declared} data that was not recognized as a picture: {}",
+            crate::resources::describe_start(&bytes)
+        )),
+    }
+}
+
+/// Whether these bytes are an SVG drawing: text whose markup opens an `svg`
+/// element near its start.
+fn is_drawing(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(4096)];
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    head.trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with('<')
+        && head.contains("<svg")
+        && std::str::from_utf8(bytes).is_ok()
+}
+
+/// `%41` read as the byte it names; anything else is kept as it is.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let named = (byte == b'%')
+            .then(|| bytes.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match named {
+            Some(value) => {
+                decoded.push(value);
+                index += 3;
+            }
+            None => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    decoded
 }
 
 fn known_inline_or_block(name: &str) -> bool {
@@ -1234,6 +1827,29 @@ fn known_inline_or_block(name: &str) -> bool {
             | "a"
             | "span"
             | "font"
+            | "sup"
+            | "sub"
+            | "cite"
+            | "var"
+            | "samp"
+            | "kbd"
+            | "tt"
+            | "dfn"
+            | "q"
+            // An abbreviation's long form and an insertion's history have
+            // no place in Koru's text: the words themselves are kept.
+            | "abbr"
+            | "acronym"
+            | "ins"
+            | "caption"
+            // No size or direction in Koru's text: the words are kept as
+            // they are, and nothing is lost that a reader would look for.
+            | "small"
+            | "big"
+            | "bdo"
+            | "dl"
+            | "dt"
+            | "dd"
             | "center"
             | "en-media"
             | "table"
@@ -1364,6 +1980,8 @@ fn extension_for_mime(mime: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "image/x-icon" => "ico",
+        "image/svg+xml" => "svg",
         "application/pdf" => "pdf",
         "text/plain" => "txt",
         "text/html" => "html",
@@ -1375,10 +1993,18 @@ fn extension_for_mime(mime: &str) -> &'static str {
 fn mark_for(element: &EnmlElement) -> Option<Mark> {
     match element.name.as_str() {
         "strong" | "b" => Some(Mark::Bold),
-        "em" | "i" => Some(Mark::Italic),
+        "em" | "i" | "cite" | "var" | "dfn" => Some(Mark::Italic),
         "u" => Some(Mark::Underline),
         "s" | "strike" | "del" => Some(Mark::Strike),
-        "code" => Some(Mark::Code),
+        "code" | "samp" | "kbd" | "tt" => Some(Mark::Code),
+        _ => None,
+    }
+}
+
+fn script_for(element: &EnmlElement) -> Option<Script> {
+    match element.name.as_str() {
+        "sup" => Some(Script::Super),
+        "sub" => Some(Script::Sub),
         _ => None,
     }
 }
@@ -1421,6 +2047,91 @@ fn href_class(href: &str) -> HrefClass {
         "http" | "https" | "mailto" | "tel" | "evernote" => HrefClass::Allowed,
         "javascript" | "data" | "file" | "vbscript" => HrefClass::Unsafe,
         _ => HrefClass::Unsupported,
+    }
+}
+
+/// Compact human-readable details from an `<en-media>` tag whose resource was
+/// missing from the Evernote export (e.g. `image/png, 16×16, alt: "icon", hash: 8a3f9c12`).
+pub(super) fn media_detail(element: &EnmlElement) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(mime) = element
+        .attribute("type")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(crate::resources::log_token(mime));
+    }
+    let width = element
+        .attribute("width")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let height = element
+        .attribute("height")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(w), Some(h)) = (width, height) {
+        parts.push(format!("{w}×{h}"));
+    }
+    if let Some(label) = element
+        .attribute("alt")
+        .or_else(|| element.attribute("title"))
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+    {
+        let mut short: String = label.chars().take(60).collect();
+        if label.chars().count() > 60 {
+            short.push('…');
+        }
+        parts.push(format!("alt: \"{short}\""));
+    }
+    match element
+        .attribute("hash")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        Some(hash) => {
+            let short: String = hash.chars().take(8).collect();
+            parts.push(format!("hash: {short}"));
+        }
+        None => parts.push("no hash".to_owned()),
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+fn resource_detail(resource: &NoteResource) -> Option<String> {
+    let mut parts = Vec::new();
+    if !resource.mime.trim().is_empty() {
+        parts.push(crate::resources::log_token(&resource.mime));
+    }
+    if let (Some(w), Some(h)) = (resource.width, resource.height) {
+        parts.push(format!("{w}×{h}"));
+    }
+    if let Some(name) = resource
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("file: \"{name}\""));
+    }
+    if let Some(hash) = resource
+        .md5
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let short: String = hash.chars().take(8).collect();
+        parts.push(format!("hash: {short}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+pub(super) fn missing_placeholder(detail: Option<&str>) -> String {
+    match detail {
+        Some(detail) if !detail.is_empty() => {
+            format!("Attachment missing from Evernote export ({detail})")
+        }
+        _ => "Attachment missing from Evernote export".to_owned(),
     }
 }
 

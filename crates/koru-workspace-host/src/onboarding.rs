@@ -305,13 +305,6 @@ pub(super) enum WelcomeBillingInterval {
 }
 
 impl WelcomeBillingInterval {
-    pub(super) fn plan_code(self) -> &'static str {
-        match self {
-            Self::Monthly => "s1",
-            Self::Yearly => "y1",
-        }
-    }
-
     pub(super) fn ab_code(self) -> &'static str {
         match self {
             Self::Monthly => "monthly",
@@ -320,72 +313,32 @@ impl WelcomeBillingInterval {
     }
 }
 
-/// A/B variants for the Welcome modal's header title & subtitle.
+/// Active variant for the Welcome modal's header copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WelcomeHeaderVariant {
-    Speed,
-    Ownership,
     Purpose,
 }
 
 impl WelcomeHeaderVariant {
     pub(super) fn code(self) -> &'static str {
         match self {
-            Self::Speed => "speed",
-            Self::Ownership => "ownership",
             Self::Purpose => "purpose",
-        }
-    }
-
-    pub(super) fn title_key(self) -> koru_i18n::Key {
-        match self {
-            Self::Speed => koru_i18n::Key::WelcomeAbHeaderSpeedTitle,
-            Self::Ownership => koru_i18n::Key::WelcomeAbHeaderOwnershipTitle,
-            Self::Purpose => koru_i18n::Key::WelcomeModalTitle,
-        }
-    }
-
-    pub(super) fn lead_key(self) -> koru_i18n::Key {
-        match self {
-            Self::Speed => koru_i18n::Key::WelcomeAbHeaderSpeedLead,
-            Self::Ownership => koru_i18n::Key::WelcomeAbHeaderOwnershipLead,
-            Self::Purpose => koru_i18n::Key::WelcomeAbHeaderPurposeLead,
         }
     }
 }
 
-/// A/B variants for the Koru Cloud card's value-proposition copy.
+/// Active variant for the Koru Cloud card's value-proposition copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WelcomeCloudVariant {
     Sync,
-    Backup,
-    Founding,
 }
 
 impl WelcomeCloudVariant {
     pub(super) fn code(self) -> &'static str {
         match self {
             Self::Sync => "sync",
-            Self::Backup => "backup",
-            Self::Founding => "founding",
         }
     }
-
-    pub(super) fn body_key(self) -> koru_i18n::Key {
-        match self {
-            Self::Sync => koru_i18n::Key::WelcomeAbCloudSync,
-            Self::Backup => koru_i18n::Key::WelcomeAbCloudBackup,
-            Self::Founding => koru_i18n::Key::WelcomeAbCloudFounding,
-        }
-    }
-}
-
-fn random_ab_u64() -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    let state = std::collections::hash_map::RandomState::new();
-    let mut hasher = state.build_hasher();
-    hasher.write_u64(0x9e37_79b9_7f4a_7c15);
-    hasher.finish()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

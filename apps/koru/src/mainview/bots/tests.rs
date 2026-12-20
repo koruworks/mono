@@ -15,6 +15,35 @@ use crate::mainview::MainView;
 use crate::mainview::harness::*;
 use crate::mainview::tab::{Tab, TabView};
 
+#[test]
+fn assignment_pill_and_main_reference_focus_the_same_interactive_tab_and_preserve_source() {
+    let (mut view, mut w) = container();
+    let bot = scout();
+    let chat = ChatId::new();
+    view.explore.bots_mut().listed_for_test(vec![bot.clone()]);
+    assert!(view.open_bot_tab(bot.clone()));
+    let page = a_document(&mut w.ws, "Origin");
+    view.open_node(&w.ws, page);
+    let source = view.tabs().active_tab().id;
+    view.bot_labels_mut().learn_bot(chat, bot.id, "Scout");
+    assert!(view.open_assignment_thread(chat.as_uuid(), OpenWhere::SameTab));
+    assert!(
+        view.panes
+            .iter_groups()
+            .any(|(_, group)| group.iter_tabs().any(|tab| tab.id == source))
+    );
+    assert_eq!(on_chat(&view, bot.main_chat), ["bot"]);
+    let TabView::Bot(tab) = &view.tabs().active_tab().view else {
+        panic!("expected Bot tab")
+    };
+    assert_eq!(tab.chat_id(), chat);
+    assert!(tab.conversation().is_some());
+    assert!(view.open_bot_tab(bot.clone()));
+    assert!(view.open_bot_conversation(bot, chat));
+    assert_eq!(on_chat(&view, chat), ["bot"]);
+    assert_eq!(view.tabs().active_tab().view.chat_id(), Some(chat));
+}
+
 fn scout() -> RosterBot {
     RosterBot::from(crate::bots::tests::bot(
         koru_ai_core::bots::BotId::mint(),
@@ -306,17 +335,30 @@ fn a_bot_tabs_settings_are_published_and_answer_a_clients_press() {
     }
     let mut all = Vec::new();
     flatten(&v.semantics(ViewSlot::from_raw(1), Scope::Whole), &mut all);
-    let radios: Vec<&SemanticNode> = all.iter().filter(|n| n.role == Role::RadioButton).collect();
-    assert_eq!(radios.len(), 2, "exactly the two access choices");
+    assert!(!all.iter().any(|n| n.role == Role::RadioButton));
     assert!(
         all.iter().any(|n| n.role == Role::TextInput
             && n.label.as_deref()
                 == Some(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsName
+                    koru_i18n::Key::BotsSettingsName
                 ))),
         "the name field is published by its name"
     );
+    let access = all
+        .iter()
+        .find(|n| n.occurrence.part.name() == crate::bots::view::region::ACCESS.part)
+        .expect("Access tab")
+        .occurrence;
+    assert!(v.accessibility_action(&mut w.ws, access, Action::Click, None));
+    all.clear();
+    flatten(&v.semantics(ViewSlot::from_raw(1), Scope::Whole), &mut all);
+    assert!(
+        !all.iter()
+            .any(|n| n.occurrence.part.name() == crate::bots::view::region::NAME_FIELD.part)
+    );
+    let radios: Vec<&SemanticNode> = all.iter().filter(|n| n.role == Role::RadioButton).collect();
+    assert_eq!(radios.len(), 2, "exactly the two access choices");
     let broader = radios[1].occurrence;
     assert!(v.accessibility_action(&mut w.ws, broader, Action::Click, None));
     let TabView::Bot(view) = v.active_view() else {
@@ -540,11 +582,12 @@ fn a_restored_chat_tab_that_is_a_bots_comes_back_as_its_bot_tab() {
         }));
 }
 
-/// **Opened again from the roster, a Bot's tab on another of its
-/// conversations is brought forward** rather than a second tab opened on its
-/// main conversation.
+/// **Decision 1: non-main conversations stay in their own closable tabs** —
+/// opening a Bot from the roster opens its main tab alongside any side
+/// conversation tab, and opening a non-main conversation opens a separate tab
+/// without moving the Bot's main tab off `main_chat`.
 #[test]
-fn the_roster_brings_forward_the_bots_tab_on_another_conversation() {
+fn the_roster_opens_the_bots_main_tab_alongside_a_conversation_tab() {
     let (mut v, mut w) = container();
     let bot = scout();
     let other = ChatId::new();
@@ -554,8 +597,26 @@ fn the_roster_brings_forward_the_bots_tab_on_another_conversation() {
     let page = a_document(&mut w.ws, "Elsewhere");
     v.open_node(&w.ws, page);
     assert!(v.open_bot_tab(bot.clone()));
-    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(other));
-    assert!(on_chat(&v, bot.main_chat).is_empty(), "no second tab");
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(bot.main_chat));
+    assert_eq!(on_chat(&v, bot.main_chat), ["bot"]);
+    assert_eq!(on_chat(&v, other), ["bot"], "side tab stays open");
+
+    // Opening a brand-new non-main conversation leaves the main tab untouched.
+    let second = ChatId::new();
+    assert!(v.open_bot_conversation(bot.clone(), second));
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(second));
+    assert_eq!(
+        on_chat(&v, bot.main_chat),
+        ["bot"],
+        "main tab kept its chat"
+    );
+    assert_eq!(on_chat(&v, second), ["bot"]);
+
+    // Opening that conversation again focuses its tab instead of duplicating.
+    assert!(v.open_bot_tab(bot.clone()));
+    assert!(v.open_bot_conversation(bot.clone(), second));
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(second));
+    assert_eq!(on_chat(&v, second), ["bot"]);
 }
 
 /// **A Bot's conversation follows agents, not the Koru AI switch**
@@ -748,32 +809,19 @@ fn with_koru_ai_off_an_unanswered_link_is_kept_and_asked_again_on_activation() {
     );
 }
 
-/// **Create a bot opens one create tab**, found by no conversation, and
-/// brought forward rather than doubled while nothing was sent from it; it is
-/// **not saved with the session**, so it never comes back as a half-filled
-/// form with identities that may no longer be live — a creation that was
-/// sent comes back as the roster's unfinished row instead.
+/// **Create a bot opens the New bot modal**, not a create tab, and is **not
+/// saved with the session**, so an unsent draft never comes back as a
+/// half-filled tab — a creation that was sent comes back as the roster's
+/// unfinished row instead.
 #[test]
-fn create_a_bot_opens_one_form_found_by_no_conversation_and_not_saved() {
+fn create_a_bot_opens_one_modal_and_is_not_saved() {
     let (mut v, _w) = on_document();
     let before = v.tabs().len();
-    assert!(v.open_bot_create_tab());
-    assert_eq!(v.tabs().len(), before + 1);
-    let TabView::Bot(view) = &v.tabs().active_tab().view else {
-        panic!("a Bot tab in front");
-    };
-    assert!(view.is_creating());
-    assert_eq!(
-        v.tabs().active_tab().view.chat_id(),
-        None,
-        "no conversation"
-    );
-    assert_eq!(
-        v.tabs().active_tab().label,
-        koru_i18n::t(crate::format::lang(), koru_i18n::Key::BotsNewBot)
-    );
-    assert!(v.open_bot_create_tab(), "asked again");
-    assert_eq!(v.tabs().len(), before + 1, "the same form, brought forward");
+    assert!(v.open_new_bot_dialog());
+    assert!(v.new_bot_open());
+    assert_eq!(v.tabs().len(), before, "no create tab is pushed");
+    assert!(v.open_new_bot_dialog(), "asked again");
+    assert_eq!(v.tabs().len(), before, "still the same modal, no tab");
     let mut settings = Settings::default();
     v.capture_session(&mut settings);
     assert!(
@@ -1259,6 +1307,14 @@ fn roster_rows_scrolled_out_of_view_are_published_inside_the_list() {
     });
 }
 
+fn choose_bot(v: &mut MainView, bot: uuid::Uuid) {
+    let bot = crate::search::Choice::Bot {
+        bot,
+        workspace: None,
+    };
+    v.choose(bot, koru_search_ui::Disposition::CurrentWindow);
+}
+
 /// **A Bot chosen in search closes the search** (Steven, 2026-11-29:
 /// "close the search when I press enter"): its tab opens and the search is
 /// put away, kept for the next time as it is after a document or a list.
@@ -1270,11 +1326,7 @@ fn a_bot_chosen_in_search_opens_its_tab_and_closes_the_search() {
     v.explore.bots_mut().listed_for_test(vec![scout.clone()]);
     assert!(v.open_search());
 
-    v.search
-        .as_mut()
-        .expect("search is open")
-        .choose_bot_for_test(scout.id.as_uuid());
-    v.service_search_outputs();
+    choose_bot(&mut v, scout.id.as_uuid());
 
     assert!(
         matches!(&v.tabs().active_tab().view, TabView::Bot(view) if view.bot() == Some(scout.id)),
@@ -1285,11 +1337,7 @@ fn a_bot_chosen_in_search_opens_its_tab_and_closes_the_search() {
 
     // A Bot that has gone since the row was listed.
     assert!(v.open_search());
-    v.search
-        .as_mut()
-        .expect("search is open")
-        .choose_bot_for_test(uuid::Uuid::new_v4());
-    v.service_search_outputs();
+    choose_bot(&mut v, uuid::Uuid::new_v4());
     assert!(v.search.is_some(), "nothing opened, so nothing closed");
 }
 

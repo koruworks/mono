@@ -40,6 +40,17 @@ const CHIP_GAP: f32 = 6.0;
 /// these the column's, and the clamp is applied here alone.
 pub(crate) const SIDEBAR_MIN_W: f32 = koru_draw::theme::SIDEBAR_MIN_W + koru_draw::theme::RAIL_W;
 pub(crate) const SIDEBAR_MAX_W: f32 = koru_draw::theme::SIDEBAR_MAX_W + koru_draw::theme::RAIL_W;
+/// Width of the Bots compact avatar-rail pane alone (`52px` tile + `8px` side
+/// padding on each side). Only available when `NavigatorMode::Bots` is active.
+pub(crate) const BOTS_RAIL_PANE_W: f32 = 68.0;
+/// Total sidebar column width (app rail + Bots avatar rail) in rail mode.
+pub(crate) const BOTS_RAIL_W: f32 = BOTS_RAIL_PANE_W + koru_draw::theme::RAIL_W;
+/// Dragging the Bots pane narrower than this snaps it into avatar-rail mode.
+pub(crate) const BOTS_RAIL_SNAP_W: f32 = 300.0;
+/// Dragging out of the Bots avatar rail past this threshold jumps back to full
+/// sidebar width (`SIDEBAR_MIN_W`), avoiding dead drag distance while preventing
+/// oscillation during a single drag.
+pub(crate) const BOTS_RAIL_EXPAND_W: f32 = BOTS_RAIL_W + 48.0;
 pub(super) const AI_MIN_W: f32 = 400.0;
 pub(super) const AI_MAX_W: f32 = 900.0;
 
@@ -59,7 +70,7 @@ const GRIP: f32 = 8.0;
 ///
 /// Every other tab's place *is* a file, and that is the manifest path
 /// underneath [`MainView::reveal_tab_in_explore`].
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ColumnPlace {
     /// The queue or list a Tasks page is showing, as the rail names it.
     Task(crate::panes::explore::rail::RailTarget),
@@ -70,6 +81,14 @@ pub(super) enum ColumnPlace {
     /// An AI chat, in the Chats view (AGENTUX I5): `Ctrl+Shift+E` in a chat
     /// tab shows the list with that chat selected and the keyboard on it.
     Chat(koru_ai_ui::ChatId),
+    /// A terminal session or project chat connected to a Koru Code project:
+    /// `Ctrl+Shift+E` switches to the Code view, expands the project/worktree,
+    /// and selects the row in the Code tree.
+    CodeItem {
+        project: koru_session_protocol::ProjectId,
+        worktree_path: Option<String>,
+        session: Option<koru_session_protocol::SessionId>,
+    },
     /// A Bot, in the Bots roster: `Ctrl+Shift+E` in a Bot tab shows the
     /// roster with that Bot selected and the keyboard on it — not the
     /// Chats view its conversation would otherwise name (2026-11-25).
@@ -96,15 +115,54 @@ impl ColumnPlace {
 }
 
 impl MainView {
+    /// Whether the sidebar is currently snapped into Bots compact avatar-rail
+    /// mode (live — reflects an in-progress drag as well as settled state).
+    pub(super) fn bots_rail_active(&self) -> bool {
+        self.bots_rail && self.explore.showing_bots()
+    }
+
+    /// Live drawn width of the open sidebar column (Bots avatar rail when
+    /// active, otherwise the user's full sidebar width).
+    pub(super) fn sidebar_full_width(&self) -> f32 {
+        if self.bots_rail_active() {
+            BOTS_RAIL_W
+        } else {
+            self.sidebar.full()
+        }
+    }
+
+    /// Committed layout width of the sidebar column (0 when shut).
+    fn sidebar_layout_width(&self) -> f32 {
+        if !self.sidebar.is_open() {
+            0.0
+        } else if self.bots_rail_committed && self.explore.showing_bots() {
+            BOTS_RAIL_W
+        } else {
+            self.sidebar.layout_width()
+        }
+    }
+
+    /// Reflow once if switching between Bots and another navigator mode changed
+    /// the effective sidebar width (Bots avatar rail vs full sidebar).
+    pub(super) fn sync_sidebar_mode_width(&mut self) -> bool {
+        let want = self.sidebar_layout_width();
+        if (self.sidebar_layout_w - want).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.relayout();
+        true
+    }
+
     /// Re-cut the window.
     ///
     /// Uses the panels' **layout** widths, which are final the instant a column
     /// is toggled — so the content reflows once per toggle rather than once per
     /// animation frame. The sliding is entirely in where a column is *drawn*.
     pub(super) fn resolve_regions(&mut self) {
-        let sidebar_w = self.sidebar.layout_width();
+        let sidebar_w = self.sidebar_layout_width();
+        self.sidebar_layout_w = sidebar_w;
         self.explore.set_floating(!self.sidebar.is_open());
-        let ai_w = self.ai_panel.layout_width();
+        let ai_w = self.ai_panel.layout_width().min(self.viewport.0.max(0.0));
         self.regions = regions::solve(
             self.viewport.0,
             self.viewport.1,
@@ -144,8 +202,8 @@ impl MainView {
             super::reminder_bell(),
             self.leading(),
         );
-        let taken = self.offline_chip().map(|chip| chip.x);
-        match taken {
+        let taken = self.dock_rect().or_else(|| self.offline_chip());
+        match taken.map(|at| at.x) {
             Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
             None => full,
         }
@@ -301,6 +359,7 @@ impl MainView {
     pub(super) fn set_ai_width(&mut self, w: f32) -> bool {
         let moved = self.ai_panel.set_full(w.clamp(AI_MIN_W, AI_MAX_W));
         if moved {
+            self.assignment_slot.resized();
             self.resolve_regions();
         }
         moved
@@ -319,7 +378,34 @@ impl MainView {
     /// **Chrome geometry only.** The content keeps the width it was laid out
     /// against until [`commit_sidebar_width`](Self::commit_sidebar_width), which
     /// is what stops a drag paying `reflow` per mouse-move.
+    ///
+    /// In **Bots** mode only, dragging below [`BOTS_RAIL_SNAP_W`] (300 px)
+    /// snaps to the compact avatar rail ([`BOTS_RAIL_W`]), and dragging back
+    /// out jumps straight to [`SIDEBAR_MIN_W`] without disturbing the saved
+    /// full sidebar width used by other views.
     pub(super) fn set_sidebar_width(&mut self, w: f32) -> bool {
+        if self.explore.showing_bots() {
+            let threshold = if self.sidebar_drag.is_some() && self.sidebar_drag_from_bots_rail {
+                BOTS_RAIL_EXPAND_W
+            } else {
+                BOTS_RAIL_SNAP_W
+            };
+            if w < threshold {
+                let moved = !self.bots_rail;
+                self.bots_rail = true;
+                if moved {
+                    self.resolve_regions();
+                }
+                return moved;
+            }
+            let rail_changed = std::mem::replace(&mut self.bots_rail, false);
+            let width_moved = self.sidebar.set_full(w.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W));
+            if rail_changed || width_moved {
+                self.resolve_regions();
+                return true;
+            }
+            return false;
+        }
         let moved = self.sidebar.set_full(w.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W));
         if moved {
             self.resolve_regions();
@@ -329,7 +415,10 @@ impl MainView {
 
     /// Let the content catch up, on release. One reflow for the whole drag.
     pub(super) fn commit_sidebar_width(&mut self) -> bool {
-        if !self.sidebar.commit_width() {
+        let width_moved = self.sidebar.commit_width();
+        let rail_moved = self.bots_rail_committed != self.bots_rail;
+        self.bots_rail_committed = self.bots_rail;
+        if !width_moved && !rail_moved {
             return false;
         }
         self.relayout();
@@ -351,12 +440,13 @@ impl MainView {
         if self.sidebar_drag.is_none() && !self.sidebar.animating() {
             return r;
         }
-        Rect::new(
-            0.0,
-            r.y,
-            (self.sidebar.drawn_width() - self.sidebar.slide_offset()).max(0.0),
-            r.h,
-        )
+        let drawn = if self.sidebar.drawn_width() > 0.0 {
+            self.sidebar_full_width()
+        } else {
+            0.0
+        };
+        let slide = (1.0 - self.sidebar.progress()) * drawn;
+        Rect::new(0.0, r.y, (drawn - slide).max(0.0), r.h)
     }
 
     /// The AI pane occupies the same right-hand slot as Context. The two are
@@ -364,7 +454,10 @@ impl MainView {
     /// left edge.
     pub(super) fn ai_rect(&self) -> Rect {
         let r = self.regions.context;
-        let w = self.ai_panel.drawn_width();
+        let w = self
+            .ai_panel
+            .drawn_width()
+            .min(self.regions.edge.x.max(0.0));
         Rect::new(
             self.regions.edge.x - w + self.ai_panel.slide_offset(),
             r.y,
@@ -428,7 +521,7 @@ impl MainView {
         Rect::new(
             x,
             y,
-            (self.sidebar.full() - theme::RAIL_W).min((self.viewport.0 - x - gap).max(0.0)),
+            (self.sidebar_full_width() - theme::RAIL_W).min((self.viewport.0 - x - gap).max(0.0)),
             (self.viewport.1 - y - gap).max(0.0),
         )
     }
@@ -472,12 +565,14 @@ impl MainView {
                     Mode::Library => self.explore.show_library(),
                     Mode::Tasks => self.explore.show_tasks(),
                     Mode::Chats => self.explore.show_chats(),
-                    Mode::Agents => self.explore.show_agents(),
+                    Mode::Code => self.explore.show_agents(),
                     Mode::Artifacts => self.explore.show_artifacts(),
                     Mode::Canvases => self.explore.show_canvases(),
                     Mode::Socials => self.explore.show_socials(),
                     Mode::Bots => self.explore.show_bots(),
                 }
+                self.reveal_bots_empty();
+                self.sync_code_visibility();
                 self.explore_stale = true;
             }
             self.open_explore_preview();
@@ -610,6 +705,26 @@ impl MainView {
         )
     }
 
+    /// Only the open, unclaimed column gets a message. The AI pane shares
+    /// its slot, and a document or Bot owns its own section empty states.
+    pub(super) fn empty_context_rect(&self) -> Option<Rect> {
+        let slot = self.regions.context;
+        if !self.context.is_open()
+            || self.ai_panel.is_open()
+            || slot.w <= 0.0
+            || self.context_has_sections()
+        {
+            return None;
+        }
+        // In a cramped window the layout may have given some of the
+        // requested width back to the tab. Keep the notice in its slot.
+        Some(if slot.w < self.context.layout_width() {
+            slot
+        } else {
+            self.context_rect()
+        })
+    }
+
     /// Lay every visible group's active tab out at its view rect.
     pub(super) fn size_visible_groups(&mut self) {
         let content = self.content();
@@ -734,10 +849,10 @@ impl MainView {
             // that is the whole gesture.** There is nothing left for the
             // fall-through to do, and two ways it would do harm: `focus_tree`
             // focuses the *document* tree, which is not what is on screen in
-            // any of these four modes; and the reveal has already put the
+            // any of these modes; and the reveal has already put the
             // keyboard in the column, so the fall-through would find it
             // focused and toggle the pane shut on the press that opened it.
-            if ColumnPlace::of(&self.tabs().active_tab().view).is_some() {
+            if self.column_place(&self.tabs().active_tab().view).is_some() {
                 return self.reveal_tab_in_explore(self.tabs().active());
             }
             let _ = self.reveal_tab_in_explore(self.tabs().active());
@@ -749,6 +864,19 @@ impl MainView {
             return true;
         }
         self.toggle_sidebar()
+    }
+
+    /// Resolve a tab's non-document place in the explore column, preferring
+    /// Koru Code for sessions and chats connected to a project.
+    fn column_place(&self, view: &TabView) -> Option<ColumnPlace> {
+        if let Some((project, worktree_path, session)) = self.code_place_of_tab(view) {
+            return Some(ColumnPlace::CodeItem {
+                project,
+                worktree_path,
+                session,
+            });
+        }
+        ColumnPlace::of(view)
     }
 
     /// Switch to the tab's home workspace (if needed), open Explore, and scroll
@@ -765,8 +893,8 @@ impl MainView {
         // — and refusing them was the whole behaviour this replaced: the one
         // shortcut for *show me where this tab lives in the column* did
         // nothing on exactly the tabs whose place is not a file. See
-        // [`ColumnPlace`] for the four of them and why they are one thing.
-        if let Some(place) = ColumnPlace::of(&tab.view) {
+        // [`ColumnPlace`] for the cases and why they are one thing.
+        if let Some(place) = self.column_place(&tab.view) {
             return self.reveal_in_column(place);
         }
         let Some(document) = tab.document else {
@@ -822,18 +950,28 @@ impl MainView {
     /// — and the keyboard then lands on the column's first row rather than
     /// nowhere, so the pane still answers the arrows.
     pub(super) fn reveal_in_column(&mut self, place: ColumnPlace) -> bool {
-        match place {
+        match &place {
             ColumnPlace::Task(target) => {
                 self.explore.show_tasks();
-                self.explore.rail_mut().set_selected(Some(target));
+                self.explore.rail_mut().set_selected(Some(*target));
             }
             ColumnPlace::Run(run) => {
                 // The Agents row's node id is the run's own uuid — the same
                 // one `rebuild_agent_rows` mints.
                 let node = koru_core::NodeId::from_uuid(run.as_uuid());
                 self.explore.show_agents();
+                self.sync_code_visibility();
                 self.explore.set_selected(Some(node));
                 self.explore.reveal(node);
+            }
+            ColumnPlace::CodeItem {
+                project,
+                worktree_path,
+                session,
+            } => {
+                self.explore
+                    .reveal_code_item(*project, worktree_path.as_deref(), *session);
+                self.sync_code_visibility();
             }
             // The artifacts column and the Chats view select *and* scroll in
             // one call, which is why that happens after the re-cut rather
@@ -865,7 +1003,10 @@ impl MainView {
             }
             // The rail owns its own rows, so `focus_tree` is a no-op on a Tasks
             // column and the selection above is the whole of it.
-            ColumnPlace::Task(_) | ColumnPlace::Run(_) | ColumnPlace::Bot(None) => false,
+            ColumnPlace::Task(_)
+            | ColumnPlace::Run(_)
+            | ColumnPlace::Bot(None)
+            | ColumnPlace::CodeItem { .. } => false,
         };
         if !landed {
             self.explore.focus_tree(self.explore_area());
@@ -1018,12 +1159,25 @@ impl MainView {
     }
 
     pub(super) fn toggle_context(&mut self) -> bool {
+        if self.active_tab_has_code_files_pane() {
+            self.code.files_pane_open = !self.code.files_pane_open;
+            if self.code.files_pane_open {
+                self.context.set_immediately(false);
+                self.ai_panel.set_immediately(false);
+                self.ai_focused = false;
+            }
+            self.sync_code_surfaces();
+            self.relayout();
+            return true;
+        }
         let now = Instant::now();
         let opening = !self.context.is_open();
         if opening && !self.context_has_sections() {
             return false;
         }
         if opening {
+            self.close_assignment_pane();
+            self.context.set_immediately(false);
             self.ai_panel.set_immediately(false);
             self.ai_focused = false;
         }
@@ -1038,6 +1192,9 @@ impl MainView {
     }
 
     pub(super) fn toggle_ai(&mut self) -> bool {
+        if self.close_assignment_pane() {
+            return true;
+        }
         // The one door the pane opens by; a build that hides Koru AI has no
         // pane to open (koru-features).
         if !koru_features::ai() {
@@ -1063,7 +1220,7 @@ impl MainView {
 
     /// Open Koru AI as a new main tab, leaving the right-hand pane alone.
     ///
-    /// Used by the caption `+` menu's *Chats ▸ New* row. The tab starts a
+    /// Used by the Launcher's *Chat* tile. The tab starts a
     /// fresh empty chat and attaches workspace context when it is drawn.
     pub(super) fn open_ai_chat_tab(&mut self) -> bool {
         if !koru_features::ai() {
@@ -1110,7 +1267,7 @@ impl MainView {
 
     /// Focus the existing Socials surface or open it in this tab group.
     ///
-    /// **The one door a Socials tab opens by** — the `+` row, Explore's
+    /// **The one door a Socials tab opens by** — the Launcher, Explore's
     /// Socials mode and its chord, *New social post* — so `ENABLE_SOCIALS`
     /// is answered here once (koru-features). The Agent's publisher is not
     /// a door and runs either way (ADR-450).
@@ -1322,8 +1479,8 @@ impl MainView {
             super::reminder_bell(),
             self.leading(),
         );
-        let taken = self.offline_chip().map(|chip| chip.x);
-        match taken {
+        let taken = self.dock_rect().or_else(|| self.offline_chip());
+        match taken.map(|at| at.x) {
             Some(x) => Rect::new(full.x, full.y, (x - CHIP_GAP - full.x).max(0.0), full.h),
             None => full,
         }

@@ -93,15 +93,12 @@ fn the_panes_microphone_records_into_its_composer() {
     assert!(v.listening.is_none(), "and no floating chip");
     assert!(v.dictation_deadline().is_none(), "nor its meter's clock");
     frame(&mut v, &w);
-    let (cancel, stop) = v
+    let pill = v
         .ai_chat
-        .dictation_buttons_for_host_test()
-        .expect("✕ and ■ in the footer");
-    let (cx, cy) = centre(cancel);
-    assert!(View::dictation_cancel_hit(&v, cx, cy), "✕ cancels");
-    assert!(!View::dictation_hit(&v, cx, cy));
-    let (sx, sy) = centre(stop);
-    assert!(View::dictation_hit(&v, sx, sy), "■ stops");
+        .dictation_pill_for_host_test()
+        .expect("inline recording pill beside send");
+    let (sx, sy) = centre(pill);
+    assert!(View::dictation_hit(&v, sx, sy), "pill stops");
     assert!(!View::dictation_cancel_hit(&v, sx, sy));
 
     say(&mut controller, |session, generation| Event::Partial {
@@ -272,16 +269,8 @@ fn the_panes_microphone_chooser_keeps_the_voice_preference() {
     v.ai_chat.offer_microphone_choice(true);
     frame(&mut v, &w);
     let (x, y) = centre(v.ai_chat.microphone_for_host_test().unwrap());
-    v.ai_chat.mouse_move(x, y);
-    let chevron = v
-        .ai_chat
-        .microphone_chooser_for_host_test()
-        .expect("the chevron shows on the microphone");
-    let (x, y) = centre(chevron);
-    v.ai_chat.mouse_move(x, y);
     v.pane_requests.clear();
-    assert!(View::mouse_down(&mut v, &mut w.ws, x, y, false));
-    View::mouse_up(&mut v, &mut w.ws);
+    assert!(View::context_menu(&mut v, &mut w.ws, x, y));
     assert!(v.ai_chat.microphone_panel_open());
     assert!(
         v.pane_requests
@@ -322,18 +311,11 @@ fn the_panes_microphone_chooser_keeps_the_voice_preference() {
     );
 }
 
-/// Open the pane's microphone panel the way a person does.
+/// Open the pane's microphone panel the way a person does: right-click the
+/// microphone button.
 fn open_microphone_panel(v: &mut MainView, w: &mut koru_workspace::Workspace) {
     let (x, y) = centre(v.ai_chat.microphone_for_host_test().unwrap());
-    v.ai_chat.mouse_move(x, y);
-    let chevron = v
-        .ai_chat
-        .microphone_chooser_for_host_test()
-        .expect("the chevron shows on the microphone");
-    let (x, y) = centre(chevron);
-    v.ai_chat.mouse_move(x, y);
-    assert!(View::mouse_down(v, &mut w.ws, x, y, false));
-    View::mouse_up(v, &mut w.ws);
+    assert!(View::context_menu(v, &mut w.ws, x, y));
     assert!(v.ai_chat.microphone_panel_open());
 }
 
@@ -423,23 +405,20 @@ fn a_chat_tabs_panel_wants_the_meter_while_it_shows() {
     frame(&mut v, &w);
     assert!(!View::voice_meter_wanted(&v));
     let origin = v.focused_view_rect();
-    let chevron = match &mut v.tabs_mut().active_mut().view {
-        crate::mainview::tab::TabView::AiChat(view) => {
-            let surface = view.dictation_surface_mut();
-            let (x, y) = centre(surface.microphone_for_host_test().unwrap());
-            surface.mouse_move(x, y);
-            surface
-                .microphone_chooser_for_host_test()
-                .expect("the chevron shows on the tab's microphone")
-        }
+    let mic = match &mut v.tabs_mut().active_mut().view {
+        crate::mainview::tab::TabView::AiChat(view) => view
+            .dictation_surface_mut()
+            .microphone_for_host_test()
+            .expect("the tab's microphone"),
         _ => panic!("a chat tab"),
     };
-    let (x, y) = centre(chevron);
-    if let crate::mainview::tab::TabView::AiChat(view) = &mut v.tabs_mut().active_mut().view {
-        view.dictation_surface_mut().mouse_move(x, y);
-    }
-    View::mouse_down(&mut v, &mut w.ws, x + origin.x, y + origin.y, false);
-    View::mouse_up(&mut v, &mut w.ws);
+    let (x, y) = centre(mic);
+    assert!(View::context_menu(
+        &mut v,
+        &mut w.ws,
+        x + origin.x,
+        y + origin.y
+    ));
     assert!(View::voice_meter_wanted(&v), "the tab's panel is open");
     assert!(View::voice_meter_level(&mut v, 3), "its bar moved");
 }

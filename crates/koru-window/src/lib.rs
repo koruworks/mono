@@ -78,7 +78,7 @@ pub mod hairline;
 pub mod input;
 pub mod key_quarantine;
 pub mod multi;
-mod non_activating;
+pub mod non_activating;
 /// A scene rendered to pixels with no window: the read-back recipe the
 /// tests carried in four copies, as the one the product saves a PNG with.
 pub mod offscreen;
@@ -122,6 +122,7 @@ pub use renderer::{
     RendererBackend, build_renderer, configured_backends, context_with, default_backends,
 };
 pub use request::{RecordingRequest, WindowRequest};
+pub use reveal::{is_session_away, is_window_occluded};
 pub use search_geometry::SearchGeometry;
 pub use window_geometry::{
     WindowRowWriter, local_state_dir, read_window_row, search_state_path, user_preferences_path,

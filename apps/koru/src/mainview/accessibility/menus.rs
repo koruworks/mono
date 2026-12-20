@@ -93,18 +93,16 @@ impl MainView {
         {
             return node;
         }
-        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
-            && let Some(node) = self.local_search_semantics(cx)
-        {
-            return node;
-        }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
             && let Some(node) = self.directory_modal_semantics(cx)
         {
             return node;
         }
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
-            && let Some(node) = self.routine_creation_semantics(cx)
+            && let Some(node) = self
+                .assignment_semantics(cx)
+                .or_else(|| self.artifact_semantics(cx, true))
+                .or_else(|| self.routine_creation_semantics(cx))
         {
             return node;
         }
@@ -158,9 +156,9 @@ impl MainView {
         {
             return node;
         }
-        // The launcher, the same way: a menu of its tiles.
-        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Launcher)
-            && let Some(node) = self.launcher_semantics(cx)
+        // The search panel: its box, its tiles and its rows.
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
+            && let Some(node) = self.search_panel_semantics(cx, blocker_part(blockers))
         {
             return node;
         }
@@ -228,7 +226,10 @@ impl MainView {
     /// drawn from — rather than a second idea of focus.
     pub(super) fn blocker_focus(&self, cx: &Shell, blockers: Blockers) -> Occurrence {
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
-            && let Some(node) = self.routine_creation_focus(cx)
+            && let Some(node) = self
+                .assignment_focus(cx)
+                .or_else(|| self.artifact_focus(cx, true))
+                .or_else(|| self.routine_creation_focus(cx))
         {
             return node;
         }
@@ -241,11 +242,6 @@ impl MainView {
             && let Some(target) = self.directory_name_focus(cx)
         {
             return target;
-        }
-        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
-            && let Some(focus) = self.local_search_focus(cx)
-        {
-            return focus;
         }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
             && let Some(focus) = self.directory_modal_focus(cx)
@@ -265,8 +261,8 @@ impl MainView {
         {
             return occurrence;
         }
-        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Launcher)
-            && let Some(occurrence) = self.launcher_focus(cx)
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
+            && let Some(occurrence) = self.search_panel_focus(cx)
         {
             return occurrence;
         }
@@ -391,15 +387,23 @@ impl MainView {
             .enumerate()
             .filter(|(_, action)| action.selectable())
             .map(|(i, action)| {
-                let node = SemanticNode::new(
+                let checked = action.checked();
+                let mut node = SemanticNode::new(
                     cx.instance(MENU, menu.row_instance(i), ITEM),
-                    Role::MenuItem,
+                    if checked.is_some() {
+                        Role::MenuItemCheckBox
+                    } else {
+                        Role::MenuItem
+                    },
                 )
                 .with_label(action.label().to_string())
                 .with_bounds(menu.item_rect(cx.viewport, i))
                 .with_actions([Action::Click, Action::Focus])
                 .disabled(!enabled.get(i).copied().unwrap_or(true))
                 .with_position(index);
+                if let Some(on) = checked {
+                    node = node.with_toggled(on);
+                }
                 index += 1;
                 node
             })
@@ -550,7 +554,6 @@ fn modal_keyword(kind: koru_workspace_host::routing::ModalKind) -> &'static str 
         K::NewBot => "new-bot",
         K::ContextMenu => "menu",
         K::PlaceChooser => "place-chooser",
-        K::Launcher => "launcher",
         K::MediaViewer => "media-viewer",
         K::BotWork => "bot-work",
     }
@@ -582,15 +585,13 @@ pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
     if view.directory_name_target(target) {
         return true;
     }
-    if view.blockers() == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
-        && view.local_search_target(target)
-    {
-        return true;
-    }
     if view.directory_ui.modal() {
         return view.directory_modal_target(target);
     }
-    if view.routine_creation_is_target(target) {
+    if view.assignment_is_target(target)
+        || view.routine_creation_is_target(target)
+        || view.artifact_is_target(target)
+    {
         return true;
     }
     if confirm_answer_of(view, target).is_some() {
@@ -604,7 +605,12 @@ pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
     if let Some(id) = instance_of(target, MENU) {
         return view.menu_row_at(id).is_some() || view.names_a_live_menu(id);
     }
-    if super::place_chooser::is_target(view, target) || super::launcher::is_target(view, target) {
+    if super::place_chooser::is_target(view, target) {
+        return true;
+    }
+    if view.blockers() == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Search)
+        && view.launcher_is_target(target)
+    {
         return true;
     }
     // The New bot dialog's own controls, while it is what stands.

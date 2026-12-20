@@ -224,10 +224,27 @@ impl Leaf {
 
     /// Whether the document's own menu — a right-click's, the page menu — is
     /// open.
-    #[cfg(test)]
     pub fn menu_open(&self) -> bool {
         let Self::Document(d) = self;
         d.menu_open()
+    }
+
+    pub fn assignment_flyout(&mut self, ws: &WorkspaceDoc) -> Option<(Rect, Rect)> {
+        let Self::Document(d) = self;
+        d.assignment_flyout(ws)
+    }
+
+    pub fn finish_assignment_flyout(&mut self) {
+        let Self::Document(d) = self;
+        d.finish_assignment_flyout();
+    }
+
+    pub fn request_keyboard_bot_assignment(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<(NodeId, String, bool, Option<Rect>)> {
+        let Self::Document(d) = self;
+        d.request_keyboard_bot_assignment(ws)
     }
 
     /// Draw the document's own open menu, for a host that embeds the leaf
@@ -533,10 +550,6 @@ impl Leaf {
         Editing::take_reminder_request(self)
     }
 
-    pub fn take_delegate_request(&mut self) -> Option<koru_editor::DelegateRequest> {
-        Editing::take_delegate_request(self)
-    }
-
     pub fn reminder_submitted(
         &mut self,
         ws: &mut WorkspaceDoc,
@@ -780,6 +793,26 @@ impl Editing for Leaf {
             Self::Document(d) => d.view_mut(),
         }
     }
+
+    fn set_entity_titles(
+        &mut self,
+        titles: &std::collections::HashMap<String, String>,
+        trashed: &std::collections::HashSet<String>,
+        live: &std::collections::HashSet<String>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => d.set_entity_titles(titles, trashed, live),
+        }
+    }
+
+    fn set_schedule_pills(
+        &mut self,
+        schedules: &std::collections::HashMap<String, (String, bool)>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => d.set_schedule_pills(schedules),
+        }
+    }
 }
 
 impl View for Leaf {
@@ -879,6 +912,12 @@ impl View for Leaf {
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
         match self {
             Self::Document(d) => View::maintenance_deadline(d),
+        }
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        match self {
+            Self::Document(d) => View::maintenance_clock(d),
         }
     }
 
@@ -1031,6 +1070,32 @@ impl View for Leaf {
     fn take_wants_copy_image(&mut self) -> Option<String> {
         match self {
             Self::Document(d) => View::take_wants_copy_image(d),
+        }
+    }
+
+    fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        match self {
+            Self::Document(d) => View::take_wants_open_image(d, ws),
+        }
+    }
+
+    fn show_document_image(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => View::show_document_image(d, node, title, image),
+        }
+    }
+
+    fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        match self {
+            Self::Document(d) => View::take_wants_save_image_as(d),
         }
     }
 
@@ -1215,6 +1280,8 @@ impl View for Leaf {
 pub(crate) mod tests {
     use super::*;
     use koru_core::WorkspaceId;
+
+    mod find;
 
     fn ch(value: &str) -> Key {
         Key::Character(value.into())

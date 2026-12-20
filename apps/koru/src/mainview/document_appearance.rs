@@ -2,6 +2,21 @@
 
 //! Navigator decorations from the existing attribute index. Reads run on a
 //! worker, never open document snapshots, and stop while Documents is hidden.
+//!
+//! **Asked when something changed, not on a clock.** A colour or a priority
+//! is an attribute, and the Store already says when a workspace's attributed
+//! nodes moved (`projection.tasks.changed`, whoever made the change: this
+//! window, another one, a sync, an agent). So the reader asks when the
+//! workspace is first shown, when Documents comes into view, after an edit
+//! in this window, and when the Store says so. An idle window asks nothing.
+//!
+//! The Store speaks on every change, typing in a document included, so its
+//! word is waited out: one question once the changes have been quiet for a
+//! second, and one every ten seconds while they do not stop.
+//!
+//! Two timers remain, and neither runs in the ordinary case: a retry while
+//! the Store says its index is still being built or cannot be reached, and a
+//! slow one for a Store whose events cannot be heard at all.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
@@ -14,7 +29,17 @@ use koru_store_wire::attributes::{AttributeQuery, AttributeRow};
 use crate::panes::explore::DocumentAppearance;
 
 type Appearances = HashMap<NodeId, DocumentAppearance>;
-const REFRESH: Duration = Duration::from_secs(10);
+/// Without the Store's events there is no trigger from outside this window;
+/// a slow clock is what is left.
+const UNHEARD_REFRESH: Duration = Duration::from_secs(60);
+/// The first wait after an answer that was not one; doubled up to the ceiling.
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_CEILING: Duration = Duration::from_secs(60);
+/// How long the Store's changes must be quiet before they are asked about.
+const SETTLE: Duration = Duration::from_secs(1);
+/// Changes that do not stop (an import, steady typing) are asked about this
+/// often, so the list is never further behind than it was on a clock.
+const UNSETTLED_CEILING: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 
 struct Answer {
@@ -30,7 +55,13 @@ pub(super) struct DocumentAppearances {
     generation: u64,
     visible: bool,
     receiver: Option<Receiver<Answer>>,
+    /// When to ask next. `None` is the resting state: nothing is owed.
     next_refresh: Option<Instant>,
+    /// Changes the Store announced that have not been asked about: when the
+    /// first of them arrived, and when to ask.
+    announced: Option<(Instant, Instant)>,
+    /// The wait before asking again after an answer that was not one.
+    retry: Option<Duration>,
     pub(super) rows: Appearances,
     // Preserve local edits across answers from a projection that has not caught
     // up. Matching answers acknowledge them; the ceiling bounds stale echoes.
@@ -52,8 +83,29 @@ impl DocumentAppearances {
         self.rows.clear();
         self.pending.clear();
         self.observed = None;
+        self.retry = None;
+        self.announced = None;
         self.next_refresh = Some(Instant::now());
         true
+    }
+
+    /// The Store said this workspace's attributed nodes moved. Ask once the
+    /// changes have been quiet for [`SETTLE`], and no later than
+    /// [`UNSETTLED_CEILING`] after the first of them. A change that lands
+    /// while Documents is hidden waits for it to be shown, which asks anyway.
+    pub(super) fn changed(&mut self, now: Instant) {
+        let first = self.announced.map_or(now, |(first, _)| first);
+        let due = (now + SETTLE).min(first + UNSETTLED_CEILING);
+        self.announced = Some((first, due));
+    }
+
+    /// When the next question is due, whatever the reason for it.
+    fn due(&self) -> Option<Instant> {
+        let announced = self.announced.map(|(_, due)| due);
+        match (self.next_refresh, announced) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(super) fn observe(&mut self, id: NodeId, appearance: DocumentAppearance) {
@@ -74,11 +126,12 @@ impl DocumentAppearances {
         if self.receiver.is_some() {
             Some(Instant::now() + POLL)
         } else {
-            self.next_refresh
+            self.due()
         }
     }
 
-    pub(super) fn maintain(&mut self, visible: bool, now: Instant) -> bool {
+    /// `heard` is whether the Store's events are reaching this window.
+    pub(super) fn maintain(&mut self, visible: bool, heard: bool, now: Instant) -> bool {
         if visible && !self.visible {
             self.next_refresh = Some(now);
         }
@@ -88,10 +141,28 @@ impl DocumentAppearances {
             match receiver.try_recv() {
                 Ok(answer) => {
                     self.receiver = None;
-                    if Some(answer.workspace) == self.workspace
-                        && answer.generation == self.generation
-                        && let Ok(mut rows) = answer.rows
-                    {
+                    let current = Some(answer.workspace) == self.workspace
+                        && answer.generation == self.generation;
+                    if current {
+                        match &answer.rows {
+                            Ok(_) => self.retry = None,
+                            // The index is being built, or the Store did not
+                            // answer. No event promises to say when that
+                            // ends, so this asks again, further apart each
+                            // time. A change that is already owed keeps its
+                            // earlier time.
+                            Err(_) => {
+                                let wait = self
+                                    .retry
+                                    .map_or(RETRY_FIRST, |last| (last * 2).min(RETRY_CEILING));
+                                self.retry = Some(wait);
+                                let at = now + wait;
+                                self.next_refresh =
+                                    Some(self.next_refresh.map_or(at, |due| due.min(at)));
+                            }
+                        }
+                    }
+                    if current && let Ok(mut rows) = answer.rows {
                         self.pending.retain(|id, (local, since)| {
                             rows.get(id).cloned().unwrap_or_default() != *local
                                 && now.saturating_duration_since(*since) < Duration::from_secs(30)
@@ -107,8 +178,14 @@ impl DocumentAppearances {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if visible && self.receiver.is_none() && self.next_refresh.is_some_and(|at| at <= now) {
-            self.next_refresh = Some(now + REFRESH);
+        if visible && !heard && self.receiver.is_none() && self.next_refresh.is_none() {
+            self.next_refresh = Some(now + UNHEARD_REFRESH);
+        }
+        if visible && self.receiver.is_none() && self.due().is_some_and(|at| at <= now) {
+            // Nothing further is owed once this is sent: the next question
+            // waits for a reason to ask it.
+            self.next_refresh = None;
+            self.announced = None;
             if let (Some(workspace), Some(client)) = (self.workspace, self.client.clone()) {
                 let generation = self.generation;
                 let (send, receive) = mpsc::channel();

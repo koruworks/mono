@@ -77,6 +77,8 @@ struct Host {
     accounts: Vec<crate::picker::AgentAccounts<String>>,
     /// Another ready agent, and the conversation may move to it.
     handoff: bool,
+    /// Optional custom anchor/viewport placement for geometry tests.
+    place: Option<Place>,
     /// The switch the footer offers, and whether it was pressed.
     switch: Option<crate::picker::SwitchOffer>,
     switched: bool,
@@ -84,6 +86,8 @@ struct Host {
     signed_out: bool,
     /// The chat's context use, for the *Context* row.
     report: Option<crate::picker::report::Report>,
+    /// Additional ready agents for multi-page rail tests.
+    extra_agents: Vec<(&'static str, &'static str)>,
 }
 
 impl Host {
@@ -100,10 +104,12 @@ impl Host {
             asked: Vec::new(),
             accounts: Vec::new(),
             handoff: false,
+            place: None,
             switch: None,
             switched: false,
             signed_out: false,
             report: None,
+            extra_agents: Vec::new(),
         }
     }
 
@@ -151,6 +157,17 @@ impl Host {
                 listing: Listing::Loading,
             });
         }
+        for &(id, label) in &self.extra_agents {
+            agents.push(Agent {
+                id: id.to_owned(),
+                key: Some(id),
+                label,
+                mark: ProfileMark::Glyph(icons::ROBOT),
+                readiness: Some(Readiness::Ready),
+                hidden: false,
+                listing: Listing::Listed(self.models.clone()),
+            });
+        }
         Inputs {
             report: self.report.clone(),
             accounts: self.accounts.clone(),
@@ -181,11 +198,11 @@ impl Host {
                     long: self.long,
                 }),
             },
-            place: Place {
+            place: self.place.unwrap_or(Place {
                 anchor: Rect::new(600.0, 640.0, 120.0, 28.0),
                 viewport: Rect::new(0.0, 0.0, 900.0, 700.0),
                 width: 360.0,
-            },
+            }),
         }
     }
 
@@ -215,6 +232,7 @@ impl Host {
             | Outcome::Account { .. }
             | Outcome::AddAccount(_)
             | Outcome::SignIn(_)
+            | Outcome::RailAgent(_)
             | Outcome::Compact => {}
         }
     }
@@ -1028,16 +1046,17 @@ fn a_rail_mark_names_an_agent_that_is_not_ready() {
     );
 }
 
-/// **The accounts, listed above the models** (Steven, 2026-12-02; the
-/// board *koru-bots-model-picker*): a row an account in the order given,
-/// the one in use ticked, each with its tightest limit — the window with
-/// the least left — and when that resets under its plan. A click on
-/// another switches the chat, a click on the one in use does nothing, and
-/// *Add account* adds one. The list sits above the search field and makes
-/// the panel taller.
+/// **The compact account strip sits in the provider header above the
+/// models** (koru-ux.pen, Composer → *Agent Picker · Account strip*):
+/// initial tiles in the order given, the active one ringed, with a single
+/// caption line underneath showing *Name · Plan* and its tightest limit —
+/// the window with the least left — and when that resets. A click on
+/// another emits `Outcome::Account`, a click on the active one does
+/// nothing, `+` emits `Outcome::AddAccount`, and the settings icon opens
+/// setup.
 #[test]
 fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
-    use crate::picker::accounts::{ADD_KEY, SECTION, row_key};
+    use crate::picker::accounts::{ADD_KEY, SECTION, SETTINGS_KEY, row_key};
     use crate::picker::{AccountChoice, AccountLimit, AgentAccounts};
     let (mut host, mut lent) = (Host::new(), Lent::new());
     let limit = |label: &str, left: f32, resets: &str| AccountLimit {
@@ -1082,6 +1101,7 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
         )
     });
     assert!(with > without, "{with} > {without}");
+    assert_eq!(list.provider_name, "Claude");
     let rows: Vec<_> = list
         .rows
         .iter()
@@ -1091,6 +1111,7 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
                 row.selected,
                 row.detail.as_deref(),
                 row.limit.as_ref().map(|(_, amount)| amount.as_str()),
+                row.usage_note.as_deref(),
                 row.low,
             )
         })
@@ -1102,28 +1123,32 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
             (
                 "Work",
                 true,
-                Some("Max · resets in 4d"),
-                Some("46% left"),
+                Some("Max"),
+                Some("46% left · resets in 4d"),
+                None,
                 false
             ),
             // Here the 5 hours is, and it warns.
             (
                 "Personal",
                 false,
-                Some("Max · resets in 2h"),
-                Some("10% left"),
+                Some("Max"),
+                Some("10% left · resets in 2h"),
+                None,
                 true
             ),
-            // No reading: why, in its place, and no bar.
+            // No reading: why, in its place.
             (
                 "Own login",
                 false,
-                Some("Max · Reading usage…"),
+                Some("Max"),
                 None,
+                Some("Reading usage…"),
                 false
             ),
         ]
     );
+    assert_eq!(list.active_row().map(|row| row.name.as_str()), Some("Work"));
     // Above the search field.
     let (section, field) = read(&host, &lent, |picker| {
         let (geometry, _, frame) = picker.frame().unwrap();
@@ -1147,6 +1172,10 @@ fn the_account_list_shows_each_tightest_limit_and_switches_the_chat() {
     );
     let (_, outcomes) = press(&mut host, &mut lent, ADD_KEY);
     assert_eq!(outcomes, [Outcome::AddAccount("claude".into())]);
+    // Header settings icon emits Setup and closes the picker.
+    let (_, outcomes) = press(&mut host, &mut lent, SETTINGS_KEY);
+    assert_eq!(outcomes, [Outcome::Setup]);
+    assert!(!lent.open);
 }
 
 /// **An agent with no account shows how to sign in** (Steven, 2026-12-02;
@@ -1267,4 +1296,156 @@ fn the_handoff_notes_info_explains_it() {
     assert_eq!(tip.label, "Opus writes a note for the next agent.");
     assert!(tip.wrap, "a sentence wraps");
     assert!(ticked, "the box and its words: one ticked button");
+    // Pressing Enter while the switch footer is offered confirms the switch.
+    let (_, outcomes) = key(&mut host, &mut lent, Key::Named(NamedKey::Enter));
+    assert_eq!(outcomes, [Outcome::Switch]);
+    assert!(host.switched);
+}
+
+#[test]
+fn pressing_a_provider_on_the_rail_emits_rail_agent() {
+    use crate::picker::RailEntry;
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.handoff = true;
+    open(&mut host, &mut lent);
+    let codex = crate::picker::elements::mark_key(&RailEntry::Agent("codex".to_owned()));
+    let (_, outcomes) = press(&mut host, &mut lent, codex);
+    assert!(
+        outcomes.contains(&Outcome::RailAgent(Some("codex".into()))),
+        "expected RailAgent(Some(\"codex\")), got {outcomes:?}"
+    );
+}
+
+#[test]
+fn popover_opened_above_stays_above_when_switching_to_a_shorter_agent() {
+    use crate::picker::{AccountChoice, AgentAccounts, RailEntry};
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.handoff = true;
+    host.accounts = vec![AgentAccounts {
+        agent: "claude".to_owned(),
+        choices: vec![AccountChoice {
+            id: Some("work".into()),
+            label: "Work".into(),
+            letter: "W".into(),
+            color: None,
+            detail: Some("Max".into()),
+            active: true,
+            usable: true,
+            limits: vec![],
+            note: None,
+        }],
+    }];
+    // Measure heights with and without Claude's account strip so we can place
+    // the anchor where Claude must open above, while Codex alone would fit below.
+    open(&mut host, &mut lent);
+    let claude_h = read(&host, &lent, |picker| picker.geometry().unwrap().panel.h);
+    let codex_key = crate::picker::elements::mark_key(&RailEntry::Agent("codex".to_owned()));
+    press(&mut host, &mut lent, codex_key);
+    let codex_h = read(&host, &lent, |picker| picker.geometry().unwrap().panel.h);
+    assert!(
+        claude_h > codex_h,
+        "claude ({claude_h}) > codex ({codex_h})"
+    );
+
+    let anchor_y = 480.0;
+    let anchor = Rect::new(200.0, anchor_y, 240.0, 32.0);
+    // Viewport bottom gives enough room below for codex_h, but NOT for claude_h.
+    let viewport_h = anchor.y + anchor.h + 6.0 + ((codex_h + claude_h) * 0.5) + 8.0;
+    host.place = Some(Place {
+        anchor,
+        viewport: Rect::new(0.0, 0.0, 960.0, viewport_h),
+        width: crate::picker::MAX_W,
+    });
+
+    // Reopen on Claude: does not fit below, so it opens above.
+    open(&mut host, &mut lent);
+    let claude_panel = read(&host, &lent, |picker| picker.geometry().unwrap().panel);
+    assert!(
+        claude_panel.y + claude_panel.h <= anchor.y,
+        "Claude should open above anchor: {claude_panel:?} vs {anchor:?}"
+    );
+
+    // Switch to Codex (shorter, would fit below): MUST stay above the anchor.
+    press(&mut host, &mut lent, codex_key);
+    let codex_panel = read(&host, &lent, |picker| picker.geometry().unwrap().panel);
+    assert!(
+        codex_panel.y + codex_panel.h <= anchor.y,
+        "Codex must stay above after opening above: {codex_panel:?} vs {anchor:?}"
+    );
+
+    // Close and reopen directly on Codex (no account strip): fresh open fits below.
+    host.provider = "codex".into();
+    host.model = DEFAULT_MODEL.into();
+    open(&mut host, &mut lent);
+    let reopened_codex = read(&host, &lent, |picker| picker.geometry().unwrap().panel);
+    assert!(
+        reopened_codex.y >= anchor.y + anchor.h,
+        "fresh open on Codex should fit below: {reopened_codex:?} vs {anchor:?}"
+    );
+}
+
+#[test]
+fn rail_tooltips_on_second_page_match_visible_marks_and_skip_page_controls() {
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.favorites.clear();
+    host.handoff = true;
+    host.extra_agents = vec![
+        ("opencode", "OpenCode"),
+        ("kimi", "Kimi"),
+        ("grok", "Grok"),
+        ("copilot", "GitHub Copilot"),
+        ("antigravity", "Antigravity"),
+        ("muse", "Muse"),
+        ("devin", "Devin"),
+    ];
+    open(&mut host, &mut lent);
+
+    // Page forward onto the second rail page (where the `^` previous-page
+    // chevron sits above the first mark on page 2).
+    press(&mut host, &mut lent, elements::RAIL_NEXT_KEY);
+
+    let (geometry, frame, visible) = read(&host, &lent, |picker| {
+        let (geometry, _, frame) = picker.frame().expect("open picker frame");
+        (geometry, frame, picker.visible_rail())
+    });
+    assert!(
+        visible.len() >= 4,
+        "second page should hold the remaining agents: {visible:?}"
+    );
+    assert!(
+        matches!(&visible[0], RailEntry::Agent(id) if id == "copilot"),
+        "first entry on page 2 should be GitHub Copilot, got {visible:?}"
+    );
+
+    // Hovering each visible mark on page 2 reports that mark's own name and rect.
+    for (entry, expected) in [
+        (&visible[0], "GitHub Copilot"),
+        (&visible[1], "Antigravity"),
+        (&visible[2], "Muse"),
+        (&visible[3], "Devin"),
+    ] {
+        let rect = frame
+            .node(elements::mark_key(entry))
+            .expect("visible rail mark in frame")
+            .rect;
+        let tip = read(&host, &lent, |picker| {
+            picker.tooltip_at(&geometry, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+        })
+        .expect("rail mark tooltip");
+        assert_eq!(tip.label, expected);
+        assert_eq!(tip.anchor, rect);
+    }
+
+    // Hovering the previous-page chevron or the `+` manage button does not
+    // misreport an agent tooltip from page 1.
+    for control in [elements::RAIL_PREVIOUS_KEY, elements::MANAGE_KEY] {
+        let rect = frame.node(control).expect("rail control in frame").rect;
+        let tip = read(&host, &lent, |picker| {
+            picker.tooltip_at(&geometry, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+        });
+        assert!(
+            tip.is_none(),
+            "rail control {control:?} must not show an agent tooltip, got {tip:?}"
+        );
+    }
 }

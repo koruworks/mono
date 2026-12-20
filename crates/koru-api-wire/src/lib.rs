@@ -12,8 +12,14 @@ use koru_ai_core::AiSearchHit;
 #[cfg(feature = "ai")]
 use koru_store_wire::search::{RecentQuery, SearchFacets, SearchHit, SearchQuery};
 
+#[cfg(feature = "ai")]
+pub mod recents;
+
 pub const API_VERSION: u32 = 1;
 pub const ASYNC_API_VERSION: &str = "1.0.0";
+pub const BOTS_METRICS_CAPABILITY: &str = "bots_metrics";
+pub const METRICS_STATUS_HEADER: &str = "x-koru-metrics-status";
+pub const METRICS_WORKSPACE_HEADER: &str = "x-koru-metrics-workspace";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +43,19 @@ pub struct GatewayStatus {
     pub gateway: DomainReadiness,
     pub store: DomainReadiness,
     pub ai: DomainReadiness,
+    /// Supplied on authorized first-party assignment and Metrics probes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_boot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assign_summary_rev: Option<u64>,
+    /// A successful probe of an older engine returns Some(false). An
+    /// unreachable engine fails the probe so clients can retry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_live_rev: Option<u64>,
 }
 
 // ---------------------------------------------------- the workspace lifecycle
@@ -306,6 +325,11 @@ pub struct FederatedSearchRequest {
     /// `workspaces`, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<koru_ai_core::ProfileId>,
+    /// **Answer with what this device opened lately too**, for `profile`,
+    /// which is then required. Sent only when true: a gateway that predates
+    /// it refuses a field it does not know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_recents: bool,
 }
 
 #[cfg(feature = "ai")]
@@ -318,6 +342,7 @@ impl Default for FederatedSearchRequest {
             include_ai: true,
             cursor: None,
             profile: None,
+            include_recents: false,
         }
     }
 }
@@ -390,6 +415,15 @@ pub struct FederatedSearchResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recent_queries: Option<Vec<RecentQuery>>,
     pub sources: Vec<SearchSourceStatus>,
+    /// What this device opened lately, newest first, when the request asked.
+    /// Absent when it did not, and when the list is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recents: Option<Vec<recents::RecentItem>>,
+    /// The profile's Clear token. A window that remembers another one was
+    /// closed while the list was cleared, and clears its own. Absent when the
+    /// profile's list was never cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recents_cleared_at_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -11,6 +11,16 @@ use koru_ai_wire::{ChatTranscript, ProviderSettingsResponse, bot_threads as wire
 use uuid::Uuid;
 
 pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+/// Upper bound on idle refresh backoff once consecutive full refreshes return
+/// no changes, keeping idle Bot tabs light on `koru-bots` and thread spawns.
+pub(crate) const IDLE_REFRESH_MAX: Duration = Duration::from_secs(2);
+/// Fast `Observe`-only poll cadence while a Bot turn is actively running so
+/// streaming tokens arrive continuously on the same 80 ms cadence as ambient
+/// working indicators instead of interleaving extra redraws between frames.
+pub(crate) const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(80);
+/// Slow background refresh cadence while a working Bot tab sits behind another
+/// tab so its spinner clears once its turn ends instead of animating forever.
+pub(crate) const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_LIVE_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct Opened {
@@ -27,6 +37,7 @@ pub(crate) struct Opened {
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) struct Feed {
+    pub summary_rev: u64,
     pub boot: Uuid,
     pub cursor: u64,
     pub gap: bool,
@@ -42,12 +53,17 @@ pub(crate) struct Refreshed {
     pub attention: crate::managed_attention::Page,
 }
 pub(crate) struct Poll {
+    pub reference_stamp: Option<crate::managed_navigation::timeline::Stamp>,
     pub navigation_after: Option<Uuid>,
     pub thread: ChatId,
     pub after: u64,
     pub boot: Option<Uuid>,
     pub cursor: u64,
     pub attention_after: Option<wire::OperationRef>,
+    /// True when this poll should fetch the full snapshot/history/questions
+    /// state; false for a lightweight `Observe`-only streaming tick while a
+    /// Bot turn is running.
+    pub full: bool,
 }
 
 pub(crate) struct Live {
@@ -60,11 +76,13 @@ pub(crate) struct Live {
     /// that subsequent deltas include the beginning of this reply.
     pub complete_prefix: bool,
     pub markdown: crate::live_markdown::LiveAnswer,
+    pub pacer: crate::stream_pacer::StreamPacer,
 }
 
 pub(crate) struct State {
     pub navigation: crate::managed_navigation::State,
     pub snapshot: wire::Snapshot,
+    pub room_changed: bool,
     pub attention: crate::managed_attention::State,
     pub questions: Vec<wire::Question>,
     pub requests_dirty: bool,
@@ -82,7 +100,13 @@ pub(crate) struct State {
     pub cursor: u64,
     pub gap: bool,
     pub poll_at: Instant,
+    pub full_refresh_at: Instant,
+    pub background_poll_at: Option<Instant>,
     pub polling: bool,
+    /// Consecutive idle full refreshes that observed no change; backs off the
+    /// idle poll cadence up to [`IDLE_REFRESH_MAX`] and resets to 0 on any
+    /// activity or explicit refresh request.
+    idle_unchanged: u8,
     pub history_changed: bool,
     pub pending_send: Option<wire::Command>,
     pub retry_send: bool,
@@ -96,6 +120,9 @@ pub(crate) struct State {
     /// **A switch to another agent on its way** (2026-12-01): sent again
     /// while the conversation works or its agent writes its note.
     pub handoff: Option<Handoff>,
+    /// Most recent reported context window occupancy `(used, size)` for this
+    /// managed Bot thread (from live `ContextUsage` events or the snapshot).
+    pub context_usage: Option<(u64, u64)>,
 }
 
 /// A switch to another agent on its way ([`State::handoff`]).
@@ -148,10 +175,17 @@ impl State {
             notice: None,
             save: None,
             handoff: None,
+            context_usage: opened
+                .snapshot
+                .context_usage
+                .as_ref()
+                .filter(|usage| usage.size > 0)
+                .map(|usage| (usage.used, usage.size)),
             navigation: crate::managed_navigation::State::new(std::mem::take(
                 &mut opened.navigation,
             )),
             snapshot: opened.snapshot.clone(),
+            room_changed: opened.snapshot.room.is_some(),
             attention: crate::managed_attention::State::new(std::mem::take(&mut opened.attention)),
             questions: std::mem::take(&mut opened.questions),
             requests_dirty: true,
@@ -170,7 +204,10 @@ impl State {
             cursor: 0,
             gap: false,
             poll_at: now,
+            full_refresh_at: now,
+            background_poll_at: None,
             polling: false,
+            idle_unchanged: 0,
             history_changed: true,
             pending_send: None,
             retry_send: false,
@@ -181,23 +218,125 @@ impl State {
         self.snapshot.conversation.chat.id
     }
     pub fn poll(&mut self, now: Instant) -> Option<Poll> {
+        self.background_poll_at = None;
         if self.polling || now < self.poll_at {
             return None;
         }
         self.polling = true;
+        let full = !self.running() || now >= self.full_refresh_at;
         Some(Poll {
+            reference_stamp: self.navigation.reference_stamp(),
             navigation_after: self.navigation.next,
             thread: self.thread(),
             after: self.after,
             boot: self.boot,
             cursor: self.cursor,
             attention_after: self.attention.next.clone(),
+            full,
         })
+    }
+    /// Slow full-refresh poll for a working Bot tab behind another tab so a
+    /// finished turn clears `running()` and stops the tab strip spinner.
+    pub fn poll_background(&mut self, now: Instant) -> Option<Poll> {
+        if !self.running() && self.pending_send.is_none() {
+            self.background_poll_at = None;
+            return None;
+        }
+        if self.polling {
+            return None;
+        }
+        let Some(due) = self.background_poll_at else {
+            self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+            return None;
+        };
+        if now < due {
+            return None;
+        }
+        self.polling = true;
+        self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+        Some(Poll {
+            reference_stamp: self.navigation.reference_stamp(),
+            navigation_after: self.navigation.next,
+            thread: self.thread(),
+            after: self.after,
+            boot: self.boot,
+            cursor: self.cursor,
+            attention_after: self.attention.next.clone(),
+            full: true,
+        })
+    }
+    pub fn background_deadline(&self) -> Option<Instant> {
+        if !self.running() && self.pending_send.is_none() {
+            return None;
+        }
+        if self.polling {
+            Some(Instant::now() + crate::reader::in_flight_poll_interval())
+        } else {
+            self.background_poll_at
+        }
+    }
+    pub fn request_full_refresh(&mut self, now: Instant) {
+        self.idle_unchanged = 0;
+        self.poll_at = now;
+        self.full_refresh_at = now;
     }
     pub fn settled(&mut self, now: Instant) {
         self.polling = false;
-        self.poll_at = now + REFRESH_INTERVAL;
+        if self.running() {
+            self.idle_unchanged = 0;
+            self.poll_at = now + STREAM_POLL_INTERVAL;
+            if self.background_poll_at.is_some() {
+                self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+            }
+        } else {
+            if self.pending_send.is_some() {
+                if self.background_poll_at.is_some() {
+                    self.background_poll_at = Some(now + BACKGROUND_POLL_INTERVAL);
+                }
+            } else {
+                self.background_poll_at = None;
+            }
+            let interval = match self.idle_unchanged {
+                0..=1 => REFRESH_INTERVAL,
+                2 => Duration::from_secs(1),
+                _ => IDLE_REFRESH_MAX,
+            };
+            self.poll_at = now + interval;
+            self.full_refresh_at = self.poll_at;
+        }
     }
+    pub fn observe_fast(&mut self, feed: Feed, now: Instant) -> bool {
+        self.settled(now);
+        let published = self.messages.values().map(|m| m.id).collect();
+        let tools_changed = self
+            .tools
+            .apply(&feed, &self.snapshot, &self.snapshot, &published);
+        self.observe_live(feed) || tools_changed
+    }
+    pub(crate) fn can_stop(&self) -> bool {
+        if self.snapshot.room.is_some() {
+            self.room_stop_target().is_some()
+        } else {
+            self.primary_turn().is_some()
+        }
+    }
+
+    /// Room Stop fences the floor, even while a speaker is parked without
+    /// an attached provider session. Pauses have their own card actions.
+    pub(crate) fn room_stop_target(&self) -> Option<Uuid> {
+        let room = self.snapshot.room.as_ref()?;
+        let turns = &self.snapshot.turns;
+        turns
+            .iter()
+            .find(|t| matches!(t.state.as_str(), "running" | "needs_you" | "parked"))
+            .map(|t| t.id)
+            .or_else(|| {
+                room.queue_target.filter(|_| {
+                    room.pause_target.is_none() && turns.iter().any(|t| t.state == "interrupted")
+                })
+            })
+    }
+
     pub fn primary_turn(&self) -> Option<wire::Turn> {
         let bot = self.snapshot.conversation.label.bot_id.as_uuid();
         self.snapshot
@@ -229,7 +368,6 @@ impl State {
         if update.snapshot.conversation.chat.id != self.thread() {
             return false;
         }
-        self.settled(now);
         // A read already in flight may finish after a settings receipt.
         // It cannot roll the accepted model/mode revision back.
         if update.snapshot.settings_revision < self.snapshot.settings_revision {
@@ -253,11 +391,15 @@ impl State {
                 .apply(&update.feed, &self.snapshot, &update.snapshot, &published);
         let old = &self.snapshot;
         let new = &update.snapshot;
+        let snapshot_context_changed = old.context_usage != new.context_usage;
+        self.room_changed |= old.room != new.room;
         let mut changed = tools_changed
+            || old.room != new.room
             || old.conversation.chat != new.conversation.chat
             || old.joined != new.joined
             || old.participants != new.participants
             || old.origin != new.origin
+            || snapshot_context_changed
             || old.waiting_messages != new.waiting_messages
             || old.paused != new.paused
             || old.team_paused != new.team_paused
@@ -271,6 +413,25 @@ impl State {
                     || a.reply_message != b.reply_message
                     || a.details != b.details
             });
+        let model_changed = old.conversation.chat.current_model.provider
+            != new.conversation.chat.current_model.provider
+            || old.conversation.chat.current_model.requested_model
+                != new.conversation.chat.current_model.requested_model;
+        if model_changed {
+            self.context_usage = None;
+        } else if snapshot_context_changed
+            && let Some(usage) = update
+                .snapshot
+                .context_usage
+                .as_ref()
+                .filter(|usage| usage.size > 0)
+        {
+            let next = Some((usage.used, usage.size));
+            if self.context_usage != next {
+                self.context_usage = next;
+                changed = true;
+            }
+        }
         self.snapshot = update.snapshot;
         changed |= self.navigation.ingest(update.navigation);
         changed |= self.attention.ingest(update.attention);
@@ -293,6 +454,17 @@ impl State {
             }) && !self.messages.values().any(|m| m.id == live.reply.as_uuid())
         });
         changed |= count != self.live.len();
+        let had_live_entries = !update.feed.entries.is_empty() || update.feed.gap;
+        if changed || had_live_entries || self.running() {
+            self.idle_unchanged = 0;
+        } else {
+            self.idle_unchanged = self.idle_unchanged.saturating_add(1);
+        }
+        // Recompute next poll interval using the newly refreshed turn states
+        // and idle streak so starting a running turn immediately switches to
+        // the fast cadence and an idle unchanged thread backs off cleanly.
+        self.full_refresh_at = now + REFRESH_INTERVAL;
+        self.settled(now);
         changed |= self.observe_live(update.feed);
         changed
     }
@@ -338,6 +510,7 @@ impl State {
                 progress: Default::default(),
                 complete_prefix: false,
                 markdown: Default::default(),
+                pacer: Default::default(),
             });
         }
         changed |= previous_count != self.live.len();
@@ -348,6 +521,16 @@ impl State {
             self.cursor = event.cursor;
             let observation = event.observation;
             if observation.thread != self.thread().as_uuid() {
+                continue;
+            }
+            if let wire::AgentEvent::ContextUsage { used, size } = observation.event {
+                if size > 0 {
+                    let next = Some((used, size));
+                    if self.context_usage != next {
+                        self.context_usage = next;
+                        changed = true;
+                    }
+                }
                 continue;
             }
             let turn = observation.turn;
@@ -381,6 +564,7 @@ impl State {
                 progress: Default::default(),
                 complete_prefix: false,
                 markdown: Default::default(),
+                pacer: Default::default(),
             });
             match observation.event {
                 wire::AgentEvent::TurnStarted { .. } => {
@@ -510,6 +694,7 @@ impl State {
     pub fn ingest(&mut self, message: wire::Message) -> bool {
         if self.messages.get(&message.sequence).is_some_and(|old| {
             old.id == message.id
+                && old.sender_info == message.sender_info
                 && old.content.body == message.content.body
                 && old.content.references == message.content.references
         }) {

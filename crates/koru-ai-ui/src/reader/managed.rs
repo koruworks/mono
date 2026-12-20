@@ -19,7 +19,12 @@ fn navigation(
     after: Option<uuid::Uuid>,
 ) -> Result<crate::managed_navigation::Page, koru_ai_wire::Failure> {
     match client.ai().bot_thread(&C::Cards { thread, after })? {
-        R::Cards { items, next } => Ok(crate::managed_navigation::Page { after, items, next }),
+        R::Cards { items, next } => Ok(crate::managed_navigation::Page {
+            after,
+            items,
+            next,
+            ..Default::default()
+        }),
         _ => Err(malformed()),
     }
 }
@@ -45,18 +50,46 @@ fn attention(
         _ => Err(malformed()),
     }
 }
+enum PollOutcome {
+    Refreshed(Box<Refreshed>),
+    Observed(Feed),
+}
+
+/// True when an observation batch includes a gap or turn/prompt boundary that
+/// needs a full snapshot/history/questions refresh right away instead of the
+/// lightweight `Observe`-only streaming path.
+fn needs_full_refresh(gap: bool, entries: &[koru_ai_wire::bot_threads::Event]) -> bool {
+    use koru_ai_wire::bot_threads::AgentEvent as E;
+    gap || entries.iter().any(|entry| {
+        matches!(
+            entry.observation.event,
+            E::TurnStarted { .. }
+                | E::TurnCompleted { .. }
+                | E::TurnCancelled { .. }
+                | E::TurnFailed { .. }
+                | E::ApprovalRequired { .. }
+                | E::ApprovalResolved { .. }
+                | E::ApprovalExpired { .. }
+                | E::QuestionsRequired { .. }
+                | E::QuestionsResolved { .. }
+        )
+    })
+}
+
 fn refreshed(
     client: &koru_api_client::Client,
     poll: Poll,
-) -> Result<Refreshed, koru_ai_wire::Failure> {
+) -> Result<PollOutcome, koru_ai_wire::Failure> {
     // Read observations first, then their turn identities, then committed
     // messages. A newly started turn is present in the snapshot or has already
     // published into history; events never outrun the snapshot we send.
     let R::Observed {
         boot,
+        assign_summary_rev,
         cursor,
         gap,
         entries,
+        ..
     } = client.ai().bot_thread(&C::Observe {
         thread: poll.thread,
         boot: poll.boot,
@@ -65,6 +98,15 @@ fn refreshed(
     else {
         return Err(malformed());
     };
+    if !poll.full && !needs_full_refresh(gap, &entries) {
+        return Ok(PollOutcome::Observed(Feed {
+            summary_rev: assign_summary_rev,
+            boot,
+            cursor,
+            gap,
+            entries,
+        }));
+    }
     let snapshot = read(client, poll.thread)?;
     let R::History {
         messages, after, ..
@@ -81,26 +123,119 @@ fn refreshed(
     else {
         return Err(malformed());
     };
-    Ok(Refreshed {
-        navigation: navigation(client, poll.thread, poll.navigation_after)?,
+    let mut navigation = navigation(client, poll.thread, poll.navigation_after)?;
+    if snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main {
+        navigation.references = crate::managed_navigation::timeline::read(
+            &navigation.items,
+            poll.reference_stamp,
+            (boot, assign_summary_rev),
+            |targets| match client
+                .ai()
+                .bot_thread(&C::ReferenceSummaries { targets })
+                .ok()?
+            {
+                R::ReferenceSummaries { items } => Some(items),
+                _ => None,
+            },
+        );
+    }
+    Ok(PollOutcome::Refreshed(Box::new(Refreshed {
+        navigation,
         attention: attention(client, poll.thread, poll.attention_after)?,
         snapshot,
         messages,
         after,
         questions,
         feed: Feed {
+            summary_rev: assign_summary_rev,
             boot,
             cursor,
             gap,
             entries,
         },
-    })
+    })))
+}
+
+/// Reusable worker thread for `Command::EnginePoll` jobs so a running or idle
+/// Bot tab never spawns a new OS thread per poll while still keeping catalog
+/// reads off the `Send`/`Stop` command thread.
+#[derive(Default)]
+pub(super) struct PollWorker {
+    tx: Option<SyncSender<Poll>>,
+}
+
+impl PollWorker {
+    pub(super) fn reset(&mut self) {
+        self.tx = None;
+    }
+
+    fn dispatch(
+        &mut self,
+        client: &koru_api_client::Client,
+        updates: &UpdateTx,
+        alive: &std::sync::Arc<()>,
+        poll: Poll,
+    ) -> Result<(), ()> {
+        if let Some(tx) = &self.tx {
+            match tx.try_send(poll) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(_)) => return Err(()),
+                Err(TrySendError::Disconnected(poll)) => {
+                    self.tx = None;
+                    return self.spawn_and_send(client, updates, alive, poll);
+                }
+            }
+        }
+        self.spawn_and_send(client, updates, alive, poll)
+    }
+
+    fn spawn_and_send(
+        &mut self,
+        client: &koru_api_client::Client,
+        updates: &UpdateTx,
+        alive: &std::sync::Arc<()>,
+        poll: Poll,
+    ) -> Result<(), ()> {
+        let (tx, rx) = sync_channel::<Poll>(2);
+        let client = client.clone();
+        let updates = updates.clone();
+        let alive = std::sync::Arc::downgrade(alive);
+        let started = std::thread::Builder::new()
+            .name("koru-owned-conversation-read".into())
+            .spawn(move || {
+                while let Ok(poll) = rx.recv() {
+                    if alive.upgrade().is_none() {
+                        return;
+                    }
+                    let thread = poll.thread;
+                    let result = refreshed(&client, poll);
+                    if alive.upgrade().is_none() {
+                        return;
+                    }
+                    let update = match result {
+                        Ok(PollOutcome::Refreshed(value)) => Update::EngineRefreshed(value),
+                        Ok(PollOutcome::Observed(feed)) => Update::EngineObserved { thread, feed },
+                        Err(failure) => Update::EnginePollFailed { thread, failure },
+                    };
+                    let _ = updates.send(update);
+                }
+            });
+        match started {
+            Ok(_) => {
+                let sent = tx.try_send(poll).is_ok();
+                self.tx = Some(tx);
+                if sent { Ok(()) } else { Err(()) }
+            }
+            Err(_) => Err(()),
+        }
+    }
 }
 
 pub(super) fn handle(
     client: &koru_api_client::Client,
-    updates: &SyncSender<Update>,
+    updates: &UpdateTx,
     alive: &std::sync::Arc<()>,
+    poll_worker: &mut PollWorker,
     command: &Command,
 ) -> bool {
     match command {
@@ -197,39 +332,20 @@ pub(super) fn handle(
         }
         Command::EnginePoll(poll) => {
             let poll = Poll {
+                reference_stamp: poll.reference_stamp,
                 navigation_after: poll.navigation_after,
                 attention_after: poll.attention_after.clone(),
                 thread: poll.thread,
                 after: poll.after,
                 boot: poll.boot,
                 cursor: poll.cursor,
+                full: poll.full,
             };
-            let client = client.clone();
-            let updates = updates.clone();
-            let alive = std::sync::Arc::downgrade(alive);
             // The surface admits only one observation job. A slow catalog read
             // cannot hold its Send/Stop command thread behind that job.
             let thread = poll.thread;
-            let refused = updates.clone();
-            let started = std::thread::Builder::new()
-                .name("koru-owned-conversation-read".into())
-                .spawn(move || {
-                    if alive.upgrade().is_none() {
-                        return;
-                    }
-                    let thread = poll.thread;
-                    let result = refreshed(&client, poll);
-                    if alive.upgrade().is_none() {
-                        return;
-                    }
-                    let update = match result {
-                        Ok(value) => Update::EngineRefreshed(Box::new(value)),
-                        Err(failure) => Update::EnginePollFailed { thread, failure },
-                    };
-                    let _ = updates.send(update);
-                });
-            if started.is_err() {
-                let _ = refused.send(Update::EnginePollFailed {
+            if poll_worker.dispatch(client, updates, alive, poll).is_err() {
+                let _ = updates.send(Update::EnginePollFailed {
                     thread,
                     failure: unreachable_failure("The conversation could not be refreshed.".into()),
                 });

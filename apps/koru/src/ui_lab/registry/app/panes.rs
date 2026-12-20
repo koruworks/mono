@@ -49,7 +49,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Library"),
                         literal("Tasks"),
                         literal("Chats"),
-                        literal("Agents"),
+                        literal("Code"),
                         literal("Artifacts"),
                         literal("Canvases"),
                         literal("Socials"),
@@ -198,7 +198,6 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_PHONES_PARTIAL,
         &[
             painter("koru::panes::explore::ExploreView::draw_popover"),
-            painter("koru::panes::explore::popover_elements::TileLeaf"),
             painter("koru::panes::explore::popover_elements::TrailingAdapter"),
             painter("koru::panes::explore::popover_elements::profiles::ProfileTileLeaf"),
             support_with(
@@ -254,6 +253,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("CloudSync"),
                         literal("Artifacts"),
                         literal("Routines"),
+                        literal("Threads"),
                     ],
                 )],
             ),

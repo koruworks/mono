@@ -65,6 +65,20 @@ impl koru_store_api::routes::workspaces::WorkspaceUsageService for ReadPort {
             .live_file_blob_hashes(workspace)
             .map_err(|error| error.to_string())
     }
+
+    fn file_blob_hashes(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<(DocumentId, String)>, String> {
+        // A window asks this on opening a workspace, which can be before
+        // anything else has asked for the workspace to be swept.
+        self.sweeps.request(workspace);
+        self.projections
+            .lock()
+            .map_err(|_| "the file projection lock was poisoned".to_owned())?
+            .file_blob_hashes(workspace)
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl koru_store_api::routes::workspaces::DocumentOutlineService for ReadPort {

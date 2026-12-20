@@ -9,6 +9,7 @@ use koru_draw::el::{
 use koru_draw::theme::{IconSize, Ink, Radius, Space, metrics, roles};
 
 pub(super) const TITLE: Key = Key::surface("explore", "heading");
+pub(super) const CODE_NEW: Key = Key::surface("explore", "code-new");
 pub(super) const ACTIONS: Key = Key::surface("explore", "actions");
 /// The Library's `+`: what can be added here — a document, a folder, an
 /// import, an external folder (Library P1, the user's 2026-12-02 note).
@@ -41,6 +42,9 @@ impl ExploreView {
     }
 
     fn heading_tree(&self, width: f32) -> El {
+        if self.mode == NavigatorMode::Bots && width < koru_draw::theme::SIDEBAR_MIN_W - 32.0 {
+            return row("Navigator heading");
+        }
         let label = self.heading_label();
         let mut heading = row("Navigator heading")
             .pad_start(theme::Tagged::new(
@@ -70,6 +74,33 @@ impl ExploreView {
                     .focusable()
                     .semantics(Role::Button)
                     .name(koru_i18n::Key::LibraryAdd)
+                    .action(Action::Click)
+                    .radius(Radius::M)
+                    .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
+                    .child(spacer())
+                    .child(icon(icons::PLUS, IconSize::Caption).decorative())
+                    .child(spacer()),
+            );
+        }
+        // In Code mode, `+` (New project) sits immediately left of `…`
+        // (matching Bots' `[+] […]` layout), replacing the old "Projects +"
+        // sub-header row in the tree.
+        if self.mode == NavigatorMode::Code
+            && width >= metrics::RAIL_SQUARE.value * 2.0 + Space::S3.px(theme::Profile::Desktop)
+        {
+            heading = heading.child(
+                boxed("New project")
+                    .id(CODE_NEW)
+                    .w(metrics::RAIL_SQUARE)
+                    .h(metrics::RAIL_SQUARE)
+                    .items_center()
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name_text(koru_i18n::code::t(
+                        crate::format::lang(),
+                        koru_i18n::code::Key::NewProject,
+                    ))
                     .action(Action::Click)
                     .radius(Radius::M)
                     .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
@@ -163,7 +194,7 @@ impl ExploreView {
         engine: &mut TextEngine,
         area: Rect,
     ) {
-        if area.w <= 0.0 {
+        if area.w <= 0.0 || self.showing_bots_rail(area) {
             return;
         }
         let band = self.heading_band(area);
@@ -173,6 +204,8 @@ impl ExploreView {
                 Some(NEW)
             } else if self.bots_more_hover {
                 Some(BOTS_MORE)
+            } else if self.code_new_hover {
+                Some(CODE_NEW)
             } else {
                 self.actions_hover.then_some(ACTIONS)
             },

@@ -554,6 +554,12 @@ Register a new document in the workspace
 
 Returns: the new document id
 
+## POST `/v1/workspaces/{id}/documents/import`
+
+Register many imported documents as one change to the workspace
+
+Returns: one answer per document, in order: its id, or the code and message it was refused with
+
 ## POST `/v1/workspaces/{id}/documents/{document}/note`
 
 The one note a file carries, creating it when it has none
@@ -582,7 +588,13 @@ Returns: a WebSocket; the token travels on the upgrade, never in the protocol
 
 A document's whole state, for a client that has none
 
-Returns: application/octet-stream — a Loro snapshot, ready to import
+Returns: application/octet-stream — a Loro snapshot, ready to import. X-Koru-Document-Seq identifies the local journal position when the replica matches durable storage.
+
+## POST `/v1/workspaces/{id}/updates-since/{document}`
+
+Catch up a document from a binary Loro version vector
+
+Returns: Send a Loro version vector as application/octet-stream. Returns binary Loro updates or an empty body when current, with the local journal position in X-Koru-Document-Seq.
 
 ## GET `/v1/workspaces/{id}/documents/{document}/history`
 
@@ -620,6 +632,12 @@ Every blob this workspace holds
 
 Returns: an array of blobs — hash, size, mime, filename, created_at
 
+## GET `/v1/workspaces/{id}/file-locality`
+
+Which of this workspace's listed files this device does not hold
+
+Returns: the files whose bytes are elsewhere, and the files the index does not describe yet, for which there is no answer
+
 ## PUT `/v1/workspaces/{id}/blobs`
 
 Store bytes and get back the address they are filed under
@@ -656,6 +674,12 @@ Which nodes carry these attributes, across workspaces, from the read model
 
 Returns: a page of rows — each carrying workspace, document and node together, every attribute the node holds, an excerpt, and the source document's title and inherited trashed flag — plus the attribute definitions and tag tables in scope, so a filter UI builds from types. A POST because the query travels in the body: a filter can name an attribute key or a tag, and a URL is written to the access log. `group_by: "tag"` adds `groups` — a count per tag over the **whole** matching corpus rather than the page, with merged tags folded into the tag they were merged into and binned rows counted and flagged. `updating_workspaces` names any workspace the answer may be behind on rather than waiting for it
 
+## GET `/v1/workspaces/{id}/task-lists`
+
+A workspace's task lists, in the order its rail shows them
+
+Returns: every live list with its name, color, the live list it sits under and its place, depth first. Read from the workspace itself, so a list made a moment ago is in it
+
 ## POST `/v1/tasks/query`
 
 What is outstanding, across workspaces, from the read model
@@ -682,13 +706,13 @@ Returns: nothing. Machine-local and derived: it feeds recent queries and a works
 
 ## POST `/v1/ai/bots/engine`
 
-Read or change engine-owned Bots and conversations
+Read or change engine-owned Bots and conversations and inspect workspace Metrics
 
 Returns: An owner-scoped read, revision-checked durable receipt, or explicit live-feed gap. Available only when the supervised Bots engine is composed; no legacy data is read.
 
 ## POST `/v1/ai/bots`
 
-Create or configure an engine-owned Bot, manage its Library and Routines, pause, archive, trash or restore it, and list its conversations and activity
+Manage an engine-owned Bot, its Library and Routines, list conversations and activity, and inspect workspace Metrics
 
 Returns: Native engine configuration, revision-checked receipts, Library page bindings, Routine observations and controls, conversation references or lifecycle progress. New Routines are enabled by default. Library pages provide context without granting edit permission. Conversation history and messages use the Bot thread API; ordinary AI chats and Runs do not execute Bot work.
 
@@ -1333,6 +1357,22 @@ Add, remove or place one device-local mini-app pin
 Returns: Requires settings.write and store.read_documents; Add also requires artifacts.read. The authoritative ordered references after an idempotent mutation. Unpin never deletes artifacts.
 
 Requires: `settings.write`.
+
+## POST `/v1/recents`
+
+Put something the person just opened at the top of this device's recent list
+
+Returns: when it was recorded. Opening the same thing again moves it to the top. Read the list through `POST /v1/search` with `include_recents`
+
+Requires: `store.edit_documents`.
+
+## DELETE `/v1/recents`
+
+Forget everything one profile opened on this device
+
+Returns: the profile's new clear token. Covers every workspace of that profile; another profile's list and token are untouched
+
+Requires: `store.edit_documents`.
 
 ## POST `/v1/workspaces/{id}/lifecycle/confirmation`
 

@@ -49,6 +49,9 @@
 //! undetermined, which is not the same as English — and never as a way to make
 //! a required field quiet.
 
+/// Local durable document sequence paired with a snapshot or incremental update.
+pub const DOCUMENT_SEQ_HEADER: &str = "x-koru-document-seq";
+
 pub mod attributes;
 /// Internal local directory contract, shared with the first-party gateway.
 pub mod directory_roots {
@@ -331,6 +334,22 @@ pub struct WorkspaceUsage {
     pub stored_bytes: u64,
 }
 
+/// `GET /v1/workspaces/{id}/file-locality`.
+///
+/// Which of a workspace's listed files this device does not hold the bytes
+/// for, answered from the Store's own index and blob list in one request. A
+/// client used to read every file's document to learn this, one request a
+/// file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileLocality {
+    /// Listed files whose bytes are not on this device.
+    pub remote: Vec<DocumentId>,
+    /// Listed files the index does not describe yet, so the Store cannot say.
+    /// Not an answer either way: a client that must know reads that file's
+    /// document, and the next request usually has it.
+    pub unindexed: Vec<DocumentId>,
+}
+
 /// `GET /v1/documents/{id}/location`.
 ///
 /// A document id is globally unique, but opening it still needs the profile and
@@ -469,6 +488,39 @@ pub struct SeedDocumentWithCandidateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Created {
     pub id: DocumentId,
+}
+
+/// `POST /v1/workspaces/{id}/documents/import`: many documents registered
+/// as one change to the workspace's list.
+///
+/// Each entry is what `POST /v1/workspaces/{id}/documents` takes for an
+/// import, so it must carry its `id` and its `snapshot`. Entries are taken in
+/// order, and one may name an earlier one as its `parent`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportDocuments {
+    pub documents: Vec<NewDocument>,
+}
+
+/// What a batch import answers with: one entry per document sent, in the
+/// order they were sent.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportedDocuments {
+    pub documents: Vec<ImportedDocument>,
+}
+
+/// One document's answer in [`ImportedDocuments`]: stored, or refused with
+/// the same stable code and message the single-document route answers with.
+/// A refused document does not fail the request and leaves the others stored.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ImportedDocument {
+    /// The document's id when it was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<DocumentId>,
+    /// The stable error code when it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// Local final-purge reconciliation. The expected VV fences another writer;

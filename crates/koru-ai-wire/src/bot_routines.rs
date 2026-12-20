@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Routine occurrences retain their own identities, never Run IDs.
+pub use koru_ai_core::bots::references::ReferenceOrigin as AssignmentOrigin;
 use koru_ai_core::{
     ChatId,
     bots::{BotId, BotPage, BotRoutineControl, BotRoutineDetail},
@@ -7,6 +8,9 @@ use koru_ai_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +46,10 @@ pub enum Command {
         /// Only what this Routine left in the queue (2026-11-24).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
+        /// Only this assignment's blocked items. Cannot be combined with a
+        /// Routine filter or a result cursor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<ChatId>,
     },
     /// **Clear what waits** (2026-11-24): the waiting results of the Bot,
     /// or of one of its Routines, that reached the queue by `through_ms`
@@ -283,23 +291,60 @@ pub struct ReviewItem {
     /// The card the Bot showed with this result (2026-11-24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown_card: Option<koru_ai_core::bots::ResultCard>,
-    /// A question the Bot asked during a Routine run, waiting on the
-    /// person (2026-11-24). Such an item's `occurrence` is the question's
-    /// id and `review` is `"question"`.
+    /// A question the Bot asked during a Routine run or in another
+    /// conversation, waiting on the person. Such an item's `occurrence` is
+    /// the question's id and `review` is `"question"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<WaitingQuestion>,
+    /// A non-main conversation turn that could not start (`setup_failure`),
+    /// surfaced in the Bot's review queue so the person can retry, stop, or
+    /// open that conversation. `occurrence` is the turn's id and `review` is
+    /// `"failed_start"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_start: Option<FailedStart>,
+    /// The same source pointer as the assignment pill, when this conversation
+    /// question or failed start belongs to a submitted assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_origin: Option<AssignmentOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_hop_pause: Option<koru_ai_core::bots::references::RoomHopPause>,
 }
 
-/// A Routine run's open question.
+/// An open question or approval in a Routine run or another conversation.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotRoutineWaitingQuestion")]
 pub struct WaitingQuestion {
     pub id: Uuid,
-    /// The Routine's conversation, where it was asked.
+    /// The conversation where it was asked.
     pub thread: ChatId,
     pub prompt: crate::bot_threads::Prompt,
     /// The Bot's session still listens for the answer.
     pub provider_available: bool,
+    /// The other Bot's name when this question waits in a Bot-to-Bot
+    /// conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    /// The conversation's kind (`"routine"`, `"between_bots"`, `"conversation"`, `"branch"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_kind: Option<String>,
+}
+
+/// A non-main conversation turn that could not start (`setup_failure`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "BotReviewFailedStart")]
+pub struct FailedStart {
+    pub turn: Uuid,
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Uuid>,
+    pub thread: ChatId,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_kind: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

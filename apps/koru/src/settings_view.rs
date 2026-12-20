@@ -100,6 +100,10 @@ pub struct SettingsView {
     dictionary_version: u64,
     /// `spelling::overlay_version` when the dictionary count was last read.
     overlay_version: u64,
+    /// `spelling::prefs_version` when the spelling switch/language was last read.
+    spelling_prefs_version: u64,
+    /// `global_dictation::said` when dictation into other apps was last read.
+    other_apps_said: u64,
     app_menu_read: Option<std::sync::mpsc::Receiver<crate::app_menu::Outcome>>,
     /// *Text in pictures and PDFs* (OCR Plan 2.5): the thread that asks the
     /// Store, the state it last answered, and when it was last asked — a
@@ -166,6 +170,7 @@ impl SettingsView {
         // Koru has panes: *Document fonts* may open its sample beside this tab.
         surface.offer_sample_document(true);
         surface.set_telemetry_consent(koru_workspace_host::telemetry_consent::current().toggle());
+        surface.set_profiling(profiling());
 
         // Read the record again as the page opens: another window may have
         // answered since this process last looked, or the Gateway may not have
@@ -184,6 +189,8 @@ impl SettingsView {
             wants_voice_devices: false,
             dictionary_version: 0,
             overlay_version: 0,
+            spelling_prefs_version: 0,
+            other_apps_said: 0,
             app_menu_read: koru_autostart::app_menu::SUPPORTED.then(crate::app_menu::read),
             reader: None,
             reader_state: None,
@@ -255,6 +262,11 @@ impl SettingsView {
         if self.reader.as_ref().is_some_and(|link| link.send(command)) {
             self.reader_asked_at = Some(std::time::Instant::now());
             self.reader_pending += 1;
+        } else {
+            // Disconnected or absent reader thread: clear pending deadlines so
+            // `reader_deadline` cannot spin on a stale timestamp.
+            self.reader_asked_at = None;
+            self.reader_pending = 0;
         }
     }
 
@@ -301,17 +313,18 @@ impl SettingsView {
             .then(|| at + READER_CATALOG_POLL)
     }
 
-    /// Opened from the first-minutes guide's mic link.
-    pub fn scroll_to_voice(&mut self) -> bool {
-        self.surface.clear_search();
-        self.surface.scroll_to_voice()
-    }
-
     pub fn scroll_to_reader(&mut self) -> bool {
         self.surface.clear_search();
         self.reader_scroll_pending = true;
         self.ask_reader(reader_link::Command::Refresh);
         self.surface.scroll_to_reader()
+    }
+
+    /// *Turn on*, pressed for the person: the welcome page's *turn on text
+    /// recognition* starts the download rather than pointing at the button.
+    /// Turning on what is on already changes nothing.
+    pub fn turn_on_reader(&mut self) {
+        self.ask_reader(reader_link::Command::TurnOn);
     }
 
     /// The coding agents *Agent providers* lists. Answers whether one moved.
@@ -324,8 +337,19 @@ impl SettingsView {
         self.surface.set_agent_accounts(accounts)
     }
 
+    /// Which agent's accounts drawer is currently open on *Agent providers*.
+    pub fn open_agent_accounts_kind(&self) -> Option<&str> {
+        self.surface.open_agent_accounts_kind()
+    }
+
     pub fn set_bots_capacity(&mut self, value: Option<u32>) -> bool {
         self.surface.set_bots_capacity(value)
+    }
+
+    /// What the window's Global link holds for the switches this page hands
+    /// it to save.
+    pub fn adopt_host_switches(&mut self, section: &koru_settings::GlobalSettings) -> bool {
+        self.surface.adopt_host_switches(section)
     }
 
     /// *Link previews* as the window holds it. Answers whether the switch
@@ -349,6 +373,11 @@ impl SettingsView {
     #[cfg(test)]
     pub fn agent_defaults(&self) -> &koru_settings_ui::AgentDefaults {
         self.surface.agent_defaults()
+    }
+
+    /// The account page it shows in place of one of its own.
+    pub(crate) fn manage_page(&self) -> Option<crate::manage::Page> {
+        self.manage_shown
     }
 
     /// The page showing.
@@ -455,6 +484,12 @@ impl SettingsView {
     /// The chips are rebuilt with it — Automatic first, then each dictionary
     /// language by endonym — and the D6 sentence appears exactly when
     /// automatic resolves to no dictionary.
+    /// Whether the profiling log is being written, as the shell last read
+    /// it; `true` when the switch moved.
+    pub fn set_profiling(&mut self, on: Option<bool>) -> bool {
+        self.surface.set_profiling(on)
+    }
+
     /// This device's telemetry answer, as the shell last read it; `true` when
     /// the switch moved.
     pub fn set_telemetry_consent(&mut self, granted: Option<bool>) -> bool {
@@ -502,6 +537,7 @@ impl SettingsView {
             .set_personal_dictionary_words(spelling::personal_word_count());
         self.dictionary_version = spelling::download::version();
         self.overlay_version = spelling::overlay_version();
+        self.spelling_prefs_version = spelling::prefs_version();
     }
 
     /// The host performed one of the voice writes; the surface's mirror follows
@@ -852,17 +888,26 @@ impl View for SettingsView {
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         [
-            self.surface.maintenance_deadline(),
-            self.manage.maintenance_deadline(),
-            self.reader_deadline(),
-            self.app_menu_read
-                .as_ref()
-                .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(50)),
+            self.surface
+                .maintenance_deadline()
+                .map(|at| (at, "settings:links")),
+            self.manage.maintenance_clock(),
+            self.reader_deadline().map(|at| (at, "settings:reader")),
+            self.app_menu_read.as_ref().map(|_| {
+                (
+                    std::time::Instant::now() + std::time::Duration::from_millis(50),
+                    "settings:app_menu",
+                )
+            }),
         ]
         .into_iter()
         .flatten()
-        .min()
+        .min_by_key(|(at, _)| *at)
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, _now: std::time::Instant) -> bool {
@@ -870,13 +915,21 @@ impl View for SettingsView {
         self.sync_navigation();
         // A dictionary download moved (progress, finished, failed): re-read
         // the spelling row. An atomic compare when nothing moved.
-        // …or the personal dictionary changed (a word taught, or cleared), so
-        // its count does.
+        // …or the personal dictionary or spell-check preference changed (e.g.
+        // a word taught, cleared, or *Disable spell check* from a document menu).
         let downloaded = koru_workspace_host::spelling::download::version()
             != self.dictionary_version
-            || koru_workspace_host::spelling::overlay_version() != self.overlay_version;
+            || koru_workspace_host::spelling::overlay_version() != self.overlay_version
+            || koru_workspace_host::spelling::prefs_version() != self.spelling_prefs_version;
         if downloaded {
             self.push_spelling_preferences();
+        }
+        // The Agent said again what it holds for dictation into other apps.
+        let said = crate::global_dictation::said();
+        let other_apps = said != self.other_apps_said;
+        if other_apps {
+            self.other_apps_said = said;
+            self.surface.set_other_apps(crate::global_dictation::get());
         }
         // The Terminal section's link, and the liveness the read-only state
         // reads off it. Never blocks: a `try_recv` and a clock comparison.
@@ -903,7 +956,7 @@ impl View for SettingsView {
         // What this page shows is what open terminals should draw — a press
         // here reaches them now, not after the authority's round trip.
         crate::terminal_prefs::adopt(self.surface.terminal());
-        polled || downloaded || app_menu_changed || reader_moved || manage_changed
+        polled || downloaded || other_apps || app_menu_changed || reader_moved || manage_changed
     }
 
     fn dictation_refused(&mut self, refusal: koru_dictation::Refusal) -> bool {
@@ -1176,10 +1229,36 @@ fn close_behavior_to(behavior: koru_window::CloseBehavior) -> CloseBehaviorChoic
 /// providers card without Koru AI and the Reminders page without reminders
 /// (`koru_features`, guide/contributing/FEATURE-FLAGS.md). The host decides; the
 /// settings crate only draws what it is given.
-fn sections() -> Sections {
+pub(crate) fn sections() -> Sections {
     Sections {
         ai: koru_features::ai(),
         reminders: koru_features::reminders(),
         ..Sections::koru()
     }
+}
+
+/// Whether the profiling log is on, or `None` when there is no logs folder to
+/// keep it in.
+pub(crate) fn profiling() -> Option<bool> {
+    logs_store_root().map(|root| koru_log::profile::enabled(&root))
+}
+
+/// Turn the profiling log on or off for every Koru process, and answer what
+/// the switch now reads: a write that failed leaves it where it was.
+pub(crate) fn set_profiling(on: bool) -> Option<bool> {
+    let root = logs_store_root()?;
+    if let Err(error) = koru_log::profile::set_enabled(&root, on) {
+        tracing::warn!(%error, on, "the profiling switch could not be written");
+    } else {
+        tracing::info!(on, "profiling switched");
+    }
+    Some(koru_log::profile::enabled(&root))
+}
+
+/// The store folder this launch logs under: inside the root it was started
+/// with, or the channel's own. The same choice `main` makes for `koru.log`,
+/// so the profiling switch and a report's logs come from the folder the
+/// running processes actually write to.
+pub(crate) fn logs_store_root() -> Option<std::path::PathBuf> {
+    koru_workspace_host::cli::store_root_from_args().or_else(koru_channel::store_root)
 }

@@ -10,6 +10,9 @@ use crate::cloud::{Snapshot, Stage};
 use koru_agent_wire::{AccountState, CloudConnectionStage};
 
 pub(super) fn project(state: &mut AccountState, snapshot: &Snapshot) {
+    // Notes have no count limit on any plan, so nothing pauses for one; an
+    // older Agent's `account_note_limit` record no longer sets the flag.
+    state.cloud_note_limit_paused = false;
     if snapshot.owner_scope == Some(state.active_scope) && snapshot.account_id.is_none() {
         for profile in &mut state.cloud_profiles {
             profile.discovery = None;

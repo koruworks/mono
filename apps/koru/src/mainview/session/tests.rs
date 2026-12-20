@@ -807,6 +807,25 @@ fn creating_a_project_sends_the_create_verb_with_a_minted_id() {
     let scope = create.2.expect("scoped to the window's workspace");
     assert_eq!(scope.profile.as_uuid(), profile.as_uuid());
     assert_eq!(scope.workspace.as_uuid(), workspace_id.as_uuid());
+
+    // Choosing a folder right after creation (or via Change folder) sends
+    // `SetProjectRoot` for that project.
+    assert!(koru_workspace_host::View::project_folder_chosen(
+        &mut v,
+        std::path::PathBuf::from("C:/repos/alpha"),
+    ));
+    let root_set = drain(&commands)
+        .into_iter()
+        .find_map(|c| match c {
+            BackendCommand::SetProjectRoot {
+                project_id,
+                root_directory,
+            } => Some((project_id, root_directory)),
+            _ => None,
+        })
+        .expect("SetProjectRoot left on the wire");
+    assert_eq!(root_set.0, create.0);
+    assert_eq!(root_set.1.as_deref(), Some("C:/repos/alpha"));
 }
 
 /// An empty name is not a project name: Enter keeps the prompt open and no
@@ -825,6 +844,125 @@ fn an_empty_project_name_is_refused_rather_than_created() {
     );
     assert!(v.new_document.is_some(), "the prompt stays open");
     assert!(drain(&commands).is_empty(), "and nothing left on the wire");
+}
+
+/// **A folder chosen in *Open a folder* is a project at once**: the create
+/// verb and its folder leave together, named after the folder, and no form
+/// stands between the two. The project's page follows when Git has answered
+/// for the folder: its worktree's page, or the *New session* form for a
+/// folder Git does not manage.
+#[test]
+fn a_folder_opened_from_open_project_becomes_a_project_at_once() {
+    use crate::mainview::ProjectFolderAsk;
+    use koru_session_protocol::{WorktreeHead, WorktreeListOutcome, WorktreeSummary};
+
+    for git in [false, true] {
+        let (mut v, _workspace) = container();
+        let commands = v.install_test_session_backend();
+        v.explore.show_agents();
+        assert!(v.open_code_home_tab(true));
+        v.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
+        assert!(koru_workspace_host::View::project_folder_chosen(
+            &mut v,
+            std::path::PathBuf::from("C:/repos/alpha"),
+        ));
+
+        let sent = drain(&commands);
+        let created = sent
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::CreateProject {
+                    project_id, name, ..
+                } => Some((*project_id, name.clone())),
+                _ => None,
+            })
+            .expect("the create verb left on the wire");
+        assert_eq!(created.1, "alpha", "named after the folder");
+        let root = sent
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::SetProjectRoot {
+                    project_id,
+                    root_directory,
+                } => Some((*project_id, root_directory.clone())),
+                _ => None,
+            })
+            .expect("and its folder with it");
+        assert_eq!(root, (created.0, Some("C:/repos/alpha".to_owned())));
+        assert!(
+            !v.tabs().iter().any(|tab| matches!(
+                &tab.view,
+                TabView::CodeHome(home) if home.target_project_id().is_some()
+            )),
+            "no form was opened"
+        );
+
+        // The session service lists the project, and Git answers for it.
+        let mut listed = a_project_summary("alpha");
+        listed.id = created.0;
+        listed.root_directory = Some("C:/repos/alpha".to_owned());
+        v.explore.set_agent_projects(vec![listed]);
+        let answer = if git {
+            WorktreeListOutcome::Worktrees {
+                worktrees: vec![WorktreeSummary {
+                    path: "C:/repos/alpha".to_owned(),
+                    name: "alpha".to_owned(),
+                    home: true,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "main".to_owned(),
+                    },
+                    koru: None,
+                }],
+                branches: vec!["main".to_owned()],
+                default_base: None,
+            }
+        } else {
+            WorktreeListOutcome::NotARepository
+        };
+        v.code.worktrees.insert(created.0, answer);
+        v.maintain_code(std::time::Instant::now());
+
+        match &v.tabs().active_tab().view {
+            TabView::CodeWorktree(page) if git => {
+                assert_eq!(page.project_id(), created.0);
+            }
+            TabView::CodeHome(form) if !git => {
+                assert_eq!(form.target_project_id(), Some(created.0), "New session");
+            }
+            _ => panic!("git={git}: the project's page did not open"),
+        }
+        assert_eq!(v.code.opening_project, None, "shown once");
+    }
+}
+
+/// **A folder that is already a project here is that project**, not a second
+/// one with the same folder.
+#[test]
+fn opening_a_folder_that_is_already_a_project_makes_no_second_one() {
+    use crate::mainview::ProjectFolderAsk;
+
+    let (mut v, _workspace) = container();
+    let commands = v.install_test_session_backend();
+    let mut have = a_project_summary("Alpha");
+    have.root_directory = Some("C:/repos/alpha".to_owned());
+    let id = have.id;
+    v.explore.set_agent_projects(vec![have]);
+    v.explore.show_agents();
+
+    v.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
+    assert!(koru_workspace_host::View::project_folder_chosen(
+        &mut v,
+        std::path::PathBuf::from("C:/repos/alpha"),
+    ));
+    assert!(
+        !drain(&commands)
+            .iter()
+            .any(|c| matches!(c, BackendCommand::CreateProject { .. })),
+        "nothing was created"
+    );
+    assert_eq!(v.code.opening_project, Some(id));
 }
 
 /// *New session ▸* from a project row launches **into that project**: the
@@ -904,16 +1042,25 @@ fn rename_and_delete_call_their_project_verbs() {
     );
     assert!(v.settle_confirm(true));
     match drain(&commands).as_slice() {
-        [BackendCommand::DeleteProject { project_id }] => assert_eq!(*project_id, id),
+        [
+            BackendCommand::DeleteProject {
+                project_id,
+                terminate_sessions,
+            },
+        ] => {
+            assert_eq!(*project_id, id);
+            assert!(!terminate_sessions, "no sessions were running");
+        }
         other => panic!("expected the delete verb, got {other:?}"),
     }
 }
 
-/// Koru Terminal's refusal, mirrored: a project with running sessions dims
-/// *Delete project* (the host would refuse anyway; the menu says so first),
-/// and cancelling the confirm sends nothing.
+/// Removing a project with running sessions stays enabled, asks the user
+/// whether to stop those sessions and remove the project (naming them),
+/// leaves everything untouched on cancel, and sends `terminate_sessions: true`
+/// on confirm.
 #[test]
-fn delete_is_refused_while_the_project_has_running_sessions() {
+fn remove_project_with_running_sessions_asks_to_stop_them_then_removes() {
     let (mut v, _workspace) = container();
     let commands = v.install_test_session_backend();
     let project = a_project_summary("Alpha");
@@ -925,7 +1072,7 @@ fn delete_is_refused_while_the_project_has_running_sessions() {
             id: SessionId::mint(),
             parent_session_id: None,
             profile: SessionProfileKey::BuiltIn("bash".parse::<BuiltInProfileKey>().unwrap()),
-            display_name: "one".to_owned(),
+            display_name: "Claude".to_owned(),
             working_directory: None,
             mode: SessionMode::RawPty,
             process: ProcessState::Running,
@@ -947,7 +1094,7 @@ fn delete_is_refused_while_the_project_has_running_sessions() {
         &mut v.engine,
         MenuSubject::AgentTree { project: Some(id) },
         (100.0, 100.0),
-        crate::mainview::context_menu::agent_tree_items(true),
+        crate::mainview::context_menu::agent_tree_items(true, false, false),
     );
     let delete = menu
         .items()
@@ -956,14 +1103,63 @@ fn delete_is_refused_while_the_project_has_running_sessions() {
         .expect("the row is offered");
     assert_eq!(
         v.enabled_items(&menu).get(delete),
-        Some(&false),
-        "dimmed, with its reason, rather than hidden"
+        Some(&true),
+        "Remove project stays enabled so the dialog can ask about stopping running sessions"
     );
 
-    // And a cancel after the ask costs nothing.
+    // Asking names the running session; cancelling leaves everything alone.
     assert!(v.confirm_delete_agent_project(id));
+    let (confirm, _) = v.confirm.as_ref().expect("confirmation dialog opened");
+    assert!(
+        confirm.body().contains("Claude"),
+        "prompt names running sessions: {}",
+        confirm.body()
+    );
     assert!(v.settle_confirm(false));
     assert!(drain(&commands).is_empty(), "no verb without a yes");
+
+    // Confirming requests stopping the project's running sessions and removing it.
+    assert!(v.confirm_delete_agent_project(id));
+    assert!(v.settle_confirm(true));
+    match drain(&commands).as_slice() {
+        [
+            BackendCommand::DeleteProject {
+                project_id,
+                terminate_sessions,
+            },
+        ] => {
+            assert_eq!(*project_id, id);
+            assert!(
+                *terminate_sessions,
+                "confirmed prompt stops running sessions and removes the project"
+            );
+        }
+        other => panic!("expected delete with terminate_sessions, got {other:?}"),
+    }
+
+    // Delivering the updated empty project list prunes cached Code state and
+    // clears any orphaned CodeWorktree tabs.
+    v.code.project_agents.insert(id, "agent-claude".into());
+    v.code
+        .project_chats
+        .insert("chat-1".into(), (id, "D:/work/alpha".into()));
+    v.deliver_test_session_event(BackendEvent::Projects(Vec::new()));
+    assert!(!v.code.project_agents.contains_key(&id));
+    assert!(v.code.project_chats.is_empty());
+
+    // A host-side refusal surfaces a toast instead of being swallowed when no
+    // session tab is active.
+    assert!(
+        v.deliver_test_session_event(BackendEvent::OperationFailure {
+            operation: "delete_project",
+            session_id: None,
+            failure: koru_session_protocol::SessionFailure {
+                code: koru_session_protocol::ErrorCode::ProjectHasSessions,
+                message: "still running".into(),
+            },
+        })
+    );
+    assert!(v.toast.is_some(), "delete_project failure surfaces a toast");
 }
 
 /// The drag's landing: a session dropped on a project row becomes the typed
@@ -1037,13 +1233,14 @@ fn a_running_session(id: SessionId, project: Option<ProjectId>) -> SessionSummar
     }
 }
 
-/// Koru Terminal's four items, in its order (Q-E7 P8).
+/// Koru Terminal's session menu items, in order (plus Rename for Koru Code).
 #[test]
 fn the_session_menu_offers_the_original_four_items() {
     assert_eq!(
         context_menu::session_items(),
         vec![
             MenuAction::SessionOpenInNewTab,
+            MenuAction::Rename,
             MenuAction::SessionMoveToNewWindow,
             MenuAction::SessionMoveToProject,
             MenuAction::SessionTerminate,

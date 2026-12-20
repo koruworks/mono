@@ -96,6 +96,9 @@ pub struct AcpConfig {
     pub(super) questions: bool,
     /// The account the agent runs on; `None` is System default.
     pub(super) account: Option<koru_agent_accounts::AccountEnv>,
+    /// The sessions directory (`<root>/agent/sessions`) for recording live
+    /// rate-limit updates into the shared usage cache.
+    pub(super) accounts_sessions_dir: Option<PathBuf>,
     /// The bound on a frame read from the agent.
     pub(super) maximum_inbound_frame_bytes: usize,
     /// The bound on a frame written to it: a prompt carries its pictures.
@@ -134,7 +137,7 @@ impl AcpConfig {
         let executable = executable.into();
         let (executable, arguments) = route.launch(&executable, false)?;
         route.arguments = arguments;
-        let request_timeout = Duration::from_secs(10).max(route.dialect.request_timeout_floor());
+        let request_timeout = Duration::from_secs(10);
         Ok(Self {
             route,
             executable,
@@ -146,6 +149,7 @@ impl AcpConfig {
             mcp_servers: Vec::new(),
             questions: false,
             account: None,
+            accounts_sessions_dir: None,
             maximum_inbound_frame_bytes: super::super::DEFAULT_PROVIDER_FRAME_BYTES,
             maximum_prompt_frame_bytes: super::super::DEFAULT_PROVIDER_PROMPT_FRAME_BYTES,
             maximum_input_bytes: 1024 * 1024,
@@ -187,6 +191,12 @@ impl AcpConfig {
         self
     }
 
+    /// The sessions directory for recording live rate-limit updates.
+    pub fn with_accounts_sessions_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.accounts_sessions_dir = dir;
+        self
+    }
+
     /// The model this session was asked for, from whichever launch carried
     /// it: a delegated launch's, or a manual creation's explicit selection.
     pub(super) fn requested_model(&self) -> Option<ModelName> {
@@ -224,10 +234,7 @@ impl AcpConfig {
 
     pub fn with_limits(mut self, limits: ProbeLimits) -> Result<Self, ProviderFailure> {
         limits.validate()?;
-        // A caller's budget never undercuts what the route needs to start.
-        self.request_timeout = limits
-            .timeout
-            .max(self.route.dialect.request_timeout_floor());
+        self.request_timeout = limits.timeout;
         self.shutdown_timeout = limits.timeout;
         self.maximum_inbound_frame_bytes = limits.maximum_output_bytes;
         Ok(self)

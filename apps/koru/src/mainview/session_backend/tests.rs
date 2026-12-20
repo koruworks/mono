@@ -452,7 +452,7 @@ fn cold_managed_menu_uses_readiness_without_creating_a_session() {
 
 #[test]
 fn open_delegate_picker_accepts_readiness_updates_and_retries_without_launching() {
-    use crate::mainview::delegate::{DelegationOrigin, Hit, Outcome};
+    use crate::mainview::delegate::{Hit, Outcome};
     use koru_session_protocol::{
         ExecutableAvailability as Availability, ProviderReadiness, capability,
     };
@@ -468,7 +468,7 @@ fn open_delegate_picker_accepts_readiness_updates_and_retries_without_launching(
         capabilities: Default::default(),
         failure: None,
     };
-    assert!(view.begin_delegation(DelegationOrigin::Blank));
+    assert!(view.begin_test_rerun());
     view.delegation
         .as_mut()
         .unwrap()
@@ -950,5 +950,74 @@ fn a_host_restart_offers_to_continue_a_terminal_the_catalog_knew() {
             .and_then(|recovery| recovery.working_directory.as_deref()),
         Some("/work/project"),
         "in the folder it was in"
+    );
+}
+
+/// *Dock in Koru* on a shell: the main window asks for it while the window it
+/// came from is still letting go, over another connection. That refusal is
+/// not *open in another window*; it is asked again until it is free.
+#[test]
+fn a_docked_session_is_asked_for_until_the_other_window_lets_go() {
+    use koru_session_protocol::{ErrorCode, SessionFailure};
+    use koru_workspace_host::{Docked, View};
+    use std::time::{Duration, Instant};
+
+    let refused = |id| BackendEvent::OperationFailure {
+        operation: "attach",
+        session_id: Some(id),
+        failure: SessionFailure {
+            code: ErrorCode::ControllerConflict,
+            message: "held".into(),
+        },
+    };
+    let asked = |commands: &Receiver<BackendCommand>, id| {
+        drained(commands)
+            .iter()
+            .filter(|c| matches!(c, BackendCommand::Select { session_id, .. } if *session_id == id))
+            .count()
+    };
+
+    let (mut v, workspace) = container();
+    v.set_viewport(1200.0, 800.0);
+    let commands = with_backend(&mut v);
+    let id = SessionId::mint();
+    assert!(v.dock(&workspace.ws, Docked::Session(id), false).is_none());
+    assert_eq!(asked(&commands, id), 1, "asked for at once");
+
+    let now = Instant::now();
+    v.handle_session_event(refused(id));
+    let (_, view) = session_tab(&mut v);
+    assert_ne!(view.surface.status, PaneStatus::ControllerConflict);
+    assert!(view.surface.notice.is_none(), "nothing to tell anybody yet");
+    assert!(
+        v.handed_over_deadline().is_some(),
+        "the window wakes for it"
+    );
+    v.ask_for_handed_over(now);
+    assert_eq!(asked(&commands, id), 0, "not in the same breath");
+    v.ask_for_handed_over(now + Duration::from_secs(1));
+    assert_eq!(asked(&commands, id), 1, "asked again");
+
+    // A session that really is open elsewhere says so in the end.
+    assert!(!v.still_handed_over(id, now + Duration::from_secs(60)));
+    v.handed_over = None;
+    v.handle_session_event(refused(id));
+    let (_, view) = session_tab(&mut v);
+    assert_eq!(view.surface.status, PaneStatus::ControllerConflict);
+}
+
+/// Closing a window over a running shell lets go of it, so it can be opened in
+/// another one.
+#[test]
+fn a_window_that_goes_gives_its_session_back() {
+    let (mut v, _workspace) = container();
+    let commands = with_backend(&mut v);
+    open_bound(&mut v, SessionId::mint());
+    let _ = drained(&commands);
+    drop(v);
+    assert!(
+        drained(&commands)
+            .iter()
+            .any(|c| matches!(c, BackendCommand::Close))
     );
 }

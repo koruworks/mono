@@ -78,6 +78,8 @@ pub struct BuiltInDocument {
     ///
     /// [`owns_the_window`]: Self::owns_the_window
     window_chrome: bool,
+    /// What [`reserve_caption`](Self::reserve_caption) was last told.
+    caption_reserved: f32,
     /// Whether the window fills the screen, pushed by the shell. The maximise
     /// button has to become a restore button, and a view has no `Window` to ask.
     maximized: bool,
@@ -210,8 +212,11 @@ pub struct BuiltInDocument {
     /// meanwhile cannot change the picture under the person looking at it.
     /// The shared `koru_ui::media_viewer` (ADR-482), offering copy and save.
     viewer: Option<MediaViewer>,
-    /// The block the viewer's drawing belongs to, for its *Save as…*.
+    /// The block the viewer's drawing or picture belongs to, for its *Save as*.
     viewer_node: Option<NodeId>,
+    /// Blob hash and title when `viewer` is showing an inline document picture,
+    /// so *Save as* in the viewer knows which bytes to write.
+    viewer_image: Option<(String, String)>,
     /// Where the viewer lives when a container lifts it over its own chrome:
     /// the whole window, not this view's pane. `None` in a window of the
     /// document's own, where the pane is the window.
@@ -221,6 +226,8 @@ pub struct BuiltInDocument {
     /// only hands the drawing over — drained by `View::take_wants_copy_diagram`
     /// on the next maintenance pass, the way *Save as…* is.
     wants_copy_diagram: Option<std::sync::Arc<koru_draw::diagram::PreparedDiagram>>,
+    /// *Save as* asked inside the viewer on an inline document picture.
+    wants_save_image_as: Option<koru_workspace_host::SaveDocumentImage>,
     /// *Save reading to file…* asked on a picture (`KORU_READ_DEBUG` only):
     /// its blob address, drained by `View::take_wants_save_reading`. The shell
     /// fetches the reading, asks where it goes and writes it.
@@ -256,6 +263,10 @@ pub struct BuiltInDocument {
     /// line to the shell's spell worker. Rebuilt with the view on `reseat`,
     /// which is what re-subscribes its change tracker to the new document.
     spelling: spelling::SpellCheck,
+    /// Set while the host's active `WorkspaceDoc` does not match this view's
+    /// `document_id` (e.g. an unfocused split pane), so `maintenance_deadline`
+    /// does not spin on a spelling check that `maintain` must defer.
+    spelling_paused: bool,
     /// What the open context menu says about the clicked misspelling, frozen
     /// at open (D13) so the menu never relabels under the pointer. Assigned —
     /// to a snapshot or to `None` — on every context-menu open.
@@ -392,6 +403,30 @@ impl Editing for BuiltInDocument {
     fn view_mut(&mut self) -> &mut ViewState {
         &mut self.editor.view
     }
+
+    fn set_entity_titles(
+        &mut self,
+        titles: &std::collections::HashMap<String, String>,
+        trashed: &std::collections::HashSet<String>,
+        live: &std::collections::HashSet<String>,
+    ) -> bool {
+        let changed = self.editor.set_entity_titles(titles, trashed, live);
+        if changed {
+            self.search.labels_changed();
+        }
+        changed
+    }
+
+    fn set_schedule_pills(
+        &mut self,
+        schedules: &std::collections::HashMap<String, (String, bool)>,
+    ) -> bool {
+        let changed = self.editor.set_schedule_pills(schedules);
+        if changed {
+            self.search.labels_changed();
+        }
+        changed
+    }
 }
 
 fn next_native_ime_owner() -> u64 {
@@ -440,6 +475,7 @@ impl BuiltInDocument {
                 Self {
                     editor,
                     window_chrome: false,
+                    caption_reserved: 0.0,
                     body_placeholder: None,
                     maximized: false,
                     pinned: false,
@@ -464,8 +500,10 @@ impl BuiltInDocument {
                     confirm: None,
                     viewer: None,
                     viewer_node: None,
+                    viewer_image: None,
                     viewer_lift: None,
                     wants_copy_diagram: None,
+                    wants_save_image_as: None,
                     wants_save_reading: None,
                     reading_offers: std::collections::HashMap::new(),
                     wants_reading_offers: None,
@@ -477,6 +515,7 @@ impl BuiltInDocument {
                     native_ime_owner: next_native_ime_owner(),
                     document_id: ws.stamped_document_id(),
                     spelling: spelling::SpellCheck::new(),
+                    spelling_paused: false,
                     context_spelling: None,
                     diagrams: diagrams::Diagrams::new(),
                 }
@@ -528,6 +567,7 @@ impl BuiltInDocument {
         Self {
             editor,
             window_chrome: false,
+            caption_reserved: 0.0,
             body_placeholder: None,
             maximized: false,
             pinned: false,
@@ -552,8 +592,10 @@ impl BuiltInDocument {
             confirm: None,
             viewer: None,
             viewer_node: None,
+            viewer_image: None,
             viewer_lift: None,
             wants_copy_diagram: None,
+            wants_save_image_as: None,
             wants_save_reading: None,
             reading_offers: std::collections::HashMap::new(),
             wants_reading_offers: None,
@@ -565,6 +607,7 @@ impl BuiltInDocument {
             native_ime_owner: next_native_ime_owner(),
             document_id: ws.stamped_document_id(),
             spelling: spelling::SpellCheck::new(),
+            spelling_paused: false,
             context_spelling: None,
             diagrams: diagrams::Diagrams::new(),
         }
@@ -585,6 +628,7 @@ impl BuiltInDocument {
         Self {
             editor,
             window_chrome: false,
+            caption_reserved: 0.0,
             body_placeholder: None,
             maximized: false,
             pinned: false,
@@ -609,8 +653,10 @@ impl BuiltInDocument {
             confirm: None,
             viewer: None,
             viewer_node: None,
+            viewer_image: None,
             viewer_lift: None,
             wants_copy_diagram: None,
+            wants_save_image_as: None,
             wants_save_reading: None,
             reading_offers: std::collections::HashMap::new(),
             wants_reading_offers: None,
@@ -622,6 +668,7 @@ impl BuiltInDocument {
             native_ime_owner: next_native_ime_owner(),
             document_id: ws.stamped_document_id(),
             spelling: spelling::SpellCheck::new(),
+            spelling_paused: false,
             context_spelling: None,
             diagrams: diagrams::Diagrams::new(),
         }
@@ -870,7 +917,7 @@ impl BuiltInDocument {
         if !self.editor.set_picture_text(hash, text) {
             return false;
         }
-        self.search.picture_texts_changed(&mut self.editor);
+        self.search.cached_text_changed(&mut self.editor);
         if matches!(self.menu, Some(OpenMenu::Context(_)))
             && self.focused_picture_hash().as_deref() == Some(hash)
         {
@@ -941,12 +988,22 @@ impl BuiltInDocument {
     }
 
     /// The focused row's picture, by its blob address — what *Save reading
-    /// to file…* names, as *Copy* on an image does.
+    /// to file* names, as *Copy* on an image does.
     fn focused_picture_hash(&self) -> Option<String> {
         self.editor
             .body
             .focused()
             .and_then(|row| row.image.as_ref().map(|image| image.hash.0.clone()))
+    }
+
+    /// The focused row's node id when it is an image row — what right-click
+    /// *Rename* targets.
+    fn focused_picture_node(&self) -> Option<NodeId> {
+        self.editor
+            .body
+            .focused()
+            .filter(|row| row.image.is_some())
+            .map(|row| row.id)
     }
 
     // ------------------------------------------------------------- diagrams
@@ -1154,6 +1211,20 @@ impl BuiltInDocument {
                 .store_trouble
                 .as_ref()
                 .map(|t| (caption::store_detail(caption::lang(), t), self.offline_open)),
+            reserved: self.caption_reserved,
+        })
+    }
+
+    /// Keep `width` free at the right of the title for a control the host
+    /// draws there, ending at [`caption_right`](Self::caption_right).
+    pub fn reserve_caption(&mut self, width: f32) {
+        self.caption_reserved = width;
+    }
+
+    /// Where the caption's free room ends, when this view draws one.
+    pub fn caption_right(&self) -> Option<f32> {
+        self.window_chrome.then(|| {
+            caption::title_right(self.editor.view.viewport.0, self.store_trouble.is_some())
         })
     }
 
@@ -1288,7 +1359,68 @@ impl BuiltInDocument {
             viewport,
         ));
         self.viewer_node = Some(node);
+        self.viewer_image = None;
         true
+    }
+
+    /// Show an inline document image in the shared modal media viewer. `false`
+    /// when `node` is no longer an image row in this document.
+    pub fn open_image_viewer(
+        &mut self,
+        node: NodeId,
+        title: String,
+        image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        let Some(hash) = self
+            .editor
+            .body
+            .row(node)
+            .and_then(|row| row.image.as_ref().map(|img| img.hash.0.clone()))
+        else {
+            return false;
+        };
+        self.menu = None;
+        self.bubble = None;
+        self.bubble_pinned = None;
+        let viewport = self.viewer_viewport();
+        self.viewer = Some(MediaViewer::open(
+            Stage::Bitmap { image },
+            ViewerOptions {
+                actions: ActionSet::DIAGRAM,
+                title: title.clone(),
+            },
+            viewport,
+        ));
+        self.viewer_node = Some(node);
+        self.viewer_image = Some((hash, title));
+        true
+    }
+
+    /// Drain a double-click image-open request from the editor and pair it with
+    /// the image's blob hash and display title for the shell to decode off the
+    /// event loop.
+    pub fn take_wants_open_image(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<koru_workspace_host::OpenDocumentImage> {
+        let node = self.editor.view.wants_open_image.take()?;
+        let index = self.editor.body.index_of(node)?;
+        let hash = self.editor.body.rows[index].image.as_ref()?.hash.0.clone();
+        let image_no = self.editor.body.rows[..=index]
+            .iter()
+            .filter(|row| row.image.is_some())
+            .count();
+        let title = ws
+            .read(node)
+            .ok()
+            .and_then(|n| n.meta.name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("Image {image_no}"));
+        Some(koru_workspace_host::OpenDocumentImage { node, hash, title })
+    }
+
+    pub fn take_wants_save_image_as(&mut self) -> Option<koru_workspace_host::SaveDocumentImage> {
+        self.wants_save_image_as.take()
     }
 
     /// Whether the viewer is up.
@@ -1401,17 +1533,31 @@ impl BuiltInDocument {
                 if let Some(prepared) = self.viewer.as_ref().and_then(MediaViewer::diagram) {
                     self.wants_copy_diagram = Some(prepared.clone());
                     self.editor.view.wants_toast = Some(koru_ui::CopyAffordance::TOAST.to_string());
+                } else if let Some(image) = self.viewer.as_ref().and_then(MediaViewer::picture) {
+                    koru_ui::media_viewer::ViewerImage::copy_to_clipboard(image.clone());
+                    self.editor.view.wants_toast = Some(koru_ui::CopyAffordance::TOAST.to_string());
                 }
             }
             Outcome::SaveAs => {
-                if let Some(node) = self.diagram_viewer_node() {
-                    self.editor.view.wants_save_diagram_as =
-                        Some(koru_editor::SaveDiagramAs { node });
+                if self
+                    .viewer
+                    .as_ref()
+                    .and_then(MediaViewer::diagram)
+                    .is_some()
+                {
+                    if let Some(node) = self.diagram_viewer_node() {
+                        self.editor.view.wants_save_diagram_as =
+                            Some(koru_editor::SaveDiagramAs { node });
+                    }
+                } else if let Some((hash, title)) = self.viewer_image.clone() {
+                    self.wants_save_image_as =
+                        Some(koru_workspace_host::SaveDocumentImage { hash, title });
                 }
             }
             Outcome::Close => {
                 self.viewer = None;
                 self.viewer_node = None;
+                self.viewer_image = None;
             }
         }
         true
@@ -2487,13 +2633,15 @@ impl BuiltInDocument {
         } else if self.context_document_pill.is_some() {
             context_menu::PillContext::Document
         } else if let Some((_, hit)) = &self.context_attribute_chip {
-            use koru_editor::chips::ChipSpec;
+            use koru_editor::chips::{ChipSpec, Unset};
             context_menu::PillContext::Attribute(match hit.spec {
                 ChipSpec::Tag(_) => context_menu::ChipMenu::Tag,
                 ChipSpec::Color(_) => context_menu::ChipMenu::Color,
                 ChipSpec::Due(_) => context_menu::ChipMenu::Due,
-                ChipSpec::Priority(_) => context_menu::ChipMenu::Priority,
-                ChipSpec::List(_) => context_menu::ChipMenu::List,
+                ChipSpec::Priority(_) | ChipSpec::Unset(Unset::Priority) => {
+                    context_menu::ChipMenu::Priority
+                }
+                ChipSpec::List(_) | ChipSpec::Unset(Unset::List) => context_menu::ChipMenu::List,
             })
         } else {
             context_menu::PillContext::None
@@ -2564,6 +2712,89 @@ impl BuiltInDocument {
         docview::State::read(ws, self.body(), self.body().armed())
     }
 
+    /// The assignment flyout lives in the shell. Keep the original menu
+    /// and selection until the user chooses a Bot or dismisses both.
+    pub fn assignment_flyout(&mut self, ws: &WorkspaceDoc) -> Option<(Rect, Rect)> {
+        let OpenMenu::Context(menu) = self.menu? else {
+            return None;
+        };
+        let i = menu.hover?;
+        if !matches!(
+            context_menu::choice_at(
+                i,
+                self.context_pill_kind(),
+                self.context_spell().as_ref(),
+                self.focused_block_context()
+            ),
+            Some(context_menu::Choice::AssignToBot)
+        ) {
+            return None;
+        }
+        let rows = self.menu_shape();
+        let vp = self.menu_viewport();
+        let row = menu.row_rect(&rows, vp, i);
+        let (x, y) = self.editor.view.pointer;
+        if self.editor.view.wants_assignment.is_none() {
+            if !row.contains(x, y) || !rows.get(i)?.selectable() {
+                return None;
+            }
+            let node = self
+                .context_reminder_node
+                .or_else(|| self.editor.body.focused().map(|r| r.id))?;
+            self.editor.request_bot_assignment(ws, node, None);
+        }
+        Some((menu.panel(&rows, vp), row))
+    }
+
+    pub fn finish_assignment_flyout(&mut self) {
+        if matches!(self.menu, Some(OpenMenu::Context(_))) {
+            self.menu = None;
+            self.bubble_hover = None;
+        }
+    }
+
+    /// Capture the focused row or selection for the `AssignToBot` keyboard
+    /// shortcut (`Ctrl+Shift+A`).
+    ///
+    /// Refuses read-only views, open overlays/find bars/viewers/confirmations,
+    /// and non-context menus. Dismisses an open right-click context menu first
+    /// so pressing the chord while that menu shows its hint goes straight to
+    /// the Bot picker. Returns `(node, excerpt, is_title_document, caret_rect)`.
+    pub fn request_keyboard_bot_assignment(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<(NodeId, String, bool, Option<Rect>)> {
+        if !koru_features::bots()
+            || !self.owns_document(ws)
+            || self.editor.view.read_only
+            || self.confirm.is_some()
+            || self.viewer.is_some()
+            || self.search.is_open()
+            || self.editor.view.overlay.is_open()
+            || !self.editor.view.active
+        {
+            return None;
+        }
+        match self.menu {
+            None => {}
+            Some(OpenMenu::Context(_)) => self.finish_assignment_flyout(),
+            Some(_) => return None,
+        }
+        let body = &self.editor.body;
+        let node = body.rows.get(body.focus).map(|row| row.id)?;
+        let caret = Editing::caret_screen_rect(&self.editor);
+        let is_title = body.focus_is_title()
+            && body.text_selection_span().is_none()
+            && body.selected_ids().len() <= 1;
+        if is_title {
+            let title = koru_editor::objective::row_words(ws, node);
+            return Some((node, title, true, caret));
+        }
+        Editing::request_bot_assignment(&mut self.editor, ws, node, None);
+        let (target, excerpt, _) = self.editor.view.wants_assignment.take()?;
+        Some((target, excerpt, false, caret))
+    }
+
     fn menu_key(&mut self, ws: &mut WorkspaceDoc, key: &Key) -> bool {
         let rows = self.menu_rows(ws);
         match key {
@@ -2579,6 +2810,21 @@ impl BuiltInDocument {
             Key::Named(NamedKey::ArrowUp) => {
                 if let Some(open) = self.menu.as_mut() {
                     open.menu_mut().step(&rows, -1);
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) if matches!(self.menu, Some(OpenMenu::Context(_))) => {
+                if let Some(i) = self.menu.and_then(|m| m.menu().hover)
+                    && matches!(
+                        context_menu::choice_at(
+                            i,
+                            self.context_pill_kind(),
+                            self.context_spell().as_ref(),
+                            self.focused_block_context()
+                        ),
+                        Some(context_menu::Choice::AssignToBot)
+                    )
+                {
+                    self.choose_menu(ws, i, None);
                 }
             }
             Key::Named(NamedKey::Enter) => {
@@ -2771,6 +3017,14 @@ impl BuiltInDocument {
                         }
                         None
                     }
+                    Some(context_menu::Choice::SpellingDisable) => {
+                        self.context_spelling = None;
+                        let Self {
+                            spelling, editor, ..
+                        } = self;
+                        spelling.disable(editor);
+                        None
+                    }
                     Some(context_menu::Choice::Open) => {
                         if let Some((row, attr)) = on_doc {
                             self.follow_document_pill(ws, row, attr, OpenWhere::SameTab);
@@ -2902,29 +3156,28 @@ impl BuiltInDocument {
                         self.editor.open_move_selection_picker(ws);
                         None
                     }
-                    // The view only asks. Starting an agent needs the gateway,
-                    // a device and a store, none of which is a view's, so the
-                    // shell drains this and opens the one delegation modal —
-                    // the same surface `/delegate` reaches.
-                    Some(context_menu::Choice::Delegate) => {
-                        let node = self.context_reminder_node.or_else(|| {
+                    Some(context_menu::Choice::AssignToBot) => {
+                        let node = reminder_node.or_else(|| {
                             koru_editor::Editing::body(&self.editor)
                                 .focused()
                                 .map(|row| row.id)
                         });
-                        // **What the row says becomes what was asked for.**
-                        // Somebody who right-clicks a line and chooses
-                        // *Delegate* has written the objective already; the
-                        // modal opening empty asks them to write it twice.
-                        // Read here because this is where the document is.
-                        // **`koru_editor`'s reading, not a second copy.**
-                        // `/delegate` reads the same row the same way (see
-                        // `koru_editor::objective`), and two answers to "what
-                        // does this line say" is exactly the pair that drifts.
-                        let objective = node
-                            .map(|node| koru_editor::row_words(ws, node))
-                            .unwrap_or_default();
-                        koru_editor::Editing::request_delegation(&mut self.editor, node, objective);
+                        if koru_features::bots()
+                            && let Some(node) = node
+                        {
+                            self.menu = open;
+                            self.context_reminder_node = reminder_node;
+                            self.context_reminder = reminder;
+                            if let Some(parent) = self.menu.as_mut() {
+                                parent.menu_mut().hover = Some(i);
+                            }
+                            koru_editor::Editing::request_bot_assignment(
+                                &mut self.editor,
+                                ws,
+                                node,
+                                None,
+                            );
+                        }
                         None
                     }
                     Some(context_menu::Choice::Tags) => {
@@ -3064,6 +3317,12 @@ impl BuiltInDocument {
                         if let Some(diagram) = self.focused_diagram_context().filter(|d| d.drawn) {
                             self.editor.view.wants_save_diagram_as =
                                 Some(koru_editor::SaveDiagramAs { node: diagram.node });
+                        }
+                        None
+                    }
+                    Some(context_menu::Choice::RenameImage) => {
+                        if let Some(node) = self.focused_picture_node() {
+                            self.editor.start_image_rename(ws, node);
                         }
                         None
                     }
@@ -3597,8 +3856,9 @@ impl BuiltInDocument {
             return true;
         }
         if search_was_open {
-            // Dismiss and keep routing this same press to what is underneath.
-            self.search.close(ws, &mut self.editor, true);
+            // Selecting the old result can scroll before this press is hit-tested.
+            // Dismiss without moving the page, then route the original position.
+            self.search.close(ws, &mut self.editor, false);
         }
         // **Before the caption, or the chip drags the window.** It sits inside
         // the caption band, and the bare row's answer is *drag* — so a press

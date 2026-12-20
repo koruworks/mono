@@ -41,10 +41,12 @@ pub struct TooltipContent {
     pub anchor: Rect,
     pub label: String,
     pub shortcut: Option<String>,
-    /// A label too long for one line wraps onto more, at most [`MAX_W`]
-    /// wide, instead of eliding: for a tooltip whose whole job is to show
-    /// words the anchor cut short.
+    /// A label too long for one line wraps onto more, at most [`Self::max_width`]
+    /// (default [`MAX_W`]) wide, instead of eliding: for a tooltip whose whole
+    /// job is to show words the anchor cut short.
     pub wrap: bool,
+    /// Optional wrap width override when [`Self::wrap`] is true.
+    pub max_width: Option<f32>,
     pub placement: Placement,
 }
 
@@ -56,6 +58,7 @@ impl TooltipContent {
             label: label.into(),
             shortcut: None,
             wrap: false,
+            max_width: None,
             placement: Placement::Below,
         }
     }
@@ -63,6 +66,13 @@ impl TooltipContent {
     /// Wrap a long label at [`MAX_W`] rather than eliding it.
     pub fn wrapped(mut self) -> Self {
         self.wrap = true;
+        self
+    }
+
+    /// Wrap a long label at most `max_width` pixels wide rather than eliding it.
+    pub fn wrapped_at(mut self, max_width: f32) -> Self {
+        self.wrap = true;
+        self.max_width = Some(max_width);
         self
     }
 
@@ -516,7 +526,7 @@ fn arrange(
     let left_room = anchor.x - GAP - (viewport.x + PAD);
     let surface = viewport.w - PAD * 2.0;
     let (label_layout, width) = if content.wrap {
-        let mut widest = MAX_W.min(surface);
+        let mut widest = content.max_width.unwrap_or(MAX_W).min(surface);
         if content.placement == Placement::Beside && right_room.max(left_room) >= BESIDE_MIN_W {
             widest = widest.min(right_room.max(left_room));
         }
@@ -787,6 +797,18 @@ mod tests {
         assert_eq!(label.lines().count(), 1);
         assert!(rect.w < MAX_W * 0.5);
         assert!((rect.h - 26.0).abs() < 0.5, "a one-line panel: {}", rect.h);
+
+        // A custom wrap ceiling (e.g. 400 px for tab hover tooltips) wraps at
+        // most that width instead of MAX_W.
+        let wide = TooltipContent::new(2, anchor, LONG).wrapped_at(400.0);
+        let (rect, label, _) = arrange(&mut engine, &wide, viewport);
+        assert!(rect.w <= 400.0 + 0.5, "clamped to 400px: {}", rect.w);
+        assert!(
+            rect.w > MAX_W,
+            "uses room past MAX_W up to 400px: {}",
+            rect.w
+        );
+        assert!(label.lines().count() > 1, "still wraps across lines");
     }
 
     /// **Beside its anchor**: to the right where it fits, its top level with

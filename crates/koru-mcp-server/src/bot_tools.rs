@@ -57,10 +57,10 @@ pub const TERMINAL_PROGRAMS: &[&str] = &[
     "devin",
 ];
 
-/// The 17 Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
+/// The Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
 /// Excludes `create_bot` (Person-only) and `read_bot_memory` (composite
 /// engine + Store read routed through `bots_workspace` for Bots and the
-/// gateway adapter for Persons).
+/// gateway adapter for Persons), and gateway-backed `publish_artifact`.
 pub const ENGINE_TOOLS: &[&str] = &[
     "list_routines",
     "create_routine",
@@ -70,11 +70,14 @@ pub const ENGINE_TOOLS: &[&str] = &[
     "set_routine_attention",
     "read_routine_result",
     "show_card",
+    "clear_routine_reviews",
     "list_seen",
     "mark_seen",
     "forget_seen",
     "list_bots",
     "message_bot",
+    "handoff_in_room",
+    "suggest_participant",
     "list_conversations",
     "read_conversation",
     "read_older_messages",
@@ -111,7 +114,7 @@ pub trait BotTools: Send + Sync {
 /// required fields and compacted input schemas, without filtering by host
 /// capability or toolset — callers filter through [`registry::is_eligible`]).
 pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
-    let mut tools = Vec::with_capacity(19);
+    let mut tools = Vec::with_capacity(23);
 
     let push = |tools: &mut Vec<WorkspaceTool>,
                 name: &str,
@@ -209,7 +212,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_routine",
         "Create routine",
-        "Create an enabled Routine for yourself with narrow access. Get expected_bot_revision from list_routines. Omitted model/effort use the agent default. Explain task and timing to the person. Reuse id and identical arguments after uncertainty; do not broaden access or restart a paused Routine. Five-field cron forms, zones and invalid_schedule rules: get_documentation section native-bot-tools.",
+        "Create an enabled Routine for yourself with narrow access. Get expected_bot_revision from list_routines. Omitted model/effort use the agent default. Write objective in clean Markdown (short headings, bullet lists, blank lines — never one wall of text); the person reads and amends it in Edit routine. Explain task and timing to the person. Reuse id and identical arguments after uncertainty; do not broaden access or restart a paused Routine. Five-field cron forms, zones and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {
@@ -230,7 +233,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "edit_routine",
         "Edit routine",
-        "Update your Routine's name, objective, timing, and optional model/effort at its exact revision from list_routines; on/off state and access stay unchanged. Reuse id and identical arguments after uncertainty. Five-field cron forms and invalid_schedule rules: get_documentation section native-bot-tools.",
+        "Update your Routine's name, objective, timing, and optional model/effort at its exact revision from list_routines; on/off state and access stay unchanged. Write objective in clean Markdown (short headings, bullet lists, blank lines — never one wall of text); the person reads and amends it in Edit routine. Reuse id and identical arguments after uncertainty. Five-field cron forms and invalid_schedule rules: get_documentation section native-bot-tools.",
         json!({
             "type": "object",
             "properties": {
@@ -311,6 +314,22 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "offset": {"type": "integer", "minimum": 0}
             },
             "required": ["occurrence"],
+            "additionalProperties": false
+        }),
+    );
+
+    push(
+        &mut tools,
+        "clear_routine_reviews",
+        "Clear routine reviews",
+        "Mark your pending Routine review cards read/cleared — all Routines when routine is omitted, or one Routine by UUID from list_routines. Open questions stay. Reuse id and identical arguments after uncertainty.",
+        json!({
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "format": "uuid"},
+                "routine": {"type": ["string", "null"], "format": "uuid"}
+            },
+            "required": ["id"],
             "additionalProperties": false
         }),
     );
@@ -465,7 +484,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "List active Bots in a workspace (including paused ones), paged by Bot ID. Pass next as after for another page."
             }
             CallerKind::Bot => {
-                "List active Bots in your workspace for message_bot. Optional workspace_id must equal your home workspace. Pass next as after for another page."
+                "List other active Bots in your home workspace. Only room_member=true IDs can receive handoff_in_room in this Room. Pass next as after for another page."
             }
         },
         match caller {
@@ -493,7 +512,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         &mut tools,
         "create_bot",
         "Create bot",
-        "Create a Bot in a workspace with the person's default agent, managed folder, Default access and optional Role Markdown. Reuse idempotency_key and intent to retry safely.",
+        "Create a Bot in a workspace with the default agent, managed folder, Default access and optional Role Markdown (also sent to start its main chat). Reuse idempotency_key and intent to retry safely.",
         json!({
             "type": "object",
             "properties": {
@@ -516,7 +535,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "Send a durable message to an owned Bot without waiting. Omit thread for its main conversation. Read replies with read_conversation. Reuse id and identical arguments after uncertainty."
             }
             CallerKind::Bot => {
-                "Send another Bot a message without waiting. Omit thread to open a side thread whose answer continues your originating conversation; source_message must name work offered to this turn. Never claim a reply from acceptance alone; see get_documentation section native-bot-tools. Reuse id and identical arguments after uncertainty."
+                "Outside assignments and Rooms, send another Bot a message. Omit thread to open a side thread whose answer continues your conversation. source_message must name work offered to this turn. Never claim a reply from acceptance alone. Reuse id and identical arguments after uncertainty."
             }
         },
         match caller {
@@ -546,6 +565,32 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "additionalProperties": false
             }),
         },
+    );
+
+    push(
+        &mut tools,
+        "handoff_in_room",
+        "Hand off in Room",
+        "Queue work for another current Room member. Reuse request_id for retries. Prose alone never hands off.",
+        json!({
+            "type":"object", "properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "to":{"type":"string","format":"uuid"},
+                "body":{"type":"string","minLength":1}
+            }, "required":["request_id","to","body"], "additionalProperties":false
+        }),
+    );
+    push(
+        &mut tools,
+        "suggest_participant",
+        "Suggest a participant",
+        "Ask the person to add a Bot. Grants no access. Reuse request_id for retries.",
+        json!({
+            "type":"object","properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "to":{"type":"string","format":"uuid"}
+            }, "required":["request_id","to"], "additionalProperties":false
+        }),
     );
 
     let conversation_cursor_union = json!({
@@ -623,6 +668,23 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "after": {"type": "integer", "minimum": 0}
             },
             "additionalProperties": false
+        }),
+    );
+
+    push(
+        &mut tools,
+        "publish_artifact",
+        "Publish artifact",
+        "Publish a small generated file or picture to this thread. Send standard base64 in bytes, never a path. Keep the complete tool call under 1 MiB. Reuse the request_id only to retry the identical file.",
+        json!({
+            "type":"object","additionalProperties":false,
+            "required":["request_id","file_name","mime_type","bytes"],
+            "properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "file_name":{"type":"string","description":"File name with extension, e.g. report.csv"},
+                "mime_type":{"type":"string","description":"Must match the content and extension, e.g. text/csv"},
+                "bytes":{"type":"string","contentEncoding":"base64"}
+            }
         }),
     );
 

@@ -24,11 +24,26 @@ pub(crate) struct ResourceData {
     pub md5: Option<String>,
     pub spool: Option<usize>,
     pub detected_mime: Option<&'static str>,
+    /// What the payload's first bytes are, in words for the log: see
+    /// [`describe_start`].
+    pub starts: Option<String>,
     pub invalid: bool,
 }
 
-/// Every decoded payload for one ENEX source. File-backed entries own their
-/// `NamedTempFile`, so every exit path removes them without a cleanup branch.
+/// One decoded payload: its digest, where it is spooled, the type its first
+/// bytes show, and those bytes described for the log.
+struct Decoded {
+    md5: String,
+    spool: usize,
+    detected: Option<&'static str>,
+    starts: String,
+}
+
+/// Every decoded payload for one ENEX source. A file-backed entry owns its
+/// temporary file's path, so every exit path removes the file without a
+/// cleanup branch. It keeps the path and not an open handle: an export holds
+/// one entry per attachment, and tens of thousands of open files pass the
+/// limit a process is allowed.
 pub(crate) struct SpoolSet {
     spools: Vec<Spool>,
     backend: SpoolBackend,
@@ -36,7 +51,7 @@ pub(crate) struct SpoolSet {
 
 enum Spool {
     #[cfg(not(test))]
-    File(tempfile::NamedTempFile),
+    File(tempfile::TempPath),
     #[cfg(test)]
     Memory(Arc<[u8]>),
 }
@@ -156,7 +171,7 @@ impl SpoolSet {
             #[cfg(not(test))]
             PendingSpool::File(mut file) => {
                 file.flush()?;
-                Spool::File(file)
+                Spool::File(file.into_temp_path())
             }
             #[cfg(test)]
             PendingSpool::Memory(mut memory) => {
@@ -175,14 +190,40 @@ impl SpoolSet {
         Ok(index)
     }
 
+    /// Spool bytes that are already in hand: a picture a note held in its
+    /// own markup. It then sits beside the attached resources and is stored
+    /// the same way.
+    pub(crate) fn store(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut pending = self.begin()?;
+        self.write(&mut pending, bytes)?;
+        self.finish(pending)
+    }
+
+    /// One spooled payload, whole, if it is no larger than `limit`. For the
+    /// few payloads that are converted before they are stored; everything
+    /// else is streamed and never held in memory.
+    pub(crate) fn read_within(&self, index: usize, limit: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.reader_factory(index)()
+            .take(limit + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "larger than the limit for conversion",
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub(crate) fn reader_factory(
         &self,
         index: usize,
     ) -> Box<dyn Fn() -> Box<dyn Read + Send> + Send + Sync> {
         match &self.spools[index] {
             #[cfg(not(test))]
-            Spool::File(file) => {
-                let path = file.path().to_path_buf();
+            Spool::File(path) => {
+                let path = path.to_path_buf();
                 Box::new(move || match File::open(&path) {
                     Ok(file) => Box::new(file),
                     Err(error) => Box::new(ErrorReader(Some(error))),
@@ -325,9 +366,10 @@ pub(crate) fn spool_resource_data<R: BufRead>(
                 results.push(ResourceData {
                     note: note.expect("data is inside note"),
                     resource: resource.expect("data is inside resource"),
-                    md5: value.as_ref().map(|value| value.0.clone()),
-                    spool: value.as_ref().map(|value| value.1),
-                    detected_mime: value.as_ref().and_then(|value| value.2),
+                    md5: value.as_ref().map(|value| value.md5.clone()),
+                    spool: value.as_ref().map(|value| value.spool),
+                    detected_mime: value.as_ref().and_then(|value| value.detected),
+                    starts: value.as_ref().map(|value| value.starts.clone()),
                     invalid: value.is_none(),
                 });
             }
@@ -421,16 +463,10 @@ impl<'a, R: BufRead> Scanner<'a, R> {
         }
     }
 
-    fn decode_data(
-        &mut self,
-        spools: &mut SpoolSet,
-    ) -> Result<Option<(String, usize, Option<&'static str>)>, ImportError> {
-        let pending = spools.begin().map_err(|error| {
-            ImportError::new(format!(
-                "could not spool a resource from {}: {error}",
-                self.source.display()
-            ))
-        })?;
+    fn decode_data(&mut self, spools: &mut SpoolSet) -> Result<Option<Decoded>, ImportError> {
+        let pending = spools
+            .begin()
+            .map_err(|error| spool_error(&self.source, error))?;
         let mut decoder = ChunkDecoder::new(pending);
         let mut invalid = false;
         loop {
@@ -520,10 +556,10 @@ fn read_error(source: &Path, error: io::Error) -> ImportError {
 }
 
 fn spool_error(source: &Path, error: io::Error) -> ImportError {
-    ImportError::new(format!(
-        "could not spool a resource from {}: {error}",
-        source.display()
-    ))
+    ImportError::io(
+        format_args!("could not spool a resource from {}", source.display()),
+        &error,
+    )
 }
 
 struct ChunkDecoder {
@@ -564,10 +600,7 @@ impl ChunkDecoder {
         self.decode_prefix(complete, spools)
     }
 
-    fn finish(
-        mut self,
-        spools: &mut SpoolSet,
-    ) -> io::Result<(String, usize, Option<&'static str>)> {
+    fn finish(mut self, spools: &mut SpoolSet) -> io::Result<Decoded> {
         let complete = self.compact.len();
         if complete % 4 != 0 {
             return Err(io::Error::new(
@@ -578,8 +611,14 @@ impl ChunkDecoder {
         self.decode_prefix(complete, spools)?;
         let digest = std::mem::replace(&mut self.digest, md5::Context::new()).compute();
         let detected = sniff_mime(&self.prefix);
+        let starts = describe_start(&self.prefix);
         let spool = spools.finish(self.pending)?;
-        Ok((format!("{digest:x}"), spool, detected))
+        Ok(Decoded {
+            md5: format!("{digest:x}"),
+            spool,
+            detected,
+            starts,
+        })
     }
 
     fn decode_prefix(&mut self, count: usize, spools: &SpoolSet) -> io::Result<()> {
@@ -602,7 +641,61 @@ impl ChunkDecoder {
     }
 }
 
-fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
+/// A payload's first bytes, in words for the log, so a format the importer
+/// does not know can be named from a report.
+///
+/// A binary format is told apart by its first bytes, which are the same in
+/// every file of that format and say nothing of what the file holds, so
+/// twelve of them are written in hex. **Text is never written**: the first
+/// bytes of a text file are the person's own words. Text is described only as
+/// text, with its first character when that character is markup.
+pub(crate) fn describe_start(bytes: &[u8]) -> String {
+    let bytes = &bytes[..bytes.len().min(12)];
+    if bytes.is_empty() {
+        return "empty".into();
+    }
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        return "text with a byte-order mark".into();
+    }
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        return "UTF-16 text".into();
+    }
+    let is_text = bytes
+        .iter()
+        .all(|byte| byte.is_ascii_graphic() || byte.is_ascii_whitespace());
+    if !is_text {
+        let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        return format!("bytes {}", hex.join(" "));
+    }
+    match bytes.iter().find(|byte| !byte.is_ascii_whitespace()) {
+        Some(first @ (b'<' | b'{' | b'[' | b'%' | b'#')) => {
+            format!("text beginning with {}", char::from(*first))
+        }
+        _ => "plain text".into(),
+    }
+}
+
+/// A type or a name as the log may carry it: lower case, the characters a
+/// media type or a file extension is made of, and short. What a file calls
+/// itself is the file's to choose, so it is not written as it came.
+pub(crate) fn log_token(raw: &str) -> String {
+    let token: String = raw
+        .trim()
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '/' | '+' | '.' | '-' | '_')
+        })
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if token.is_empty() {
+        "unnamed".into()
+    } else {
+        token
+    }
+}
+
+pub(crate) fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"%PDF-") {
@@ -615,6 +708,8 @@ fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
         Some("image/webp")
     } else if bytes.starts_with(b"PK\x03\x04") {
         Some("application/zip")
+    } else if crate::icon::is_icon(bytes) {
+        Some(crate::icon::MIME)
     } else {
         None
     }

@@ -11,6 +11,8 @@ description = "Shared rotating tracing setup for Koru processes."
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
+# What the profiling log measures (`profile.rs`).
+koru-process-stats = { path = "../koru-process-stats" }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

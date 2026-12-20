@@ -39,7 +39,12 @@ fn bot_details_shares_the_bottom_action_row_and_its_tooltip_hit_target() {
         .enumerate()
         .map(|(slot, _)| surface.reply_action_rect(message, card, slot))
         .collect();
-    assert!(rects[0].y >= card.y + message.padding() + message_content_height(message));
+    assert!(rects[0].y >= card.y + message.padding_y() + message_content_height(message));
+    assert_eq!(
+        rects[0].x + (ACTION_H - theme::CAPTION_ICON) * 0.5,
+        card.x + message.padding_x(),
+        "copy glyph aligns optically with the prose above"
+    );
     for (slot, action) in actions.iter().enumerate() {
         let at = rects[slot];
         assert_eq!(at.y, rects[0].y);
@@ -131,6 +136,7 @@ fn native_actions_keep_capability_limits_and_observer_only_has_details() {
     surface.managed.as_mut().unwrap().messages.insert(
         9,
         koru_ai_wire::bot_threads::Message {
+            sender_info: None,
             id: reply.as_uuid(),
             sequence: 9,
             sender: "bot:synthetic".into(),

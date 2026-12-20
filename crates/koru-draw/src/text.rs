@@ -11,6 +11,9 @@
 //! crate ever needs to know the scale factor.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -27,6 +30,65 @@ use peniko::Blob;
 use crate::pill::{PillCache, PillKind, PillTextStyle, PillVisual};
 use crate::theme::{self, Brush};
 
+const ELIDED_LAYOUT_CACHE_CAP: usize = 512;
+const ICON_LAYOUT_CACHE_CAP: usize = 256;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct ElidedCacheEpoch {
+    ui_font: theme::FontChoice,
+    text_rgba: [u8; 4],
+}
+
+impl ElidedCacheEpoch {
+    fn now() -> Self {
+        Self {
+            ui_font: theme::ui_font(),
+            text_rgba: theme::p().text.to_rgba8().to_u8_array(),
+        }
+    }
+}
+
+struct ElidedCacheKey {
+    text: String,
+    size_bits: u32,
+    line_height_bits: u32,
+    weight_bits: u32,
+    max_w_bits: u32,
+}
+
+impl ElidedCacheKey {
+    fn hash_parts(
+        text: &str,
+        size_bits: u32,
+        line_height_bits: u32,
+        weight_bits: u32,
+        max_w_bits: u32,
+    ) -> u64 {
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        size_bits.hash(&mut h);
+        line_height_bits.hash(&mut h);
+        weight_bits.hash(&mut h);
+        max_w_bits.hash(&mut h);
+        h.finish()
+    }
+
+    fn matches(
+        &self,
+        text: &str,
+        size_bits: u32,
+        line_height_bits: u32,
+        weight_bits: u32,
+        max_w_bits: u32,
+    ) -> bool {
+        self.size_bits == size_bits
+            && self.line_height_bits == line_height_bits
+            && self.weight_bits == weight_bits
+            && self.max_w_bits == max_w_bits
+            && self.text == text
+    }
+}
+
 pub struct TextEngine {
     pub font_cx: FontContext,
     pub layout_cx: LayoutContext<Brush>,
@@ -35,6 +97,12 @@ pub struct TextEngine {
     /// cache-per-view contract as `pills`, so drawing a frame never shapes
     /// chip text.
     pub attr_chips: crate::chip::ChipCache,
+    /// Bounded cache of single-line elided UI layouts so hovering over large
+    /// sidebars and tab strips does not re-run Parley shaping every frame.
+    elided_epoch: Option<ElidedCacheEpoch>,
+    elided_layouts: HashMap<u64, (ElidedCacheKey, Arc<Layout<Brush>>)>,
+    icon_epoch: Option<[u8; 4]>,
+    icon_layouts: HashMap<(char, u32, bool), Arc<Layout<Brush>>>,
 }
 
 impl TextEngine {
@@ -44,11 +112,21 @@ impl TextEngine {
     /// fonts, and there is a `TextEngine` per *view* — so it is paid on every
     /// tab open, not once. See [`prototype`] for the measurement.
     pub fn new() -> Self {
+        Self::from_font_cx(prototype().clone())
+    }
+
+    /// An engine over a font context of the caller's — a test's that skips
+    /// system font discovery, say. Views use [`new`](Self::new).
+    pub fn from_font_cx(font_cx: FontContext) -> Self {
         Self {
-            font_cx: prototype().clone(),
+            font_cx,
             layout_cx: LayoutContext::new(),
             pills: PillCache::default(),
             attr_chips: crate::chip::ChipCache::default(),
+            elided_epoch: None,
+            elided_layouts: HashMap::new(),
+            icon_epoch: None,
+            icon_layouts: HashMap::new(),
         }
     }
 
@@ -262,6 +340,37 @@ impl TextEngine {
             return self.vector_icon_layout(icon, size, false);
         }
         self.icon_layout_in(crate::icons::FAMILY, icon, size)
+    }
+
+    /// Cached icon layout, keyed by `(icon, size, filled)` and invalidated
+    /// automatically when the palette's text ink changes. Keeps the exact same
+    /// Parley layout (and inspector record) without re-running `ranged_builder`
+    /// for every visible sidebar row and tab icon each frame.
+    pub fn icon_layout_cached(
+        &mut self,
+        icon: char,
+        size: f32,
+        filled: bool,
+    ) -> Arc<Layout<Brush>> {
+        let epoch = theme::p().text.to_rgba8().to_u8_array();
+        if self.icon_epoch != Some(epoch) {
+            self.icon_layouts.clear();
+            self.icon_epoch = Some(epoch);
+        }
+        let key = (icon, size.to_bits(), filled);
+        if let Some(layout) = self.icon_layouts.get(&key) {
+            return Arc::clone(layout);
+        }
+        let layout = Arc::new(if filled {
+            self.icon_layout_filled(icon, size)
+        } else {
+            self.icon_layout(icon, size)
+        });
+        if self.icon_layouts.len() >= ICON_LAYOUT_CACHE_CAP {
+            self.icon_layouts.clear();
+        }
+        self.icon_layouts.insert(key, Arc::clone(&layout));
+        layout
     }
 
     /// Use the pack's filled variant, or a heavier outline when none exists.
@@ -547,9 +656,11 @@ impl TextEngine {
             | PillKind::Quote
             | PillKind::Skill
             | PillKind::Mention => 0.0,
-            PillKind::File | PillKind::Contact | PillKind::Date | PillKind::Bot(_) => {
-                theme::PILL_PAD_X
-            }
+            PillKind::File
+            | PillKind::Contact
+            | PillKind::Date
+            | PillKind::Bot(_)
+            | PillKind::Assignment(..) => theme::PILL_PAD_X,
         };
         // Document titles: peel a leading emoji into the icon slot (Explore/tabs
         // rule) so spacing matches a kind glyph and the emoji is not drawn twice.
@@ -559,7 +670,21 @@ impl TextEngine {
         } else {
             (None, label)
         };
-        let label_layout = if kind == PillKind::Link {
+        let (display_label, artifact_text) = if let PillKind::Assignment(
+            _,
+            crate::pill::AssignmentMark::Artifact { title_bytes, .. },
+        ) = kind
+            && let Some(offset) = label.len().checked_sub(title_bytes)
+            && let Some(bot) = label.get(..offset).and_then(|s| s.strip_suffix(" | "))
+            && let Some(title) = label.get(offset..)
+            && !title.is_empty()
+        {
+            (bot, Some(title))
+        } else {
+            (display_label, None)
+        };
+        let mut artifact = artifact_text.map(|title| self.pill_label(title, fg, style));
+        let mut label_layout = if kind == PillKind::Link {
             // A URL is an opaque token an inline box cannot wrap, so cap it: past
             // the cap, drop the scheme and path and show the host (with an
             // ellipsis if even the host is too long). The full URL stays on
@@ -620,10 +745,11 @@ impl TextEngine {
             .unwrap_or_default();
         // Icon fills the capital band (baseline ←→ top of M). A mention has
         // no icon and so no slot: its caption's own `@` leads it.
+        let max_width = f32::from(style.width_for(kind));
         let icon_slot = if kind == PillKind::Mention {
             0.0
-        } else if matches!(kind, PillKind::Bot(_)) {
-            style.size.min(label_baseline)
+        } else if matches!(kind, PillKind::Bot(_) | PillKind::Assignment(..)) {
+            style.size.min(label_baseline).min(max_width / 6.)
         } else {
             cap_height_of(&label_layout)
         };
@@ -633,6 +759,13 @@ impl TextEngine {
             Some(self.icon_layout(crate::icons::for_scheme(url), icon_slot.max(1.0)))
         } else if kind == PillKind::File {
             Some(self.icon_layout(crate::icons::FILE, icon_slot.max(1.0)))
+        } else if let PillKind::Assignment(
+            _,
+            crate::pill::AssignmentMark::Glyph(glyph)
+            | crate::pill::AssignmentMark::Artifact { glyph, .. },
+        ) = kind
+        {
+            Some(self.icon_layout(glyph, icon_slot.max(1.0)))
         } else if kind == PillKind::Run {
             // An agent is doing this somewhere. One glyph for every state —
             // the caption is what changes as the run runs.
@@ -655,15 +788,30 @@ impl TextEngine {
         } else {
             0.0
         };
-        let avatar = if let PillKind::Bot(face) = kind {
+        let mut leading_width = icon_slot;
+        let mut avatar_diameter = icon_slot;
+        let avatar = if let Some(stack) = kind.faces() {
             let mut scene = vello::Scene::new();
-            crate::face::Face::new(face, label.trim_start_matches('@')).draw_in(
-                &mut scene,
-                vello::kurbo::Affine::IDENTITY,
-                self,
-                crate::geometry::Rect::new(0.0, 0.0, icon_slot, icon_slot),
-                theme::p(),
-            );
+            let diameter = stack
+                .diameter(icon_slot, style.line_height)
+                .min(max_width / 6.);
+            avatar_diameter = diameter;
+            for (i, (face, initial)) in stack.members().enumerate() {
+                // One third overlap: three 18px faces occupy 42px. Heights
+                // continue to inherit the enclosing paragraph's metrics.
+                let x = i as f32 * diameter * (2. / 3.);
+                leading_width = x + diameter;
+                let at = crate::geometry::Rect::new(x, 0., diameter, diameter);
+                let root = vello::kurbo::Affine::IDENTITY;
+                let mut buffer = [0; 4];
+                let name: &str = if initial == '\0' {
+                    label.trim_start_matches('@')
+                } else {
+                    initial.encode_utf8(&mut buffer)
+                };
+                crate::face::Face::new(face, name).draw_in(&mut scene, root, self, at, theme::p());
+                crate::pill::draw_bot_avatar_border(&mut scene, root, face, at);
+            }
             Some(scene)
         } else {
             None
@@ -673,17 +821,57 @@ impl TextEngine {
         // composer grow when a page/file, skill or Bot mention was inserted.
         let height = style.line_height;
         let inline_ascent = (style.line_height + cap_height_of(&label_layout)) * 0.5;
+        let fixed = horizontal_padding * 2.0
+            + leading_width
+            + gap
+            + if artifact.is_some() { 2. * gap } else { 0. }
+            + if avatar.is_some() && icon.is_some() {
+                icon_slot + gap
+            } else {
+                0.0
+            };
+        // Parley can wrap an oversized box away from its leading zero-width
+        // strut, leaving a blank first line. Fit just the displayed captions,
+        // keeping both actions, the full accessible label and the anchor.
+        if matches!(kind, PillKind::Assignment(..)) {
+            let budget = (max_width - fixed).max(0.);
+            let title_width = artifact.as_ref().map_or(0., Layout::width);
+            if label_layout.width() + title_width > budget {
+                let label_budget = budget - title_width.min(budget * 0.5);
+                if label_layout.width() > label_budget {
+                    let text = elide_measured(display_label, label_budget - ELIDE_SLACK, |s| {
+                        self.pill_label(s, fg, style).width()
+                    });
+                    label_layout = self.pill_label(&text, fg, style);
+                    if label_layout.width() > label_budget {
+                        label_layout = self.pill_label("", fg, style);
+                    }
+                }
+                let remaining = budget - label_layout.width();
+                if let Some(title) = artifact_text
+                    && title_width > remaining
+                {
+                    let text = elide_middle_measured(title, remaining - ELIDE_SLACK, |s| {
+                        self.pill_label(s, fg, style).width()
+                    });
+                    artifact = Some(self.pill_label(&text, fg, style));
+                }
+            }
+        }
         let visual = PillVisual {
-            width: horizontal_padding * 2.0 + icon_slot + gap + label_layout.width(),
+            width: fixed + label_layout.width() + artifact.as_ref().map_or(0., Layout::width),
             height,
             horizontal_padding,
             inline_ascent,
             label_baseline,
             label_descent,
             icon_slot,
+            leading_width,
+            avatar_diameter,
             label: label_layout,
             icon,
             avatar,
+            artifact,
         };
         let size = (visual.width, visual.inline_ascent);
         self.pills.0.insert(key, visual);
@@ -899,6 +1087,52 @@ impl TextEngine {
     /// never sliced in half.
     pub fn elided(&mut self, text: &str, style: theme::TextStyle, max_w: f32) -> String {
         self.elided_in(text, style, theme::ui_stack(), max_w)
+    }
+
+    /// Elide `text` to `max_w` and shape it as a single UI-stack line, caching
+    /// the resulting [`Layout`] on this engine. Hits allocate nothing and skip
+    /// all Parley shaping; font or palette changes invalidate automatically.
+    pub fn elided_layout(
+        &mut self,
+        text: &str,
+        style: theme::TextStyle,
+        max_w: f32,
+    ) -> Arc<Layout<Brush>> {
+        let epoch = ElidedCacheEpoch::now();
+        if self.elided_epoch != Some(epoch) {
+            self.elided_layouts.clear();
+            self.elided_epoch = Some(epoch);
+        }
+        let size_bits = style.metrics.size.to_bits();
+        let line_height_bits = style.metrics.line_height.to_bits();
+        let weight_bits = style.weight.value().to_bits();
+        let max_w_bits = max_w.to_bits();
+        let hash =
+            ElidedCacheKey::hash_parts(text, size_bits, line_height_bits, weight_bits, max_w_bits);
+        if let Some((key, layout)) = self.elided_layouts.get(&hash)
+            && key.matches(text, size_bits, line_height_bits, weight_bits, max_w_bits)
+        {
+            return Arc::clone(layout);
+        }
+        let fitted = self.elided(text, style, max_w);
+        let layout = Arc::new(self.simple_layout(&fitted, style));
+        if self.elided_layouts.len() >= ELIDED_LAYOUT_CACHE_CAP {
+            self.elided_layouts.clear();
+        }
+        self.elided_layouts.insert(
+            hash,
+            (
+                ElidedCacheKey {
+                    text: text.to_owned(),
+                    size_bits,
+                    line_height_bits,
+                    weight_bits,
+                    max_w_bits,
+                },
+                Arc::clone(&layout),
+            ),
+        );
+        layout
     }
 
     /// One measured line retaining both ends. Paths and commands keep more
@@ -1231,8 +1465,99 @@ pub(crate) fn prototype() -> &'static FontContext {
     PROTOTYPE.get_or_init(|| {
         let mut font_cx = FontContext::new();
         register_bundled_fonts(&mut font_cx);
+        register_symbol_fallbacks(&mut font_cx);
         font_cx
     })
+}
+
+/// Append platform symbol, math, historic, and last-resort emoji faces to
+/// `fontique`'s universal fallback tail.
+///
+/// ## Why here and not in [`FontChoice::stack`](theme::FontChoice::stack)
+///
+/// `parley` resolves `Script::Common` characters (Mathematical Alphanumeric
+/// Symbols `U+1D400..U+1D7FF`, Braille, musical symbols, dingbats, technical
+/// symbols, supplemental math/arrows) under the surrounding run's script
+/// (usually `Latn`), so `fontique`'s per-script OS fallback only supplies a
+/// Latin face (`Segoe UI` / `.SF NS`) and never reaches symbol or math fonts.
+///
+/// Putting `Segoe UI Symbol` into `FontChoice::stack` would fix those symbols
+/// at the cost of breaking color emoji: `parley` appends `GenericFamily::Emoji`
+/// *after* the explicit family stack, and `Segoe UI Symbol` contains monochrome
+/// outlines for over a thousand emoji (`🚀`, `🔬`, `🔥`, `👍`, `✅`, …).
+///
+/// Registering these families in `fontique`'s fallback list instead places them
+/// *after* both the explicit stack and `GenericFamily::Emoji`: color emoji
+/// still hit `Segoe UI Emoji` / `Apple Color Emoji` first, while every missing
+/// `Script::Common` symbol/math glyph resolves cleanly instead of `.notdef`.
+fn register_symbol_fallbacks(font_cx: &mut FontContext) {
+    use parley::fontique::{FallbackKey, GenericFamily, Script};
+
+    let mut extras = Vec::new();
+    let mut push_unique = |id| {
+        if !extras.contains(&id) {
+            extras.push(id);
+        }
+    };
+
+    for name in [
+        "Segoe UI Symbol",
+        "Apple Symbols",
+        "Noto Sans Symbols 2",
+        "Noto Sans Symbols",
+    ] {
+        if let Some(id) = font_cx.collection.family_id(name) {
+            push_unique(id);
+        }
+    }
+    let math_ids: Vec<_> = font_cx
+        .collection
+        .generic_families(GenericFamily::Math)
+        .collect();
+    for id in math_ids {
+        push_unique(id);
+    }
+    for name in [
+        "Cambria Math",
+        "STIX Two Math",
+        "Noto Sans Math",
+        "Segoe UI Historic",
+        "DejaVu Sans",
+    ] {
+        if let Some(id) = font_cx.collection.family_id(name) {
+            push_unique(id);
+        }
+    }
+    // Catch newer Unicode emoji that parley's `is_emoji_or_pictograph` does not
+    // yet tag for `GenericFamily::Emoji`, without overriding monochrome symbols
+    // that the symbol faces above already cover.
+    let emoji_ids: Vec<_> = font_cx
+        .collection
+        .generic_families(GenericFamily::Emoji)
+        .collect();
+    for id in emoji_ids {
+        push_unique(id);
+    }
+
+    if extras.is_empty() {
+        return;
+    }
+
+    // `fontique::Query::set_fallbacks` unconditionally appends the default
+    // `Hani` fallback list after every run's own script fallback (parley#597),
+    // so appending here covers every script (`Latn`, `Cyrl`, `Hang`, `Arab`,
+    // `Hani`, …) once with no duplicate queries. Resolve the OS `Hani` face
+    // first so it stays ahead of the symbol/math tail.
+    let hani = FallbackKey::new(Script::from_bytes(*b"Hani"), None);
+    let mut combined: Vec<_> = font_cx.collection.fallback_families(hani).collect();
+    for id in extras {
+        if !combined.contains(&id) {
+            combined.push(id);
+        }
+    }
+    font_cx.collection.set_fallbacks(hani, combined.into_iter());
+    // Sync the prototype's cache before clones inherit it.
+    let _ = font_cx.collection.fallback_families(hani);
 }
 
 fn register_bundled_fonts(font_cx: &mut FontContext) {
@@ -1778,5 +2103,95 @@ mod asset_tests {
             prefers_interpreter("IBM Plex Sans"),
             "IBM Plex Sans carries real TrueType bytecode and must keep the interpreter"
         );
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn math_alphanumeric_and_unicode_symbols_resolve_without_notdef_or_breaking_color_emoji() {
+        use parley::PositionedLayoutItem;
+
+        let mut engine = TextEngine::new();
+        let assert_no_notdef = |engine: &mut TextEngine, text: &str, stack: &str| {
+            let layout = engine.simple_layout_in(text, theme::role::row(), stack);
+            let mut total_glyphs = 0usize;
+            for line in layout.lines() {
+                for item in line.items() {
+                    if let PositionedLayoutItem::GlyphRun(gr) = item {
+                        for glyph in gr.positioned_glyphs() {
+                            total_glyphs += 1;
+                            assert_ne!(
+                                glyph.id, 0,
+                                "missing glyph (.notdef) while shaping {text:?} in stack {stack:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(total_glyphs > 0, "expected glyphs for {text:?}");
+        };
+
+        // Mathematical Alphanumeric Symbols (U+1D400..U+1D7FF) — all 7 X
+        // variants from the reported screenshot, plus surrounding Latin text.
+        let math_x =
+            "Options: \u{1D54F} \u{1D417} \u{1D5EB} \u{1D653} \u{1D687} \u{1D51B} \u{1D4E7}";
+        assert_no_notdef(&mut engine, math_x, theme::FontChoice::Inter.stack());
+        assert_no_notdef(&mut engine, math_x, theme::FontChoice::System.stack());
+
+        // Broader `Script::Common` symbol blocks across mixed scripts:
+        // math ops/arrows, letterlike, technical, dingbats, enclosed, Braille,
+        // musical, chess.
+        let symbols = "\u{222B}\u{27F6}\u{2980}\u{2A00}\u{2102}\u{2318}\u{2714}\u{2460}\u{28FF}\u{1D11E}\u{2654}";
+        assert_no_notdef(&mut engine, symbols, theme::FontChoice::Inter.stack());
+        assert_no_notdef(
+            &mut engine,
+            "Привет \u{1D54F} \u{28FF}",
+            theme::FontChoice::Inter.stack(),
+        );
+        assert_no_notdef(
+            &mut engine,
+            "한글 \u{1D54F}",
+            theme::FontChoice::Inter.stack(),
+        );
+
+        // Color emoji must still resolve to a color emoji face (COLR/sbix/CBDT),
+        // never intercepted by monochrome `Segoe UI Symbol` / `Apple Symbols`.
+        for emoji in [
+            "\u{1F680}",
+            "\u{1F52C}",
+            "\u{1F525}",
+            "\u{1F44D}",
+            "\u{2705}",
+            "\u{1F7E2}",
+        ] {
+            let layout = engine.simple_layout_in(
+                emoji,
+                theme::role::row(),
+                theme::FontChoice::Inter.stack(),
+            );
+            let mut saw_color_font = false;
+            for line in layout.lines() {
+                for item in line.items() {
+                    if let PositionedLayoutItem::GlyphRun(gr) = item {
+                        let font_data = gr.run().font();
+                        let font =
+                            skrifa::FontRef::from_index(font_data.data.as_ref(), font_data.index)
+                                .expect("valid font");
+                        use skrifa::raw::TableProvider;
+                        let has_color =
+                            font.colr().is_ok() || font.sbix().is_ok() || font.cbdt().is_ok();
+                        for glyph in gr.positioned_glyphs() {
+                            assert_ne!(glyph.id, 0, "emoji {emoji:?} must not render as .notdef");
+                        }
+                        if has_color {
+                            saw_color_font = true;
+                        }
+                    }
+                }
+            }
+            assert!(
+                saw_color_font,
+                "emoji {emoji:?} must resolve to a color emoji font, not a monochrome symbol face"
+            );
+        }
     }
 }

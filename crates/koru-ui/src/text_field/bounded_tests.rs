@@ -43,18 +43,13 @@ fn unchanged_width_does_not_rebuild_the_layout() {
 // No system-font discovery or font-file reads in these boundary tests. The
 // opt-in example probe exercises the real bundled/system fonts separately.
 fn area(text: &str, limit: usize) -> (TextArea, TextEngine) {
-    let mut engine = TextEngine {
-        font_cx: parley::FontContext {
-            collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
-                system_fonts: false,
-                ..Default::default()
-            }),
-            source_cache: Default::default(),
-        },
-        layout_cx: parley::LayoutContext::new(),
-        pills: Default::default(),
-        attr_chips: Default::default(),
-    };
+    let mut engine = TextEngine::from_font_cx(parley::FontContext {
+        collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+            system_fonts: false,
+            ..Default::default()
+        }),
+        source_cache: Default::default(),
+    });
     let mut area = TextArea::new(&mut engine, theme::role::body());
     area.set_text(&mut engine, text);
     area.set_edit_validator(Some(byte_limit(limit)));

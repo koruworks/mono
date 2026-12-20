@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 #[derive(Clone)]
 pub(super) struct Target {
     pub bot: koru_ai_core::bots::BotId,
+    pub avatar: Option<u8>,
+    pub rtl: bool,
     pub name: String,
     pub owner: koru_ai_core::bots::BotId,
     pub owner_name: String,
@@ -69,6 +71,8 @@ pub(super) fn rows(
             {
                 targets.push(Target {
                     bot: dispatch.recipient,
+                    avatar: None,
+                    rtl: lang.is_rtl(),
                     name: dispatch.name.clone(),
                     owner: card.bot.unwrap_or(dispatch.recipient),
                     owner_name: card.bot_name.clone(),
@@ -176,6 +180,7 @@ fn summary(
         targets,
         replies: Vec::new(),
         routine: false,
+        routine_group: None,
         stalled: None,
         tile: None,
         handoff: None,
@@ -187,11 +192,49 @@ pub(super) fn tree(
     engine: &mut TextEngine,
     faces: &HashMap<Uuid, u8>,
     width: f32,
+    links: &crate::CardLinkPaint,
 ) -> koru_draw::el::El {
     use koru_draw::el::{Action as ElAction, Length, Role, col, leaf, row, spacer, text};
     use koru_draw::theme::{Ink, Profile, Space, roles};
     let gap = Space::S2.px(Profile::Desktop);
     let available = (width - gap * 2.0).max(1.0);
+    if entry.action.is_none()
+        && !entry.body.is_empty()
+        && let [speaker] = entry.targets.as_slice()
+    {
+        let face = speaker
+            .avatar
+            .or_else(|| faces.get(&speaker.bot.as_uuid()).copied())
+            .unwrap_or(0);
+        let time = engine
+            .simple_layout(&entry.body, koru_draw::theme::role::meta())
+            .width();
+        let identity = chip::BotChip::bounded(
+            engine,
+            face,
+            &speaker.name,
+            (available - time - gap).max(1.),
+        );
+        let line = row("Bot message thread")
+            .pad_x(Space::S2)
+            .pad_y(Space::S1)
+            .gap(Space::S2)
+            .items_center();
+        let identity = leaf("Room speaker", identity)
+            .semantic()
+            .semantics(Role::Image)
+            .name_text(&speaker.name);
+        let when = text(&entry.body)
+            .role(roles::META)
+            .ink(Ink::Secondary)
+            .fill()
+            .wrap();
+        return if speaker.rtl {
+            line.child(when).child(identity)
+        } else {
+            line.child(identity).child(when)
+        };
+    }
     let mut lines = col("Bot message thread").pad_y(Space::S1).gap(Space::S1);
     // Center bounded contents, including on narrow windows. Participant chips
     // wrap as complete identities rather than overflowing the transcript.
@@ -214,7 +257,10 @@ pub(super) fn tree(
         use koru_draw::el::Leaf;
         let chip = chip::BotChip::bounded(
             engine,
-            faces.get(&target.bot.as_uuid()).copied().unwrap_or(0),
+            target
+                .avatar
+                .or_else(|| faces.get(&target.bot.as_uuid()).copied())
+                .unwrap_or(0),
             &target.name,
             available,
         );
@@ -272,7 +318,14 @@ pub(super) fn tree(
             .child(spacer()),
     );
     for reply in &entry.replies {
-        lines = lines.child(reply::tree(reply, engine, faces, width, &entry.label));
+        lines = lines.child(reply::tree(
+            reply,
+            engine,
+            faces,
+            width,
+            &entry.label,
+            links,
+        ));
     }
     lines
 }

@@ -94,8 +94,10 @@ mod tests;
 pub use action::{FontRole, Request};
 pub use links::SettingsLinks;
 pub use page::{PageGroup, PageId};
+mod find;
 mod host_pages;
 mod shortcuts;
+pub use find::{AccountPage, FoundPage, find_pages};
 pub use host_pages::HostPage;
 pub use reader::{
     READER_ITEMS_SHOWN, ReaderBlocked, ReaderDownloadEnd, ReaderDownloadStage, ReaderItemRow,
@@ -104,7 +106,7 @@ pub use reader::{
 pub use state::{
     AgentAccountLimit, AgentAccountRow, AgentAccounts, AgentAttention, AgentDefaults,
     AgentProviderRow, AgentProviderStatus, AgentUpdate, AiSlot, Availability, DictionaryRow,
-    NeededVersion, Notice, RendererRow, VoiceFacts,
+    NeededVersion, Notice, OtherApps, RendererRow, VoiceFacts,
 };
 
 use action::Action;
@@ -195,6 +197,7 @@ impl Sections {
             .filter(|page| match page {
                 PageId::Host(_) => false,
                 PageId::Appearance | PageId::Editor => self.global,
+                PageId::Voice => self.global && self.ai,
                 PageId::Reminders => self.reminders,
                 PageId::Terminal => self.terminal,
                 PageId::System => self.global || self.ai,
@@ -212,6 +215,10 @@ struct OpenDropdown {
     index: usize,
     menu: Menu<DropdownOption>,
     actions: Vec<Action>,
+    /// Snapshot of option labels & checked flags so a live update (such as a
+    /// hot-plugged USB microphone answering while the picker is open) rebuilds
+    /// the menu in place without closing it.
+    options_sig: Vec<(String, bool)>,
     /// What the lit row is showing on the whole app, owned by this menu: it
     /// ends when the menu closes, by a choice or not, and a stale menu cannot
     /// end a newer one's (`theme::preview`).
@@ -379,11 +386,19 @@ pub struct SettingsSurface {
     /// record. `None` draws no row: there is no record to show a switch for
     /// (the events worker is not there, or has not answered yet).
     telemetry: Option<bool>,
+    /// *Record performance*, as the host last read it. `None` draws no row:
+    /// the host has no logs folder to keep the profiling log in.
+    profiling: Option<bool>,
     /// *Show Koru in the app menu*, as the host last read it. `None` draws no
     /// row: the platform has no app menu Koru adds itself to.
     app_menu: Option<bool>,
 
     voice: VoiceFacts,
+    /// Dictation into other apps, as the host last read it from the Agent.
+    other_apps: Option<OtherApps>,
+    /// A chord was chosen here and the Agent has not yet said whether the
+    /// system gave it. Until it does, the row does not call the chord taken.
+    shortcut_awaited: bool,
     renderer: RendererRow,
     /// The coding agents on *Agent runtimes*, as the host last read them.
     agent_providers: Vec<AgentProviderRow>,
@@ -467,8 +482,11 @@ impl SettingsSurface {
             layout_applied: false,
             sample_document: false,
             telemetry: None,
+            profiling: None,
             app_menu: None,
             voice: VoiceFacts::default(),
+            other_apps: None,
+            shortcut_awaited: false,
             renderer: RendererRow::none(),
             agent_providers: Vec::new(),
             agent_accounts: Vec::new(),
@@ -561,6 +579,21 @@ impl SettingsSurface {
         self.voice = facts;
     }
 
+    /// What the Agent holds for dictation into other apps, each time it says.
+    ///
+    /// **Every reading ends the wait**, changed or not: the Agent says again
+    /// when a registration ends, and one that was refused leaves the chord as
+    /// it was.
+    pub fn set_other_apps(&mut self, facts: Option<OtherApps>) -> bool {
+        let changed = self.other_apps != facts || self.shortcut_awaited;
+        self.other_apps = facts;
+        self.shortcut_awaited = false;
+        if changed {
+            self.invalidate();
+        }
+        changed
+    }
+
     /// The spelling preferences and their choices, as the host's globals hold
     /// them. One call carries all four so the page can never show a
     /// half-updated state.
@@ -643,6 +676,14 @@ impl SettingsSurface {
         moved
     }
 
+    /// Which agent's expanded accounts drawer is currently open on the Agent
+    /// providers page, if any.
+    pub fn open_agent_accounts_kind(&self) -> Option<&str> {
+        (self.page == PageId::AgentProviders)
+            .then_some(self.accounts_open.as_deref())
+            .flatten()
+    }
+
     /// The rows as this surface holds them — the host's, with any press
     /// already applied.
     pub fn agent_providers(&self) -> &[AgentProviderRow] {
@@ -678,12 +719,38 @@ impl SettingsSurface {
         changed
     }
 
+    /// Whether the profiling log is being written, as the host last read
+    /// it: `Some(on)` draws the switch in that position, `None` draws no
+    /// row. Answers whether anything moved.
+    pub fn set_profiling(&mut self, on: Option<bool>) -> bool {
+        let changed = self.profiling != on;
+        self.profiling = on;
+        changed
+    }
+
     /// Whether Koru's app-menu entry is there, as the host last read it:
     /// `None` draws no row. Answers whether anything moved.
     pub fn set_app_menu_entry(&mut self, added: Option<bool>) -> bool {
         let changed = self.app_menu != added;
         self.app_menu = added;
         changed
+    }
+
+    /// The switches this surface draws from the Global section and a host
+    /// with its own Global link saves ([`Request::SaveGlobal`]): *Start on
+    /// login*, dictation into other apps and its chord, as the host's link
+    /// holds them. Only those three: the rest of the section reaches such a
+    /// host's page by other setters, and taking the whole of it here would put
+    /// a value the page has just moved back for a moment. Answers whether
+    /// anything moved.
+    pub fn adopt_host_switches(&mut self, section: &GlobalSettings) -> bool {
+        let moved = self.global.start_on_login != section.start_on_login
+            || self.global.global_dictation_enabled != section.global_dictation_enabled
+            || self.global.global_dictation_shortcut != section.global_dictation_shortcut;
+        self.global.start_on_login = section.start_on_login;
+        self.global.global_dictation_enabled = section.global_dictation_enabled;
+        self.global.global_dictation_shortcut = section.global_dictation_shortcut.clone();
+        moved
     }
 
     /// Take an authoritative Global section the **host's** link produced, for a
@@ -759,9 +826,12 @@ impl SettingsSurface {
             self.availability = Availability::Live;
             moved |= self.adopt_terminal(&section);
         }
-        if self.links.is_overdue() && !self.availability.is_down() {
-            self.availability = Availability::Down;
-            moved = true;
+        if self.links.is_overdue() {
+            if !self.availability.is_down() {
+                self.availability = Availability::Down;
+                moved = true;
+            }
+            self.links.acknowledge_overdue();
         }
         moved
     }
@@ -807,6 +877,9 @@ impl SettingsSurface {
         self.agent_focus = None;
         self.agent_drag = None;
         self.sync_preview();
+        if page == PageId::Voice {
+            self.requests.push(Request::AskVoiceDevices);
+        }
         moved
     }
 
@@ -822,6 +895,10 @@ impl SettingsSurface {
                     .iter()
                     .find(|p| p.id == *id)
                     .is_some_and(|p| {
+                        let account = AccountPage::ALL.into_iter().find(|a| a.id() == p.id);
+                        if account.is_some_and(|page| page.matches(self.lang, &query)) {
+                            return true;
+                        }
                         format!("{} {}", p.group, p.label)
                             .to_lowercase()
                             .contains(&query.to_lowercase())
@@ -867,13 +944,12 @@ impl SettingsSurface {
         self.scroll = (self.scroll - lines).max(0.0);
     }
 
-    /// Open the Editor page with the Voice input card at the top.
+    /// Open the Voice page from its top.
     ///
     /// Welcome links here directly, instead of making a new user hunt for it
-    /// after choosing *set up your mic*. The card is found through a semantic
-    /// layout anchor, so localized copy cannot change where the link lands.
+    /// after choosing *set up your mic*.
     pub fn scroll_to_voice(&mut self) -> bool {
-        self.scroll_to_editor_anchor(page::Anchor::Voice)
+        self.show_page(PageId::Voice)
     }
 
     /// The Files menu's setup link, positioned by the card's semantic anchor.
@@ -1100,6 +1176,8 @@ impl SettingsSurface {
             terminal,
             pinned_show_title,
             close_behavior,
+            other_apps,
+            shortcut_awaited,
             voice_language,
             voice_input,
             voice_tier,
@@ -1115,6 +1193,7 @@ impl SettingsSurface {
             layout_applied,
             sample_document,
             telemetry,
+            profiling,
             app_menu,
             voice,
             renderer,
@@ -1150,6 +1229,8 @@ impl SettingsSurface {
             close_behavior: *close_behavior,
             renderer,
             voice,
+            other_apps: other_apps.as_ref(),
+            shortcut_awaited: *shortcut_awaited,
             voice_language,
             voice_input,
             voice_tier: *voice_tier,
@@ -1164,6 +1245,7 @@ impl SettingsSurface {
             personal_words: *personal_words,
             layout_applied: *layout_applied,
             telemetry: *telemetry,
+            profiling: *profiling,
             app_menu: *app_menu,
             sample_document: *sample_document,
         };
@@ -1171,6 +1253,7 @@ impl SettingsSurface {
             PageId::Host(_) => {}
             PageId::Appearance => global::appearance(&mut b, &rows),
             PageId::Editor => global::editor(&mut b, &rows),
+            PageId::Voice => global::voice(&mut b, &rows),
             PageId::Reminders => {
                 b.host(*host_section_height);
             }
@@ -1192,12 +1275,46 @@ impl SettingsSurface {
         }
         *laid = b.finish();
         // A relayout can drop the dropdown a list was opened from — the page
-        // changed, or the setting it belonged to went away.
-        if let Some(open) = self.open.as_ref()
-            && open.index >= self.laid.dropdowns.len()
-        {
-            self.open = None;
-            self.sync_preview();
+        // changed, or the setting it belonged to went away — or its live
+        // options may have updated (e.g., a newly plugged-in USB microphone).
+        if let Some(open) = self.open.as_mut() {
+            match self.laid.dropdowns.get(open.index) {
+                None => {
+                    self.open = None;
+                    self.sync_preview();
+                }
+                Some(laid) => {
+                    let sig: Vec<(String, bool)> = laid
+                        .options
+                        .iter()
+                        .map(|(_, option)| (option.label.clone(), option.selected))
+                        .collect();
+                    if open.options_sig != sig {
+                        let field = Rect::new(
+                            laid.field.x,
+                            laid.field.y - self.scroll,
+                            laid.field.w,
+                            laid.field.h,
+                        );
+                        let options: Vec<DropdownOption> = laid
+                            .options
+                            .iter()
+                            .map(|(_, option)| option.clone())
+                            .collect();
+                        let actions = laid
+                            .options
+                            .iter()
+                            .map(|(action, _)| clone_action(action))
+                            .collect();
+                        let hover = open.menu.hover.filter(|&i| i < options.len());
+                        let mut menu = Dropdown::menu(&mut self.engine, field, options);
+                        menu.hover = hover;
+                        open.menu = menu;
+                        open.actions = actions;
+                        open.options_sig = sig;
+                    }
+                }
+            }
         }
     }
 
@@ -1554,21 +1671,33 @@ impl SettingsSurface {
             laid.field.w,
             laid.field.h,
         );
+        let options_sig: Vec<(String, bool)> = laid
+            .options
+            .iter()
+            .map(|(_, option)| (option.label.clone(), option.selected))
+            .collect();
         let options: Vec<DropdownOption> = laid
             .options
             .iter()
             .map(|(_, option)| option.clone())
             .collect();
-        let actions = laid
+        let actions: Vec<Action> = laid
             .options
             .iter()
             .map(|(action, _)| clone_action(action))
             .collect();
+        if actions
+            .iter()
+            .any(|action| matches!(action, Action::VoiceInput(_)))
+        {
+            self.requests.push(Request::AskVoiceDevices);
+        }
         let menu = Dropdown::menu(&mut self.engine, field, options);
         self.open = Some(OpenDropdown {
             index,
             menu,
             actions,
+            options_sig,
             preview: None,
         });
     }
@@ -2511,6 +2640,7 @@ impl SettingsSurface {
                 colors,
                 selected,
                 first,
+                colorful_first,
             } => {
                 if let Some(at) = rects.first() {
                     let row = koru_ui::ColorPickerRow::new(colors)
@@ -2523,6 +2653,23 @@ impl SettingsSurface {
                         .alpha(alpha);
                     let rect = Rect::new(at.x, at.y, row.width(), row.height());
                     row.draw(scene_out, root, &mut self.engine, rect);
+                    if *colorful_first {
+                        const MARK: f32 = 16.0;
+                        let x = at.x + (at.w - MARK) * 0.5;
+                        let y = at.y + (at.h - MARK) * 0.5;
+                        if alpha < 1.0 {
+                            let clip = scene::rrect(at.x, at.y, at.w, at.h, 6.0);
+                            scene::fade_layer(scene_out, root, alpha, &clip);
+                            koru_ui::logo::KoruLogo::new(MARK)
+                                .colorful()
+                                .draw(scene_out, root, x, y);
+                            scene_out.pop_layer();
+                        } else {
+                            koru_ui::logo::KoruLogo::new(MARK)
+                                .colorful()
+                                .draw(scene_out, root, x, y);
+                        }
+                    }
                 }
             }
             Widget::Link { rect, label, hit } => {
@@ -2817,6 +2964,7 @@ impl SettingsSurface {
             Action::Font(role, family) => role.set(family),
             Action::DocTextSize(px) => theme::set_doc_text_size(Some(px)),
             Action::AppTextSize(px) => theme::set_app_text_size(Some(px)),
+            Action::LogoColor(dark, rgb) => theme::set_logo_color(dark, rgb),
             Action::BaseColor(dark, rgb) => theme::set_base_color(dark, rgb),
             Action::AccentColor(dark, rgb) => theme::set_accent_color(dark, rgb),
             Action::FontSetting(role, setting) => theme::set_font_setting(role.slot(), setting),
@@ -2903,12 +3051,48 @@ impl SettingsSurface {
                 start_on_login: Some(value),
                 ..GlobalPatch::default()
             }),
+            // **The first time, the Agent is also started at sign-in**, where
+            // it may be: a chord that stops answering after a restart is a
+            // switch that looks on and is not. Afterwards that is the System
+            // page's switch alone.
+            Action::GlobalDictation(on) => {
+                let first = self.global.global_dictation_enabled.is_none();
+                let starts = self
+                    .other_apps
+                    .as_ref()
+                    .is_some_and(|apps| apps.start_on_login);
+                self.patch_global(GlobalPatch {
+                    global_dictation_enabled: Some(on),
+                    start_on_login: (on && first && starts).then_some(true),
+                    ..GlobalPatch::default()
+                });
+            }
+            Action::GlobalDictationShortcut(chord) => {
+                if chord != self.global.global_dictation_shortcut {
+                    // The Agent says nothing about a chord it already holds.
+                    self.shortcut_awaited = self
+                        .other_apps
+                        .as_ref()
+                        .and_then(|apps| apps.shortcut.as_deref())
+                        != Some(chord.as_str());
+                    self.patch_global(GlobalPatch {
+                        global_dictation_shortcut: Some(chord),
+                        ..GlobalPatch::default()
+                    });
+                }
+            }
             // The switch moves at once and the host performs the write off
             // the event loop; the host's next reading of the record puts it
             // back if the write did not land.
             Action::TelemetryConsent(on) => {
                 self.telemetry = Some(on);
                 self.requests.push(Request::SetTelemetryConsent(on));
+            }
+            // The switch is a file every Koru process looks for; the host
+            // writes it and pushes back what it finds.
+            Action::Profiling(on) => {
+                self.profiling = Some(on);
+                self.requests.push(Request::SetProfiling(on));
             }
             // As above: the host writes the file and pushes what it finds.
             Action::AppMenuEntry(on) => {
@@ -2957,6 +3141,13 @@ impl SettingsSurface {
                     ..TerminalPatch::default()
                 })
             }
+            Action::TerminalDefaultShell(shell) => self.patch_terminal(TerminalPatch {
+                default_shell: match shell {
+                    Some(key) => koru_settings::Field::Set(key),
+                    None => koru_settings::Field::Clear,
+                },
+                ..TerminalPatch::default()
+            }),
             // The switch moves at once; the host stores the list and hides
             // the agent everywhere, and hands the rows back.
             Action::AgentEnabled(key, on) => {
@@ -2994,9 +3185,12 @@ impl SettingsSurface {
                 let current = self
                     .agent_accounts
                     .iter()
-                    .flat_map(|agent| &agent.rows)
-                    .find(|row| row.id.as_deref() == Some(id.as_str()))
-                    .map(|row| row.label.clone())
+                    .flat_map(|agent| agent.rows.iter().map(move |row| (agent.key.as_str(), row)))
+                    .find(|(key, row)| {
+                        row.id.as_deref() == Some(id.as_str())
+                            || (row.id.is_none() && id.strip_prefix("default:") == Some(*key))
+                    })
+                    .map(|(_, row)| row.label.clone())
                     .unwrap_or_default();
                 let mut field = TextInput::new(&mut self.engine, theme::role::row());
                 field.set_text(&mut self.engine, &current);
@@ -3054,9 +3248,18 @@ impl SettingsSurface {
     /// out so the control answers the press immediately; the authority's reply
     /// then replaces it, which is what makes a refusal reconcile rather than
     /// compound.
+    ///
+    /// **A host that holds the Global link saves it.** Two writers of one
+    /// section in one process would race, so a surface without the link hands
+    /// the patch over; without this a press would move the control and save
+    /// nothing.
     fn patch_global(&mut self, patch: GlobalPatch) {
         patch.clone().apply(&mut self.global);
-        self.links.save_global(patch);
+        if self.links.holds_global() {
+            self.links.save_global(patch);
+        } else {
+            self.requests.push(Request::SaveGlobal(Box::new(patch)));
+        }
         self.notice = None;
     }
 
@@ -3078,6 +3281,10 @@ impl SettingsSurface {
         };
         if (outstanding.start_on_login.is_some()
             && arriving.start_on_login != self.global.start_on_login)
+            || (outstanding.global_dictation_enabled.is_some()
+                && arriving.global_dictation_enabled != self.global.global_dictation_enabled)
+            || (outstanding.global_dictation_shortcut.is_some()
+                && arriving.global_dictation_shortcut != self.global.global_dictation_shortcut)
             || (!outstanding.bots_session_capacity.is_unchanged()
                 && arriving.bots_session_capacity != self.global.bots_session_capacity)
         {
@@ -3176,6 +3383,7 @@ fn clone_action(action: &Action) -> Action {
         Action::Font(role, family) => Action::Font(*role, *family),
         Action::DocTextSize(px) => Action::DocTextSize(*px),
         Action::AppTextSize(px) => Action::AppTextSize(*px),
+        Action::LogoColor(dark, rgb) => Action::LogoColor(*dark, *rgb),
         Action::BaseColor(dark, rgb) => Action::BaseColor(*dark, *rgb),
         Action::AccentColor(dark, rgb) => Action::AccentColor(*dark, *rgb),
         Action::FontSetting(role, setting) => Action::FontSetting(*role, setting.clone()),
@@ -3192,6 +3400,8 @@ fn clone_action(action: &Action) -> Action {
         Action::VoiceInput(v) => Action::VoiceInput(v.clone()),
         Action::VoiceTier(v) => Action::VoiceTier(*v),
         Action::VoiceGesture(v) => Action::VoiceGesture(*v),
+        Action::GlobalDictation(v) => Action::GlobalDictation(*v),
+        Action::GlobalDictationShortcut(v) => Action::GlobalDictationShortcut(v.clone()),
         Action::SpellcheckEnabled(v) => Action::SpellcheckEnabled(*v),
         Action::SpellcheckLanguage(v) => Action::SpellcheckLanguage(v.clone()),
         Action::LinkPreviews(v) => Action::LinkPreviews(*v),
@@ -3210,6 +3420,7 @@ fn clone_action(action: &Action) -> Action {
         Action::CloseBehavior(v) => Action::CloseBehavior(*v),
         Action::StartOnLogin(v) => Action::StartOnLogin(*v),
         Action::TelemetryConsent(v) => Action::TelemetryConsent(*v),
+        Action::Profiling(v) => Action::Profiling(*v),
         Action::AppMenuEntry(v) => Action::AppMenuEntry(*v),
         Action::PreviewSampleDocument => Action::PreviewSampleDocument,
         Action::TerminalTheme(v) => Action::TerminalTheme(*v),
@@ -3220,6 +3431,7 @@ fn clone_action(action: &Action) -> Action {
         Action::TerminalCursorHeight(v) => Action::TerminalCursorHeight(*v),
         Action::TerminalCursorBlink(v) => Action::TerminalCursorBlink(*v),
         Action::TerminalMatchCaret(v) => Action::TerminalMatchCaret(*v),
+        Action::TerminalDefaultShell(v) => Action::TerminalDefaultShell(v.clone()),
         Action::AgentEnabled(key, on) => Action::AgentEnabled(key.clone(), *on),
         Action::RestoreAgentDefaults => Action::RestoreAgentDefaults,
         Action::RefreshAgentStatus => Action::RefreshAgentStatus,

@@ -140,6 +140,22 @@ impl VoiceFacts {
     }
 }
 
+/// **Dictation into other apps, as the Koru Agent holds it.**
+///
+/// The switch and the wanted chord are settings, and the surface reads and
+/// patches those itself. What only the Agent knows is here, read by the host:
+/// a host whose Agent takes no machine-wide input gives none, and the card is
+/// not drawn.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtherApps {
+    /// Whether switching it on for the first time also starts the Agent at
+    /// sign-in, which is what keeps the chord answering after a restart.
+    pub start_on_login: bool,
+    /// The chord the system gave the Agent. Not the wanted one when another
+    /// program holds that, and `None` when it gave none.
+    pub shortcut: Option<String>,
+}
+
 /// **The renderer passthrough, in the host's own vocabulary.**
 ///
 /// `renderer.conf` is exempt from the settings authority (ADR-266): it is
@@ -363,7 +379,7 @@ pub enum AgentAttention {
     /// and see why, and not to update.
     WontStart { program: String },
     /// The agent is installed but the program a chat runs it through is
-    /// not — Claude's `claude-agent-acp`, Antigravity's `agy_acp_server`.
+    /// not — Claude's `claude-agent-acp`.
     AdapterMissing { program: String },
 }
 

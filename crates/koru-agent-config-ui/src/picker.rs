@@ -108,6 +108,10 @@ pub const TOOLTIP_LOCKED: u64 = 0x5049_1002;
 pub const TOOLTIP_CONTEXT_LOCKED: u64 = 0x5049_1003;
 /// The handoff note's (i) (2026-12-02).
 pub const TOOLTIP_NOTE_INFO: u64 = 0x5049_1004;
+/// Account strip tiles and *Add account* button.
+pub const TOOLTIP_ADD_ACCOUNT: u64 = 0x5049_1005;
+pub const TOOLTIP_ACCOUNT_SETTINGS: u64 = 0x5049_1006;
+pub const TOOLTIP_ACCOUNT: u64 = 0x5049_2000;
 
 /// **One favorite model** (D46): an agent, by its key (`claude`, `codex`,
 /// …), and the model id that agent takes — what the host's roaming
@@ -191,6 +195,9 @@ macro_rules! picker_state {
             /// The popover is turned to the context page (2026-12-02):
             /// the **>** of the *Context* row was pressed.
             $vis context_open: bool,
+            /// Latched once this open popover lands above its anchor so
+            /// switching to a shorter agent or page does not jump it below.
+            $vis pinned_above: std::cell::Cell<bool>,
             /// What the person chose, for the host to carry out.
             pub(crate) outcomes: Vec<inputs::Outcome<P>>,
             /// What the picker owes once the host has.
@@ -217,6 +224,7 @@ impl<P> PickerState<P> {
             refreshing: HashSet::new(),
             legacy_open: false,
             context_open: false,
+            pinned_above: std::cell::Cell::new(false),
             outcomes: Vec::new(),
             pending: None,
         }
@@ -242,6 +250,12 @@ impl<P> PickerState<P> {
     /// The pointer let go: the list's thumb with it.
     pub fn release_drag(&mut self) {
         self.scroll_drag = None;
+    }
+
+    /// Clear any latched above-anchor placement when a host closes the popover
+    /// directly without going through [`ModelPicker::close`].
+    pub fn reset_placement(&mut self) {
+        self.pinned_above.set(false);
     }
 }
 

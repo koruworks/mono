@@ -4,6 +4,190 @@ use crate::managed::tests::opened;
 use crate::reader::Reader;
 use std::sync::mpsc::{Receiver, SyncSender};
 
+pub(crate) fn fixture_room(ids: &[uuid::Uuid]) -> koru_ai_core::bots::references::RoomInfo {
+    use koru_ai_core::bots::references::{ReferenceParticipant, RoomInfo};
+    RoomInfo {
+        workspace_id: uuid::Uuid::new_v4(),
+        lead_bot: ids.first().copied(),
+        last_active_bot: None,
+        hop_count: 0,
+        hop_limit: 4,
+        paused_reason: None,
+        pause_target: None,
+        queue_target: None,
+        participants: ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| ReferenceParticipant {
+                bot_id: *id,
+                name: format!("Specialist {i}"),
+                avatar: Some(i as u8),
+                active: true,
+                deleted: false,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn room_document_chip_keeps_the_inline_destination_and_context_id() {
+    let (mut surface, commands, _) = surface();
+    let state = surface.managed.as_mut().unwrap();
+    state.snapshot.turns.clear();
+    let lead = state.snapshot.conversation.label.bot_id.as_uuid();
+    state.snapshot.room = Some(fixture_room(&[lead, uuid::Uuid::new_v4()]));
+    let page = koru_ai_core::DocumentId::new();
+    surface.composer.set_text("Write our findings under ");
+    assert!(
+        surface
+            .composer
+            .insert_document(page, "Best Sandboxes for Micro VMs")
+    );
+    assert!(surface.send_composer());
+    let (body, references) = commands
+        .try_iter()
+        .find_map(|command| match command {
+            Command::Engine {
+                command: C::Send {
+                    body, references, ..
+                },
+                ..
+            } => Some((body, references)),
+            _ => None,
+        })
+        .expect("Room message");
+    assert_eq!(
+        body,
+        format!("Write our findings under [[koru://doc/{page}]]")
+    );
+    assert!(references.contains(&serde_json::json!({"kind":"document","document_id":page})));
+}
+
+#[test]
+fn room_addresses_are_ordered_chips_not_prose_and_inactive_recipients_keep_the_draft() {
+    let (mut surface, commands, _) = surface();
+    let a = uuid::Uuid::new_v4();
+    let b = uuid::Uuid::new_v4();
+    let c = uuid::Uuid::new_v4();
+    let mut room = fixture_room(&[a, b, c]);
+    room.participants[2].active = false;
+    let state = surface.managed.as_mut().unwrap();
+    state.snapshot.turns.clear();
+    state.snapshot.room = Some(room);
+    state.snapshot.conversation.label.bot_id = koru_ai_core::bots::BotId::from_uuid(a);
+    surface.sync_room_choices();
+    surface.set_mention_choices(&crate::ExtraSection::default());
+    assert_eq!(
+        surface
+            .mention_choices()
+            .choices
+            .iter()
+            .map(|choice| choice.id.clone())
+            .collect::<Vec<_>>(),
+        [a.to_string(), b.to_string()]
+    );
+    assert_eq!(
+        surface.composer_placeholder_key(),
+        koru_i18n::Key::RoomChatPlaceholder
+    );
+    let draft =
+        format!("@Specialist 2 [[koru://bot/{b}#B]] [[koru://bot/{a}#A]] [[koru://bot/{b}#B]]");
+    surface.composer.set_message(&draft, |_| String::new());
+    assert!(surface.send_composer());
+    let (thread, command) = commands
+        .try_iter()
+        .find_map(|c| match c {
+            Command::Engine {
+                thread,
+                command: command @ C::Send { .. },
+            } => Some((thread, command)),
+            _ => None,
+        })
+        .expect("one native send");
+    let C::Send { mentions, .. } = &command else {
+        panic!()
+    };
+    assert_eq!(
+        mentions.iter().map(|b| b.as_uuid()).collect::<Vec<_>>(),
+        [b, a]
+    );
+    assert!(surface.managed_failed(
+        thread,
+        command,
+        koru_ai_wire::Failure {
+            code: "needs_lead".into(),
+            message: "developer".into(),
+            retryable: false,
+            details: Default::default()
+        }
+    ));
+    assert_eq!(
+        surface.status.as_deref(),
+        Some(koru_i18n::t(
+            surface.lang,
+            koru_i18n::Key::RoomChatNeedsLead
+        ))
+    );
+    surface
+        .managed
+        .as_mut()
+        .unwrap()
+        .snapshot
+        .room
+        .as_mut()
+        .unwrap()
+        .participants[1]
+        .active = false;
+    assert!(surface.send_composer());
+    assert!(commands.try_recv().is_err());
+    assert_eq!(surface.composer.message().markdown, draft);
+    assert_eq!(
+        surface.status.as_deref(),
+        Some(koru_i18n::t(surface.lang, koru_i18n::Key::RoomChatStale))
+    );
+    surface.leave_managed();
+    assert!(surface.mention_choices().choices.is_empty());
+}
+
+#[test]
+fn room_stop_fences_the_actual_floor_even_while_parked() {
+    let (mut view, jobs, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let other = uuid::Uuid::new_v4();
+    state.snapshot.room = Some(fixture_room(&[host, other]));
+    let turn = &mut state.snapshot.turns[0];
+    turn.bot = other;
+    turn.state = "parked".into();
+    turn.session = None;
+    let active = turn.id;
+    assert!(view.activate_send_button());
+    let Command::Engine {
+        thread,
+        command: command @ C::StopRoom { .. },
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&command,C::StopRoom{thread:room,target,..} if *target==active && *room==thread)
+    );
+    assert!(view.managed_failed(
+        thread,
+        command,
+        koru_ai_wire::Failure {
+            code: "queue_full".into(),
+            message: "developer".into(),
+            retryable: false,
+            details: Default::default()
+        }
+    ));
+    assert_eq!(
+        view.status.as_deref(),
+        Some(koru_i18n::t(view.lang, koru_i18n::Key::RoomChatQueueFull))
+    );
+}
+
 #[test]
 fn a_new_native_question_stays_after_the_previous_answer_while_waiting() {
     let (mut surface, _, _) = surface();
@@ -57,6 +241,7 @@ fn native_instruction_notice_reaches_the_existing_visible_status_surface() {
         messages: vec![],
         after: state.after,
         feed: managed::Feed {
+            summary_rev: 0,
             boot: uuid::Uuid::new_v4(),
             cursor: 1,
             gap: false,
@@ -164,6 +349,7 @@ pub(crate) fn surface() -> (ChatSurface, Receiver<Command>, SyncSender<Update>) 
 fn send(surface: &mut ChatSurface) -> C {
     let state = surface.managed.as_ref().unwrap();
     C::Send {
+        mentions: Vec::new(),
         id: uuid::Uuid::new_v4(),
         bot: state.snapshot.conversation.label.bot_id,
         thread: state.thread(),
@@ -668,6 +854,256 @@ fn another_agents_model_waits_for_switch_with_its_level_and_note() {
     surface.handoff_choice = Some(staged);
     surface.open_model_choice();
     assert!(surface.handoff_choice.is_none());
+}
+
+#[test]
+fn same_provider_account_switch_sends_handoff_with_account() {
+    use koru_agent_config_ui::picker::{AccountChoice, Outcome};
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let state = surface.managed.as_mut().unwrap();
+    state.ingest(crate::managed::tests::message(90, uuid::Uuid::new_v4()));
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    let provider = surface
+        .transcript
+        .as_ref()
+        .unwrap()
+        .chat
+        .current_model
+        .provider
+        .clone();
+    let key = crate::agents::agent_key(&provider)
+        .expect("agent key")
+        .to_owned();
+    let choice = |id: &str, label: &str, active: bool| AccountChoice {
+        id: Some(id.into()),
+        label: label.into(),
+        letter: label[..1].to_uppercase(),
+        color: None,
+        detail: Some("Max".into()),
+        active,
+        usable: true,
+        limits: Vec::new(),
+        note: None,
+    };
+    surface.set_agent_accounts(vec![crate::AgentAccountsView {
+        key,
+        choices: vec![
+            choice("personal", "Personal", true),
+            choice("koru", "Koru team", false),
+        ],
+        chats: std::sync::Arc::new(std::collections::HashMap::new()),
+    }]);
+    assert!(surface.open_model_choice());
+    surface.apply_picker_outcome(Outcome::Account {
+        provider: provider.clone(),
+        account: Some("koru".into()),
+    });
+    let offer = surface.switch_offer().expect("account switch footer");
+    assert_eq!(offer.label, "Switch to Koru team");
+    assert_eq!(surface.apply_picker_outcome(Outcome::Switch), Some(true));
+    let Some(C::Settings {
+        model,
+        handoff: Some(handoff),
+        ..
+    }) = commands.try_iter().find_map(|c| match c {
+        Command::Engine {
+            command: settings @ C::Settings { .. },
+            ..
+        } => Some(settings),
+        _ => None,
+    })
+    else {
+        panic!("expected account switch handoff settings command");
+    };
+    assert_eq!(model.provider, provider);
+    assert_eq!(handoff.from, "Personal");
+    assert_eq!(handoff.to, "Koru team");
+    assert!(!handoff.skip_note);
+    assert_eq!(
+        handoff.account,
+        Some(koru_ai_wire::bot_threads::HandoffAccount::Account { id: "koru".into() })
+    );
+}
+
+#[test]
+fn exhausted_account_defaults_handoff_note_off_so_switch_exports_transcript_directly() {
+    use koru_agent_config_ui::picker::{AccountChoice, AccountLimit, Outcome};
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let state = surface.managed.as_mut().unwrap();
+    state.ingest(crate::managed::tests::message(90, uuid::Uuid::new_v4()));
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    let provider = surface
+        .transcript
+        .as_ref()
+        .unwrap()
+        .chat
+        .current_model
+        .provider
+        .clone();
+    let key = crate::agents::agent_key(&provider)
+        .expect("agent key")
+        .to_owned();
+    surface.set_agent_accounts(vec![crate::AgentAccountsView {
+        key,
+        choices: vec![
+            AccountChoice {
+                id: Some("koru".into()),
+                label: "Koru".into(),
+                letter: "K".into(),
+                color: None,
+                detail: Some("Max".into()),
+                active: true,
+                usable: true,
+                limits: vec![AccountLimit {
+                    label: "Week".into(),
+                    left: 0.0,
+                    amount: "Limit reached".into(),
+                    resets: Some("resets Dec 12".into()),
+                    low: true,
+                }],
+                note: None,
+            },
+            AccountChoice {
+                id: Some("personal".into()),
+                label: "Personal".into(),
+                letter: "P".into(),
+                color: None,
+                detail: Some("Max".into()),
+                active: false,
+                usable: true,
+                limits: Vec::new(),
+                note: None,
+            },
+        ],
+        chats: std::sync::Arc::new(std::collections::HashMap::new()),
+    }]);
+    assert!(surface.open_model_choice());
+    surface.apply_picker_outcome(Outcome::Account {
+        provider: provider.clone(),
+        account: Some("personal".into()),
+    });
+    let offer = surface.switch_offer().expect("account switch footer");
+    assert_eq!(offer.label, "Switch to Personal");
+    assert_eq!(
+        offer.note.as_ref().map(|(_, checked)| *checked),
+        Some(false),
+        "exhausted account must default Handoff note off"
+    );
+    assert_eq!(surface.apply_picker_outcome(Outcome::Switch), Some(true));
+    let Some(C::Settings {
+        handoff: Some(handoff),
+        ..
+    }) = commands.try_iter().find_map(|c| match c {
+        Command::Engine {
+            command: settings @ C::Settings { .. },
+            ..
+        } => Some(settings),
+        _ => None,
+    })
+    else {
+        panic!("expected account switch handoff settings command");
+    };
+    assert!(handoff.skip_note);
+}
+
+#[test]
+fn failed_handoff_note_turn_accelerates_resend_so_switch_completes_automatically() {
+    let (mut surface, commands, _updates) = surface();
+    surface.owned.as_mut().unwrap().offers.handoff = true;
+    let thread = surface.managed.as_ref().unwrap().thread();
+    let bot = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .conversation
+        .label
+        .bot_id;
+    let mut model = surface
+        .transcript
+        .as_ref()
+        .unwrap()
+        .chat
+        .current_model
+        .clone();
+    model.provider = koru_ai_core::AiProviderId::parse("agent-handoff-target").unwrap();
+    surface.queue_command(Command::UpdateModel(
+        thread,
+        UpdateChatModelRequest { model },
+    ));
+    let Some(Command::Engine {
+        command: C::Settings { id, .. },
+        ..
+    }) = commands.try_iter().find(|c| {
+        matches!(
+            c,
+            Command::Engine {
+                command: C::Settings {
+                    handoff: Some(_),
+                    ..
+                },
+                ..
+            }
+        )
+    })
+    else {
+        panic!("expected handoff command");
+    };
+    assert!(surface.managed_reply(thread, R::HandoffWriting { request: id }));
+    let before = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .handoff
+        .as_ref()
+        .unwrap()
+        .resend_at
+        .expect("scheduled");
+    assert!(before > Instant::now() + Duration::from_secs(1));
+
+    // Simulate the outgoing account hitting its limit during the note turn.
+    let mut snapshot = surface.managed.as_ref().unwrap().snapshot.clone();
+    snapshot.turns = vec![koru_ai_wire::bot_threads::ActiveTurn {
+        id: uuid::Uuid::new_v4(),
+        bot: bot.as_uuid(),
+        generation: 1,
+        state: "needs_you".into(),
+        session: None,
+        worker: Some(uuid::Uuid::new_v4()),
+        reply_message: None,
+        details: serde_json::json!({"setup_failure": "run_ended"}),
+        created_at_ms: 1,
+    }];
+    surface.managed_refreshed(crate::managed::Refreshed {
+        navigation: Default::default(),
+        snapshot,
+        messages: vec![],
+        after: 0,
+        feed: crate::managed::Feed {
+            summary_rev: 0,
+            boot: uuid::Uuid::nil(),
+            cursor: 0,
+            gap: false,
+            entries: vec![],
+        },
+        questions: vec![],
+        attention: Default::default(),
+    });
+    let after = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .handoff
+        .as_ref()
+        .unwrap()
+        .resend_at
+        .expect("accelerated");
+    assert!(
+        after <= Instant::now() + Duration::from_millis(200),
+        "failed handoff note must accelerate resend instead of waiting"
+    );
 }
 
 #[test]

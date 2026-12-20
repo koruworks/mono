@@ -21,6 +21,43 @@ fn conversation(f: &mut Fixture, at: i64) -> Thread {
     .unwrap()
 }
 #[test]
+fn untitled_threads_show_the_opening_request_without_changing_saved_titles() {
+    let mut f = Fixture::new();
+    let side = conversation(&mut f, 10);
+    f.db.accept_message(
+        &f.who,
+        &messages::Envelope {
+            mentions: Vec::new(),
+            id: Uuid::new_v4(),
+            to: f.bot.id,
+            thread: Some(side.id),
+            in_reply_to: None,
+            body: "# Review the audience brief\nDetails".into(),
+            attachments: vec![],
+            references: vec![],
+            deadline_ms: None,
+            reply_to: messages::ReplyTo::Thread,
+        },
+        20,
+    )
+    .unwrap();
+    let c = &f.db.connection;
+    let title = || {
+        lists::conversations(c, &f.who, f.bot.id, None, 10).unwrap()["items"][1]["title"].clone()
+    };
+    assert_eq!(title(), "Side");
+    for placeholder in ["", koru_ai_core::NEW_CHAT_TITLE] {
+        c.execute(
+            "UPDATE threads SET title=?1 WHERE id=?2",
+            rusqlite::params![placeholder, side.id.to_string()],
+        )
+        .unwrap();
+        assert_eq!(title(), "Review the audience brief");
+        assert_eq!(read::thread(c, &f.who, side.id).unwrap().title, placeholder);
+    }
+}
+
+#[test]
 fn conversations_keep_main_first_then_recency_and_cursors_skip_no_ties() {
     let mut f = Fixture::new();
     let older = conversation(&mut f, 10);
@@ -49,6 +86,7 @@ fn conversations_keep_main_first_then_recency_and_cursors_skip_no_ties() {
         f.db.accept_message(
             &f.who,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.bot.id,
                 thread: Some(older.id),
@@ -72,6 +110,7 @@ fn conversations_keep_main_first_then_recency_and_cursors_skip_no_ties() {
         f.db.accept_message(
             &f.who,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.bot.id,
                 thread: Some(older.id),
@@ -172,4 +211,38 @@ fn activity_is_owner_scoped_includes_paused_queue_and_ignores_old_attention() {
             .len(),
         1
     );
+}
+
+#[test]
+fn activity_excludes_interrupted_and_parked_turns_without_queued_inbox_work() {
+    let f = Fixture::new();
+    let home = f.bot.definition.access.workspace.as_uuid();
+    for (generation, state, details) in [
+        (
+            1,
+            "interrupted",
+            br#"{"setup_failure":"run_ended"}"#.as_slice(),
+        ),
+        (2, "parked", br#"{}"#.as_slice()),
+    ] {
+        f.db.connection
+            .execute(
+                "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms)
+                 VALUES (?1,?2,?3,x'7b7d',?4,?5,?6,?5)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    f.bot.main_thread.to_string(),
+                    f.bot.id.to_string(),
+                    state,
+                    generation,
+                    details,
+                ],
+            )
+            .unwrap();
+        let activity = lists::activity(&f.db.connection, &f.who, home).unwrap();
+        assert!(
+            activity["items"].as_array().unwrap().is_empty(),
+            "stale {state} turn without inbox work must not report as running activity"
+        );
+    }
 }

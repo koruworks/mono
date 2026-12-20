@@ -20,15 +20,26 @@ fn heading_weight_round_trips_without_overwriting_raster_choices() {
     assert!(patch(&changed, &other).is_empty());
 }
 
-use koru_settings::{DensityChoice, FamilyName, FontFamily, TerminalCursorWidth};
+use koru_settings::{
+    DensityChoice, FamilyName, FontFamily, TerminalCursorWidth, TextRenderingBackend,
+    TextRenderingPreferences,
+};
 
 #[test]
 fn text_rendering_adopts_and_patches_only_the_changed_parameter() {
+    let backend = koru_window::renderer::resolved_text_backend();
     let section = GlobalSettings::default();
     let mut settings = Settings::default();
-    settings.text_rendering.light.gamma = 1.25;
+    settings.text_rendering.light.gamma = 1.5;
     let sent = patch(&section, &settings);
-    assert_eq!(sent.text_gamma, Some(1.25));
+    let saved = sent.text_rendering_backends.unwrap().get(backend).unwrap();
+    assert_eq!(saved.light, Some(settings.text_rendering.light));
+    assert_eq!(saved.dark, None);
+    // Only the platform default also mirrors its changes to legacy keys.
+    assert_eq!(
+        sent.text_gamma,
+        (backend == TextRenderingBackend::platform_default()).then_some(1.5)
+    );
     assert!(sent.text_offset.is_none());
     assert!(sent.text_hinting.is_none());
     assert!(sent.text_antialiasing.is_none());
@@ -42,17 +53,24 @@ fn text_rendering_adopts_and_patches_only_the_changed_parameter() {
     assert!(adopt(&section, &mut other_window));
     assert_eq!(
         other_window.text_rendering,
-        koru_settings::TextRenderingPreferences::default()
+        TextRenderingPreferences::defaults_for(backend)
     );
 }
 
 #[test]
 fn dark_rendering_patch_does_not_write_light_values() {
+    let backend = koru_window::renderer::resolved_text_backend();
     let section = GlobalSettings::default();
     let mut settings = Settings::default();
     settings.text_rendering.dark.gamma = 2.5;
     let sent = patch(&section, &settings);
-    assert_eq!(sent.text_gamma_dark, Some(2.5));
+    let saved = sent.text_rendering_backends.unwrap().get(backend).unwrap();
+    assert_eq!(saved.dark, Some(settings.text_rendering.dark));
+    assert_eq!(saved.light, None);
+    assert_eq!(
+        sent.text_gamma_dark,
+        (backend == TextRenderingBackend::platform_default()).then_some(2.5)
+    );
     assert!(sent.text_gamma.is_none());
     assert!(sent.text_offset_dark.is_none());
     let mut stored = section;
@@ -517,6 +535,59 @@ fn the_base_colors_are_applied_captured_and_saved_like_any_preference() {
     assert!(source.contains("settings.base_color_light = theme::base_color(false)"));
     assert!(source.contains("settings.base_color_dark = theme::base_color(true)"));
     // Choice detection is exercised behaviorally with AppearanceShown in app.rs.
+}
+
+/// **The logo tone travels both ways, per theme**, and takes the same
+/// apply/capture/save road as base colors.
+#[test]
+fn a_logo_color_is_adopted_patched_and_cleared_per_theme() {
+    use koru_settings::{Field, RgbColor};
+    let section = GlobalSettings {
+        logo_color_dark: RgbColor::new(0xF5F5F5),
+        ..GlobalSettings::default()
+    };
+    let mut settings = Settings::default();
+    assert!(
+        adopt(&section, &mut settings),
+        "a held logo tone is a change"
+    );
+    assert_eq!(settings.logo_color_light, None);
+    assert_eq!(settings.logo_color_dark, Some(0xF5F5F5));
+    assert!(patch(&section, &settings).is_empty(), "nothing moved");
+
+    let picked = Settings {
+        logo_color_light: Some(0x191919),
+        ..settings.clone()
+    };
+    let sent = patch(&section, &picked);
+    assert_eq!(
+        sent.logo_color_light,
+        Field::Set(RgbColor::new(0x191919).unwrap())
+    );
+    assert!(
+        sent.logo_color_dark.is_unchanged(),
+        "the other theme keeps its own"
+    );
+    assert!(sent.touches_roaming());
+
+    let back = Settings {
+        logo_color_dark: None,
+        ..settings
+    };
+    let sent = patch(&section, &back);
+    assert_eq!(sent.logo_color_dark, Field::Clear);
+    assert!(sent.logo_color_light.is_unchanged());
+
+    let source = include_str!("../app.rs");
+    assert_eq!(
+        source
+            .matches("apply_logo_colors(settings.logo_color_light, settings.logo_color_dark);")
+            .count(),
+        2,
+        "apply_settings and apply_pre_identity_preferences"
+    );
+    assert!(source.contains("settings.logo_color_light = theme::logo_color(false)"));
+    assert!(source.contains("settings.logo_color_dark = theme::logo_color(true)"));
 }
 
 /// The Chat font takes the same road: pushed into the theme by both

@@ -122,6 +122,8 @@ pub const THUMBS_DOWN: char = '\u{E48C}';
 pub const THUMBS_UP: char = '\u{E48E}';
 /// branch a conversation — `ph-git-branch`.
 pub const GIT_BRANCH: char = '\u{E278}';
+/// A project, and the Projects view — `ph-cube`.
+pub const CUBE: char = '\u{E1DA}';
 /// Work details — Phosphor's anchor, retained across all compiled packs.
 pub const ANCHOR: char = '\u{E514}';
 /// store a response durably — `ph-floppy-disk`.
@@ -441,6 +443,10 @@ pub const ARROW_RIGHT: char = '\u{E06C}';
 pub const ARROW_LEFT: char = '\u{E058}';
 /// See [`SUN`]. A run's details: what it took and spent (`ph-pulse`).
 pub const ACTIVITY: char = '\u{E000}';
+pub const CHART_BAR: char = '\u{E150}';
+pub const GEAR: char = '\u{E270}';
+pub const ARCHIVE: char = '\u{E00E}';
+pub const UNARCHIVE: char = '\u{EE54}';
 /// See [`SUN`]. Upcoming.
 pub const CARET_DOUBLE_RIGHT: char = '\u{E12A}';
 /// See [`SUN`]. Later.
@@ -587,7 +593,7 @@ pub fn for_scheme(url: Option<&str>) -> char {
 pub const MEGAPHONE: char = '\u{e324}';
 
 /// Every icon, for tests and for a future picker.
-pub const ALL: [(&str, char); 159] = [
+pub const ALL: [(&str, char); 164] = [
     ("GRAPH", GRAPH),
     ("TERMINAL", TERMINAL),
     ("TABLE_COMPACT", TABLE_COMPACT),
@@ -719,6 +725,10 @@ pub const ALL: [(&str, char); 159] = [
     ("ARROW_RIGHT", ARROW_RIGHT),
     ("ARROW_LEFT", ARROW_LEFT),
     ("ACTIVITY", ACTIVITY),
+    ("CHART_BAR", CHART_BAR),
+    ("GEAR", GEAR),
+    ("ARCHIVE", ARCHIVE),
+    ("UNARCHIVE", UNARCHIVE),
     ("CARET_DOUBLE_RIGHT", CARET_DOUBLE_RIGHT),
     ("CLOCK_COUNTDOWN", CLOCK_COUNTDOWN),
     ("KEY_RETURN", KEY_RETURN),
@@ -741,6 +751,7 @@ pub const ALL: [(&str, char); 159] = [
     ("CLOUD_SLASH", CLOUD_SLASH),
     ("ARROWS_CLOCKWISE", ARROWS_CLOCKWISE),
     ("CANVAS", CANVAS),
+    ("CUBE", CUBE),
     ("X_LOGO", X_LOGO),
     ("REDDIT_LOGO", REDDIT_LOGO),
     ("INSTAGRAM_LOGO", INSTAGRAM_LOGO),

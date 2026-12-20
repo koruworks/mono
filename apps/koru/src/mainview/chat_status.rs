@@ -36,6 +36,12 @@ use koru_chats_ui::{ChatStatus, SeenBook};
 use super::TabView;
 use super::{MainView, epoch_millis};
 
+/// Assignment activity is supplied by the active surface's status reader.
+/// Its parked full tab owns neither a second poll nor an animation clock.
+fn parked_assignment(tab: &TabView, active: bool) -> bool {
+    matches!(tab, TabView::Bot(view) if view.assignment_hidden(active))
+}
+
 /// **The process's book**, and its session line as last rendered. One book,
 /// because every window of the process shows the same chats to the same
 /// person; the line is kept because the session is captured far oftener
@@ -113,9 +119,28 @@ struct Open {
 }
 
 impl MainView {
+    pub(super) fn ambient_frame(&self) -> std::time::Duration {
+        if self.window_focused {
+            koru_chats_ui::status::FRAME
+        } else {
+            koru_draw::anim::UNFOCUSED_AMBIENT_FRAME
+        }
+    }
+
     /// **The status pass** — see the module docs. `true` when a mark moved
     /// or a ring turned, and a repaint is owed.
+    ///
+    /// The window calls `maintain_chat_status_detail`, which tells the two
+    /// apart; this is the single answer the tests ask for.
+    #[cfg(test)]
     pub(super) fn maintain_chat_status(&mut self) -> bool {
+        let (structural, frame_tick) = self.maintain_chat_status_detail();
+        structural || frame_tick
+    }
+
+    /// Detailed status pass separating structural status/unread/order changes
+    /// from an ambient spinner cadence tick (`(structural, frame_tick)`).
+    pub(super) fn maintain_chat_status_detail(&mut self) -> (bool, bool) {
         let now_ms = epoch_millis();
         let reduced = self.reduced_motion;
         let mut changed = false;
@@ -130,10 +155,14 @@ impl MainView {
             for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
                 let conversation_visible =
                     !matches!(&tab.view, TabView::Bot(view) if !view.conversation_visible());
+                let parked = parked_assignment(&tab.view, index == active);
                 let Some(view) = tab.view.chat_view_mut() else {
                     continue;
                 };
-                if !(path == focused && index == active) {
+                view.set_window_focused(self.window_focused);
+                if parked {
+                    changed |= view.drain_queued_updates();
+                } else if !(path == focused && index == active) {
                     changed |= view.drain_in_background();
                 }
                 let Some(chat) = view.chat_id() else {
@@ -251,7 +280,9 @@ impl MainView {
 
         let mut turning = false;
         for (_, group) in self.panes.iter_groups_mut() {
-            for tab in group.tabs_mut().iter_mut() {
+            let active = group.active();
+            for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
+                let still = reduced || parked_assignment(&tab.view, index == active);
                 if let Some(view) = tab.view.chat_view_mut() {
                     // Opened on what is new, or the divider of a look
                     // before put away.
@@ -262,8 +293,8 @@ impl MainView {
                         .chat_id()
                         .and_then(|chat| statuses.get(&chat).copied())
                         .unwrap_or_default();
-                    changed |= view.set_status(status, reduced);
-                    turning |= status.animating(reduced);
+                    changed |= view.set_status(status, still);
+                    turning |= status.animating(still);
                 }
             }
         }
@@ -287,7 +318,22 @@ impl MainView {
         turning |= self.sidebar.is_open()
             && self.explore.showing_bots()
             && self.explore.bots().animating();
-        changed || turning
+        let frame_due = if turning {
+            let now = Instant::now();
+            let due = self.chat_status_frame_at.is_none_or(|at| now >= at);
+            if due || changed {
+                // Share the process-wide cadence grid with `FaceClock` and
+                // `ChatSurface::work_tick` so every working animation lands on
+                // one GPU frame.
+                let next = koru_draw::anim::next_cadence_step(now, self.ambient_frame());
+                self.chat_status_frame_at = Some(next);
+            }
+            due
+        } else {
+            self.chat_status_frame_at = None;
+            false
+        };
+        (changed, frame_due)
     }
 
     /// **When the status pass is next owed** — at the status frame while a
@@ -300,6 +346,9 @@ impl MainView {
         for (path, group) in self.panes.iter_groups() {
             let active = group.active();
             for (index, tab) in group.tabs().iter().enumerate() {
+                if parked_assignment(&tab.view, index == active) {
+                    continue;
+                }
                 let Some(view) = tab.view.chat_view() else {
                     continue;
                 };
@@ -316,7 +365,12 @@ impl MainView {
             && self.explore.showing_bots()
             && self.explore.bots().animating();
         if turning {
-            let at = Instant::now() + koru_chats_ui::status::FRAME;
+            let now = Instant::now();
+            let step = self.ambient_frame();
+            let at = self
+                .chat_status_frame_at
+                .filter(|at| *at > now && *at <= now + step)
+                .unwrap_or_else(|| koru_draw::anim::next_cadence_step(now, step));
             deadline = Some(deadline.map_or(at, |was| was.min(at)));
         }
         deadline

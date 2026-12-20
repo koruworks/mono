@@ -196,20 +196,13 @@ impl NotepadView {
         #[cfg(not(test))]
         let engine = TextEngine::new();
         #[cfg(test)]
-        let engine = TextEngine {
-            font_cx: parley::FontContext {
-                collection: parley::fontique::Collection::new(
-                    parley::fontique::CollectionOptions {
-                        system_fonts: false,
-                        ..Default::default()
-                    },
-                ),
-                source_cache: Default::default(),
-            },
-            layout_cx: parley::LayoutContext::new(),
-            pills: Default::default(),
-            attr_chips: Default::default(),
-        };
+        let engine = TextEngine::from_font_cx(parley::FontContext {
+            collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+                system_fonts: false,
+                ..Default::default()
+            }),
+            source_cache: Default::default(),
+        });
         Self::loading_with_engine(target, name, engine)
     }
 

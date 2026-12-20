@@ -100,6 +100,8 @@ pub(crate) const OWNED_PREFERENCE_KEYS: &[&str] = &[
     "heading_weight",
     "doc_text_size",
     "app_text_size",
+    "logo_color_light",
+    "logo_color_dark",
     "base_color_light",
     "base_color_dark",
     "accent_color_light",
@@ -179,6 +181,8 @@ pub fn apply_preferences(text: &str, into: &mut GlobalSettings) -> PreferencesFi
             }
             // Any `#rrggbb` is a choice, not only a swatch offered today.
             // Anything else follows the theme, like a size not offered.
+            "logo_color_light" => into.logo_color_light = RgbColor::parse(value),
+            "logo_color_dark" => into.logo_color_dark = RgbColor::parse(value),
             "base_color_light" => into.base_color_light = RgbColor::parse(value),
             "base_color_dark" => into.base_color_dark = RgbColor::parse(value),
             "accent_color_light" => into.accent_color_light = RgbColor::parse(value),
@@ -328,6 +332,8 @@ pub fn render_preferences(settings: &GlobalSettings, file: &PreferencesFile) -> 
     // A base color is written only once chosen: following the theme is no
     // key, so a file that never chose one is byte-identical to before.
     for (key, color) in [
+        ("logo_color_light", settings.logo_color_light),
+        ("logo_color_dark", settings.logo_color_dark),
         ("base_color_light", settings.base_color_light),
         ("base_color_dark", settings.base_color_dark),
         ("accent_color_light", settings.accent_color_light),
@@ -497,6 +503,10 @@ pub(crate) const OWNED_DESKTOP_KEYS: &[&str] = &[
     "default_permission_other",
     "default_agent",
     "agent_order",
+    "launcher_destination_workspace",
+    "default_task_lists",
+    "default_agent_terminal",
+    "text_rendering_backends",
 ];
 
 /// What a read of `desktop-v1.json` recovered, plus what it must carry back.
@@ -623,6 +633,13 @@ pub fn apply_desktop(bytes: &[u8], into: &mut GlobalSettings) -> DesktopFile {
                     into.agent_order = crate::sections::ordered_agents(order);
                 }
             }
+            "text_rendering_backends" => {
+                if let Ok(backends) = serde_json::from_value::<crate::TextRenderingBackends>(value)
+                    && backends.validate().is_ok()
+                {
+                    into.text_rendering_backends = backends.normalized();
+                }
+            }
             // A key that is not an agent key's shape reads as *Auto*.
             "default_agent" => {
                 if let Some(key) = value.as_str()
@@ -630,6 +647,31 @@ pub fn apply_desktop(bytes: &[u8], into: &mut GlobalSettings) -> DesktopFile {
                 {
                     into.default_agent = Some(key.to_owned());
                 }
+            }
+            "default_agent_terminal" => {
+                into.default_agent_terminal = value
+                    .as_str()
+                    .filter(|key| crate::sections::is_agent_key(key))
+                    .map(str::to_owned);
+            }
+            "launcher_destination_workspace" => {
+                into.launcher_destination_workspace = value
+                    .as_str()
+                    .filter(|id| crate::sections::is_id(id))
+                    .map(str::to_owned);
+            }
+            // One odd entry is that workspace's Inbox, not everyone's.
+            "default_task_lists" => {
+                into.default_task_lists = value
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(workspace, list)| Some((workspace, list.as_str()?)))
+                    .filter(|(workspace, list)| {
+                        crate::sections::is_id(workspace) && crate::sections::is_id(list)
+                    })
+                    .map(|(workspace, list)| (workspace.clone(), list.to_owned()))
+                    .collect();
             }
             _ => {
                 file.carried.insert(key, value);
@@ -725,6 +767,30 @@ pub fn render_desktop(settings: &GlobalSettings, file: &DesktopFile) -> Vec<u8> 
     if let Some(agent) = &settings.default_agent {
         object.insert("default_agent".into(), agent.as_str().into());
     }
+    // The launcher's choices, each written only once made.
+    if let Some(workspace) = &settings.launcher_destination_workspace {
+        object.insert(
+            "launcher_destination_workspace".into(),
+            workspace.as_str().into(),
+        );
+    }
+    if !settings.default_task_lists.is_empty() {
+        object.insert(
+            "default_task_lists".into(),
+            serde_json::to_value(&settings.default_task_lists).expect("a map of ids serializes"),
+        );
+    }
+    if let Some(agent) = &settings.default_agent_terminal {
+        object.insert("default_agent_terminal".into(), agent.as_str().into());
+    }
+    // Written only while a backend carries a non-default text rendering override.
+    let backends = settings.text_rendering_backends.normalized();
+    if !backends.is_empty() {
+        object.insert(
+            "text_rendering_backends".into(),
+            serde_json::to_value(backends).expect("text rendering backends always serialize"),
+        );
+    }
     serde_json::to_vec_pretty(&serde_json::Value::Object(object))
         .expect("a settings object always serializes")
 }
@@ -774,6 +840,11 @@ pub fn apply_terminal(text: &str, into: &mut TerminalSettings) {
             "cursor_height" => into.cursor_height = TerminalCursorHeight::parse(value),
             "cursor_blink" => into.cursor_blink = TerminalCursorBlink::parse(value),
             "composer_default" => into.composer_default = !matches!(value, "0" | "false"),
+            "default_shell" => {
+                if crate::sections::is_agent_key(value) {
+                    into.default_shell = Some(value.to_owned());
+                }
+            }
             _ => {}
         }
     }
@@ -806,6 +877,9 @@ pub fn render_terminal(settings: &TerminalSettings) -> String {
         "composer_default",
         if settings.composer_default { "1" } else { "0" },
     );
+    if let Some(shell) = &settings.default_shell {
+        line("default_shell", shell);
+    }
     out
 }
 

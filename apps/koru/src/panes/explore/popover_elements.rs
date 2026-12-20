@@ -27,6 +27,7 @@ use koru_draw::el::{
 };
 use koru_draw::geometry::Rect;
 use koru_draw::theme::{Ink, Radius, Space, Surface, alias, metrics, roles};
+use koru_ui::el_leaves::WorkspaceTileLeaf;
 use vello::Scene;
 use vello::kurbo::Affine;
 
@@ -192,37 +193,6 @@ pub(crate) static WORKSPACE_ROW_STATES: StateRecipe = StateRecipe {
     focus: None,
 };
 
-/// A workspace's tile, painted in the theme of the subtree it is in.
-pub(crate) struct TileLeaf {
-    pub icon: Option<String>,
-    pub color: Option<String>,
-    pub name: String,
-}
-
-impl Leaf for TileLeaf {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        let side = metrics::WORKSPACE_TILE.value;
-        (side, side)
-    }
-
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        at: Rect,
-        cx: &FrameCx,
-        _state: ElState,
-    ) {
-        koru_draw::tile::Tile {
-            icon: self.icon.as_deref(),
-            color: self.color.as_deref(),
-            name: &self.name,
-        }
-        .draw_in(scene, root, engine, at, cx.palette());
-    }
-}
-
 /// **The trailing lane: one allocation in every state** (§3.7). The gear
 /// while the row is lit, the tick on the current row otherwise, nothing
 /// else; the gear's own plate when the gear itself is hot. Paint-only — the
@@ -278,14 +248,18 @@ impl ExploreView {
         y: f32,
     ) -> Option<(Rect, String, Option<koru_keys::ShortcutId>)> {
         self.with_page(area, viewport, |frame| {
-            if let Some(rect) = self.profiles.iter().find_map(|profile| {
+            if let Some((rect, id)) = self.profiles.iter().find_map(|profile| {
                 let rect = frame.node(profiles::manage(profile.id))?.rect;
-                rect.contains(x, y).then_some(rect)
+                rect.contains(x, y).then_some((rect, profile.id))
             }) {
+                let words = if Some(id) == self.current_profile {
+                    koru_i18n::Key::ManageProfile
+                } else {
+                    koru_i18n::Key::ProfileOpenNewWindow
+                };
                 return Some((
                     rect,
-                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::ProfileOpenNewWindow)
-                        .to_owned(),
+                    koru_i18n::t(crate::format::lang(), words).to_owned(),
                     None,
                 ));
             }
@@ -495,10 +469,11 @@ impl ExploreView {
                                     .child(
                                         leaf(
                                             TILE,
-                                            TileLeaf {
+                                            WorkspaceTileLeaf {
                                                 icon,
                                                 color,
                                                 name: name.to_string(),
+                                                side: metrics::WORKSPACE_TILE.value,
                                             },
                                         )
                                         .decorative()

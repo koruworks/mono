@@ -14,9 +14,9 @@
 use koru_draw::theme::FontChoice;
 use koru_settings::{
     CaretColorChoice, CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice,
-    DictationGesture, DictationInput, DictationLanguage, DictationTier, FontFamily, IconPackChoice,
-    LanguageChoice, ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight,
-    TerminalCursorWidth, ThemeChoice, ViewModeChoice,
+    DictationGesture, DictationInput, DictationLanguage, DictationShortcut, DictationTier,
+    FontFamily, IconPackChoice, LanguageChoice, ScrollSpeedChoice, TerminalCursorBlink,
+    TerminalCursorHeight, TerminalCursorWidth, ThemeChoice, ViewModeChoice,
 };
 
 /// Which of the five font roles a chip belongs to.
@@ -120,6 +120,9 @@ pub(crate) enum Action {
     DocTextSize(u8),
     /// The app's own text size, in px, from `AppTextSize::ALL`.
     AppTextSize(u8),
+    /// The Koru logo tone for the light (`false`) or dark (`true`) theme:
+    /// `0xRRGGBB`, or `None` for the colorful mark.
+    LogoColor(bool, Option<u32>),
     /// The base colour — the window's frame — for the light (`false`) or
     /// dark (`true`) theme:
     /// `0xRRGGBB`, or `None` for the theme's own.
@@ -144,6 +147,11 @@ pub(crate) enum Action {
     VoiceInput(DictationInput),
     VoiceTier(DictationTier),
     VoiceGesture(DictationGesture),
+    /// Dictation into other apps, on or off.
+    GlobalDictation(bool),
+    /// The chord wanted for it. The Koru Agent registers it, or says that
+    /// another program holds it.
+    GlobalDictationShortcut(DictationShortcut),
     SpellcheckEnabled(bool),
     SpellcheckLanguage(LanguageChoice),
     /// *Link previews*: the value the switch moves to.
@@ -161,6 +169,8 @@ pub(crate) enum Action {
     StartOnLogin(bool),
     /// *Share anonymous usage data*: the value the switch moves to.
     TelemetryConsent(bool),
+    /// *Record performance*: the value the switch moves to.
+    Profiling(bool),
     /// *Show Koru in the app menu*: the value the switch moves to.
     AppMenuEntry(bool),
     /// *Preview in sample document*, at the right of *Document fonts*.
@@ -189,6 +199,9 @@ pub(crate) enum Action {
     /// *Match the editor caret*: `true` sets width and height to
     /// `Application`; `false` gives them the editor caret's current values.
     TerminalMatchCaret(bool),
+    /// *Default shell*: a shell profile key (`powershell`, `bash`), or `None`
+    /// for *System* (`platform-shell`).
+    TerminalDefaultShell(Option<String>),
 
     // ---------------------------------------------------- Agent runtimes
     /// An agent's switch: its key, and the value the switch moves to.
@@ -246,6 +259,12 @@ pub(crate) enum Action {
 pub enum Request {
     /// Host-owned Global link: None restores the automatic device limit.
     SetBotsCapacity(Option<u32>),
+    /// Host-owned Global link: save these fields. Raised only by a surface
+    /// that holds no Global link of its own, for the switches it draws from
+    /// that section and no other request names: *Start on login*, dictation
+    /// into other apps and its chord. The host answers with
+    /// [`adopt_host_switches`](crate::SettingsSurface::adopt_host_switches).
+    SaveGlobal(Box<koru_settings::GlobalPatch>),
     /// Change the whole-window display scale through the host's zoom path.
     ZoomIn,
     ZoomOut,
@@ -303,6 +322,10 @@ pub enum Request {
     /// journal's, behind the Gateway (the opt-in contract of 2026-10-11), and
     /// the write must leave the event loop — so it is the host's to perform.
     SetTelemetryConsent(bool),
+    /// Start or stop the profiling log. Its switch is a file in the logs
+    /// folder that every Koru process looks for, so it is the host's to
+    /// write.
+    SetProfiling(bool),
     /// Add Koru's entry to the desktop's app menu, or take it out. A file the
     /// host's executable path goes into, so the host writes it.
     SetAppMenuEntry(bool),

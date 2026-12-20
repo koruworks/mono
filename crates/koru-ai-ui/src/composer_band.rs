@@ -19,25 +19,47 @@ pub(crate) struct ChipBand {
 }
 
 impl ChipBand {
+    #[cfg(test)]
     pub(crate) fn layout(widths: &[f32], available: f32, chip_height: f32, scroll: f32) -> Self {
-        if widths.is_empty() {
+        let sizes: Vec<(f32, f32)> = widths.iter().map(|&w| (w, chip_height)).collect();
+        Self::layout_sizes(&sizes, available, scroll)
+    }
+
+    pub(crate) fn layout_sizes(sizes: &[(f32, f32)], available: f32, scroll: f32) -> Self {
+        if sizes.is_empty() {
             return Self::default();
         }
         let available = available.max(1.0);
-        let mut rects = Vec::with_capacity(widths.len());
-        let (mut x, mut y) = (0.0, 0.0);
-        for width in widths {
-            let width = width.min(available).max(1.0);
-            if x > 0.0 && x + width > available {
-                x = 0.0;
-                y += chip_height + GAP;
+        let mut rects = Vec::with_capacity(sizes.len());
+        let mut row_heights: Vec<f32> = Vec::new();
+        let mut row_start = 0usize;
+        let (mut x, mut y, mut row_h) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let finish_row = |rects: &mut [Rect], start: usize, row_h: f32| {
+            for rect in &mut rects[start..] {
+                rect.y += (row_h - rect.h) * 0.5;
             }
-            rects.push(Rect::new(x, y, width, chip_height));
+        };
+        for &(width, height) in sizes {
+            let width = width.min(available).max(1.0);
+            let height = height.max(1.0);
+            if x > 0.0 && x + width > available {
+                finish_row(&mut rects, row_start, row_h);
+                row_heights.push(row_h);
+                x = 0.0;
+                y += row_h + GAP;
+                row_h = 0.0;
+                row_start = rects.len();
+            }
+            rects.push(Rect::new(x, y, width, height));
+            row_h = row_h.max(height);
             x += width + GAP;
         }
-        let content_height = y + chip_height;
-        let shown_height =
-            content_height.min(chip_height * MAX_LINES as f32 + GAP * (MAX_LINES - 1) as f32);
+        finish_row(&mut rects, row_start, row_h);
+        row_heights.push(row_h);
+        let content_height = y + row_h;
+        let shown_rows = row_heights.len().min(MAX_LINES);
+        let shown_height = row_heights[..shown_rows].iter().sum::<f32>()
+            + GAP * shown_rows.saturating_sub(1) as f32;
         Self {
             rects,
             shown_height,

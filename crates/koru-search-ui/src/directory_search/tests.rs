@@ -2,12 +2,12 @@
 
 use super::*;
 use koru_api_client::directory_roots::{
-    DirectoryMatchedField, DirectoryPath, DirectoryRootId, DirectorySearchHit,
+    DirectoryIndexStatus, DirectoryMatchedField, DirectoryPath, DirectoryRootId, DirectorySearchHit,
 };
 
-fn surface() -> SearchSurface {
+fn surface() -> LauncherSurface {
     let mut surface =
-        SearchSurface::for_workspace(ProfileId::new(), WorkspaceId::new(), "Workspace".into());
+        LauncherSurface::for_workspace(ProfileId::new(), WorkspaceId::new(), "Workspace".into());
     surface.set_query_text("needle");
     surface.enable_directory_results();
     surface
@@ -33,7 +33,7 @@ fn page(name: &str) -> DirectorySearchPage {
 }
 
 fn pair(
-    surface: &mut SearchSurface,
+    surface: &mut LauncherSurface,
 ) -> (
     std::sync::mpsc::Receiver<Read>,
     std::sync::mpsc::Sender<reader::Answer>,
@@ -47,7 +47,7 @@ fn pair(
 #[test]
 fn workspace_search_requires_explicit_desktop_opt_in() {
     let mut surface =
-        SearchSurface::for_workspace(ProfileId::new(), WorkspaceId::new(), "Workspace".into());
+        LauncherSurface::for_workspace(ProfileId::new(), WorkspaceId::new(), "Workspace".into());
     surface.set_query_text("needle");
     assert!(!surface.directory_shown());
     assert!(surface.directory.reader.is_none());
@@ -61,13 +61,23 @@ fn workspace_search_requires_explicit_desktop_opt_in() {
     assert!(!surface.directory_shown());
 }
 
+/// A folder match is a line of its own: the keyboard reaches it, `↵` hands
+/// the host its typed target, and a new window is refused.
 #[test]
-fn local_selection_uses_only_its_typed_output_and_refuses_new_window() {
+fn a_folder_match_is_a_stop_that_opens_its_typed_target_only() {
     let mut surface = surface();
     let page = page("note.txt");
     let target = page.hits[0].target.clone();
     surface.directory.page = Some(page);
-    surface.list.selected = 1;
+    assert!(
+        surface
+            .lines()
+            .iter()
+            .flatten()
+            .any(|stop| *stop == Stop::Folder(0)),
+        "the match is a line the keyboard walks"
+    );
+    surface.select(Stop::Folder(0));
     surface.request_open(Disposition::NewWindow);
     assert!(surface.take_directory_target().is_none());
     surface.request_open(Disposition::CurrentWindow);
@@ -83,14 +93,22 @@ fn local_selection_uses_only_its_typed_output_and_refuses_new_window() {
         surface.page.hits.is_empty(),
         "local rows never impersonate native hits"
     );
-    assert!(!surface.footer_shows_chips());
+}
+
+/// The section speaks: its heading, and each match by name and place.
+#[test]
+fn the_folder_section_is_in_the_tree_a_screen_reader_reads() {
+    let mut surface = surface();
+    surface.directory.page = Some(page("plans.md"));
+    surface.lay_out();
+    let spoken = format!("{:?}", surface.semantics());
+    assert!(spoken.contains("plans.md"), "{spoken}");
 }
 
 #[test]
 fn replacement_keeps_old_rows_inert_and_discards_stale_answers() {
     let mut surface = surface();
     surface.directory.page = Some(page("old.txt"));
-    surface.list.selected = 1;
     let (requests, answers) = pair(&mut surface);
     let old = requests.recv().unwrap();
     surface.set_query_text("new query");
@@ -136,7 +154,7 @@ fn global_widening_retires_rows_and_in_flight_local_answers() {
         .unwrap();
     surface.maintain_directory_results(Instant::now());
     assert!(surface.directory.page.is_none());
-    assert!(surface.directory_semantics().is_none());
+    assert!(surface.directory_hits().is_empty());
     assert!(requests.try_recv().is_err());
 }
 
@@ -164,42 +182,35 @@ fn disconnected_worker_has_visible_failure_and_no_endless_poll() {
     assert!(surface.directory_deadline().is_none());
 }
 
+/// A newer page that moves the file keeps the keyboard on it.
 #[test]
-fn accessibility_keeps_typed_row_identity_and_rejects_retired_actions() {
+fn the_keyboard_stays_on_its_file_when_a_newer_page_reorders() {
     let mut surface = surface();
     let (requests, answers) = pair(&mut surface);
     let request = requests.recv().unwrap();
+    let mut first = page("b.txt");
+    first.hits.insert(0, page("a.txt").hits.remove(0));
+    let b = first.hits[1].target.clone();
     answers
         .send(reader::Answer {
             request,
-            result: Ok(page("one.txt")),
+            result: Ok(first.clone()),
         })
         .unwrap();
     surface.maintain_directory_results(Instant::now());
-    let id = surface.directory_semantics().unwrap().rows[0].id;
-    assert!(surface.directory_accessibility_action(id, DirectoryAction::Focus));
-    surface.set_query_text("other");
-    surface.refresh_directory_results();
+    surface.select(Stop::Folder(1));
+    assert!(surface.refresh_directory_index());
     let request = requests.recv().unwrap();
-    assert!(!surface.directory_accessibility_action(id, DirectoryAction::Open));
+    first.hits.reverse();
     answers
         .send(reader::Answer {
             request,
-            result: Ok(page("two.txt")),
+            result: Ok(first),
         })
         .unwrap();
     surface.maintain_directory_results(Instant::now());
-    assert!(!surface.directory_accessibility_action(id, DirectoryAction::Open));
-}
-
-#[test]
-fn hidden_native_empty_actions_cannot_capture_local_row_clicks() {
-    let mut surface = surface();
-    surface.directory.page = Some(page("note.txt"));
-    let rect = surface.deleted_pages_rect();
-    surface.mouse_down(rect.x + 1., rect.y + 1., false);
-    assert_eq!(surface.lifecycle, LifecycleFilter::Live);
-    assert!(surface.workspace_scope().is_some());
+    assert_eq!(surface.selected, Some(Stop::Folder(0)));
+    assert_eq!(surface.directory_hits()[0].target, b);
 }
 
 #[test]
@@ -217,42 +228,25 @@ fn stopped_worker_cannot_activate_previous_query_results() {
 }
 
 #[test]
-fn status_changes_revise_semantics_and_unavailable_rows_refuse_actions() {
+fn unavailable_rows_refuse_to_open_and_partial_scans_keep_the_rest() {
     let mut surface = surface();
-    let revision = surface.directory.revision;
     surface.set_directory_warning(Some("index unavailable".into()));
-    assert_ne!(revision, surface.directory.revision);
+    assert!(surface.directory_status().contains("index unavailable"));
     let mut page = page("offline.txt");
-    page.roots
-        .push(koru_api_client::directory_roots::DirectoryIndexStatus {
-            root: page.hits[0].target.root,
-            phase: DirectoryIndexPhase::Unavailable,
-            indexed_entries: 1,
-            error: None,
-        });
+    page.roots.push(DirectoryIndexStatus {
+        root: page.hits[0].target.root,
+        phase: DirectoryIndexPhase::Unavailable,
+        indexed_entries: 1,
+        error: None,
+    });
     surface.directory.page = Some(page);
-    surface.directory.ids = vec![88];
-    assert!(!surface.directory_accessibility_action(88, DirectoryAction::Open));
+    assert!(!surface.directory_openable(0));
+    surface.open_directory_result(0, Disposition::CurrentWindow);
     assert!(surface.take_directory_target().is_none());
     surface.directory.page.as_mut().unwrap().roots[0].phase = DirectoryIndexPhase::Failed;
-    assert!(
-        surface.directory_accessibility_action(88, DirectoryAction::Open),
-        "partial scans preserve available hits"
-    );
+    assert!(surface.directory_openable(0), "partial scans preserve hits");
+    surface.open_directory_result(0, Disposition::CurrentWindow);
     assert!(surface.take_directory_target().is_some());
-}
-
-#[test]
-fn accessibility_only_materializes_visible_local_rows() {
-    let mut surface = surface();
-    let mut page = page("note.txt");
-    page.hits = (0..10_000).map(|_| page.hits[0].clone()).collect();
-    surface.directory.page = Some(page);
-    surface.directory.ids = (100..10_100).collect();
-    surface.list.scroll = 300_000.;
-    let semantics = surface.directory_semantics().unwrap();
-    assert!(semantics.rows.len() < 30);
-    assert!(semantics.rows.first().unwrap().id > 4_000);
 }
 
 #[test]
@@ -269,22 +263,49 @@ fn coalesced_explicit_refresh_bypasses_retry_cooldown() {
     assert!(!reader::cooldown_blocks(Some(now), now, &[]));
 }
 
+/// **A file on disk opened lately is in Recent**, after what the gateway
+/// remembers, only in its own workspace, and opens as a folder match does.
 #[test]
-fn reopened_search_retires_old_semantic_actions_but_keeps_typed_selection() {
-    let mut surface = surface();
-    surface.directory.page = Some(page("note.txt"));
-    surface.directory.ids = vec![accessibility::next_id()];
-    surface.list.selected = 1;
-    let selected = surface.selected_directory();
-    let old_row = surface.directory.ids[0];
-    let old_refresh = surface.directory.refresh_id;
-    surface.resume();
-    assert_eq!(surface.selected_directory(), selected);
-    assert!(!surface.directory_accessibility_action(old_row, DirectoryAction::Open));
-    assert!(!surface.directory_accessibility_action(old_refresh, DirectoryAction::Open));
-    let old_refresh = surface.directory.refresh_id;
-    let (profile, workspace) = surface.workspace_scope().unwrap();
-    surface.resume_in_workspace(profile, workspace, "Workspace".into());
-    assert_eq!(surface.selected_directory(), selected);
-    assert!(!surface.directory_accessibility_action(old_refresh, DirectoryAction::Open));
+fn recent_files_on_disk_follow_the_gateways_recents_and_open_here() {
+    let profile = ProfileId::new();
+    let here = WorkspaceId::new();
+    let mut surface = LauncherSurface::for_workspace(profile, here, "Workspace".into());
+    surface.host_in_app(LauncherFrame::NewTab);
+    surface.recents = Some(Vec::new());
+    let file = |workspace, name: &str| DirectoryRecent {
+        workspace,
+        target: page(name).hits[0].target.clone(),
+        name: name.into(),
+        place: "notes".into(),
+    };
+    let mine = file(here, "plan.md");
+    let both = vec![mine.clone(), file(WorkspaceId::new(), "away.md")];
+    assert!(surface.set_directory_recents(both.clone()));
+    assert!(
+        !surface.set_directory_recents(both),
+        "the same list changes nothing"
+    );
+    let recent_files: Vec<_> = surface
+        .lines()
+        .into_iter()
+        .flatten()
+        .filter(|stop| matches!(stop, Stop::RecentFile(_)))
+        .collect();
+    assert_eq!(
+        recent_files,
+        vec![Stop::RecentFile(0)],
+        "another workspace's file is not here"
+    );
+    surface.lay_out();
+    assert!(format!("{:?}", surface.semantics()).contains("plan.md"));
+    surface.select(Stop::RecentFile(0));
+    surface.request_open(Disposition::CurrentWindow);
+    let chosen = surface.take_directory_target().expect("the file opens");
+    assert_eq!(chosen.target, mine.target);
+    assert_eq!(chosen.match_text, None);
+    surface.clear_recent();
+    assert!(
+        surface.shown_directory_recents().is_empty(),
+        "Clear empties it too"
+    );
 }

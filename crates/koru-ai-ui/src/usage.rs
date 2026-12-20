@@ -30,7 +30,18 @@ pub(crate) fn message_height(message: &MessageLayout) -> f32 {
         .sources
         .as_ref()
         .map_or(0.0, |sources| sources.layout.height() + USAGE_GAP);
-    message_content_height(message) + usage + sources + message.padding() * 2.0 + actions
+    if message.role == koru_ai_core::ChatRole::User
+        && !message.has_user_bubble()
+        && message.user_images_height() > 0.0
+    {
+        return message.user_images_height() + usage + sources + actions;
+    }
+    message.user_bubble_offset()
+        + message_content_height(message)
+        + usage
+        + sources
+        + message.padding_y() * 2.0
+        + actions
 }
 
 pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
@@ -38,7 +49,22 @@ pub(crate) fn message_content_height(message: &MessageLayout) -> f32 {
         return 0.0;
     }
     let header = message.external_header_height();
-    let body = if !message.attachments.is_empty() {
+    let body = if message.role == koru_ai_core::ChatRole::User && !message.attachments.is_empty() {
+        if !message.has_user_bubble() {
+            message.user_images_height()
+        } else {
+            // Sent images sit above the bubble; only non-image pills live inside it.
+            let (_, pills) =
+                crate::attachments::non_image_tiles(&message.attachments, message.wrap_width);
+            if message.display.trim().is_empty() {
+                pills
+            } else if pills > 0.0 {
+                message.layout.height() + crate::attachments::TILE_GAP + pills
+            } else {
+                message.layout.height()
+            }
+        }
+    } else if !message.attachments.is_empty() {
         // The person's own words, then their attachment pills; a message
         // of attachments only is its pill row alone.
         let (_, tiles) = crate::attachments::card_tiles(&message.attachments, message.wrap_width);
@@ -413,10 +439,35 @@ mod tests {
     #[test]
     fn reported_context_updates_the_ring_without_changing_turn_usage() {
         let mut surface = ChatSurface::new();
+        surface.set_viewport(koru_draw::geometry::Rect::new(0.0, 0.0, 900.0, 600.0));
         surface.transcript = Some(transcript());
         let chat = surface.current_chat_id().unwrap();
         let attempt_id = koru_ai_core::InferenceAttemptId::new();
         surface.attempt = Some(attempt_id);
+
+        let inspect_progress = |surface: &mut ChatSurface| -> Option<String> {
+            let capture = koru_draw::inspect::Frame::begin(
+                1,
+                vello::kurbo::Affine::IDENTITY,
+                vello::kurbo::Rect::new(0.0, 0.0, 900.0, 600.0),
+            );
+            let mut scene = vello::Scene::new();
+            surface.draw(&mut scene, vello::kurbo::Affine::IDENTITY);
+            let snapshot = capture.finish();
+            snapshot
+                .records
+                .iter()
+                .find(|record| record.name == "ComposerModel")
+                .and_then(|record| {
+                    record
+                        .properties
+                        .iter()
+                        .find(|prop| prop.name == "context_progress")
+                        .map(|prop| prop.value.clone())
+                })
+        };
+        assert_eq!(inspect_progress(&mut surface), None);
+
         surface.apply_update(event(PublicAiEvent::ContextUsage {
             attempt_id,
             used: 48_000,
@@ -427,7 +478,15 @@ mod tests {
             Some(&(48_000, 475_000))
         );
         assert!((surface.context_progress().unwrap() - 0.101).abs() < 0.001);
+        assert_eq!(inspect_progress(&mut surface).as_deref(), Some("10%"));
         assert_eq!(surface.live_usage, None);
+
+        surface.apply_update(event(PublicAiEvent::ContextUsage {
+            attempt_id,
+            used: 174_000,
+            size: 1_000_000,
+        }));
+        assert_eq!(inspect_progress(&mut surface).as_deref(), Some("17%"));
     }
 
     #[test]

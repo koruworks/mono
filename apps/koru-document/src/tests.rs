@@ -15,6 +15,7 @@ use koru_workspace_host::{
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+mod find;
 mod ime_tests;
 mod resident;
 
@@ -146,12 +147,30 @@ fn a_document_that_owns_its_window_draws_one() {
             title: "spec.md".to_string(),
             search: None,
             offline: None,
+            reserved: 0.0,
         })
     );
     assert_eq!(
         view.caption_hit(theme::MARGIN_X, 4.0),
         Some(CaptionHit::Caption)
     );
+}
+
+/// A host's own control in the caption has its room to itself: the buttons
+/// stay where they are, and the title gives way.
+#[test]
+fn a_host_gets_the_room_it_asked_for_in_the_caption() {
+    let (ws, view) = document();
+    assert_eq!(view.caption_right(), None, "a tab has no caption");
+    let mut view = view.owns_the_window(&ws);
+    Editing::set_viewport(&mut view, 900.0, 560.0);
+    let right = view.caption_right().expect("a caption of its own");
+    let buttons = koru_ui::caption::controls(Rect::new(0.0, 0.0, 900.0, theme::CAPTION_H));
+    assert!(right <= buttons[0].rect.x);
+    assert_eq!(view.window_chrome().unwrap().reserved, 0.0);
+    view.reserve_caption(140.0);
+    assert_eq!(view.window_chrome().unwrap().reserved, 140.0);
+    assert_eq!(view.caption_right(), Some(right));
 }
 
 /// **The window somebody put a document into is not the window that gets to
@@ -3615,10 +3634,6 @@ fn the_title_offers_emoji_and_its_attributes_from_the_slash_menu() {
             Command::Attr,
             Command::Color,
             Command::Complete,
-            // Delegating writes nothing into the document, so it survives the
-            // block gate and the pill gate the way Emoji and Dictate do: a
-            // page's title is a reasonable place to hand its work over from.
-            Command::Delegate,
             Command::Dictate,
             Command::Due,
             Command::Emoji,
@@ -3880,6 +3895,41 @@ fn context_menu_on_row(view: &mut BuiltInDocument, ws: &mut WorkspaceDoc, i: usi
 }
 
 #[test]
+fn assignment_flyout_keeps_the_menu_and_selected_text_until_choice() {
+    koru_features::testing::with(koru_features::Features::ALL_ON, || {
+        let (mut ws, mut view) = laid_out();
+        select_rows(&mut view, 1, 2);
+        let target = view.editor.body.rows[2].id;
+        context_menu_on_row(&mut view, &mut ws, 1);
+        let rows = view.menu_shape();
+        let lang =
+            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
+        let name = koru_i18n::t(lang, koru_i18n::Key::AssignToBot);
+        let index = rows
+            .iter()
+            .position(
+                |r| matches!(r,menu::Row::Item{label,enabled:true,..} if label.as_ref()==name),
+            )
+            .unwrap();
+        let rect = view
+            .menu
+            .unwrap()
+            .menu()
+            .row_rect(&rows, view.menu_viewport(), index);
+        let (x, y) = rect.centre();
+        view.mouse_move(x, y);
+        let (_, anchor) = view.assignment_flyout(&ws).unwrap();
+        assert_eq!(anchor, rect);
+        assert!(view.menu_open());
+        let (node, excerpt, bot) = view.editor.view.wants_assignment.take().unwrap();
+        assert_eq!(node, target);
+        assert!(!excerpt.is_empty() && bot.is_none());
+        view.finish_assignment_flyout();
+        assert!(!view.menu_open());
+    });
+}
+
+#[test]
 fn context_menu_add_reminder_routes_the_exact_right_clicked_object() {
     let (mut ws, mut view) = laid_out();
     let clicked = view.editor.body.rows[1].id;
@@ -4090,7 +4140,7 @@ fn right_clicking_a_chip_offers_that_chip_and_not_the_paragraph() {
         vec![
             "Go to task".to_owned(),
             "Complete".to_owned(),
-            "Edit due date\u{2026}".to_owned(),
+            "Edit due date".to_owned(),
             "Clear due date".to_owned(),
             "-".to_owned(),
             "Remove from Tasks".to_owned(),
@@ -4099,7 +4149,7 @@ fn right_clicking_a_chip_offers_that_chip_and_not_the_paragraph() {
         "the chip's own rows, and nothing about the paragraph"
     );
     assert!(
-        !labels.iter().any(|l| l == "Paste" || l == "Color\u{2026}"),
+        !labels.iter().any(|l| l == "Paste" || l == "Color"),
         "no clipboard rows and no block attribute rows: {labels:?}"
     );
 
@@ -5854,5 +5904,105 @@ fn a_failed_image_leaves_nothing_behind() {
     assert!(
         !View::end_image_import(&mut view, ImageTicket(2)),
         "a ticket this tab never drew is not its business"
+    );
+}
+
+/// External rich paste of a same-style nested bullet list (e.g., from HTML or
+/// Markdown) builds ADR-45's single-ListBlock shape with direct-child nesting,
+/// so `Shift+Tab` outdents a nested item in one keypress instead of getting
+/// caught on a phantom inner `ListBlock`.
+#[test]
+fn rich_paste_same_style_nested_bullets_use_one_list_block_and_outdent_cleanly() {
+    use koru_editor::Editing;
+    let (mut ws, mut view) = document();
+    view.editor.view.active = true;
+    let list = |text: &str, depth| {
+        RichBlock::Text(RichTextBlock {
+            text: text.into(),
+            list: Some(RichListSpec {
+                style: koru_core::ListStyle::Bullet,
+                depth,
+            }),
+            heading: None,
+            kind: RichTextKind::Paragraph,
+            runs: Vec::new(),
+            links: Vec::new(),
+        })
+    };
+    let blocks = vec![
+        list("Databases", 0),
+        list("Hosted or local", 1),
+        list("Notion doing it", 1),
+        list("Calendar", 0),
+        list("Long term", 1),
+    ];
+
+    View::paste_rich(&mut view, &mut ws, None, &blocks);
+
+    let root = view.editor.body.root.expect("document root");
+    let list_blocks = ws
+        .walk_under(root)
+        .unwrap()
+        .into_iter()
+        .filter(|(id, _)| ws.kind_of(*id) == Some(Kind::ListBlock))
+        .count();
+    assert_eq!(
+        list_blocks, 1,
+        "same-style nested bullets must share one ListBlock container"
+    );
+
+    let rows: Vec<_> = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .filter(|row| !row.is_title)
+        .map(|row| (row.text.as_str(), row.list_style, row.depth))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("", None, 0),
+            ("Databases", Some(koru_core::ListStyle::Bullet), 1),
+            ("Hosted or local", Some(koru_core::ListStyle::Bullet), 2),
+            ("Notion doing it", Some(koru_core::ListStyle::Bullet), 2),
+            ("Calendar", Some(koru_core::ListStyle::Bullet), 1),
+            ("Long term", Some(koru_core::ListStyle::Bullet), 2),
+        ]
+    );
+
+    // One Shift+Tab on "Hosted or local" promotes it to depth 1 and keeps its
+    // following sibling ("Notion doing it") nested beneath it in document order.
+    let hosted = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .find(|row| row.text == "Hosted or local")
+        .unwrap()
+        .id;
+    view.editor.body.focus_on(hosted);
+    view.editor.place_caret(0);
+    view.editor.reflow();
+    assert!(view.key(&mut ws, &named(NamedKey::Tab), None, ModifiersState::SHIFT));
+
+    let after: Vec<_> = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .filter(|row| !row.is_title)
+        .map(|row| (row.text.as_str(), row.list_style, row.depth))
+        .collect();
+    assert_eq!(
+        after,
+        vec![
+            ("", None, 0),
+            ("Databases", Some(koru_core::ListStyle::Bullet), 1),
+            ("Hosted or local", Some(koru_core::ListStyle::Bullet), 1),
+            ("Notion doing it", Some(koru_core::ListStyle::Bullet), 2),
+            ("Calendar", Some(koru_core::ListStyle::Bullet), 1),
+            ("Long term", Some(koru_core::ListStyle::Bullet), 2),
+        ]
     );
 }

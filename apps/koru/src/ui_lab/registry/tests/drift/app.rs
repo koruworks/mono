@@ -38,6 +38,14 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/app_menu.rs"),
     ),
     (
+        "apps/koru/src/bots/view.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view.rs"),
+    ),
+    (
+        "apps/koru/src/bots/view/assignment.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view/assignment.rs"),
+    ),
+    (
         "apps/koru/src/build_stamp.rs",
         include_str!("../../../../../../../apps/koru/src/build_stamp.rs"),
     ),
@@ -78,6 +86,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/diff/mod.rs"),
     ),
     (
+        "apps/koru/src/dock_button.rs",
+        include_str!("../../../../../../../apps/koru/src/dock_button.rs"),
+    ),
+    (
         "apps/koru/src/feedback.rs",
         include_str!("../../../../../../../apps/koru/src/feedback.rs"),
     ),
@@ -100,6 +112,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/format.rs",
         include_str!("../../../../../../../apps/koru/src/format.rs"),
+    ),
+    (
+        "apps/koru/src/global_dictation.rs",
+        include_str!("../../../../../../../apps/koru/src/global_dictation.rs"),
     ),
     (
         "apps/koru/src/input_engine.rs",
@@ -168,6 +184,68 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/agent_providers.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/agent_providers.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer/header.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assign_observer/transport.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assign_observer/transport.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/menu.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/menu.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/accessibility.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/accessibility.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts/access.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/access.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/artifacts/draw.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/draw.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/header.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/pane/rooms.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/rooms.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/panel.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/panel.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment_pills.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment_pills.rs"),
     ),
     (
         "apps/koru/src/mainview/canvas.rs",
@@ -306,6 +384,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/directory_roots/generation.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/directory_roots/generation.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/dock.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/dock.rs"),
     ),
     (
         "apps/koru/src/mainview/document_appearance.rs",
@@ -494,10 +576,6 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/schedules.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/schedules.rs"),
-    ),
-    (
-        "apps/koru/src/mainview/search_accessibility.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/search_accessibility.rs"),
     ),
     (
         "apps/koru/src/mainview/session.rs",
@@ -988,6 +1066,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/support/view.rs"),
     ),
     (
+        "apps/koru/src/task_pane.rs",
+        include_str!("../../../../../../../apps/koru/src/task_pane.rs"),
+    ),
+    (
         "apps/koru/src/taskbar.rs",
         include_str!("../../../../../../../apps/koru/src/taskbar.rs"),
     ),
@@ -1192,10 +1274,6 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru-agent/src/account/inventory.rs"),
     ),
     (
-        "apps/koru-agent/src/agents_menu.rs",
-        include_str!("../../../../../../../apps/koru-agent/src/agents_menu.rs"),
-    ),
-    (
         "apps/koru-agent/src/app.rs",
         include_str!("../../../../../../../apps/koru-agent/src/app.rs"),
     ),
@@ -1398,6 +1476,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru-agent/src/session_worker.rs",
         include_str!("../../../../../../../apps/koru-agent/src/session_worker.rs"),
+    ),
+    (
+        "apps/koru-agent/src/toast_window.rs",
+        include_str!("../../../../../../../apps/koru-agent/src/toast_window.rs"),
     ),
     (
         "apps/koru-agent/src/tray.rs",
@@ -1804,12 +1886,9 @@ pub(super) const ROOTS: &[Root] = &[
                 "app_menu",
                 Module::Excluded("io: the Linux desktop entry's worker; draws nothing"),
             ),
-            (
-                "bots",
-                Module::Excluded(
-                    "Bots branch: the Bot tab, roster, context panes and their links; UI Lab record pending",
-                ),
-            ),
+            // The Bot tab hosts the managed conversation and the assignment
+            // origin bar. Roster and context panes still await dedicated records.
+            ("bots", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "build_stamp",
                 Module::Excluded("data: the build's branch, which the caption's branch chip draws"),
@@ -1821,15 +1900,23 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: hands the chat's diagram requests to the diagram worker",
                 ),
             ),
+            // Koru Code hosts the Code Home tab, worktree headers, files pane,
+            // and project/worktree dialogs. Dedicated UI Lab records await follow-up.
+            ("code", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "console",
                 Module::Excluded("support: attaches a console on Windows; a no-op elsewhere"),
             ),
             ("diff", Module::Records(&["C-VERSION-COMPARE"])),
+            ("dock_button", Module::Records(&["C-DOCK-BUTTON"])),
             ("feedback", Module::Records(&["C-FEEDBACK-PAGE"])),
             (
                 "format",
                 Module::Excluded("support: the display language and date and size wording"),
+            ),
+            (
+                "global_dictation",
+                Module::Excluded("data: what the Agent last said about dictation into other apps"),
             ),
             (
                 "input_engine",
@@ -1844,6 +1931,12 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Records(&["H-MANAGER-VIEW", "C-POPOUT-CLOSE-DIALOG"]),
             ),
             ("mini_app", Module::Records(&["C-MINI-APP"])),
+            (
+                "new_tab",
+                Module::Excluded(
+                    "host: gives KoruSearchSurface a tab's size and place; the surface draws itself",
+                ),
+            ),
             ("notepad_view", Module::Records(&["H-APP-TAB-HOSTS"])),
             ("ocr_view", Module::Records(&["C-OCR-TAB"])),
             ("panes", Module::Records(&["C-EXPLORE"])),
@@ -1879,6 +1972,7 @@ pub(super) const ROOTS: &[Root] = &[
                 "support",
                 Module::Records(&["C-SUPPORT-VIEW", "C-SUPPORT-FAB"]),
             ),
+            ("task_pane", Module::Records(&["C-TASK-WINDOW"])),
             ("taskbar", Module::Records(&["C-JUMP-LIST"])),
             (
                 "tasks",
@@ -1952,10 +2046,6 @@ pub(super) const ROOTS: &[Root] = &[
         own: &[],
         modules: &[
             ("account", Module::Excluded("io: account sync and delivery")),
-            (
-                "agents_menu",
-                Module::Excluded("data: the session catalog behind the tray's Agents rows"),
-            ),
             ("app", Module::Records(&["C-AGENT-SEARCH-WINDOW"])),
             (
                 "bots_host",
@@ -1968,6 +2058,14 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("io: the Bots engine and Bot worker process roles; draws nothing"),
             ),
             ("build_stamp", Module::Excluded("data: the build record")),
+            (
+                "capture_spool",
+                Module::Excluded("io: what was captured and is not delivered yet, on the disk"),
+            ),
+            (
+                "chat_prompts",
+                Module::Excluded("orchestration: which chats have their first words"),
+            ),
             ("cli", Module::Excluded("orchestration: the command line")),
             (
                 "cli_updates",
@@ -2062,12 +2160,17 @@ pub(super) const ROOTS: &[Root] = &[
             ),
             ("session_host", Module::Excluded("io: the session host")),
             ("session_worker", Module::Excluded("io: the session worker")),
+            (
+                "task_capture",
+                Module::Excluded("io: captured tasks, delivered to the Store"),
+            ),
+            ("toast_window", Module::Records(&["C-AGENT-TOAST-WINDOW"])),
             ("tray", Module::Records(&["C-AGENT-TRAY"])),
             (
                 "update",
                 Module::Excluded("io: updates, with their system dialogs"),
             ),
-            ("voice_window", Module::Records(&["C-AGENT-VOICE-WINDOWS"])),
+            ("voice_window", Module::Records(&["C-AGENT-VOICE-WINDOW"])),
             (
                 "windows_identity",
                 Module::Excluded("io: sparse-package registration"),
@@ -2273,6 +2376,22 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "assign_observer",
+                Module::Excluded(
+                    "orchestration: observes durable document changes and refreshes visible assignment summaries on the worker",
+                ),
+            ),
+            (
+                "assignment",
+                Module::Records(&["C-DELEGATE-FORM", "H-APP-TAB-HOSTS"]),
+            ),
+            (
+                "assignment_pills",
+                Module::Excluded(
+                    "data: maps thread summaries to localized captions and routes activation. P-PILL paints the result in Documents and Tasks",
+                ),
+            ),
+            (
                 "bot_context",
                 Module::Excluded(
                     "Bots branch: a Bot tab's context pane (Library and Routines) beside the conversation; UI Lab record pending",
@@ -2282,6 +2401,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "bot_lifecycle",
                 Module::Excluded(
                     "Bots branch: archive, trash and restore of a Bot from the window; UI Lab record pending",
+                ),
+            ),
+            (
+                "bot_metrics",
+                Module::Excluded(
+                    "Opens the Metrics tab and routes verified conversations. The view is drawn in bots/metrics.",
                 ),
             ),
             (
@@ -2343,6 +2468,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "cloud_sync",
                 Module::Excluded("data: the Cloud sync panel's state, drawn by the context column"),
             ),
+            (
+                "code",
+                Module::Excluded(
+                    "orchestration: opening, labelling and routing Code projects, worktrees and tabs in the pane tree; draws nothing of its own",
+                ),
+            ),
             ("context_menu", Module::Records(&["C-APP-MENUS"])),
             ("delegate", Module::Records(&["C-DELEGATE-FORM"])),
             ("dictation", Module::Records(&["C-DICTATION-STRIP"])),
@@ -2364,6 +2495,7 @@ pub(super) const ROOTS: &[Root] = &[
                 "directory_roots",
                 Module::Records(&["C-EXPLORE-POPOVERS", "H-MAIN-VIEW"]),
             ),
+            ("dock", Module::Records(&["C-DOCK-BUTTON"])),
             (
                 "document_appearance",
                 Module::Excluded(
@@ -2427,7 +2559,12 @@ pub(super) const ROOTS: &[Root] = &[
                     "orchestration: the chords the container claims before a view sees them",
                 ),
             ),
-            ("launcher", Module::Records(&["C-APP-MENUS"])),
+            (
+                "launcher",
+                Module::Excluded(
+                    "orchestration: feeds KoruSearchSurface its facts on a New Tab and the Ctrl+K panel, and opens what is chosen there; the surface draws itself",
+                ),
+            ),
             ("layout", Module::Records(&["H-MAIN-VIEW"])),
             (
                 "library",
@@ -2473,6 +2610,10 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded(
                     "orchestration: how a document arrives in a tab; the drop preview it computes is painted by draw",
                 ),
+            ),
+            (
+                "opened",
+                Module::Excluded("state: what was opened here, told to Recent; it draws nothing"),
             ),
             (
                 "panes",
@@ -2530,7 +2671,6 @@ pub(super) const ROOTS: &[Root] = &[
                 "schedules",
                 Module::Excluded("orchestration: scheduled delegations"),
             ),
-            ("search_accessibility", Module::Records(&["H-MAIN-VIEW"])),
             ("session", Module::Excluded("data: what survives a restart")),
             (
                 "session_backend",
@@ -2661,6 +2801,12 @@ pub(super) const ROOTS: &[Root] = &[
         own: &["C-FEEDBACK-PAGE"],
         modules: &[
             (
+                "crash_reports",
+                Module::Excluded(
+                    "io: picks the system's recent crash reports for Koru's own processes for the log attachment",
+                ),
+            ),
+            (
                 "draft",
                 Module::Excluded("data: the unsent report kept for the session"),
             ),
@@ -2781,7 +2927,10 @@ pub(super) const ROOTS: &[Root] = &[
         owner: "koru",
         file: "apps/koru/src/leaf.rs",
         own: &["H-APP-LEAF"],
-        modules: &[],
+        modules: &[(
+            "find",
+            Module::Excluded("test-only: #[cfg(test)] Find label-refresh regressions"),
+        )],
     },
     Root {
         owner: "koru",

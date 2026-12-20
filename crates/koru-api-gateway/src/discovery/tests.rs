@@ -20,9 +20,8 @@ fn bot_only_request_requires_agent_vouch_validation() {
 /// request.
 #[test]
 fn every_vouched_scope_asks_the_agent_and_no_other_does() {
-    let scopes = |names: &[&str]| -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    };
+    let scopes =
+        |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
     for scope in VOUCHED_SCOPES {
         assert!(asks_vouched_scope(&scopes(&[scope])), "{scope}");
     }

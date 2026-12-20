@@ -197,7 +197,25 @@ pub fn run() -> std::process::ExitCode {
     );
 
     let policy = idle::IdlePolicy::from_env();
+    // **A line a minute while it reads.** After a large import this worker
+    // runs flat out for hours, and the log said only that it started: a
+    // person looking at a busy computer could not learn from a report what
+    // was busy, or whether it was getting anywhere.
+    let mut last_beat = Instant::now();
+    let mut pages_at_last_beat = 0;
     loop {
+        if service.idle_for(Instant::now()).is_none()
+            && last_beat.elapsed() >= std::time::Duration::from_secs(60)
+        {
+            let pages_read = service.status().pages_read;
+            tracing::info!(
+                pages_read,
+                pages_since_last_line = pages_read.saturating_sub(pages_at_last_beat),
+                "the read worker is reading"
+            );
+            pages_at_last_beat = pages_read;
+            last_beat = Instant::now();
+        }
         match policy.decide(service.idle_for(Instant::now())) {
             idle::IdleAction::Exit => {
                 tracing::info!("the read worker had nothing to do and is ending");

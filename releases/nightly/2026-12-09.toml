@@ -1,0 +1,59 @@
+title = "Evernote imports lose fewer notes, and a clearer list of what failed"
+
+summary = [
+  "Evernote notes with pictures that are only a web address are now imported, and a large import waits for a busy Koru in place of leaving notes out.",
+  "The FAILED note now lists each note by its title with what went wrong under it.",
+  "Settings has a new Record performance switch that logs what each Koru process is using, for sending with a report.",
+  "An idle Koru window no longer asks for document colours every ten seconds.",
+]
+
+body = """
+## Importing from Evernote
+
+- **Notes with linked pictures are imported.** A note whose picture was only
+  a web address could be left out whole. The note is now imported, with the
+  picture's address kept as a link where the picture was.
+- **A large import waits when Koru is busy.** During a very large import,
+  notes could be left out because Koru was still storing the ones before
+  them. The import now waits and carries on.
+- **The FAILED note is listed by title.** It used to give a note's number in
+  the export. It now shows each note's title as a heading, with what went
+  wrong for that note under it. Problems that are not about one note come
+  first.
+- **A note that was left out says why.** The line now ends with the reason,
+  and no longer says "The other notes were imported.", which was not always
+  true.
+- **More formatting is kept.** Typewriter text is shown as code. Defined
+  terms are italic, short quotations keep their quotation marks, inserted
+  text is kept, an abbreviation keeps its text, and a table's caption is kept
+  as a bold line above the table.
+
+## Diagnostics
+
+- **Record performance.** Settings > System > Diagnostics has a new switch.
+  While it is on, every Koru process writes what it is using to one log: its
+  processor use, its memory, and which kinds of work are busiest. The lines
+  hold numbers and names, never your content. Turn it on when Koru is slow or
+  the computer stays busy, then send a report. This is new and has been run
+  on Windows only so far.
+- **Reports carry more logs.** "Include recent application logs" now sends up
+  to 10 MB of logs, where it sent 2 MB. When there is more, the oldest day is
+  left out first.
+- The logs now say what Koru was busy with when it could not take more work
+  during an import, and how far the reading of imported pictures and files
+  has got.
+
+## Documents
+
+- **Less work when idle.** The Documents list asked for every document's
+  colour and priority every ten seconds, whether or not anything had changed.
+  It now asks when something changes. A colour or priority you set still
+  shows at once.
+
+## Windows and macOS
+
+- **Hold Shift when starting Koru to choose its data folder.** Koru opens a
+  folder picker and uses the folder you choose for this run, apart from your
+  usual data. Cancelling the picker closes Koru without opening anything.
+  This is meant for testing.
+"""

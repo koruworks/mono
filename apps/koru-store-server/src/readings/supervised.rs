@@ -138,8 +138,12 @@ pub struct SupervisedReader {
     respawns_before: u64,
     /// The installed model's directory, passed as `--model`, or `None`.
     model: Option<PathBuf>,
-    /// The current worker's answer to its last `Status`.
+    /// The worker's answer to its last `Status`. Kept when an idle worker
+    /// is let go (see [`Launcher::idle`] below), forgotten when the worker
+    /// ended badly or its model changed.
     last_status: Option<WorkerStatus>,
+    /// When a job or a probe last asked for the worker.
+    used: Instant,
 }
 
 impl SupervisedReader {
@@ -152,6 +156,7 @@ impl SupervisedReader {
             respawns_before: 0,
             model: None,
             last_status: None,
+            used: Instant::now(),
         }
     }
 
@@ -196,6 +201,7 @@ impl SupervisedReader {
     /// [`READY_DEADLINE`]. On the coordinator's thread, which answers nobody.
     fn ready_child(&mut self) -> Result<(Generation, String, koru_ipc::Endpoint), Unavailable> {
         let deadline = Instant::now() + READY_DEADLINE;
+        self.used = Instant::now();
         let handle = self.start()?;
         let late = loop {
             let status = handle.status();
@@ -327,8 +333,28 @@ impl Launcher for SupervisedReader {
         }
     }
 
+    /// **What the worker said about itself outlives it.** The coordinator
+    /// asks whether the reader recognizes each time it plans, and with the
+    /// answer forgotten here that question started the worker again: an idle
+    /// Store let the worker go after [`LINGER`], planned, started it to ask,
+    /// and let it go again, about a hundred times an hour, all day. The
+    /// answer is about the installed worker and its model, and neither
+    /// changed because the process was let go. The next job starts a worker
+    /// and hears its status afresh.
     fn idle(&mut self) {
+        let status = self.last_status.take();
         self.stop();
+        self.last_status = status;
+    }
+
+    /// Let go of a worker nothing has asked for [`LINGER`]. Left up, it
+    /// ends by itself at its own idle exit, which the supervisor takes for a
+    /// crash and answers with a new worker, once a minute for as long as the
+    /// coordinator stays busy with work that needs no reader.
+    fn unused(&mut self) {
+        if self.handle.is_some() && self.used.elapsed() >= LINGER {
+            self.idle();
+        }
     }
 
     fn set_model(&mut self, model: Option<PathBuf>) {

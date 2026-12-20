@@ -1,74 +1,72 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! **The window's half of the first-bot experience** (QUESTIONS O155): the
-//! empty Bots view in the content area, the *New bot* dialog over the
-//! window, and the one clock every Bot face in this window is posed from.
+//! embedded *New bot* surface in the content area when a workspace has no
+//! Bots, the *New bot* modal dialog over the window, and the one clock every
+//! Bot face in this window is posed from.
 //!
-//! - **The empty view** ([`crate::bots::empty`]) is drawn in the content
-//!   area while the Bots panel is what the navigator shows and its roster
-//!   has answered that the workspace has no Bot
-//!   ([`MainView::bots_empty_visible`]). It takes the content area's
-//!   presses and keys, so the tab drawn under it sees none; another
+//! - **The embedded surface** ([`crate::bots::view::new_bot::NewBotDialog`]) is
+//!   drawn in the content area while the Bots panel is what the navigator shows
+//!   and its roster has answered that the workspace has no Bot
+//!   ([`MainView::bots_empty_visible`]). It takes the content area's presses,
+//!   wheel events and keys, so the tab drawn under it sees none; another
 //!   navigator view, or a Bot, brings the tab back.
-//! - **The dialog** ([`crate::bots::view::new_bot`]) is a blocker layer
-//!   (`routing::Layer::NewBot`): every key and press is its while it
-//!   stands. Its Create goes through the create form's own command path;
-//!   when the owner answers that the Bot is made, the dialog's host is that
-//!   Bot's tab and is put in the strip here.
-//! - **The faces** move only while their Bot is working, and the face
-//!   picked in the standing dialog moves while it stands. Which Bots are
-//!   working is read from what the window already holds: the roster's
-//!   activity read, and the status the chat pass gives every Bot tab's
-//!   conversation. Nothing is asked for it and nothing is scanned on a
+//! - **The modal dialog** ([`crate::bots::view::new_bot::NewBotDialog`]) is a
+//!   blocker layer (`routing::Layer::NewBot`): every key and press is its while
+//!   it stands. Both presentations share the exact same create form command
+//!   path; when the owner answers that the Bot is made, the host is that Bot's
+//!   tab and is put in the strip here.
+//! - **The faces** move only while their Bot is working, and the face picked
+//!   in the standing *New bot* surface (modal or embedded) moves while it is on
+//!   screen. Which Bots are working is read from what the window already holds:
+//!   the roster's activity read, and the status the chat pass gives every Bot
+//!   tab's conversation. Nothing is asked for it and nothing is scanned on a
 //!   timer; the one deadline is the clock's own, and there is none while
-//!   neither a working Bot's face nor the dialog is on screen.
+//!   neither a working Bot's face nor a *New bot* surface is on screen.
 
+use std::cell::RefCell;
 use std::time::Instant;
 
 use accesskit::{Action, ActionData, Role};
 use koru_ai_core::bots::BotId;
 use koru_draw::el;
 use koru_i18n::{Key as Words, t};
-use koru_workspace_host::accessibility::{ControlPart, Occurrence, Revision, SemanticNode};
+use koru_workspace_host::accessibility::{
+    ControlPart, ObjectKey, Occurrence, Revision, SemanticNode,
+};
+use koru_workspace_host::routing::Blockers;
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::keyboard::{Key, ModifiersState};
 use winit::window::CursorIcon;
 
 use super::MainView;
-use super::accessibility::{Shell, surface_of};
+use super::accessibility::Shell;
 use super::tab::{Tab, TabView};
-use crate::bots::empty::{self, EmptyView};
 use crate::bots::view::new_bot::{self, NewBotDialog, Outcome};
-
-/// What opened the dialog: where the keyboard goes back when it closes
-/// with nothing made.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub(super) enum Opener {
-    /// The empty view's *New bot*.
-    EmptyView,
-    /// The navigator heading's `+`, or anything else: the keyboard was
-    /// never taken from where it was, and is there again.
-    #[default]
-    Elsewhere,
-}
 
 /// The first-bot surfaces' state in the window.
 #[derive(Default)]
 pub(super) struct FirstBot {
-    /// The dialog, while it stands. Boxed: it holds a whole Bot tab.
+    /// The modal dialog, while it stands. Boxed: it holds a whole Bot tab.
     pub(super) dialog: Option<Box<NewBotDialog>>,
-    opener: Opener,
-    /// **The dialog put aside while its agents are set up** (Steven,
+    /// **The modal dialog put aside while its agents are set up** (Steven,
     /// 2026-12-03: "When I click manage, it opens settings and also opens
     /// the old new bot page"): its draft — name, face, agent — for the
-    /// workspace it was opened in, and what opened it. *New bot* there
-    /// brings it back as it was.
-    pub(super) parked: Option<(Box<NewBotDialog>, koru_store_core::ids::WorkspaceId, Opener)>,
-    pub(super) empty: EmptyView,
+    /// workspace it was opened in. *New bot* there brings it back as it was.
+    pub(super) parked: Option<(Box<NewBotDialog>, koru_store_core::ids::WorkspaceId)>,
+    /// **The embedded *New bot* surface** shown in the content area when the
+    /// workspace has no Bots yet, paired with the workspace it was created for.
+    /// `RefCell` lets read-only accessibility and cursor queries lazily seed it
+    /// for the current workspace without spawning threads or touching disk.
+    pub(super) embedded: RefCell<Option<(Box<NewBotDialog>, koru_store_core::ids::WorkspaceId)>>,
+    /// Set when the user switches to or opens a tab while the empty Bots
+    /// surface is standing, so the tab they asked for is not hidden behind it.
+    /// Cleared when returning to (or re-clicking) the Bots rail view.
+    pub(super) embedded_dismissed: bool,
     /// **The window's one face clock.** Every face in the roster and in a
     /// Bot tab's header is posed from it, so they share one deadline.
-    faces: koru_draw::face::FaceClock,
+    pub(super) faces: koru_draw::face::FaceClock,
     /// The clock's deadline as last handed to the loop: a pass at or after
     /// it owes a repaint, because a step of the motion has passed.
     faces_due: Option<Instant>,
@@ -77,66 +75,98 @@ pub(super) struct FirstBot {
 impl MainView {
     // ------------------------------------------------------------ the dialog
 
-    /// **Open the *New bot* dialog** for the window's workspace: the
-    /// navigator heading's `+`, the empty view's button. Any menu goes; a
-    /// dialog already standing stays as it is. `false` with no workspace
-    /// to create in.
-    pub(super) fn open_new_bot_dialog(&mut self, opener: Opener) -> bool {
-        if !crate::bots::shown() {
-            return false;
-        }
-        if self.first_bot.dialog.is_some() {
-            return true;
-        }
+    /// **Open the *New bot* surface** for the window's workspace: the
+    /// navigator heading's `+`, the launcher, the menu, the welcome card, or
+    /// the Assign to Bot picker's *New bot* row. When the embedded surface is
+    /// already visible in the content area for this workspace, focus its name
+    /// field rather than stacking a duplicate modal over it. Any menu goes; a
+    /// modal already standing stays as it is. `false` with no workspace to
+    /// create in.
+    pub(super) fn open_new_bot_dialog(&mut self) -> bool {
         let Some(home) = self
             .current_workspace()
             .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
         else {
             return false;
         };
-        // A draft put aside for Settings comes back in its own workspace;
-        // another workspace starts afresh, and the draft is let go.
-        let parked = self
-            .first_bot
-            .parked
-            .take()
-            .filter(|(_, at, _)| *at == home);
+        self.open_new_bot_dialog_in(home)
+    }
+
+    /// Open the *New bot* modal (or focus the embedded empty-Bots surface when
+    /// it is already visible for `home`) for a specific workspace.
+    pub(super) fn open_new_bot_dialog_in(
+        &mut self,
+        home: koru_store_core::ids::WorkspaceId,
+    ) -> bool {
+        if !crate::bots::shown() {
+            return false;
+        }
+        if self.first_bot.dialog.is_some() {
+            return true;
+        }
+        let embedded_here = self.bots_empty_visible()
+            && self
+                .current_workspace()
+                .is_some_and(|id| id.as_uuid() == home.as_uuid());
+        if embedded_here {
+            self.dismiss_settings_menus();
+            self.nested = None;
+            self.submenu = None;
+            self.menu = None;
+            self.place_chooser = None;
+            self.tooltip.clear();
+            self.explore.clear_focus();
+            self.ai_focused = false;
+            if self.ensure_bots_empty()
+                && let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut()
+            {
+                dialog.close_style_menu();
+                dialog.focus_name();
+            }
+            self.sync_bot_faces(Instant::now());
+            return true;
+        }
+        // A draft put aside for Settings or parked while held comes back in its
+        // own workspace; another workspace starts afresh, and an unheld draft
+        // is let go.
+        let parked = self.first_bot.parked.take();
+        let (reused, keep_parked) = match parked {
+            Some((dialog, at)) if at == home => (Some(dialog), None),
+            Some((dialog, at)) if dialog.held() => (None, Some((dialog, at))),
+            _ => (None, None),
+        };
+        self.first_bot.parked = keep_parked;
         self.dismiss_settings_menus();
         self.nested = None;
         self.submenu = None;
         self.menu = None;
-        self.launcher = None;
         self.place_chooser = None;
         self.tooltip.clear();
-        let (dialog, opener) = match parked {
-            Some((mut dialog, _, first)) => {
+        let dialog = match reused {
+            Some(mut dialog) => {
                 dialog.set_viewport(self.viewport);
-                (dialog, first)
+                dialog
             }
-            None => (
-                Box::new(NewBotDialog::open(
-                    home,
-                    self.workspace_name(home),
-                    crate::bots::first_bot::channel_root_here(),
-                    self.viewport,
-                )),
-                opener,
-            ),
+            None => Box::new(NewBotDialog::open(
+                home,
+                self.workspace_name(home),
+                crate::bots::first_bot::channel_root_here(),
+                self.viewport,
+            )),
         };
         self.first_bot.dialog = Some(dialog);
-        self.first_bot.opener = opener;
         // The picked face moves from the dialog's first frame: the clock is
         // told the dialog stands now, not at the next pass.
         self.sync_bot_faces(Instant::now());
         true
     }
 
-    /// Whether the dialog stands: the blocker table's question.
+    /// Whether the modal dialog stands: the blocker table's question.
     pub(super) fn new_bot_open(&self) -> bool {
         self.first_bot.dialog.is_some()
     }
 
-    /// Act on what a gesture in the dialog asked for.
+    /// Act on what a gesture in the modal dialog asked for.
     fn settle_new_bot(&mut self, outcome: Outcome) -> bool {
         match outcome {
             Outcome::Ignored => false,
@@ -145,54 +175,78 @@ impl MainView {
                 // Nothing was sent: the draft goes, and the keyboard is
                 // back where it was.
                 self.first_bot.dialog = None;
-                if self.first_bot.opener == Opener::EmptyView && self.bots_empty_visible() {
-                    self.first_bot.empty.focus();
+                true
+            }
+            Outcome::Park => {
+                // Keep a held creation parked instead of opening the retired
+                // full-tab create screen: `maintain_new_bot` keeps advancing it
+                // and *New bot* brings the modal back on the same draft.
+                if let Some(dialog) = self.first_bot.dialog.take()
+                    && let Some(home) = dialog.home().or_else(|| {
+                        self.current_workspace()
+                            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
+                    })
+                {
+                    self.first_bot.parked = Some((dialog, home));
                 }
                 true
             }
-            Outcome::OpenForm => self.new_bot_into_tab(),
             Outcome::ManageAgents => {
                 // **Settings, and only Settings** (Steven, 2026-12-03): the
                 // dialog steps aside with its draft — name, face, agent —
                 // and *New bot* brings it back as it was. It no longer
                 // becomes the old create tab.
-                if let (Some(dialog), Some(home)) = (
-                    self.first_bot.dialog.take(),
-                    self.current_workspace()
-                        .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid())),
-                ) {
-                    self.first_bot.empty.blur();
-                    self.first_bot.parked = Some((dialog, home, self.first_bot.opener));
+                if let Some(dialog) = self.first_bot.dialog.take()
+                    && let Some(home) = dialog.home().or_else(|| {
+                        self.current_workspace()
+                            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
+                    })
+                {
+                    self.first_bot.parked = Some((dialog, home));
                 }
                 self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
             }
         }
     }
 
-    /// **The dialog's draft, or the Bot it made, as a tab in front**: the
-    /// new Bot's tab on its main conversation once the owner made it; the
-    /// create form on the same draft when the person asked for it, or
-    /// closed the dialog while the owner may hold the creation.
-    fn new_bot_into_tab(&mut self) -> bool {
-        let Some(dialog) = self.first_bot.dialog.take() else {
-            return false;
-        };
-        self.first_bot.empty.blur();
+    /// Act on what a gesture in the embedded surface asked for.
+    fn settle_bots_empty(&mut self, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Ignored => false,
+            Outcome::Changed => true,
+            Outcome::Cancel | Outcome::Park => false,
+            Outcome::ManageAgents => {
+                // Keep the embedded draft in place while Settings opens; when
+                // Settings is closed, the draft returns as the user left it.
+                if let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut() {
+                    dialog.close_style_menu();
+                }
+                self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
+            }
+        }
+    }
+
+    /// Put a completed Bot tab into the tab strip.
+    fn push_bot_dialog_tab(&mut self, dialog: NewBotDialog) -> bool {
+        debug_assert!(dialog.created(), "only completed Bots enter the tab strip");
         self.record_jump();
         self.tabs_mut().push(Tab::bot(dialog.into_tab()));
         self.mark_tab_widths_stale();
         true
     }
 
-    /// **The dialog's pass**, on the window's wake path: its host's own
-    /// (link, catalog, the read a creation owes), the news for the roster's
-    /// Unfinished group, the folder dialog it asked for, and — when the
-    /// owner made the Bot — the tab. Nothing while no dialog stands.
-    pub(super) fn maintain_new_bot(&mut self) -> bool {
-        let Some(mut dialog) = self.first_bot.dialog.take() else {
+    /// Put the modal dialog's newly created Bot tab in front.
+    fn new_bot_into_tab(&mut self) -> bool {
+        let Some(dialog) = self.first_bot.dialog.take() else {
             return false;
         };
-        dialog.set_viewport(self.viewport);
+        self.push_bot_dialog_tab(*dialog)
+    }
+
+    /// Run one wake pass on a standing *New bot* surface (modal or embedded):
+    /// fold link/catalog updates, forward unfinished-creation news to the
+    /// roster, and open the window's folder chooser when requested.
+    fn pass_new_bot_dialog(&mut self, dialog: &mut NewBotDialog) -> bool {
         let settings = self.bot_agent_settings();
         let mut changed = dialog.pass(crate::search::gateway_root(), &settings);
         if let Some(creation) = dialog.take_creation_news() {
@@ -210,37 +264,134 @@ impl MainView {
                 start,
             });
         }
-        let created = dialog.created();
-        self.first_bot.dialog = Some(dialog);
-        if created {
-            // The roster lists the new Bot once the tab says it was made
-            // (`refresh_bot_tabs`, `take_created`).
-            changed |= self.new_bot_into_tab();
+        changed
+    }
+
+    /// **The pass for both *New bot* surfaces**, on the window's wake path:
+    /// the standing modal dialog if open, and the embedded surface while it is
+    /// visible (or while an embedded creation is still in flight).
+    pub(super) fn maintain_new_bot(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(mut dialog) = self.first_bot.dialog.take() {
+            dialog.set_viewport(self.viewport);
+            changed |= self.pass_new_bot_dialog(&mut dialog);
+            let created = dialog.created();
+            self.first_bot.dialog = Some(dialog);
+            if created {
+                // The roster lists the new Bot once the tab says it was made
+                // (`refresh_bot_tabs`, `take_created`).
+                changed |= self.new_bot_into_tab();
+            }
+        }
+        if let Some((mut dialog, ws)) = self.first_bot.parked.take() {
+            if dialog.held() {
+                changed |= self.pass_new_bot_dialog(&mut dialog);
+                if dialog.created() {
+                    changed |= self.push_bot_dialog_tab(*dialog);
+                } else {
+                    self.first_bot.parked = Some((dialog, ws));
+                }
+            } else {
+                self.first_bot.parked = Some((dialog, ws));
+            }
+        }
+        if self.bots_empty_visible() {
+            if self.ensure_bots_empty() {
+                let taken = self.first_bot.embedded.borrow_mut().take();
+                if let Some((mut dialog, ws)) = taken {
+                    dialog.set_area(self.content());
+                    dialog.set_keyboard_active(self.bots_empty_keyboard_active());
+                    changed |= self.pass_new_bot_dialog(&mut dialog);
+                    if dialog.created() {
+                        changed |= self.push_bot_dialog_tab(*dialog);
+                    } else {
+                        *self.first_bot.embedded.borrow_mut() = Some((dialog, ws));
+                    }
+                }
+            }
+        } else {
+            // Once the workspace has Bots, drop an idle embedded draft; if an
+            // embedded creation is still held while the user briefly looks at
+            // Settings or Trash, keep advancing it so completion still opens
+            // the new Bot tab.
+            let has_bots = {
+                let roster = self.explore.bots();
+                roster.load() == crate::bots::roster::Load::Ready && !roster.bots().is_empty()
+            };
+            let current_ws = self
+                .current_workspace()
+                .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()));
+            let taken = self.first_bot.embedded.borrow_mut().take();
+            if let Some((mut dialog, ws)) = taken {
+                if dialog.held() {
+                    changed |= self.pass_new_bot_dialog(&mut dialog);
+                    if dialog.created() {
+                        changed |= self.push_bot_dialog_tab(*dialog);
+                    } else {
+                        *self.first_bot.embedded.borrow_mut() = Some((dialog, ws));
+                    }
+                } else if !has_bots && current_ws == Some(ws) {
+                    dialog.close_style_menu();
+                    *self.first_bot.embedded.borrow_mut() = Some((dialog, ws));
+                }
+            }
         }
         changed
     }
 
-    /// When the dialog next owes a pass. `None` with no dialog, and for one
-    /// nothing is on its way in.
+    /// When either *New bot* surface next owes a pass. `None` while no dialog
+    /// stands and the embedded surface is neither visible nor holding a
+    /// creation.
     pub(super) fn new_bot_deadline(&self) -> Option<Instant> {
-        self.first_bot
+        let now = Instant::now();
+        let modal = self
+            .first_bot
             .dialog
             .as_ref()
-            .and_then(|dialog| dialog.deadline(Instant::now()))
+            .and_then(|dialog| dialog.deadline(now));
+        let parked = self
+            .first_bot
+            .parked
+            .as_ref()
+            .filter(|(dialog, _)| dialog.held())
+            .and_then(|(dialog, _)| dialog.deadline(now));
+        let embedded = self
+            .first_bot
+            .embedded
+            .borrow()
+            .as_ref()
+            .filter(|(dialog, _)| self.bots_empty_visible() || dialog.held())
+            .and_then(|(dialog, _)| dialog.deadline(now));
+        [modal, parked, embedded].into_iter().flatten().min()
     }
 
     /// The folder dialog answered for `draft`: `Some` when the draft is the
-    /// standing dialog's, with whether the folder joined it.
+    /// standing modal's, a parked modal's, or the embedded surface's, with
+    /// whether the folder joined it.
     pub(super) fn new_bot_folder_chosen(
         &mut self,
         draft: BotId,
         chosen: &std::path::Path,
     ) -> Option<bool> {
-        let dialog = self.first_bot.dialog.as_mut()?;
-        (dialog.draft_bot() == Some(draft)).then(|| dialog.folder_chosen(chosen))
+        if let Some(dialog) = self.first_bot.dialog.as_mut()
+            && dialog.draft_bot() == Some(draft)
+        {
+            return Some(dialog.folder_chosen(chosen));
+        }
+        if let Some((dialog, _)) = self.first_bot.parked.as_mut()
+            && dialog.draft_bot() == Some(draft)
+        {
+            return Some(dialog.folder_chosen(chosen));
+        }
+        if let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut()
+            && dialog.draft_bot() == Some(draft)
+        {
+            return Some(dialog.folder_chosen(chosen));
+        }
+        None
     }
 
-    /// A key while the dialog stands. Always handled: it is modal.
+    /// A key while the modal dialog stands. Always handled: it is modal.
     pub(super) fn new_bot_key(
         &mut self,
         key: &Key,
@@ -255,7 +406,7 @@ impl MainView {
         true
     }
 
-    /// A press while the dialog stands: it goes no further, whatever it
+    /// A press while the modal dialog stands: it goes no further, whatever it
     /// landed on.
     pub(super) fn new_bot_mouse_down(&mut self, x: f32, y: f32) -> bool {
         let Some(dialog) = self.first_bot.dialog.as_mut() else {
@@ -303,8 +454,8 @@ impl MainView {
 
     // ------------------------------------------- the dialog, to a screen reader
 
-    /// The dialog in full: a dialog named *New bot*, every control under it
-    /// by the element that draws it.
+    /// The modal dialog in full: a dialog named *New bot*, every control under
+    /// it by the element that draws it.
     pub(super) fn new_bot_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
         let published = self.first_bot.dialog.as_ref()?.published();
         let root = published.nodes.first()?;
@@ -325,18 +476,18 @@ impl MainView {
         )
     }
 
-    /// The control the dialog's keyboard is on.
+    /// The control the modal dialog's keyboard is on.
     pub(super) fn new_bot_focus(&self, cx: &Shell) -> Option<Occurrence> {
         let dialog = self.first_bot.dialog.as_ref()?;
-        Some(cx.surface(new_bot::SURFACE, ControlPart::new(dialog.focus().part)))
+        Some(occurrence_of(cx, dialog.focus()))
     }
 
-    /// Whether a request names the standing dialog or one of its controls.
+    /// Whether a request names the standing modal dialog or one of its controls.
     pub(super) fn new_bot_is_target(&self, target: Occurrence) -> bool {
-        self.first_bot.dialog.is_some() && surface_of(target) == Some(new_bot::SURFACE)
+        self.first_bot.dialog.is_some() && new_bot_key(target).is_some()
     }
 
-    /// Do what a client asked of one of the dialog's controls.
+    /// Do what a client asked of one of the modal dialog's controls.
     pub(super) fn new_bot_action(
         &mut self,
         target: Occurrence,
@@ -346,22 +497,13 @@ impl MainView {
         if !self.new_bot_is_target(target) {
             return false;
         }
-        let key = el::Key::surface(new_bot::SURFACE, target.part.name());
+        let Some(key) = new_bot_key(target) else {
+            return false;
+        };
         let Some(dialog) = self.first_bot.dialog.as_mut() else {
             return false;
         };
-        let outcome = match (action, data) {
-            (Action::Click, _) => dialog.accessibility_action(key, true),
-            (Action::Focus, _) => dialog.accessibility_action(key, false),
-            (Action::SetValue, Some(ActionData::Value(text))) if key == new_bot::NAME => {
-                if dialog.accessibility_set_name(text) {
-                    Outcome::Changed
-                } else {
-                    Outcome::Ignored
-                }
-            }
-            _ => Outcome::Ignored,
-        };
+        let outcome = apply_dialog_action(dialog, key, action, data);
         self.settle_new_bot(outcome)
     }
 
@@ -370,34 +512,39 @@ impl MainView {
     pub(super) fn revise_first_bot(&self, rev: &mut Revision) {
         match &self.first_bot.dialog {
             Some(dialog) => {
-                let published = dialog.published();
                 rev.byte(1);
-                rev.str(published.focus.part);
-                rev.str(&published.name);
-                fold(rev, &published.nodes);
+                dialog.revise(rev);
             }
             None => {
                 rev.byte(0);
             }
         }
-        rev.bool(self.bots_empty_visible());
-        rev.bool(self.first_bot.empty.focused());
+        let empty = self.bots_empty_visible();
+        rev.bool(empty);
+        rev.bool(self.bots_empty_keyboard_active());
+        if empty
+            && self.ensure_bots_empty()
+            && let Some((dialog, _)) = self.first_bot.embedded.borrow().as_ref()
+        {
+            dialog.revise(rev);
+        }
     }
 
-    // --------------------------------------------------------- the empty view
+    // --------------------------------------------------- the embedded surface
 
-    /// **Whether the empty Bots view is what the content area shows**: the
-    /// Bots panel is the navigator's view and is open, its roster answered
-    /// that this workspace has no Bot, and the tab in front is not one the
-    /// view would be wrong to cover — a Bot tab (the create form, or a
-    /// Bot's conversation a link opened), settings, or the workspace
-    /// manager. A roster still loading, or one the service did not answer,
-    /// is never *no Bots*.
+    /// **Whether the embedded *New bot* surface is what the content area
+    /// shows**: the Bots panel is the navigator's view and is open, its roster
+    /// answered that this workspace has no Bot, and the tab in front is not
+    /// one the view would be wrong to cover — a Bot tab (e.g. a Bot's
+    /// conversation a link opened), settings, feedback, or the Trash. A
+    /// roster still loading, or one the service did not answer, is never
+    /// *no Bots*.
     pub(super) fn bots_empty_visible(&self) -> bool {
         use crate::bots::roster::Load;
         crate::bots::shown()
             && self.sidebar.is_open()
             && self.explore.showing_bots()
+            && !self.first_bot.embedded_dismissed
             && self.current_workspace().is_some()
             && !self.profile_wait_visible()
             && {
@@ -413,111 +560,277 @@ impl MainView {
             )
     }
 
-    /// Whether the empty view is what is under `(x, y)`: a gesture there is
+    /// Hide the embedded *New bot* surface when the user switches to or opens
+    /// a tab, so the tab they chose is immediately visible instead of staying
+    /// covered by the empty Bots screen. Returns whether the surface was
+    /// visible.
+    pub(super) fn dismiss_bots_empty(&mut self) -> bool {
+        let was_visible = self.bots_empty_visible();
+        if self.explore.showing_bots() {
+            self.first_bot.embedded_dismissed = true;
+        }
+        was_visible
+    }
+
+    /// Allow the embedded *New bot* surface to show again (when the user
+    /// selects or re-selects the Bots rail view). Returns whether it became
+    /// visible.
+    pub(super) fn reveal_bots_empty(&mut self) -> bool {
+        let was_dismissed = self.first_bot.embedded_dismissed;
+        self.first_bot.embedded_dismissed = false;
+        was_dismissed && self.bots_empty_visible()
+    }
+
+    /// Whether the embedded surface currently owns keyboard focus (not the
+    /// sidebar, the right-hand AI pane, or a blocking modal over the window).
+    fn bots_empty_keyboard_active(&self) -> bool {
+        self.bots_empty_visible()
+            && !self.explore.has_focus()
+            && !(self.ai_visible() && self.ai_focused)
+            && !self.new_bot_open()
+            && self.blockers() == Blockers::None
+    }
+
+    /// Ensure the embedded *New bot* surface exists for the active workspace
+    /// and has the current content rect, keyboard-active flag, and face clock.
+    fn ensure_bots_empty(&self) -> bool {
+        if !self.bots_empty_visible() {
+            return false;
+        }
+        let Some(home) = self
+            .current_workspace()
+            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
+        else {
+            return false;
+        };
+        let area = self.content();
+        let active = self.bots_empty_keyboard_active();
+        let mut slot = self.first_bot.embedded.borrow_mut();
+        let replace = !matches!(slot.as_ref(), Some((_, ws)) if *ws == home);
+        if replace {
+            *slot = Some((
+                Box::new(NewBotDialog::embedded(
+                    home,
+                    self.workspace_name(home),
+                    crate::bots::first_bot::channel_root_here(),
+                    area,
+                )),
+                home,
+            ));
+        }
+        if let Some((dialog, _)) = slot.as_mut() {
+            dialog.set_area(area);
+            dialog.set_keyboard_active(active);
+            dialog.set_face_clock(&self.first_bot.faces);
+        }
+        true
+    }
+
+    /// Whether the embedded view is what is under `(x, y)`: a gesture there is
     /// the view's, never the covered tab's.
     pub(super) fn bots_empty_covers(&self, x: f32, y: f32) -> bool {
         self.bots_empty_visible() && self.content().contains(x, y)
     }
 
-    pub(super) fn draw_bots_empty(&mut self, scene: &mut Scene, root: Affine) {
-        let area = self.content();
-        self.first_bot
-            .empty
-            .draw(scene, root, &mut self.engine, area, crate::format::lang());
+    /// Whether a text-selection drag is active in the embedded surface's name
+    /// field.
+    pub(super) fn bots_empty_dragging(&self) -> bool {
+        self.bots_empty_visible()
+            && self
+                .first_bot
+                .embedded
+                .borrow()
+                .as_ref()
+                .is_some_and(|(dialog, _)| dialog.is_dragging())
     }
 
-    /// A press in the content area while the empty view is there.
+    /// Close an open avatar-style dropdown on the embedded surface when a
+    /// press lands outside the content area.
+    pub(super) fn dismiss_bots_empty_menu(&mut self) -> bool {
+        self.first_bot
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(dialog, _)| dialog.close_style_menu())
+    }
+
+    pub(super) fn draw_bots_empty(&mut self, scene: &mut Scene, root: Affine) {
+        if !self.ensure_bots_empty() {
+            return;
+        }
+        if let Some((dialog, _)) = self.first_bot.embedded.borrow().as_ref() {
+            dialog.draw(scene, root, &mut self.engine);
+        }
+    }
+
+    /// A press in the content area while the embedded surface is there.
     pub(super) fn bots_empty_mouse_down(&mut self, x: f32, y: f32) -> bool {
         if !self.bots_empty_covers(x, y) {
             return false;
         }
-        let area = self.content();
-        match self
-            .first_bot
-            .empty
-            .mouse_down(area, crate::format::lang(), x, y)
-        {
-            empty::Outcome::NewBot => self.open_new_bot_dialog(Opener::Elsewhere),
-            _ => true,
+        self.ai_focused = false;
+        if !self.ensure_bots_empty() {
+            return true;
         }
+        let outcome = self
+            .first_bot
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .map_or(Outcome::Ignored, |(dialog, _)| dialog.mouse_down(x, y));
+        self.settle_bots_empty(outcome);
+        true
     }
 
     pub(super) fn bots_empty_mouse_move(&mut self, x: f32, y: f32) -> bool {
         if !self.bots_empty_visible() {
-            return self.first_bot.empty.blur();
+            return self
+                .first_bot
+                .embedded
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|(dialog, _)| dialog.clear_hover());
         }
-        let area = self.content();
+        if !self.bots_empty_covers(x, y) && !self.bots_empty_dragging() {
+            return self
+                .first_bot
+                .embedded
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|(dialog, _)| dialog.clear_hover());
+        }
+        if !self.ensure_bots_empty() {
+            return false;
+        }
         self.first_bot
-            .empty
-            .mouse_move(area, crate::format::lang(), x, y)
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(dialog, _)| dialog.mouse_move(x, y))
     }
 
-    /// The pointer over the empty view's button.
+    pub(super) fn bots_empty_mouse_up(&mut self) -> bool {
+        self.first_bot
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(dialog, _)| dialog.mouse_up())
+    }
+
+    pub(super) fn bots_empty_scroll(&mut self, dy: f32) -> bool {
+        if !self.ensure_bots_empty() {
+            return false;
+        }
+        self.first_bot
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|(dialog, _)| dialog.scroll_by(dy))
+    }
+
+    /// The pointer over the embedded surface's controls.
     pub(super) fn bots_empty_cursor(&self) -> Option<CursorIcon> {
-        self.bots_empty_covers(self.pointer.0, self.pointer.1)
-            .then(|| {
-                if self.first_bot.empty.hot() {
-                    koru_ui::cursor::PRESS
-                } else {
-                    CursorIcon::Default
-                }
-            })
+        if !self.bots_empty_covers(self.pointer.0, self.pointer.1) {
+            return None;
+        }
+        if !self.ensure_bots_empty() {
+            return Some(CursorIcon::Default);
+        }
+        self.first_bot
+            .embedded
+            .borrow()
+            .as_ref()
+            .map(|(dialog, _)| dialog.cursor(self.pointer.0, self.pointer.1))
     }
 
     /// **A key that would otherwise reach the tab in front**, while the
-    /// empty view covers it: `Some` always, so a hidden tab never takes a
-    /// key, and `Some(true)` when the view used it.
-    pub(super) fn bots_empty_key(&mut self, key: &Key, mods: ModifiersState) -> Option<bool> {
+    /// embedded surface covers it: `Some` always, so a hidden tab never takes
+    /// a key, and `Some(true)` when the surface used it.
+    pub(super) fn bots_empty_key(
+        &mut self,
+        key: &Key,
+        text: Option<&str>,
+        mods: ModifiersState,
+    ) -> Option<bool> {
         if !self.bots_empty_visible() {
             return None;
         }
-        Some(match self.first_bot.empty.key(key, mods) {
-            empty::Outcome::NewBot => self.open_new_bot_dialog(Opener::EmptyView),
-            empty::Outcome::Consumed => true,
-            empty::Outcome::Ignored => false,
-        })
+        if !self.ensure_bots_empty() {
+            return Some(false);
+        }
+        let outcome = self
+            .first_bot
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .map_or(Outcome::Ignored, |(dialog, _)| dialog.key(key, text, mods));
+        Some(self.settle_bots_empty(outcome))
     }
 
-    /// The empty view under the content region: its heading, its words and
-    /// its button.
+    /// The embedded *New bot* surface under the content region: a non-modal
+    /// group named *New bot* with every control under it by the element that
+    /// draws it.
     pub(super) fn bots_empty_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
-        if !self.bots_empty_visible() {
+        if !self.ensure_bots_empty() {
             return None;
         }
-        let area = self.content();
-        self.first_bot.empty.with_frame(area, cx.lang, |frame| {
-            frame
-                .semantics()
-                .first()
-                .map(|node| element_node(cx, empty::SURFACE, node, None))
-        })
+        let published = self.first_bot.embedded.borrow().as_ref()?.0.published();
+        let root = published.nodes.first()?;
+        let children = root
+            .children
+            .iter()
+            .map(|node| element_node(cx, new_bot::SURFACE, node, Some(&published.name)))
+            .collect();
+        Some(
+            SemanticNode::new(
+                cx.surface(new_bot::SURFACE, ControlPart::new(new_bot::ROOT.part)),
+                Role::Group,
+            )
+            .with_label(t(cx.lang, Words::BotsNewBot))
+            .with_bounds(published.panel)
+            .with_children(children),
+        )
     }
 
-    /// *New bot*, while the keyboard is visibly on it.
+    /// The control the embedded surface's keyboard is on, while the embedded
+    /// surface holds keyboard focus.
     pub(super) fn bots_empty_focus(&self, cx: &Shell) -> Option<Occurrence> {
-        (self.bots_empty_visible() && self.first_bot.empty.focused())
-            .then(|| cx.surface(empty::SURFACE, ControlPart::new(empty::NEW_BOT.part)))
+        if !self.bots_empty_keyboard_active() || !self.ensure_bots_empty() {
+            return None;
+        }
+        let slot = self.first_bot.embedded.borrow();
+        let (dialog, _) = slot.as_ref()?;
+        Some(occurrence_of(cx, dialog.focus()))
     }
 
-    /// A client's click or focus on the empty view's button.
-    pub(super) fn bots_empty_action(&mut self, target: Occurrence, action: Action) -> bool {
-        if !self.bots_empty_visible()
-            || surface_of(target) != Some(empty::SURFACE)
-            || target.part != ControlPart::new(empty::NEW_BOT.part)
-        {
+    /// A client's click, focus, or text value on one of the embedded surface's
+    /// controls.
+    pub(super) fn bots_empty_action(
+        &mut self,
+        target: Occurrence,
+        action: Action,
+        data: Option<&ActionData>,
+    ) -> bool {
+        if !self.bots_empty_visible() {
             return false;
         }
-        match action {
-            Action::Focus => {
-                self.first_bot.empty.focus();
-                true
-            }
-            Action::Click => {
-                self.first_bot.empty.focus();
-                self.open_new_bot_dialog(Opener::EmptyView)
-            }
-            _ => false,
+        let Some(key) = new_bot_key(target) else {
+            return false;
+        };
+        self.explore.clear_focus();
+        self.ai_focused = false;
+        if !self.ensure_bots_empty() {
+            return false;
         }
+        let outcome = self
+            .first_bot
+            .embedded
+            .borrow_mut()
+            .as_mut()
+            .map_or(Outcome::Ignored, |(dialog, _)| {
+                apply_dialog_action(dialog, key, action, data)
+            });
+        self.settle_bots_empty(outcome)
     }
 
     // --------------------------------------------------------------- faces
@@ -529,12 +842,19 @@ impl MainView {
     /// conversation says so (the status the chat pass sets on every tab).
     /// The clock runs only while a working Bot's face is on screen: a row
     /// of the shown roster, or the header of a Bot tab in front; **or while
-    /// the *New bot* dialog stands**, whose picked face (its preview and
-    /// that face's tile) moves by the same clock, so the dialog adds no
-    /// deadline of its own. `true` when a repaint is owed: the clock
+    /// a *New bot* surface (modal or embedded) is on screen**, whose picked
+    /// face (its preview and that face's tile) moves by the same clock, so it
+    /// adds no deadline of its own. `true` when a repaint is owed: the clock
     /// started or stopped, a step of the motion passed, or a header's pose
     /// moved.
     pub(super) fn sync_bot_faces(&mut self, now: Instant) -> bool {
+        let (structural, pose_tick) = self.sync_bot_faces_detail(now);
+        structural || pose_tick
+    }
+
+    /// Detailed face pass separating structural clock/active-tab changes from
+    /// an ambient sidebar-face cadence tick (`(structural, pose_tick)`).
+    pub(super) fn sync_bot_faces_detail(&mut self, now: Instant) -> (bool, bool) {
         let roster_shown = self.sidebar.is_open() && self.explore.showing_bots();
         let mut working: Vec<BotId> = if roster_shown {
             self.explore.bots().running_bots().collect()
@@ -564,19 +884,31 @@ impl MainView {
                 .bots()
                 .iter()
                 .any(|row| working.contains(&row.id));
-        // The dialog's picked face is on screen for as long as it stands.
-        shown |= self.first_bot.dialog.is_some();
-        let mut changed = self.first_bot.faces.set_working(shown, now);
-        changed |= self.first_bot.faces.set_reduced_motion(self.reduced_motion);
+        let embedded_visible = self.bots_empty_visible();
+        // The *New bot* surface's picked face is on screen while either the
+        // modal dialog stands or the embedded surface is visible.
+        shown |= self.first_bot.dialog.is_some() || embedded_visible;
+        let mut structural = self.first_bot.faces.set_working(shown, now);
+        structural |= self.first_bot.faces.set_reduced_motion(self.reduced_motion);
+        structural |= self.first_bot.faces.set_window_focused(self.window_focused);
         // A pass at or after the deadline last handed out: a step passed.
-        if self.first_bot.faces_due.is_some_and(|due| now >= due) {
-            changed = true;
-        }
+        let pose_tick = self.first_bot.faces_due.is_some_and(|due| now >= due);
         self.first_bot.faces_due = self.first_bot.faces.deadline(now);
         let clock = self.first_bot.faces.clone();
         self.explore.bots_mut().set_faces(&clock, &working);
         if let Some(dialog) = self.first_bot.dialog.as_mut() {
             dialog.set_face_clock(&clock);
+            if pose_tick {
+                structural = true;
+            }
+        }
+        if embedded_visible && self.ensure_bots_empty() {
+            if let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut() {
+                dialog.set_face_clock(&clock);
+            }
+            if pose_tick {
+                structural = true;
+            }
         }
         for (_, group) in self.panes.iter_groups_mut() {
             let active = group.active();
@@ -590,17 +922,21 @@ impl MainView {
                     _ => koru_draw::face::FacePose::STILL,
                 };
                 let moved = view.set_face_pose(pose);
-                changed |= moved && index == active;
+                structural |= moved && index == active;
             }
         }
-        changed
+        (structural, pose_tick)
     }
 
     /// **The one deadline every moving face shares**: the start of the
-    /// clock's next step. `None` while neither a working Bot's face nor the
-    /// *New bot* dialog is on screen, and under reduced motion.
+    /// clock's next step. `None` while neither a working Bot's face nor a
+    /// *New bot* surface is on screen, and under reduced motion.
     pub(super) fn bot_faces_deadline(&self) -> Option<Instant> {
-        self.first_bot.faces.deadline(Instant::now())
+        self.bot_faces_deadline_at(Instant::now())
+    }
+
+    pub(super) fn bot_faces_deadline_at(&self, now: Instant) -> Option<Instant> {
+        self.first_bot.faces.deadline(now)
     }
 
     /// The window's face clock, for a test to read.
@@ -610,43 +946,63 @@ impl MainView {
     }
 }
 
-/// Fold what a client would hear of `nodes` into `rev`: each node's part,
-/// its name, and whether it is selected or inert.
-fn fold(rev: &mut Revision, nodes: &[el::SemNode]) {
-    for node in nodes {
-        rev.str(node.key.map_or("", |key| key.part));
-        match &node.name {
-            Some(el::Name::Key(key)) => {
-                rev.u64(*key as u64);
-            }
-            Some(el::Name::Text(text)) => {
-                rev.str(text);
-            }
-            None => {
-                rev.byte(0);
+fn apply_dialog_action(
+    dialog: &mut NewBotDialog,
+    key: el::Key,
+    action: Action,
+    data: Option<&ActionData>,
+) -> Outcome {
+    match (action, data) {
+        (Action::Click, _) => dialog.accessibility_action(key, true),
+        (Action::Focus, _) => dialog.accessibility_action(key, false),
+        (Action::SetValue, Some(ActionData::Value(text))) if key == new_bot::NAME => {
+            if dialog.accessibility_set_name(text) {
+                Outcome::Changed
+            } else {
+                Outcome::Ignored
             }
         }
-        rev.byte(match node.selected {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        });
-        rev.bool(node.disabled);
-        fold(rev, &node.children);
+        _ => Outcome::Ignored,
+    }
+}
+
+fn occurrence_of(cx: &Shell, key: el::Key) -> Occurrence {
+    let part = ControlPart::new(key.part);
+    match key.object {
+        el::Object::Model(id) => {
+            Occurrence::model(cx.window, cx.view, uuid::Uuid::from_u128(id), part)
+        }
+        el::Object::Surface(name) => cx.surface(name, part),
+    }
+}
+
+fn new_bot_key(target: Occurrence) -> Option<el::Key> {
+    let part = target.part.name();
+    match target.object {
+        ObjectKey::Surface(name) if name == new_bot::SURFACE => {
+            Some(el::Key::surface(new_bot::SURFACE, part))
+        }
+        ObjectKey::Model(id) if part == new_bot::AGENT_PART => {
+            Some(el::Key::model(id.as_u128(), new_bot::AGENT_PART))
+        }
+        _ => None,
     }
 }
 
 /// **One element of a first-bot surface as the window's node**: published
-/// by its element's own part on `surface`, so no two can share a node id;
-/// placed where the frame placed it. `name` is the text of a field, which
-/// the element does not hold.
-fn element_node(
+/// by its element's own key, so no two can share a node id; placed where the
+/// frame placed it. `name` is the text of a field, which the element does not
+/// hold.
+pub(crate) fn element_node(
     cx: &Shell,
     surface: &'static str,
     node: &el::SemNode,
     name: Option<&str>,
 ) -> SemanticNode {
-    let part = node.key.map_or("root", |key| key.part);
+    let occurrence = match node.key {
+        Some(key) => occurrence_of(cx, key),
+        None => cx.surface(surface, ControlPart::new("root")),
+    };
     let role = match node.role {
         el::Role::Button => Role::Button,
         el::Role::Heading => Role::Heading,
@@ -656,8 +1012,7 @@ fn element_node(
         el::Role::Group if node.children.is_empty() => Role::Label,
         _ => Role::Group,
     };
-    let mut out = SemanticNode::new(cx.surface(surface, ControlPart::new(part)), role)
-        .with_bounds(node.bounds);
+    let mut out = SemanticNode::new(occurrence, role).with_bounds(node.bounds);
     out = match &node.name {
         Some(el::Name::Key(key)) => out.with_label(t(cx.lang, *key)),
         Some(el::Name::Text(text)) => out.with_label(text.clone()),

@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use koru_ai_core::attachments::{AttachmentFamily, allowed_type, extension_of};
+use koru_ai_core::attachments::{AttachmentFamily, allowed_type, extension_of, screenshot_name};
 use koru_ai_core::{
     AttachmentKind, AttachmentSource, ChatAttachment, ChatAttachmentId, ChatId, WorkspaceFileOrigin,
 };
@@ -47,10 +47,23 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key as KeyPress, ModifiersState};
 use winit::window::CursorIcon;
 
-use super::{COMPOSER_PAD_TOP, COMPOSER_PAD_X, ChatSurface, LoadedImage, agents};
+use super::{Brought, COMPOSER_PAD_TOP, COMPOSER_PAD_X, ChatSurface, LoadedImage, agents};
 
 /// Sent pills use the same row gap and maximum width as composer chips.
 pub(crate) const TILE_GAP: f32 = crate::composer_band::GAP;
+/// Square rounded thumbnail for pasted/attached images in the composer.
+pub(crate) const COMPOSER_IMAGE_SIZE: f32 = 56.0;
+const COMPOSER_IMAGE_RADIUS: f32 = 10.0;
+const COMPOSER_IMAGE_REMOVE: f32 = 18.0;
+/// Sent image previews in chat messages, shown above the user's bubble.
+pub(crate) const SENT_IMAGE_MAX_W: f32 = 280.0;
+pub(crate) const SENT_IMAGE_MAX_H: f32 = 200.0;
+pub(crate) const SENT_IMAGE_MIN: f32 = 88.0;
+const MULTI_IMAGE_MAX_W: f32 = 148.0;
+const MULTI_IMAGE_MAX_H: f32 = 128.0;
+const MULTI_IMAGE_MIN: f32 = 72.0;
+pub(crate) const SENT_IMAGE_RADIUS: f32 = 12.0;
+pub(crate) const IMAGE_BUBBLE_GAP: f32 = 6.0;
 /// The long edge a decoded thumbnail is kept at: enough for a sharp tile on
 /// a high-density screen, small enough to keep many.
 const THUMB_EDGE: u32 = 512;
@@ -125,6 +138,12 @@ impl Draft {
         }
     }
 
+    /// Whether this draft renders as a visual square image thumbnail in the
+    /// composer rather than a text filename chip.
+    pub(crate) fn is_image_thumb(&self) -> bool {
+        self.kind == AttachmentKind::Image
+    }
+
     /// Keep both ends of a long name visible in the composer chip. The full
     /// name remains on the draft for storage, sending and opening the file.
     pub(crate) fn chip_label(&self) -> std::borrow::Cow<'_, str> {
@@ -160,6 +179,23 @@ impl Draft {
             byte_count: png.bytes.len() as u64,
             state: DraftState::Storing,
             bytes: Some(png.bytes.into()),
+            path: None,
+            reference_path: None,
+            origin: None,
+        }
+    }
+
+    /// A pasted text of more than a line. The agent reads it as a file.
+    pub(crate) fn pasted_text(text: String, file_name: String) -> Self {
+        Self {
+            id: ChatAttachmentId::new(),
+            file_name,
+            source: AttachmentSource::Clipboard,
+            kind: AttachmentKind::File,
+            size: None,
+            byte_count: text.len() as u64,
+            state: DraftState::Storing,
+            bytes: Some(text.into()),
             path: None,
             reference_path: None,
             origin: None,
@@ -411,6 +447,10 @@ impl Tile {
         }
     }
 
+    pub(crate) fn is_image_preview(&self) -> bool {
+        self.kind == AttachmentKind::Image
+    }
+
     fn chip_label(&self) -> std::borrow::Cow<'_, str> {
         chip_label(&self.name, self.kind)
     }
@@ -432,6 +472,129 @@ impl Tile {
             .min(crate::composer_band::MAX_CHIP_W)
             .min(max_w.max(1.0));
     }
+}
+
+/// Remove-button hit target on the top-right corner of a composer image thumbnail.
+pub(crate) fn image_remove_rect(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x + rect.w - COMPOSER_IMAGE_REMOVE - 3.0,
+        rect.y + 3.0,
+        COMPOSER_IMAGE_REMOVE,
+        COMPOSER_IMAGE_REMOVE,
+    )
+}
+
+fn fit_image_box(size: Option<(u32, u32)>, max_w: f32, max_h: f32, min_side: f32) -> (f32, f32) {
+    let max_w = max_w.max(1.0);
+    let max_h = max_h.max(1.0);
+    let (nat_w, nat_h) = match size {
+        Some((w, h)) if w > 0 && h > 0 => (w as f32, h as f32),
+        _ => (260.0, 162.0),
+    };
+    let aspect = nat_w / nat_h;
+    let mut w = max_w;
+    let mut h = w / aspect;
+    if h > max_h {
+        h = max_h;
+        w = h * aspect;
+    }
+    let min_w = min_side.min(max_w);
+    let min_h = min_side.min(max_h);
+    if w < min_w {
+        w = min_w;
+        h = (w / aspect).clamp(min_h, max_h);
+    }
+    if h < min_h {
+        h = min_h;
+        w = (h * aspect).clamp(min_w, max_w);
+    }
+    (w.round(), h.round())
+}
+
+/// Visual image previews of a sent message, laid out above the user's text
+/// bubble. Returns `(rect_in_band, attachment_index)` pairs and total height.
+/// When `align_right` is true, each row sits flush-right against `max_w`.
+pub(crate) fn sent_image_tiles(
+    tiles: &[Tile],
+    max_w: f32,
+    align_right: bool,
+) -> (Vec<(Rect, usize)>, f32) {
+    let images: Vec<(usize, &Tile)> = tiles
+        .iter()
+        .enumerate()
+        .filter(|(_, tile)| tile.is_image_preview())
+        .collect();
+    if images.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let max_w = max_w.max(1.0);
+    if images.len() == 1 {
+        let (idx, tile) = images[0];
+        let (w, h) = fit_image_box(
+            tile.size,
+            max_w.min(SENT_IMAGE_MAX_W),
+            SENT_IMAGE_MAX_H,
+            SENT_IMAGE_MIN,
+        );
+        let x = if align_right {
+            (max_w - w).max(0.0)
+        } else {
+            0.0
+        };
+        return (vec![(Rect::new(x, 0.0, w, h), idx)], h);
+    }
+    let cell_max_w = max_w.min(MULTI_IMAGE_MAX_W);
+    let mut out: Vec<(Rect, usize)> = Vec::with_capacity(images.len());
+    let mut row_start = 0usize;
+    let (mut x, mut y, mut row_h) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let finish_row = |out: &mut [(Rect, usize)], start: usize, row_w: f32, row_h: f32| {
+        let shift_x = if align_right {
+            (max_w - row_w).max(0.0)
+        } else {
+            0.0
+        };
+        for (rect, _) in &mut out[start..] {
+            rect.x += shift_x;
+            rect.y += (row_h - rect.h) * 0.5;
+        }
+    };
+    for (idx, tile) in images {
+        let (w, h) = fit_image_box(tile.size, cell_max_w, MULTI_IMAGE_MAX_H, MULTI_IMAGE_MIN);
+        if x > 0.0 && x + w > max_w {
+            finish_row(&mut out, row_start, x - TILE_GAP, row_h);
+            x = 0.0;
+            y += row_h + TILE_GAP;
+            row_h = 0.0;
+            row_start = out.len();
+        }
+        out.push((Rect::new(x, y, w, h), idx));
+        row_h = row_h.max(h);
+        x += w + TILE_GAP;
+    }
+    finish_row(&mut out, row_start, (x - TILE_GAP).max(0.0), row_h);
+    (out, y + row_h)
+}
+
+/// Non-image attachment pills (files and folders) wrapped into rows inside the
+/// message bubble.
+pub(crate) fn non_image_tiles(tiles: &[Tile], max_w: f32) -> (Vec<(Rect, usize)>, f32) {
+    let mut rects = Vec::new();
+    let (mut x, mut y) = (0.0_f32, 0.0_f32);
+    let height = Size::Regular.height();
+    for (idx, tile) in tiles.iter().enumerate() {
+        if tile.is_image_preview() {
+            continue;
+        }
+        let w = tile.chip_width.max(1.0).min(max_w.max(1.0));
+        if x > 0.0 && x + w > max_w {
+            x = 0.0;
+            y += height + TILE_GAP;
+        }
+        rects.push((Rect::new(x, y, w, height), idx));
+        x += w + TILE_GAP;
+    }
+    let total_height = if rects.is_empty() { 0.0 } else { y + height };
+    (rects, total_height)
 }
 
 /// The pills of a sent message, wrapped into rows no wider than `max_w`.
@@ -467,33 +630,6 @@ fn chip_label(name: &str, kind: AttachmentKind) -> std::borrow::Cow<'_, str> {
     let start: String = stem.chars().take(6).collect();
     let end: String = stem.chars().skip(length - 6).collect();
     std::borrow::Cow::Owned(format!("{start}…{end}{extension}"))
-}
-
-/// `screenshot-YYYY-MM-DD-HHMMSS.png`, in UTC: ASCII, untranslated, a real
-/// file name (chat-attachments §6).
-pub(crate) fn screenshot_name(now: std::time::SystemTime) -> String {
-    let seconds = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default();
-    let days = (seconds / 86_400) as i64;
-    let of_day = seconds % 86_400;
-    // Howard Hinnant's days-to-civil.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "screenshot-{year:04}-{month:02}-{day:02}-{:02}{:02}{:02}.png",
-        of_day / 3_600,
-        of_day % 3_600 / 60,
-        of_day % 60
-    )
 }
 
 /// A copied file the upload thread could not read: gone, locked, or a
@@ -1384,7 +1520,7 @@ impl ChatSurface {
             return false;
         }
         if !self.chat_takes_attachments() {
-            self.status = Some(koru_i18n::t(self.lang, Key::AiAttachmentsAgentsOnly).to_owned());
+            self.refuse_brought();
             return true;
         }
         if self.clipboard_reading {
@@ -1400,8 +1536,55 @@ impl ChatSurface {
             }
             return true;
         }
+        if !self.brought.is_empty() {
+            for brought in std::mem::take(&mut self.brought) {
+                self.attach_brought(brought);
+            }
+            return true;
+        }
         self.clipboard_reading = self.attachment_work.read_clipboard();
         self.clipboard_reading
+    }
+
+    fn attach_brought(&mut self, brought: Brought) {
+        use koru_clipboard::AttachmentPayload::{Bitmap, Files};
+        match brought {
+            Brought::Picture(png) => self.on_clipboard(Ok(Bitmap(png))),
+            Brought::Files(paths) => self.on_clipboard(Ok(Files(paths))),
+            Brought::Text(text) => {
+                if let Some(chat) = self.current_chat_id() {
+                    let name = self.pasted_text_name();
+                    self.add_draft(chat, Draft::pasted_text(text, name));
+                }
+            }
+            Brought::PictureFile(path) => {
+                if let Some(chat) = self.current_chat_id() {
+                    let mut draft = Draft::from_path(path, AttachmentSource::Clipboard);
+                    draft.file_name = screenshot_name(std::time::SystemTime::now());
+                    self.add_draft(chat, draft);
+                }
+            }
+        }
+    }
+
+    /// *Pasted text*, with a number from the second in the same message on:
+    /// the agent tells them apart by name.
+    fn pasted_text_name(&self) -> String {
+        let name = koru_i18n::t(self.lang, Key::LchPastedText);
+        let taken = |file: &str| self.strip().iter().any(|draft| draft.file_name == file);
+        (1..)
+            .map(|n| match n {
+                1 => format!("{name}.txt"),
+                n => format!("{name} {n}.txt"),
+            })
+            .find(|file| !taken(file))
+            .expect("a message holds only so many")
+    }
+
+    /// Whether a long text pasted now would stand beside the message.
+    pub(super) fn takes_text_aside(&self) -> bool {
+        self.chat_takes_attachments()
+            && self.strip().len() < koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE
     }
 
     /// Answers from the clipboard, upload and thumbnail threads.
@@ -1416,7 +1599,22 @@ impl ChatSurface {
                 }
                 Event::Stored { chat, id, result } => self.on_stored(chat, id, result),
                 Event::Decoded { id, image } => match image {
-                    Some(image) => self.thumbnails.ready(id, image),
+                    Some(image) => {
+                        let dims = (image.width, image.height);
+                        self.thumbnails.ready(id, image);
+                        let mut resized = false;
+                        for message in &mut self.message_layouts {
+                            for tile in &mut message.attachments {
+                                if tile.id == id && tile.size.is_none() {
+                                    tile.size = Some(dims);
+                                    resized = true;
+                                }
+                            }
+                        }
+                        if resized {
+                            self.position_conversation_items();
+                        }
+                    }
                     None => self.thumbnails.failed(id, Instant::now()),
                 },
                 Event::ViewerReady { chat, id, picture } => self.on_viewer_ready(chat, id, picture),
@@ -1489,7 +1687,9 @@ impl ChatSurface {
             self.status = Some(koru_i18n::t(self.lang, Key::AiAttachmentLimit).to_owned());
             return;
         }
-        if let Some(bytes) = &draft.bytes {
+        if let Some(bytes) = &draft.bytes
+            && draft.kind == AttachmentKind::Image
+        {
             // Shared, not copied: the bytes are counted, never duplicated.
             self.thumbnails.pending(draft.id);
             self.attachment_work.decode(draft.id, bytes.clone());
@@ -1576,13 +1776,18 @@ impl ChatSurface {
         let index = index - usize::from(self.context_document.is_some());
         let draft = &self.strips.get(chat)[index];
         let id = draft.id;
-        let chip = koru_ui::context_chip::ContextChip {
-            label: &draft.file_name,
-            secondary: "",
-            icon: self.attachment_chip_icon(draft),
-            state: self.attachment_chip_state(draft),
+        let remove_hit = if draft.is_image_thumb() {
+            image_remove_rect(rect)
+        } else {
+            koru_ui::context_chip::ContextChip {
+                label: &draft.file_name,
+                secondary: "",
+                icon: self.attachment_chip_icon(draft),
+                state: self.attachment_chip_state(draft),
+            }
+            .remove_rect(rect)
         };
-        if chip.remove_rect(rect).contains(x, y) {
+        if remove_hit.contains(x, y) {
             self.strips.remove(chat, id)?;
             self.workspace_imports.remove(&id);
             self.workspace_import_documents.remove(&id);
@@ -1638,13 +1843,18 @@ impl ChatSurface {
         let chat = self.current_chat_id()?;
         let index = index - usize::from(self.context_document.is_some());
         let draft = self.strips.get(chat).get(index)?;
-        let chip = koru_ui::context_chip::ContextChip {
-            label: &draft.file_name,
-            secondary: "",
-            icon: self.attachment_chip_icon(draft),
-            state: self.attachment_chip_state(draft),
+        let remove_hit = if draft.is_image_thumb() {
+            image_remove_rect(rect)
+        } else {
+            koru_ui::context_chip::ContextChip {
+                label: &draft.file_name,
+                secondary: "",
+                icon: self.attachment_chip_icon(draft),
+                state: self.attachment_chip_state(draft),
+            }
+            .remove_rect(rect)
         };
-        if chip.remove_rect(rect).contains(x, y) {
+        if remove_hit.contains(x, y) {
             return Some(true);
         }
         match draft.double_click_target() {
@@ -2294,24 +2504,149 @@ impl ChatSurface {
             }
             index += 1;
         }
+        let now = Instant::now();
+        let current_chat = self.current_chat_id();
         for draft in &drafts {
             let Some(rect) = self.chip_band.chip_rect(index, origin_x, origin_y) else {
                 break;
             };
-            let label = draft.chip_label();
-            koru_ui::context_chip::ContextChip {
-                label: &label,
-                secondary: "",
-                icon: self.attachment_chip_icon(draft),
-                state: self.attachment_chip_state(draft),
+            if draft.is_image_thumb() {
+                if draft.state == DraftState::Stored
+                    && let Some(chat) = current_chat
+                    && self.thumbnails.wants(draft.id, now)
+                {
+                    self.thumbnails.pending(draft.id);
+                    self.attachment_work.fetch_thumbnail(chat, draft.id);
+                }
+                self.draw_composer_image_thumb(canvas, root, draft, rect);
+            } else {
+                let label = draft.chip_label();
+                koru_ui::context_chip::ContextChip {
+                    label: &label,
+                    secondary: "",
+                    icon: self.attachment_chip_icon(draft),
+                    state: self.attachment_chip_state(draft),
+                }
+                .draw(canvas, root, &mut self.engine, rect, self.pointer);
             }
-            .draw(canvas, root, &mut self.engine, rect, self.pointer);
             index += 1;
         }
         canvas.pop_layer();
     }
 
-    /// Sent attachments use the composer's label chip styling, without a remove lane.
+    fn draw_composer_image_thumb(
+        &mut self,
+        canvas: &mut Scene,
+        root: Affine,
+        draft: &Draft,
+        rect: Rect,
+    ) {
+        let p = koru_draw::theme::p();
+        let hovered = rect.contains(self.pointer.0, self.pointer.1);
+        let failed = matches!(draft.state, DraftState::Failed { .. });
+        let storing = draft.state == DraftState::Storing;
+        let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, COMPOSER_IMAGE_RADIUS);
+        scene::fill(canvas, root, p.bg, &shape);
+        let ready = matches!(self.thumbnails.get(draft.id), Some(Thumb::Ready(_)));
+        canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &shape);
+        if let Some(Thumb::Ready(image)) = self.thumbnails.get(draft.id) {
+            let inset = Rect::new(
+                rect.x + 2.0,
+                rect.y + 2.0,
+                (rect.w - 4.0).max(1.0),
+                (rect.h - 4.0).max(1.0),
+            );
+            super::draw_image_fitted(canvas, root, image, inset);
+        } else {
+            let glyph = self.engine.icon_layout(icons::IMAGE, 20.0);
+            scene::draw_layout(
+                canvas,
+                root,
+                &glyph,
+                rect.x + (rect.w - glyph.width()) * 0.5,
+                rect.y + (rect.h - glyph.height()) * 0.5,
+                Some(p.text_dim),
+            );
+        }
+        if storing && ready {
+            scene::fill(canvas, root, p.bg.with_alpha(0.35), &shape);
+        }
+        canvas.pop_layer();
+        let border = if failed {
+            koru_draw::theme::accent_tone("red").map_or(p.panel_border, |tone| tone.swatch)
+        } else if hovered {
+            p.text_dim
+        } else {
+            p.panel_border
+        };
+        scene::stroke(canvas, root, border, koru_draw::theme::BORDER_W, &shape);
+        if hovered || failed {
+            let badge = image_remove_rect(rect);
+            let badge_hovered = badge.contains(self.pointer.0, self.pointer.1);
+            let pill = scene::rrect(badge.x, badge.y, badge.w, badge.h, badge.h * 0.5);
+            scene::fill(
+                canvas,
+                root,
+                if badge_hovered { p.text } else { p.panel_bg },
+                &pill,
+            );
+            scene::stroke(
+                canvas,
+                root,
+                if badge_hovered {
+                    p.text
+                } else {
+                    p.panel_border
+                },
+                koru_draw::theme::BORDER_W,
+                &pill,
+            );
+            let cross = self.engine.icon_layout(icons::WINDOW_CLOSE, 10.0);
+            scene::draw_layout(
+                canvas,
+                root,
+                &cross,
+                badge.x + (badge.w - cross.width()) * 0.5,
+                badge.y + (badge.h - cross.height()) * 0.5,
+                Some(if badge_hovered { p.bg } else { p.text }),
+            );
+        }
+    }
+
+    fn draw_sent_image_tile(&mut self, canvas: &mut Scene, root: Affine, tile: &Tile, rect: Rect) {
+        let p = koru_draw::theme::p();
+        let hovered = rect.contains(self.pointer.0, self.pointer.1);
+        let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, SENT_IMAGE_RADIUS);
+        scene::fill(canvas, root, p.bg, &shape);
+        canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &shape);
+        if let Some(Thumb::Ready(image)) = self.thumbnails.get(tile.id) {
+            super::draw_image_fitted(canvas, root, image, rect);
+        } else {
+            let glyph = self.engine.icon_layout(icons::IMAGE, 24.0);
+            scene::draw_layout(
+                canvas,
+                root,
+                &glyph,
+                rect.x + (rect.w - glyph.width()) * 0.5,
+                rect.y + (rect.h - glyph.height()) * 0.5,
+                Some(p.text_dim),
+            );
+        }
+        if hovered {
+            scene::fill(canvas, root, p.text.with_alpha(0.04), &shape);
+        }
+        canvas.pop_layer();
+        scene::stroke(
+            canvas,
+            root,
+            if hovered { p.text_dim } else { p.panel_border },
+            koru_draw::theme::BORDER_W,
+            &shape,
+        );
+    }
+
+    /// Sent images draw as rounded visual previews above the user's bubble;
+    /// files and folders keep the shared label chip styling without a remove lane.
     pub(super) fn draw_card_tiles(
         &mut self,
         canvas: &mut Scene,
@@ -2319,6 +2654,10 @@ impl ChatSurface {
         tiles: &[(Rect, Tile)],
     ) {
         for (rect, tile) in tiles {
+            if tile.is_image_preview() {
+                self.draw_sent_image_tile(canvas, root, tile, *rect);
+                continue;
+            }
             let label = tile.chip_label();
             LabelChip::new(&label)
                 .size(Size::Regular)

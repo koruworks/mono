@@ -79,6 +79,23 @@ pub use availability::{
 mod creation;
 mod native;
 pub use creation::ProvenSeededCreation;
+
+/// One document of [`Store::import_documents`]: what a single import takes,
+/// as a value.
+#[derive(Clone, Debug)]
+pub struct ImportDocument {
+    pub id: DocumentId,
+    pub title: String,
+    pub kind: String,
+    pub mime: Option<String>,
+    /// `None` is the workspace's root. May be an earlier document of the
+    /// same batch.
+    pub parent: Option<DocumentId>,
+    /// Where among the parent's children; `None` is the end.
+    pub index: Option<usize>,
+    pub trashed_at: Option<Timestamp>,
+    pub snapshot: Vec<u8>,
+}
 pub use inspection::{DetachedDocument, DocumentInspection, DocumentInspectionBudget};
 pub use native::NativeUpdateError;
 mod pins;
@@ -269,11 +286,22 @@ pub trait Backend {
 /// listing and the thing it listed could disagree with nothing to detect it.
 /// Every operation that can name a document therefore asks
 /// [`Open::is_manifest`] first, and there is exactly one copy of the answer.
+/// Maximum clean, idle `LoroDoc`s held in memory per open workspace.
+///
+/// Bulk imports and projection sweeps touch tens of thousands of documents;
+/// keeping every opened `LoroDoc` resident forever balloons the Store process
+/// to multiple gigabytes. Clean documents with no active [`CommitWindow`] are
+/// evicted LRU and transparently reopened from SQLite on next access.
+const MAX_OPEN_DOCUMENTS: usize = 256;
+
 struct Open<W> {
     repo: W,
     manifest: Manifest,
     /// Only the documents somebody has asked for — and never the manifest.
     documents: HashMap<DocumentId, LiveDocument>,
+    /// Monotonic recency stamp for LRU eviction of clean idle `documents`.
+    last_used: HashMap<DocumentId, u64>,
+    access_seq: u64,
     windows: HashMap<DocumentId, CommitWindow>,
     /// The manifest's own document id, so it is addressable like any other.
     manifest_id: DocumentId,
@@ -465,6 +493,38 @@ impl<W> Open<W> {
         }
         let live = self.documents.get(&document)?;
         Some((live.encoded_version(), live.encoded_frontiers()))
+    }
+
+    fn touch(&mut self, document: DocumentId) {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        self.last_used.insert(document, self.access_seq);
+    }
+
+    fn insert_document(&mut self, document: DocumentId, live: LiveDocument) {
+        self.documents.insert(document, live);
+        self.touch(document);
+        self.evict_idle_documents(document);
+    }
+
+    fn remove_document(&mut self, document: &DocumentId) {
+        self.documents.remove(document);
+        self.last_used.remove(document);
+    }
+
+    fn evict_idle_documents(&mut self, keep: DocumentId) {
+        while self.documents.len() > MAX_OPEN_DOCUMENTS {
+            let victim = self
+                .documents
+                .keys()
+                .copied()
+                .filter(|id| *id != keep && !self.windows.contains_key(id))
+                .min_by_key(|id| self.last_used.get(id).copied().unwrap_or(0));
+            let Some(victim) = victim else {
+                break;
+            };
+            self.documents.remove(&victim);
+            self.last_used.remove(&victim);
+        }
     }
 }
 
@@ -1993,7 +2053,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Ok(false);
         }
-        open.documents.remove(&document);
+        open.remove_document(&document);
         open.windows.remove(&document);
         open.repo.drop_document(document)?;
         if self.catalog.locate(document)? == Some(workspace) {
@@ -2030,7 +2090,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if !cloud_confirmed.includes_vv(&local) {
             return Ok(false);
         }
-        open.documents.remove(&document);
+        open.remove_document(&document);
         open.windows.remove(&document);
         open.repo.drop_document(document)?;
         if self.catalog.locate(document)? == Some(workspace) {
@@ -2501,6 +2561,17 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             .map(|document| document.updated_at)
             .max()
             .ok_or_else(|| Error::new(Code::CorruptState, "this workspace has no documents"))
+    }
+
+    /// The workspace's indexed document entries without forcing a closed
+    /// workspace's manifest snapshot into memory (same fast path as
+    /// [`Self::workspace_usage`]).
+    pub fn document_entries(&mut self, workspace: WorkspaceId) -> Result<Vec<DocumentEntry>> {
+        self.workspace_including_deleted(workspace)?;
+        match self.open.get(&workspace) {
+            Some(open) => open.repo.entries(),
+            None => self.backend.open_workspace(workspace)?.entries(),
+        }
     }
 
     /// How many live listed entries a workspace holds and the blob metadata
@@ -3068,6 +3139,145 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         self.catalog.record_location(id, workspace)?;
         Ok((id, delta))
     }
+
+    /// Import many documents as one change to the workspace.
+    ///
+    /// **One list change for the whole batch.** Importing a document on its
+    /// own snapshots the workspace's list for rollback, commits the list and
+    /// rewrites the listing, each of which costs in proportion to how many
+    /// documents the workspace already holds. An import of thirty thousand
+    /// notes paid that thirty thousand times, and each note cost more than
+    /// the one before. Here each document's content is written as it comes,
+    /// and the list is snapshotted, committed and indexed once.
+    ///
+    /// Documents are taken in order, so one may name an earlier one of the
+    /// same batch as its parent.
+    ///
+    /// **One document's refusal is its own.** A document that cannot be
+    /// taken (an empty snapshot, an id the workspace already has, a parent it
+    /// does not have, content that will not commit) is answered with its
+    /// error and the rest go on. Only a failure of the one list commit fails
+    /// the call, and then nothing of the batch is left behind.
+    ///
+    /// Returns one answer per document, in order, and the list's delta for
+    /// the room; the delta is empty when nothing was added.
+    pub fn import_documents(
+        &mut self,
+        workspace: WorkspaceId,
+        documents: Vec<ImportDocument>,
+        at: Timestamp,
+    ) -> Result<(Vec<Result<DocumentId>>, Vec<u8>)> {
+        let mut frozen = Vec::with_capacity(documents.len());
+        for document in &documents {
+            frozen.push(self.document_purge_frozen(workspace, document.id)?);
+        }
+        self.ensure_open(workspace)?;
+        let open = self.open.get_mut(&workspace).expect("just opened");
+        let manifest_before = open.manifest.export_snapshot()?;
+        let before = open.manifest.version();
+
+        let mut outcomes: Vec<Result<DocumentId>> = Vec::with_capacity(documents.len());
+        let mut added: Vec<DocumentId> = Vec::new();
+        let mut broken = None;
+        for (document, frozen) in documents.into_iter().zip(frozen) {
+            let id = document.id;
+            // Refusals the list itself would give, asked first so that a
+            // refused document has touched nothing.
+            let refusal = if document.snapshot.is_empty() {
+                Some(Error::new(
+                    Code::InvalidRequest,
+                    "an imported document snapshot is empty",
+                ))
+            } else if frozen {
+                Some(Error::bare(Code::InvalidRequest))
+            } else if open.manifest.contains(id) {
+                Some(Error::new(Code::DocumentExists, "already in this manifest"))
+            } else if document
+                .parent
+                .is_some_and(|parent| !open.manifest.contains(parent))
+            {
+                Some(Error::bare(Code::DocumentNotFound))
+            } else {
+                None
+            };
+            if let Some(refusal) = refusal {
+                outcomes.push(Err(refusal));
+                continue;
+            }
+            if let Err(error) = open.repo.create_document(id, DocumentKind::Document, at) {
+                outcomes.push(Err(error));
+                continue;
+            }
+            if let Err(error) = open.repo.commit_updates(&crate::ports::UpdateBatch {
+                document: id,
+                updates: vec![document.snapshot],
+                version_vector: Vec::new(),
+                frontiers: Vec::new(),
+                received_at: at,
+                origins: vec![crate::ports::UpdateOrigin::Store],
+            }) {
+                let _ = open.repo.drop_document(id);
+                outcomes.push(Err(error));
+                continue;
+            }
+            // Every refusal the list gives by rule was asked above, so an
+            // error here is the list itself failing part-way: the batch
+            // cannot be trusted past it.
+            if let Err(error) = open.manifest.add_document_at_with_mime_and_trash(
+                id,
+                &document.title,
+                &document.kind,
+                document.mime.as_deref(),
+                document.parent,
+                document.index,
+                document.trashed_at,
+            ) {
+                let _ = open.repo.drop_document(id);
+                broken = Some(error);
+                break;
+            }
+            added.push(id);
+            outcomes.push(Ok(id));
+        }
+
+        let result = match broken {
+            Some(error) => Err(error),
+            None if added.is_empty() => Ok(Vec::new()),
+            None => (|| {
+                let delta = open.manifest.export_updates_since(&before)?;
+                let manifest_id = open.manifest_id;
+                commit_one(
+                    open,
+                    workspace,
+                    &mut self.committed,
+                    &mut self.sync_dirty,
+                    manifest_id,
+                    delta.clone(),
+                    at,
+                    crate::ports::UpdateOrigin::Store,
+                )?;
+                open.repo.reindex(&open.manifest.entries())?;
+                Ok(delta)
+            })(),
+        };
+        let delta = match result {
+            Ok(delta) => delta,
+            Err(error) => {
+                if let Ok(restored) = Manifest::from_snapshot(&manifest_before) {
+                    open.manifest = restored;
+                }
+                for id in added {
+                    let _ = open.repo.drop_document(id);
+                }
+                return Err(error);
+            }
+        };
+        for id in &added {
+            self.catalog.record_location(*id, workspace)?;
+        }
+        Ok((outcomes, delta))
+    }
+
     /// Move a document and its explore subtree from one workspace to another
     /// inside the same profile store.
     ///
@@ -3136,12 +3346,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             for id in &ids {
                 self.ensure_document(source, *id)?;
-            }
-            let src = &self.open[&source];
-            for id in &ids {
-                let bytes = src.documents[id].export_snapshot()?;
+                let bytes = self.open[&source].documents[id].export_snapshot()?;
                 snapshots.push((*id, bytes));
             }
+            let src = &self.open[&source];
             // Every blob the source workspace is associated with. The target
             // gains the same associations below; extras are harmless and a
             // miss would break images after the move.
@@ -3346,7 +3554,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // source still held the id under the covers. Target already has
             // the snapshots; drop source rows now.
             for id in &ids {
-                open.documents.remove(id);
+                open.remove_document(id);
                 open.repo.drop_document(*id)?;
             }
             delta
@@ -3540,7 +3748,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             if !open.documents.contains_key(&document) {
                 let live = open_document(&open.repo, document)?.into_value();
                 live.set_peer_id(self.peer_id)?;
-                open.documents.insert(document, live);
+                open.insert_document(document, live);
+            } else {
+                open.touch(document);
             }
 
             if !durable.replayed {
@@ -3627,6 +3837,49 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// would park it as pending and apply nothing, with no error to notice.
     pub fn snapshot(&mut self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
         self.ensure_document(workspace, document)?;
+        self.export_snapshot(workspace, document)
+    }
+
+    /// Export a cold replica and its local journal position in the same Store
+    /// call. Sequence zero is a new document with no content commit yet.
+    pub fn snapshot_with_seq(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(Vec<u8>, u64)> {
+        let (_, seq) = self.committed_position(workspace, document)?;
+        Ok((self.export_snapshot(workspace, document)?, seq))
+    }
+
+    /// An applied update can still be waiting for flush (including a failed
+    /// commit). Recovery can also leave the live replica behind the journal.
+    /// Neither may be labelled with the durable head. Compare decoded vectors
+    /// because their serialized map order is unspecified.
+    fn committed_position(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(loro::VersionVector, u64)> {
+        let live = self.version(workspace, document)?;
+        let open = &self.open[&workspace];
+        let state = open
+            .repo
+            .document(document)?
+            .ok_or_else(|| Error::bare(Code::DocumentNotFound))?;
+        let seq = open.repo.journal_head(document)?;
+        let durable = if seq == 0 && state.version_vector.is_empty() {
+            loro::VersionVector::default()
+        } else {
+            loro::VersionVector::decode(&state.version_vector)
+                .map_err(|_| Error::bare(Code::VersionUnavailable))?
+        };
+        if live != durable {
+            return Err(Error::bare(Code::VersionUnavailable));
+        }
+        Ok((live, seq))
+    }
+
+    fn export_snapshot(&self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
         let open = &self.open[&workspace];
         let manifest = open.is_manifest(document);
         let bytes = if manifest {
@@ -3885,6 +4138,30 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         from: &loro::VersionVector,
     ) -> Result<Vec<u8>> {
         self.ensure_document(workspace, document)?;
+        self.export_updates_since(workspace, document, from)
+    }
+
+    /// Catch up a seeded replica. When already current, return the head
+    /// without asking Loro to encode even an empty update.
+    pub fn updates_since_with_seq(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from: &loro::VersionVector,
+    ) -> Result<(Vec<u8>, u64)> {
+        let (ours, seq) = self.committed_position(workspace, document)?;
+        if from.includes_vv(&ours) {
+            return Ok((Vec::new(), seq));
+        }
+        Ok((self.export_updates_since(workspace, document, from)?, seq))
+    }
+
+    fn export_updates_since(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from: &loro::VersionVector,
+    ) -> Result<Vec<u8>> {
         let open = &self.open[&workspace];
         if open.is_manifest(document) {
             return open.manifest.export_updates_since(from);
@@ -5571,6 +5848,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 repo,
                 manifest,
                 documents: HashMap::new(),
+                last_used: HashMap::new(),
+                access_seq: 0,
                 windows: HashMap::new(),
                 manifest_id,
             },
@@ -5829,11 +6108,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::DocumentNotFound));
         }
         self.ensure_open(workspace)?;
-        let open = &self.open[&workspace];
-        if open.is_manifest(document) || open.documents.contains_key(&document) {
+        let open = self.open.get_mut(&workspace).expect("just opened");
+        if open.is_manifest(document) {
             return Ok(());
         }
-        let open = self.open.get_mut(&workspace).expect("just opened");
+        if open.documents.contains_key(&document) {
+            open.touch(document);
+            return Ok(());
+        }
         if open.repo.document(document)?.is_none() {
             return Err(Error::bare(Code::DocumentNotFound));
         }
@@ -5855,10 +6137,13 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 &live.encoded_frontiers(),
             )?
         {
-            tracing::info!(%workspace, %document, "repaired absent durable document position after replay");
+            // Once for every document the first time it is opened after an
+            // import, so ten thousand of them in the hour after a large one:
+            // at `info` they pushed everything else out of a report's logs.
+            tracing::debug!(%workspace, %document, "repaired absent durable document position after replay");
         }
         live.set_peer_id(self.peer_id)?;
-        open.documents.insert(document, live);
+        open.insert_document(document, live);
         // Same repair as the manifest's at workspace open: the journal was
         // just replayed to load this document, so an overdue checkpoint is
         // taken here rather than waiting for an edit that may never come.

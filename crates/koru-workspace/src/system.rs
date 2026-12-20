@@ -561,6 +561,15 @@ impl SystemSession {
         Some(doc.deletion_record(page, generation))
     }
 
+    /// Oplog frontiers of the active (or still-local) system document, used to
+    /// skip repeated Loro walks on idle ticks.
+    pub(crate) fn frontiers(&self) -> Option<loro::Frontiers> {
+        self.active
+            .as_ref()
+            .map(|live| live.doc.frontiers())
+            .or_else(|| self.local.as_ref().map(SystemDoc::frontiers))
+    }
+
     /// Page identity cannot be inferred from an unopened system document.
     pub(crate) fn pages_loaded(&self) -> bool {
         self.active.is_some() && self.pending.is_none() && self.local.is_none()
@@ -1361,10 +1370,30 @@ impl Workspace {
         ))
     }
 
+    /// Cached lookup of `KIND_SYSTEM` document IDs keyed by `manifest.frontiers()`.
+    /// Avoids walking the full Loro manifest tree on every `ensure_page` / tick
+    /// while staying exact across every local write and remote import.
+    pub(super) fn cached_system_ids(&mut self) -> Vec<DocumentId> {
+        let Some(manifest) = &self.manifest else {
+            self.system_ids_cache = None;
+            return Vec::new();
+        };
+        let frontiers = manifest.frontiers();
+        if let Some((cached_ws, cached_frontiers, ids)) = &self.system_ids_cache
+            && *cached_ws == self.current
+            && *cached_frontiers == frontiers
+        {
+            return ids.clone();
+        }
+        let ids = self.system_ids();
+        self.system_ids_cache = Some((self.current, frontiers, ids.clone()));
+        ids
+    }
+
     /// Schedule an open/create if necessary. This performs no HTTP, join,
     /// replay, or wait on the caller's thread.
     pub(crate) fn ensure_system(&mut self, create: bool) -> bool {
-        let ids = self.system_ids();
+        let ids = self.cached_system_ids();
         if self.system.is_none() {
             if ids.is_empty() && !create {
                 return false;

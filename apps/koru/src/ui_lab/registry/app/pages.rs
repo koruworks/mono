@@ -14,6 +14,7 @@ use super::*;
 const CANVAS_VIEW: &str = "apps/koru/src/canvas_view.rs";
 const DIALOG: &str = "apps/koru/src/canvas_view/dialog.rs";
 const DIFF: &str = "apps/koru/src/diff/mod.rs";
+const DOCK_BUTTON: &str = "apps/koru/src/dock_button.rs";
 const FEEDBACK: &str = "apps/koru/src/feedback.rs";
 const MANAGE: &str = "apps/koru/src/manage.rs";
 const MANAGE_CLOUD: &str = "apps/koru/src/manage/cloud.rs";
@@ -28,6 +29,7 @@ const SETTINGS_REMINDERS: &str = "apps/koru/src/settings_view/reminders.rs";
 const SUPPORT_FAB: &str = "apps/koru/src/support/fab.rs";
 const SUPPORT_SESSION: &str = "apps/koru/src/support/session.rs";
 const SUPPORT_VIEW: &str = "apps/koru/src/support/view.rs";
+const TASK_PANE: &str = "apps/koru/src/task_pane.rs";
 const TASKBAR: &str = "apps/koru/src/taskbar.rs";
 const OCR_VIEW: &str = "apps/koru/src/ocr_view.rs";
 const LIBRARY_PAGE: &str = "apps/koru/src/library_page.rs";
@@ -68,6 +70,8 @@ pub(super) const RECORDS: &[Entry] = &[
                     &[
                         literal("FirstMinutes"),
                         literal("Devices"),
+                        literal("Agents"),
+                        literal("Bots"),
                         literal("Further"),
                     ],
                 )],
@@ -521,7 +525,44 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru::manager_view::CloseHit"),
         ],
     ),
-    // Construction: the two window kinds the app's Host opens; each holds
+    // Construction: pure: measured by a TextEngine; the window says whether
+    // there is a main window to dock into
+    record(
+        "C-DOCK-BUTTON",
+        "DockButton",
+        Key::UiLabDockButtonName,
+        Key::UiLabDockButtonPurpose,
+        Family::Controls,
+        Kind::AppLocal,
+        None,
+        &[],
+        source(KORU, "koru::dock_button", DOCK_BUTTON),
+        DESKTOP_ONLY,
+        &[
+            painter("koru::dock_button::DockButton"),
+            painter("koru::dock_button::DockButton::draw"),
+            painter("koru::dock_button::DockLeaf"),
+        ],
+    ),
+    // Construction: a WorkspaceDoc and the task's node; its page is a
+    // BuiltInDocument
+    record(
+        "C-TASK-WINDOW",
+        "TaskPane",
+        Key::UiLabTaskWindowName,
+        Key::UiLabTaskWindowPurpose,
+        Family::Compositions,
+        Kind::AppLocal,
+        None,
+        &[],
+        source(KORU, "koru::task_pane", TASK_PANE),
+        DESKTOP_ONLY,
+        &[
+            painter("koru::task_pane::TaskPane"),
+            painter("koru::task_pane::TaskPane::draw"),
+        ],
+    ),
+    // Construction: the three window kinds the app's Host opens; each holds
     // a MainView or a BuiltInDocument over the host's workspace
     record(
         "H-MANAGER-VIEW",
@@ -541,7 +582,7 @@ pub(super) const RECORDS: &[Entry] = &[
     ),
     // Construction: each view wraps a domain surface (see each crate's
     // record for what building that surface starts); the app adds only a
-    // clip, a translate and, for a terminal, a status line
+    // clip, a translate, a terminal status line or the assignment origin bar
     record(
         "H-APP-TAB-HOSTS",
         "AiChatView",
@@ -555,6 +596,9 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_NOT_ON_PHONES,
         &[
             support("koru::ai_chat_view::AiChatView"),
+            painter("koru::bots::view::BotView::origin_bar"),
+            painter("koru::mainview::MainView::draw_assignment_pane"),
+            painter("koru::mainview::MainView::draw_artifact_popup"),
             support("koru::search::SearchSurface"),
             support("koru::search::SearchSurface::draw_modal"),
             support("koru::settings_view::SettingsView"),
@@ -637,6 +681,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("OpenDocument"),
                         literal("Open"),
                         literal("Search"),
+                        literal("Foreground"),
                     ],
                 )],
             ),

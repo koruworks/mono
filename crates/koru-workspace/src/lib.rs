@@ -25,11 +25,13 @@ mod document_retirement;
 pub mod durability;
 pub use document_retirement::DocumentReplacementError;
 pub mod explore;
+pub mod file_import;
 pub mod fromstore;
 mod store_open;
 use store_open::require_live_manifest;
 pub mod open;
 pub mod pages;
+pub mod pasted;
 pub mod profile;
 pub mod seed;
 pub mod session;
@@ -245,6 +247,33 @@ pub struct Workspace {
     /// rail redraws on a list rename, and the tag chooser does not. One flag
     /// would make each of them repaint for the other's news.
     lists_changed: bool,
+    /// Cached `KIND_SYSTEM` document IDs from `self.manifest`, keyed by
+    /// workspace + Loro frontiers so unchanged ticks skip a full tree walk.
+    system_ids_cache: Option<(
+        Option<koru_core::WorkspaceId>,
+        loro::Frontiers,
+        Vec<koru_core::DocumentId>,
+    )>,
+    /// Cached `KIND_TASK_LIST` document IDs from `self.manifest`, keyed by
+    /// workspace + Loro frontiers so frames with an open Tasks tab skip a
+    /// full manifest tree walk.
+    task_list_documents_cache: std::cell::RefCell<
+        Option<(
+            Option<koru_core::WorkspaceId>,
+            loro::Frontiers,
+            Vec<koru_core::DocumentId>,
+        )>,
+    >,
+    /// Last reconciled active-document title key `(workspace, active, ws_frontiers,
+    /// system_frontiers, manifest_frontiers)` so quiet ticks skip walking the
+    /// page registry and document root on every pointer move.
+    title_reconciled: Option<(
+        Option<koru_core::WorkspaceId>,
+        koru_core::DocumentId,
+        loro::Frontiers,
+        Option<loro::Frontiers>,
+        Option<loro::Frontiers>,
+    )>,
     /// The page documents of Tasks pages this process is making exist, and
     /// the writing on disk the store has not confirmed for them. See
     /// [`pages`].
@@ -386,6 +415,9 @@ impl Workspace {
             pages: pages::PageRegistry::default(),
             document_purges: document_purge::Reconciliation::default(),
             system: None,
+            system_ids_cache: None,
+            task_list_documents_cache: std::cell::RefCell::new(None),
+            title_reconciled: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -436,6 +468,9 @@ impl Workspace {
             pages: pages::PageRegistry::default(),
             document_purges: document_purge::Reconciliation::default(),
             system: None,
+            system_ids_cache: None,
+            task_list_documents_cache: std::cell::RefCell::new(None),
+            title_reconciled: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -2014,6 +2049,20 @@ impl Workspace {
         self.active
     }
 
+    /// The session's catalog identity, reconnect generation and durable frontier.
+    /// An observed live version is never evidence of a local write's durability.
+    pub fn document_sync(
+        &self,
+        document: koru_core::DocumentId,
+    ) -> Option<(koru_core::WorkspaceId, u64, Option<&loro::VersionVector>)> {
+        let session = self.doc_sessions.get(&document)?;
+        Some((
+            koru_core::WorkspaceId::from_uuid(session.workspace().as_uuid()),
+            session.reconnect_epoch,
+            session.acked(),
+        ))
+    }
+
     /// The workspace that owns the active document.
     ///
     /// This can differ from [`current`](Self::current): tabs are window-scoped,
@@ -2495,10 +2544,16 @@ impl Workspace {
     /// One turn of the sync loop. Returns true if a remote change arrived, in
     /// which case every view over this document has to rebuild.
     pub fn tick(&mut self) -> bool {
-        self.poll_document_retirements();
-        let folder = match &mut self.session {
-            Some(s) => s.tick(&mut self.ws),
-            None => false,
+        {
+            let _w = koru_core::timing::Watch::start("tick.retirements");
+            self.poll_document_retirements();
+        }
+        let folder = {
+            let _w = koru_core::timing::Watch::start("tick.folder");
+            match &mut self.session {
+                Some(s) => s.tick(&mut self.ws),
+                None => false,
+            }
         };
         folder | self.tick_store()
     }
@@ -2529,6 +2584,17 @@ impl Workspace {
     /// [ADR-50-ondemand]: ../../../docs/decisions/README.md
     /// [ADR-91]: ../../../docs/decisions/ADR-076-100.md#adr-91-perdocument--a-document-keeps-a-root-node-for-its-title-and-the-manifest-mirrors-it
     fn reconcile_title(&mut self, active: koru_core::DocumentId) -> bool {
+        let has_pending = self.pending_documents.iter().any(|p| p.id == active);
+        let key = (
+            self.current,
+            active,
+            self.ws.frontiers(),
+            self.system.as_ref().and_then(|s| s.frontiers()),
+            self.manifest.as_ref().map(|m| m.frontiers()),
+        );
+        if !has_pending && self.title_reconciled.as_ref() == Some(&key) {
+            return false;
+        }
         // A page document's title is resolved, never read off its root
         // (plan A2): the manifest caches the semantic value — a list's name,
         // a rename, a bucket's token — and is written only when it differs.
@@ -2536,7 +2602,12 @@ impl Workspace {
             Some(resolved) => resolved.semantic(),
             None => match self.active_title() {
                 Some(title) => title,
-                None => return false,
+                None => {
+                    if !has_pending {
+                        self.title_reconciled = Some(key);
+                    }
+                    return false;
+                }
             },
         };
         // HTTP creation can precede its manifest echo. Keep that existing
@@ -2549,20 +2620,31 @@ impl Workspace {
             changed = true;
         }
         let Some(manifest) = &mut self.manifest else {
+            if !has_pending {
+                self.title_reconciled = Some(key);
+            }
             return changed;
         };
-        let listed = manifest
-            .entries()
-            .into_iter()
-            .find(|e| explore::koru_document(e.id) == active)
-            .map(|e| e.title);
+        let listed = manifest.title_of(explore::store_document(active));
         if listed.as_deref() == Some(title.as_str()) {
+            if !has_pending {
+                self.title_reconciled = Some(key);
+            }
             return changed;
         }
-        manifest
+        let renamed = manifest
             .rename_document(explore::store_document(active), &title)
-            .is_ok()
-            || changed
+            .is_ok();
+        if !has_pending {
+            self.title_reconciled = Some((
+                self.current,
+                active,
+                self.ws.frontiers(),
+                self.system.as_ref().and_then(|s| s.frontiers()),
+                self.manifest.as_ref().map(|m| m.frontiers()),
+            ));
+        }
+        renamed || changed
     }
 
     /// The active document's own name — its root `Kind::Document` node's text.
@@ -2594,7 +2676,13 @@ impl Workspace {
     /// Only the active document publishes, because it is the only one being
     /// typed into.
     fn tick_store(&mut self) -> bool {
-        let mut changed = self.tick_document_purges();
+        // Each part is watched by name. A customer's window spent 170 ms of
+        // every pass in this function, all day, and the log could say only
+        // that it was this function.
+        let mut changed = {
+            let _w = koru_core::timing::Watch::start("tick.purges");
+            self.tick_document_purges()
+        };
         // Accumulated rather than bracketed, because the two halves interleave:
         // the active document publishes and drains, then the background ones
         // drain, then the manifest does both. A single span around the whole
@@ -2607,11 +2695,16 @@ impl Workspace {
         // was in flight. Re-present the current in-memory id set every turn;
         // `SystemSession` only starts work when that set has not been
         // reconciled, and all blocking work stays on its worker.
-        let system_ids = self.system_ids();
+        // The cached ids: reading them from the manifest walks every
+        // document's row, which at ten thousand documents is milliseconds a
+        // pass for an answer that changes when the manifest does.
+        let system_ids = self.cached_system_ids();
         if let Some(system) = &mut self.system {
+            let _w = koru_core::timing::Watch::start("tick.system_reconcile");
             system.reconcile(system_ids, false);
         }
 
+        let _active_watch = koru_core::timing::Watch::start("tick.active");
         if let Some(active) = self.active
             && let Some(session) = self.doc_sessions.get_mut(&active)
         {
@@ -2631,7 +2724,9 @@ impl Workspace {
 
             self.entries_changed |= self.reconcile_title(active);
         }
+        drop(_active_watch);
 
+        let _others_watch = koru_core::timing::Watch::start("tick.others");
         for (id, doc) in self.others.iter_mut() {
             if let Some(session) = self.doc_sessions.get_mut(id) {
                 let d = syncstats::Phase::start();
@@ -2641,8 +2736,10 @@ impl Workspace {
                 draining += d.stop();
             }
         }
+        drop(_others_watch);
 
         if let Some(system) = &mut self.system {
+            let _w = koru_core::timing::Watch::start("tick.system");
             let d = syncstats::Phase::start();
             if system.tick() {
                 // A peer created, renamed or merged a tag, or made a list: the
@@ -2656,10 +2753,19 @@ impl Workspace {
             draining += d.stop();
         }
 
-        changed |= self.tick_pages();
-        self.tick_held_pages();
+        {
+            let _w = koru_core::timing::Watch::start("tick.pages");
+            changed |= self.tick_pages();
+        }
+        {
+            let _w = koru_core::timing::Watch::start("tick.held_pages");
+            self.tick_held_pages();
+        }
 
-        let (_, p, d) = self.sync_manifest();
+        let (_, p, d) = {
+            let _w = koru_core::timing::Watch::start("tick.manifest");
+            self.sync_manifest()
+        };
         publishing += p;
         draining += d;
 
@@ -2681,7 +2787,10 @@ impl Workspace {
             syncstats::turn(publishing, draining, sessions);
         }
 
-        self.buffer_what_is_owed();
+        {
+            let _w = koru_core::timing::Watch::start("tick.buffer");
+            self.buffer_what_is_owed();
+        }
 
         changed
     }
@@ -3241,6 +3350,34 @@ pub fn seed_document(doc: &mut WorkspaceDoc, title: &str, kind: &str) -> Option<
             .ok()?;
     }
     Some(root)
+}
+
+/// The Store keeps the content before it lists the document, so nothing ever
+/// opens one that has no row to write under.
+fn create_seeded(
+    client: &koru_api_client::Client,
+    workspace: koru_store_core::ids::WorkspaceId,
+    id: koru_store_core::ids::DocumentId,
+    title: &str,
+    kind: &str,
+) -> Result<koru_store_core::ids::DocumentId, koru_store_core::errors::Error> {
+    use koru_store_core::errors::{Code, Error};
+    let mut doc = WorkspaceDoc::create(
+        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        title,
+    )
+    .map_err(tasks::internal)?;
+    seed_document(&mut doc, title, kind)
+        .ok_or_else(|| Error::new(Code::InvalidRequest, "the title cannot be a title row"))?;
+    doc.stamp_schema_version().map_err(tasks::internal)?;
+    let content = doc.export_snapshot().map_err(tasks::internal)?;
+    match client
+        .store()
+        .import_document_at(workspace, id, title, kind, None, content)
+    {
+        Err(error) if error.code == Code::DocumentExists => Ok(id),
+        other => other,
+    }
 }
 
 /// A **new** document, whatever else is called that.

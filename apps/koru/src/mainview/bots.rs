@@ -475,19 +475,14 @@ impl MainView {
             return false;
         }
         let chat = bot.main_chat;
-        // The tab on its main conversation, else the Bot's tab on another of
-        // its conversations: one Bot, one tab the roster brings forward.
-        let find = |of: &dyn Fn(&Tab) -> bool| {
-            self.panes.iter_groups().find_map(|(path, group)| {
-                group
-                    .tabs()
-                    .iter()
-                    .position(|tab| of(tab))
-                    .map(|index| (path, index))
-            })
-        };
-        let showing = find(&|tab: &Tab| tab.view.chat_id() == Some(chat)).or_else(|| {
-            find(&|tab: &Tab| matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot.id)))
+        // Focus the tab already on the Bot's main conversation, or open one.
+        // Side-conversation tabs of the same Bot stay separate closable tabs.
+        let showing = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| tab.view.chat_id() == Some(chat))
+                .map(|index| (path, index))
         });
         if let Some((path, index)) = showing {
             let here = self.panes.focused_path() == &path && self.tabs().active() == index;
@@ -585,10 +580,7 @@ impl MainView {
             group
                 .tabs()
                 .iter()
-                .find(|tab| {
-                    tab.view.chat_id() == Some(chat)
-                        || matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot))
-                })
+                .find(|tab| tab.view.chat_id() == Some(chat))
                 .map(|tab| (path, tab.id))
         });
         let tab = showing
@@ -620,9 +612,9 @@ impl MainView {
         true
     }
 
-    /// **A running or Needs-you conversation the roster offered** (S10):
-    /// the tab already on it, else the Bot's tab — brought forward and
-    /// moved to that conversation — else a new Bot tab on it.
+    /// **Open one of a Bot's conversations in its own closable tab**: focus a
+    /// tab already showing `chat`, else open a new Bot tab on `chat` without
+    /// moving the Bot's main tab off its main conversation.
     pub(super) fn open_bot_conversation(
         &mut self,
         bot: RosterBot,
@@ -631,21 +623,22 @@ impl MainView {
         if !crate::bots::shown() {
             return false;
         }
-        let find = |of: &dyn Fn(&Tab) -> bool| {
-            self.panes.iter_groups().find_map(|(path, group)| {
-                group
-                    .tabs()
-                    .iter()
-                    .position(|tab| of(tab))
-                    .map(|index| (path, index))
-            })
-        };
-        let showing = find(&|tab: &Tab| tab.view.chat_id() == Some(chat)).or_else(|| {
-            find(&|tab: &Tab| matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot.id)))
+        let showing = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| tab.view.chat_id() == Some(chat))
+                .map(|index| (path, index))
         });
         self.record_jump();
         let Some((path, index)) = showing else {
-            let tab = self.bot_tab_on(&bot, chat, None);
+            let tab = if let Some(surface) = self.assignment_slot.take_draft(chat) {
+                let mut view = BotView::opened_assignment(&bot, chat, surface);
+                view.set_home_name(self.workspace_name(bot.home));
+                Tab::bot(view)
+            } else {
+                self.bot_tab_on(&bot, chat, None)
+            };
             self.tabs_mut().push(tab);
             self.mark_tab_widths_stale();
             return true;
@@ -655,7 +648,9 @@ impl MainView {
         let tab = self.tabs_mut().active_mut();
         if let TabView::Bot(view) = &mut tab.view {
             view.refresh_from(&bot);
-            view.show_conversation(chat);
+        }
+        if tab.refresh_bot_label() {
+            self.mark_tab_widths_stale();
         }
         true
     }
@@ -699,6 +694,15 @@ impl MainView {
     /// instructions open as a note, as the Routines panel's *Instructions*
     /// open them.
     pub(super) fn open_pending_routine_edit(&mut self) -> bool {
+        if let Some(id) = self
+            .active_view()
+            .chat_view_mut()
+            .and_then(|v| v.take_routine_metrics_request())
+        {
+            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(
+                koru_delegate_core::ScheduleId::from_uuid(id),
+            ));
+        }
         let request = self
             .active_view()
             .chat_view_mut()
@@ -817,47 +821,13 @@ impl MainView {
         false
     }
 
-    /// **Create a bot** (S8) — the roster's heading or its empty state:
-    /// a Bot tab in create mode for the window's workspace, or the create
-    /// tab with nothing sent yet that is already open for it, brought
-    /// forward rather than a second one beside it. `false` with no
-    /// workspace to create in.
-    ///
-    /// The heading's `+` and the roster's *Create a bot* now open the *New
-    /// bot* dialog (QUESTIONS O155, `mainview/new_bot.rs`); this form is in
-    /// the strip only when that dialog is closed during a creation. This
-    /// door is kept for a caller that wants the form with no dialog.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn open_bot_create_tab(&mut self) -> bool {
-        if !crate::bots::shown() {
-            return false;
-        }
-        let Some(home) = self
-            .current_workspace()
-            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
-        else {
+    /// Leave the Bot tab and its unsaved drafts in place while managing providers.
+    pub(super) fn open_pending_bot_providers(&mut self) -> bool {
+        let TabView::Bot(view) = self.active_view() else {
             return false;
         };
-        let open = self.panes.iter_groups().find_map(|(path, group)| {
-            group
-                .tabs()
-                .iter()
-                .position(|tab| {
-                    matches!(&tab.view, TabView::Bot(view)
-                        if view.create_untouched() && view.home() == Some(home))
-                })
-                .map(|index| (path, index))
-        });
-        self.record_jump();
-        if let Some((path, index)) = open {
-            self.panes.set_focus(path);
-            let _ = self.select(index);
-            return true;
-        }
-        let view = BotView::creating(home, self.workspace_name(home));
-        self.tabs_mut().push(Tab::bot(view));
-        self.mark_tab_widths_stale();
-        true
+        view.take_manage_providers()
+            && self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
     }
 
     /// **The create tab in front asked to abandon its creation** (S8): the
@@ -873,6 +843,60 @@ impl MainView {
             return false;
         };
         self.ask_abandon_creation(name, super::trash::AbandonFrom::Tab(draft))
+    }
+
+    /// Pills and Main timeline references both lead to an interactive Bot
+    /// conversation. Preserve the source tab and honor split/background
+    /// dispositions. The normal asynchronous label reader handles a click
+    /// that beats the first authorized summaries read.
+    pub(super) fn drain_assignment_open(&mut self) -> bool {
+        if self.drain_assignment_artifact() {
+            return true;
+        }
+        let Some((thread, where_)) = self.take_wants_assignment_open() else {
+            return false;
+        };
+        if matches!(
+            where_,
+            koru_editor::OpenWhere::SameTab | koru_editor::OpenWhere::Reuse
+        ) {
+            return self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+        }
+        self.open_assignment_thread(thread, where_)
+    }
+
+    pub(super) fn open_assignment_thread(
+        &mut self,
+        thread: uuid::Uuid,
+        where_: koru_editor::OpenWhere,
+    ) -> bool {
+        use koru_editor::OpenWhere;
+        if !crate::bots::shown() {
+            return false;
+        }
+        let chat = koru_ai_ui::ChatId::from_uuid(thread);
+        let known = self.known_chat(chat);
+        if matches!(known, Some(Known::Ordinary)) {
+            return false;
+        }
+        let where_ = match where_ {
+            OpenWhere::Split(_) | OpenWhere::BackgroundTab => where_,
+            _ => {
+                if let Some(Known::Bot { bot, .. }) = known
+                    && let Some(row) = self.roster_bot(bot)
+                {
+                    return self.open_bot_conversation(row, chat);
+                }
+                OpenWhere::NewTab
+            }
+        };
+        self.open_chat_where(
+            koru_editor::ChatTarget {
+                chat: thread,
+                block: None,
+            },
+            where_,
+        )
     }
 
     /// **A link in the band over a Bot's conversation** (M6, contract 7.5):

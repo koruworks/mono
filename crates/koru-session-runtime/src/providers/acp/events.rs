@@ -134,11 +134,33 @@ impl AcpControl {
         // mode once its plan is approved, or answering a set (koru-ai D7).
         match update["sessionUpdate"].as_str() {
             Some("usage_update") => {
+                if self.config.route.is_claude()
+                    && let Some(dir) = &self.config.accounts_sessions_dir
+                    && let Some(info) = update
+                        .get("_meta")
+                        .and_then(|meta| meta.get("_claude/rateLimit"))
+                    && let Some(window) = koru_agent_accounts::live_usage::claude_live_window(info)
+                {
+                    let account_id = self.config.account.as_ref().map(|a| a.account.as_str());
+                    koru_agent_accounts::live_usage::record_live(
+                        dir,
+                        koru_agent_accounts::CLAUDE,
+                        account_id,
+                        &[window],
+                    );
+                }
                 let used = update["used"].as_u64().ok_or_else(malformed)?;
-                let size = update["size"]
+                let mut size = update["size"]
                     .as_u64()
                     .filter(|size| *size > 0)
                     .ok_or_else(malformed)?;
+                if self.config.route.is_claude() {
+                    size = super::claude::effective_context_size(
+                        self.turn_model.as_ref().map(|model| model.as_str()),
+                        used,
+                        size,
+                    );
+                }
                 if self.native_session.is_none() {
                     let native = params["sessionId"]
                         .as_str()
@@ -166,6 +188,9 @@ impl AcpControl {
                     self.fast = super::models::fast_option(update);
                     // And the level it is at (D70).
                     self.thought_level = super::models::thought_level(update);
+                    if let Some(model) = super::models::current_model(update) {
+                        self.turn_model = Some(model);
+                    }
                 }
                 let moved = self.follow_mode(super::modes::current(update));
                 return self.report_mode(moved);
@@ -268,6 +293,7 @@ impl AcpControl {
                     ready: false,
                     title: None,
                     input: None,
+                    input_bytes: None,
                     diff: None,
                     text: None,
                     raw_output: None,
@@ -307,7 +333,9 @@ impl AcpControl {
             let id = tool.id;
             let kind = tool.kind;
             let failed = status == Some("failed");
-            let output = tool_output(tool);
+            let text = tool_output(tool);
+            let output = text.as_deref().and_then(bound_tool_output);
+            let bytes = text.as_ref().map(|s| s.len() as u64);
             self.queue(AgentEvent::ToolCompleted {
                 turn_id,
                 tool_call_id: id,
@@ -317,6 +345,7 @@ impl AcpControl {
                 detail: failed.then(|| failure_detail(update)).flatten(),
                 output,
             })?;
+            self.events.mark_tool_size(bytes);
         }
         Ok(())
     }
@@ -563,9 +592,11 @@ fn refine_tool(tool: &mut Tool, update: &Value) {
         tool.title = Some(title.chars().take(TOOL_LABEL_CHARS).collect());
     }
     if let Some(input) = update.get("rawInput").filter(|input| !empty_input(input))
-        && let Some(text) = value_text(input).and_then(|text| bound_tool_content(&text))
+        && let Some(text) = value_text(input)
+        && let Some(bounded) = bound_tool_content(&text)
     {
-        tool.input = Some(text);
+        tool.input_bytes = Some(text.len() as u64);
+        tool.input = Some(bounded);
     }
     if let Some(blocks) = update["content"].as_array() {
         if let Some(diff) = diff_text(blocks, update["locations"].as_array()) {
@@ -583,8 +614,7 @@ fn refine_tool(tool: &mut Tool, update: &Value) {
 }
 
 /// What the tool produced (UC17): its diffs and its result text, else its
-/// `rawOutput`. Bounded by the protocol's `TOOL_CONTENT_CHARS`; a JSON result
-/// too long for it is summarized ([`bound_tool_output`]).
+/// `rawOutput`. Measure the full text before bounding it for display.
 fn tool_output(tool: &mut Tool) -> Option<String> {
     let produced = [tool.diff.take(), tool.text.take()]
         .into_iter()
@@ -596,7 +626,7 @@ fn tool_output(tool: &mut Tool) -> Option<String> {
     } else {
         produced
     };
-    bound_tool_output(&text)
+    Some(text)
 }
 
 /// A content array's text blocks, joined; `None` when it has none.

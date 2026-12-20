@@ -246,6 +246,7 @@ fn plan_tree(
             Ok(m) => m,
             Err(error) => {
                 warnings.push(ImportWarning {
+                    subject: None,
                     source: abs.clone(),
                     code: None,
                     arguments: Vec::new(),
@@ -256,6 +257,7 @@ fn plan_tree(
         };
         if meta.len() > MAX_FILE_BYTES {
             warnings.push(ImportWarning {
+                subject: None,
                 source: abs.clone(),
                 code: None,
                 arguments: Vec::new(),
@@ -344,6 +346,7 @@ impl PreparedImport for PreparedNotion {
                     known_files.insert(file.id);
                 }
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: file.absolute.clone(),
                     code: None,
                     arguments: Vec::new(),
@@ -374,6 +377,7 @@ impl PreparedImport for PreparedNotion {
                     known_files.insert(file_id);
                 }
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: page.absolute.clone(),
                     code: None,
                     arguments: Vec::new(),
@@ -436,6 +440,7 @@ impl PreparedImport for PreparedNotion {
                     });
                 }
                 Err(error) => warnings.push(ImportWarning {
+                    subject: None,
                     source: page.absolute.clone(),
                     code: None,
                     arguments: Vec::new(),
@@ -491,6 +496,7 @@ fn build_csv_page(
         Ok(table) => table,
         Err(error) => {
             warnings.push(ImportWarning {
+                subject: None,
                 source: page.absolute.clone(),
                 code: None,
                 arguments: Vec::new(),
@@ -638,6 +644,7 @@ fn rewrite_notion_links(
             out.push_str(&rest[..label_end + 2 + close + 1]);
             if looks_like_md_link(target) {
                 warnings.push(ImportWarning {
+                    subject: None,
                     source: source.to_path_buf(),
                     code: None,
                     arguments: Vec::new(),
@@ -760,6 +767,7 @@ fn extract_zip(
         entry.read_to_end(&mut bytes).map_err(failed)?;
         if bytes.len() as u64 > MAX_FILE_BYTES {
             warnings.push(ImportWarning {
+                subject: None,
                 source: out.clone(),
                 code: None,
                 arguments: Vec::new(),

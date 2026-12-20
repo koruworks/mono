@@ -238,6 +238,54 @@ fn a_paste_on_a_chat_that_is_not_an_agents_says_so_and_reads_nothing() {
     assert!(!surface.clipboard_reading);
 }
 
+const LONG: &str = "First the site.\nThen the mail.";
+
+/// **A long text stands beside the message**, as a file the agent reads. Two
+/// of them can be told apart.
+#[test]
+fn a_pasted_text_stands_beside_the_message() {
+    let (mut surface, _chat, _commands) = surface_with_agent_chat();
+    surface.composer.set_text("is this clear?");
+    for _ in 0..2 {
+        surface.bring(Brought::Text(LONG.into()));
+        assert!(surface.begin_attachment_paste());
+    }
+    let names: Vec<_> = surface
+        .strip()
+        .iter()
+        .map(|d| d.file_name.as_str())
+        .collect();
+    assert_eq!(names, ["Pasted text.txt", "Pasted text 2.txt"]);
+    for draft in surface.strip() {
+        assert_eq!(draft.kind, AttachmentKind::File);
+        assert_eq!(draft.bytes.as_deref(), Some(LONG.as_bytes()));
+    }
+    assert_eq!(surface.composer.text(), "is this clear?");
+}
+
+/// The message box keeps the text where nobody can take it beside: in a chat
+/// with a model that reads no files, and in a message that is full.
+#[test]
+fn a_text_stays_in_the_message_where_it_cannot_stand_beside_it() {
+    let mut surface = ChatSurface::new();
+    surface.transcript = Some(agent_transcript(AiProviderId::OPENAI));
+    assert!(!surface.takes_text_aside());
+    // From the Launcher, which cannot know who answers.
+    surface.hand_words("is this clear?", true);
+    surface.bring(Brought::Text(LONG.into()));
+    assert!(surface.begin_attachment_paste());
+    assert_eq!(surface.composer.text(), format!("is this clear?\n\n{LONG}"));
+    assert!(surface.status.is_none());
+    assert!(surface.asked.is_some(), "and it still goes by itself");
+
+    let (mut surface, chat, _commands) = surface_with_agent_chat();
+    assert!(surface.takes_text_aside());
+    for _ in 0..koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE {
+        surface.add_draft(chat, Draft::pasted_text("a\nb".into(), "a.txt".into()));
+    }
+    assert!(!surface.takes_text_aside());
+}
+
 #[test]
 fn a_draft_widens_the_composer_and_holds_the_send_until_it_is_stored() {
     let (mut surface, chat, commands) = surface_with_agent_chat();
@@ -317,14 +365,7 @@ fn a_failed_draft_is_red_blocks_the_send_and_comes_out_with_its_cross() {
             composer.y + crate::COMPOSER_PAD_TOP,
         )
         .unwrap();
-    let draft = &surface.strip()[0];
-    let cross = koru_ui::context_chip::ContextChip {
-        label: &draft.file_name,
-        secondary: "",
-        icon: surface.attachment_chip_icon(draft),
-        state: surface.attachment_chip_state(draft),
-    }
-    .remove_rect(tile);
+    let cross = image_remove_rect(tile);
     assert_eq!(
         surface.strip_mouse_down(cross.x + cross.w * 0.5, cross.y + cross.h * 0.5),
         Some(true)
@@ -561,11 +602,16 @@ fn a_sent_messages_attachments_are_laid_out_as_pills() {
     let mut expected = Tile::of(&attachment);
     expected.measure_chip(&mut TextEngine::new(), layout.wrap_width);
     assert_eq!(layout.attachments, vec![expected.clone()]);
-    assert_eq!(
-        message_content_height(layout),
-        koru_ui::label_chip::Size::Regular.height()
+    let (img_rects, img_h) = sent_image_tiles(&layout.attachments, layout.wrap_width, true);
+    assert_eq!(img_rects.len(), 1);
+    assert_eq!(img_rects[0].0.w, 280.0);
+    assert_eq!(img_rects[0].0.h, 140.0);
+    assert_eq!(message_content_height(layout), img_h);
+    assert_eq!(message_content_width(layout), img_rects[0].0.w);
+    assert!(
+        !layout.has_user_bubble(),
+        "image-only message has no empty bubble"
     );
-    assert_eq!(message_content_width(layout), expected.chip_width);
 
     // Drawn on screen, its thumbnail is asked for once — on the thumbnail
     // thread, never the reader's queue — and not again on the next draw.
@@ -926,20 +972,73 @@ fn a_draft_picture_opens_from_its_own_bytes() {
             composer.y + COMPOSER_PAD_TOP,
         )
         .unwrap();
+    assert_eq!(rect.w, COMPOSER_IMAGE_SIZE);
+    assert_eq!(rect.h, COMPOSER_IMAGE_SIZE);
     assert!(surface.mouse_down(rect.x + 4.0, rect.y + rect.h - 4.0));
     assert!(surface.attachment_work.viewer_fetched.is_empty());
     assert!(surface.mouse_double_click(rect.x + 4.0, rect.y + rect.h - 4.0));
     assert_eq!(surface.attachment_work.viewer_fetched, vec![draft.id]);
-    let cross = koru_ui::context_chip::ContextChip {
-        label: &draft.file_name,
-        secondary: "",
-        icon: surface.attachment_chip_icon(&draft),
-        state: surface.attachment_chip_state(&draft),
-    }
-    .remove_rect(rect);
+    let cross = image_remove_rect(rect);
     surface.strip_mouse_down(cross.x + 2.0, cross.y + 2.0);
     assert!(!surface.has_strip());
     assert_eq!(surface.attachment_work.viewer_fetched.len(), 1);
+}
+
+#[test]
+fn sent_image_sits_right_aligned_above_the_user_bubble() {
+    let (mut surface, _chat, _commands) = surface_with_agent_chat();
+    let message = koru_ai_core::Message {
+        id: koru_ai_core::MessageId::new(),
+        chat_id: surface.current_chat_id().unwrap(),
+        ordinal: 0,
+        role: koru_ai_core::ChatRole::User,
+        state: koru_ai_core::MessageState::Complete,
+        markdown: "How should this be named?".into(),
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: Timestamp::from_millis(1),
+        completed_at: Some(Timestamp::from_millis(1)),
+    };
+    let attachment = ChatAttachment {
+        id: ChatAttachmentId::new(),
+        message_id: Some(message.id),
+        ordinal: Some(0),
+        kind: AttachmentKind::Image,
+        source: AttachmentSource::Clipboard,
+        file_name: "shot.png".into(),
+        media_type: "image/png".into(),
+        byte_count: 10,
+        dimensions: Some((600, 300)),
+        origin: None,
+        reference_path: None,
+        created_at: Timestamp::from_millis(1),
+    };
+    let transcript = surface.transcript.as_mut().unwrap();
+    transcript.messages.push(message);
+    transcript.attachments.push(attachment);
+    surface.messages_dirty = true;
+    surface.rebuild_messages(600.0);
+
+    let layout = &surface.message_layouts[0];
+    assert!(layout.has_user_bubble());
+    let img_h = layout.user_images_height();
+    assert_eq!(img_h, 140.0);
+    assert_eq!(layout.user_bubble_offset(), img_h + IMAGE_BUBBLE_GAP);
+
+    let area = Rect::new(0.0, 0.0, 600.0, 600.0);
+    let total_h = crate::usage::message_height(layout);
+    let bubble = crate::message_card(area, 20.0, total_h, layout);
+    assert_eq!(bubble.y, 20.0 + img_h + IMAGE_BUBBLE_GAP);
+    assert_eq!(bubble.x + bubble.w, area.x + area.w);
+    let (img_rects, _) = sent_image_tiles(&layout.attachments, layout.wrap_width, true);
+    let img_origin_x = area.x + area.w - layout.wrap_width;
+    assert_eq!(
+        img_origin_x + img_rects[0].0.x + img_rects[0].0.w,
+        area.x + area.w
+    );
 }
 
 #[test]
@@ -1311,4 +1410,63 @@ fn the_composers_pictures_step_in_the_viewer() {
         surface.attachment_work.viewer_paths,
         vec![Some(first), Some(second)]
     );
+}
+
+/// **A question from the Launcher waits for its picture**: both go together,
+/// once the picture is stored.
+#[test]
+fn a_question_is_sent_with_the_picture_that_was_brought() {
+    for brought in [
+        Brought::Picture(png(8, 4)),
+        Brought::PictureFile("0b1c.png".into()),
+    ] {
+        let (mut surface, chat, commands) = surface_with_agent_chat();
+        surface.hand_words("what is this?", true);
+        surface.bring(brought);
+        assert!(surface.maintain_brought());
+        let now = Instant::now();
+        surface.maintain_asked(now);
+        assert!(
+            !commands
+                .try_iter()
+                .any(|one| matches!(one, Command::Send(_)))
+        );
+
+        let [draft] = surface.strip() else {
+            panic!("one picture is attached");
+        };
+        let draft = draft.clone();
+        assert!(draft.file_name.starts_with("screenshot-"), "never its id");
+        surface.attachment_work.inject(stored(chat, &draft));
+        surface.maintain_attachments();
+        assert!(surface.maintain_asked(now));
+        let sent = commands.iter().find_map(|command| match command {
+            Command::Send(request) => Some(request),
+            _ => None,
+        });
+        let sent = sent.expect("both go");
+        assert_eq!(sent.markdown, "what is this?");
+        assert_eq!(sent.attachment_ids, [draft.id]);
+    }
+}
+
+/// The chat cannot look at it: nothing is sent without it, and the words are
+/// still there.
+#[test]
+fn a_chat_that_takes_no_files_keeps_the_question() {
+    let mut surface = ChatSurface::new();
+    let (reader, commands, _updates) = Reader::test_pair();
+    surface.reader = Some(reader);
+    surface.transcript = Some(agent_transcript(AiProviderId::OPENAI));
+    surface.hand_words("what is this?", true);
+    surface.bring(Brought::Files(vec![path("plan.pdf")]));
+    surface.maintain_brought();
+    surface.maintain_asked(Instant::now());
+    assert!(
+        !commands
+            .try_iter()
+            .any(|one| matches!(one, Command::Send(_)))
+    );
+    assert_eq!(surface.composer.text(), "what is this?");
+    assert!(surface.status.is_some());
 }

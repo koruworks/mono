@@ -94,6 +94,9 @@ impl Snapshot {
 
 impl ChatSurface {
     pub(crate) fn reported_context_usage(&self) -> Option<(u64, u64)> {
+        if let Some(managed) = &self.managed {
+            return managed.context_usage.filter(|&(_, size)| size > 0);
+        }
         let transcript = self.transcript.as_ref()?;
         if let Some(&(used, size)) = self.context_window_usage.get(&transcript.chat.id)
             && size > 0

@@ -166,12 +166,7 @@ fn live_status_is_quiet_and_the_separate_anchor_opens_by_pointer_and_keyboard() 
     surface.rebuild_messages(area.w);
     assert!(surface.work_layouts[0].live && !surface.work_layouts[0].open);
     let work = &surface.work_layouts[0];
-    let rect = status_rect(
-        work,
-        area.x + PROSE_PAD,
-        area.y + work.top,
-        area.w - PROSE_PAD * 2.0,
-    );
+    let rect = status_rect(work, area.x, area.y + work.top, area.w);
     surface.mouse_move(rect.x + 1.0, rect.y + 1.0);
     assert!(
         !surface.opened_work.contains(&reply),
@@ -290,6 +285,7 @@ fn native_streamed_prose_and_actual_tools_use_the_same_bot_disclosure() {
             messages: vec![],
             after: 0,
             feed: crate::managed::Feed {
+                summary_rev: 0,
                 boot: uuid::Uuid::new_v4(),
                 cursor: 3,
                 gap: false,
@@ -362,7 +358,14 @@ fn status_parent_contains_its_avatar_and_label_without_a_disclosure_at_narrow_wi
     for width in [180.0, 420.0] {
         surface.rebuild_messages(width);
         let work = &surface.work_layouts[0];
-        let tree = status_tree(work, surface.working_bot.as_ref(), width - PAD * 2.0, None);
+        let tree = status_tree(
+            work,
+            &work.header,
+            &work.header_text,
+            surface.working_bot.as_ref(),
+            width - PAD * 2.0,
+            None,
+        );
         let at = Rect::new(0.0, 0.0, width - PAD * 2.0, STATUS_H);
         let frame = questions::elements::layout(&tree, at, FrameCx::root());
         let parent = frame.node(status_key(work)).unwrap();
@@ -414,6 +417,7 @@ fn two_responders() -> (ChatSurface, MessageId, MessageId, uuid::Uuid) {
             messages: vec![],
             after: 0,
             feed: crate::managed::Feed {
+                summary_rev: 0,
                 boot: uuid::Uuid::new_v4(),
                 cursor: 0,
                 gap: false,

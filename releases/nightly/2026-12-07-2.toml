@@ -1,0 +1,38 @@
+title = "Imports now say everything they left out"
+
+summary = [
+  "An Evernote import now reports pictures and media it leaves out that it used to drop without a word, such as a picture that is only a web address.",
+  "The log of an import now lists every kind of problem with how often it happened, so a report shows exactly what was lost.",
+  "This build is the previous nightly with this one change; it changes nothing else.",
+]
+
+body = """
+## Importing from Evernote
+
+- **Nothing is left out silently.** A picture that is only a web address, and
+  a video, audio clip or embedded page inside a note, used to disappear from
+  the imported note with no warning. Each is now reported on the import's
+  **FAILED** page. The rest of the note is imported as before. Because of
+  this, an import that used to finish without warnings may now show some.
+- **Correction.** The notes of the previous nightly said a picture that is
+  only a web address was already reported. It was not; it is from this build.
+
+## For reports
+
+- Koru's log now lists every distinct problem an import met, once, with the
+  number of times it happened. It used to list the first forty, which could
+  be the same problem forty times.
+- Each line says what was lost: which type an attachment claimed to be and
+  what its data looks like, which element was not supported, and why an
+  inline picture could not be read.
+- The log never contains a note's text, a file's contents or a web address.
+  A file of an unknown format is identified by its first twelve bytes, which
+  are the same in every file of that format; a text file is described only as
+  text.
+
+## What this build is
+
+This is the previous nightly with the change above added. Work that has landed
+on the main branch since 5 December is not in it and will come in a later
+nightly.
+"""

@@ -13,28 +13,33 @@ fn dot_is_main_unread_or_pending_result_or_open_request_and_request_overrides_pr
     for unread in [false, true] {
         for pending in [0, 1] {
             for requests in [0, 1] {
-                bot.summary = Some(BotSummary {
-                    latest: Some(BotMainPreview {
-                        message: koru_ai_core::MessageId::new(),
-                        at_ms: 1,
-                        text: "Latest reply\nsecond line".into(),
-                    }),
-                    pending_results: pending,
-                    open_requests: requests,
-                    active_at_ms: 1,
-                });
-                assert_eq!(
-                    needs_attention(&bot, unread),
-                    unread || pending != 0 || requests != 0
-                );
-                assert_eq!(
-                    caption(&bot, Lang::En),
-                    if requests > 0 {
-                        "needs you"
-                    } else {
-                        "Latest reply second line"
-                    }
-                );
+                for failed in [0, 1] {
+                    bot.summary = Some(BotSummary {
+                        latest: Some(BotMainPreview {
+                            message: koru_ai_core::MessageId::new(),
+                            at_ms: 1,
+                            text: "Latest reply\nsecond line".into(),
+                        }),
+                        pending_results: pending,
+                        open_requests: requests,
+                        failed_starts: failed,
+                        active_at_ms: 1,
+                    });
+                    assert_eq!(
+                        needs_attention(&bot, unread),
+                        unread || pending != 0 || requests != 0 || failed != 0
+                    );
+                    assert_eq!(
+                        caption(&bot, Lang::En),
+                        if requests > 0 {
+                            "needs you"
+                        } else if failed > 0 {
+                            "couldn't start"
+                        } else {
+                            "Latest reply second line"
+                        }
+                    );
+                }
             }
         }
     }
@@ -51,6 +56,7 @@ fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
         }),
         pending_results: 1,
         open_requests: 0,
+        failed_starts: 0,
         active_at_ms: 1,
     });
     let mut roster = BotsRoster::default();
@@ -97,6 +103,7 @@ fn the_most_recently_active_bot_is_listed_first() {
             latest: None,
             pending_results: 0,
             open_requests: 0,
+            failed_starts: 0,
             active_at_ms: at,
         });
         RosterBot::from(bot)

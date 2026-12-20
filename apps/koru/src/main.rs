@@ -35,10 +35,13 @@ mod bots;
 mod build_stamp;
 mod canvas_view;
 mod chat_diagrams;
+pub(crate) mod code;
 mod console;
 mod diff;
+mod dock_button;
 mod feedback;
 mod format;
+mod global_dictation;
 mod input_engine;
 mod leaf;
 mod library_page;
@@ -46,6 +49,7 @@ pub(crate) mod mainview;
 mod manage;
 mod manager_view;
 mod mini_app;
+mod new_tab;
 mod notepad_view;
 mod ocr_view;
 pub(crate) mod panes;
@@ -62,6 +66,7 @@ mod session_tab;
 mod settings_view;
 mod socials_view;
 mod support;
+mod task_pane;
 mod taskbar;
 mod tasks;
 mod tasks_view;
@@ -179,6 +184,7 @@ impl Host for Manager {
     }
 
     fn exiting(&mut self) {
+        self.agent.last_words();
         if let Some(session) = &self.support {
             session.borrow_mut().end();
         }
@@ -344,6 +350,7 @@ impl Host for Manager {
     /// ships a few builds a day the offer simply never came back for that one.
     /// A person keeping unsaved work has said nothing about the build.
     fn update_close_refused(&self) {
+        self.agent.leaving(false);
         let accepted = self
             .agent
             .update_feed()
@@ -454,6 +461,7 @@ impl Host for Manager {
                     Some(koru_workspace_host::AgentAsk::AgentDisconnected)
                 }
                 agent::FromTheAgent::CloseForUpdate => {
+                    self.agent.leaving(true);
                     Some(koru_workspace_host::AgentAsk::CloseForUpdate)
                 }
                 agent::FromTheAgent::ShowWhatsNew { version } => {
@@ -477,6 +485,14 @@ impl Host for Manager {
                             block: block.map(|block| block.to_string()),
                         },
                     )))
+                }
+                agent::FromTheAgent::Launch { id, intent } => {
+                    let arrival = self.agent.arrival(id);
+                    mainview::launcher::arrived::ask(intent, arrival)
+                }
+                agent::FromTheAgent::RecentsCleared { profile, at } => {
+                    mainview::opened::recents_cleared_elsewhere(profile, at);
+                    None
                 }
                 agent::FromTheAgent::ShowSupport => {
                     Some(koru_workspace_host::AgentAsk::ShowSupport)
@@ -655,6 +671,19 @@ impl Host for Manager {
         ManagerView::Container(Box::new(view))
     }
 
+    fn duplicate_new_tab(
+        &mut self,
+        ws: &WorkspaceDoc,
+        opens_on: Box<dyn std::any::Any>,
+    ) -> Option<ManagerView> {
+        let opens_on = opens_on.downcast().ok()?;
+        let mut view = self.duplicate(ws);
+        if let ManagerView::Container(main) = &mut view {
+            main.seat(*opens_on);
+        }
+        Some(view)
+    }
+
     /// The shell swapped the document under every view.
     ///
     /// Exactly what `initial` does to a document before a view is built over
@@ -676,6 +705,12 @@ impl Host for Manager {
             ws,
             doc,
             PopoutClose::default(),
+        ))))
+    }
+
+    fn open_task(&mut self, ws: &WorkspaceDoc, node: NodeId) -> Option<ManagerView> {
+        Some(ManagerView::Task(Box::new(task_pane::TaskPane::open(
+            ws, node,
         ))))
     }
 
@@ -774,6 +809,27 @@ fn main() {
     // activation or Store work: two post-crash replays may race, and exactly
     // one is allowed to continue far enough to open a window.
     let reopen_claim = run.then(|| string_argument("--reopen-claim")).flatten();
+    // Holding Shift while launching Stable or Nightly (with no explicit
+    // `--root` and no taskbar/reopen hand-off) prompts for a channel root
+    // folder so test roots can be opened without touching the default channel
+    // store. Must run before logging, taskbar, Agent, and Store initialization.
+    if run {
+        let automated_launch = reopen_claim.is_some()
+            || std::env::args().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--search" | "--new-document" | "--open" | "--open-document" | "--open-trash"
+                ) || arg.starts_with("--open=")
+                    || arg.starts_with("--open-document=")
+                    || arg.starts_with("--open-trash=")
+            });
+        if matches!(
+            koru_workspace_host::startup::maybe_pick_root_on_startup(automated_launch),
+            koru_workspace_host::startup::RootPromptOutcome::Cancelled
+        ) {
+            return;
+        }
+    }
     if let Some(token) = reopen_claim.as_deref() {
         let Some(root) =
             koru_workspace_host::cli::root_from_args().or_else(koru_channel::channel_root)
@@ -879,19 +935,25 @@ fn main() {
         force_new_window,
         "taskbar launch parsed"
     );
+    let picked_root = koru_workspace_host::cli::selected_root().is_some();
+    let custom_root = picked_root
+        || koru_workspace_host::cli::root_from_args().is_some()
+        || koru_env::value(koru_env::name::KORU_ROOT).is_some();
+    let has_extra_args = std::env::args().nth(1).is_some();
     let request = if let Some(path) = directory_path {
         Some(taskbar::Activation::OpenPath(path))
     } else {
-        match (search, new_document, open_document, open) {
-            (true, _, _, _) => Some(taskbar::Activation::Search),
-            (_, true, _, _) => Some(taskbar::Activation::NewDocument),
-            (_, _, Some(id), _) => Some(taskbar::Activation::OpenDocument(id)),
-            (_, _, _, Some(id)) => Some(taskbar::Activation::Open(id)),
-            _ => None,
-        }
+        taskbar::resolve_launch_activation(
+            search,
+            new_document,
+            open_document,
+            open,
+            has_extra_args,
+            custom_root,
+        )
     };
     let span = koru_core::timing::Span::start("taskbar");
-    let handed_off = run && !force_new_window && taskbar::prepare(request);
+    let handed_off = run && !force_new_window && !picked_root && taskbar::prepare(request);
     tracing::info!(
         target: "koru::taskbar",
         handed_off,
@@ -905,7 +967,7 @@ fn main() {
     if handed_off {
         return;
     }
-    if run {
+    if run && !picked_root {
         taskbar::install_jump_list();
         // **After `prepare`, because that is what decides.** Winning the
         // activation pipe is what makes this the one process on the machine

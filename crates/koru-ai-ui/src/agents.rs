@@ -290,6 +290,10 @@ pub(crate) fn agent_row_title(activity: &ToolActivity, lang: Lang) -> String {
 /// adapter's approvals); a token Koru knows is said in the person's
 /// language, anything else is the agent's own wording, shown as it is.
 pub(crate) fn summary_words(lang: Lang, summary: &str) -> String {
+    if let Some(readable) = crate::bot_presentation::activity::koru_approval_summary(lang, summary)
+    {
+        return readable;
+    }
     let key = match summary.trim() {
         "command_execution" => Key::AiAgentAsksRunCommand,
         "file_change" => Key::AiAgentAsksChangeFiles,
@@ -1004,6 +1008,7 @@ impl crate::ChatSurface {
 
     pub(crate) fn close_picker(&mut self) {
         self.chat_model_open = false;
+        self.handoff_choice = None;
         self.picker.release_drag();
         self.picker_tooltip.clear();
     }
@@ -1055,7 +1060,7 @@ impl crate::ChatSurface {
     /// Ask the service how ready each agent is; the answers arrive as
     /// validations and fill `agent_status`. Cheap: the service answers from
     /// a cached snapshot.
-    pub(crate) fn refresh_agent_status(&mut self) {
+    pub fn refresh_agent_status(&mut self) {
         self.agent_status_asked = Some(std::time::Instant::now());
         let ids: Vec<AiProviderId> = self
             .settings
@@ -1072,16 +1077,19 @@ impl crate::ChatSurface {
             self.agent_status
                 .entry(id.clone())
                 .or_insert(AgentStatus::Checking);
-            self.send_command(crate::reader::Command::Validate(id));
+            // Nobody waits for it, so a full queue is nothing to report: one
+            // that did not fit still reads as checking, and is asked again.
+            self.send_model_prefetch(id);
         }
     }
 
-    /// While the picker or the *Local agents* card is showing and some agent
-    /// is still being checked, ask again every little while: the service
+    /// While the picker or the *Local agents* card is showing, or words wait to
+    /// be sent, and some agent is still being checked, ask again every little while: the service
     /// answers from a cached snapshot, and a re-probe it asked the host for
     /// lands there without anyone pressing anything.
     pub(crate) fn follow_agent_checks(&mut self, now: std::time::Instant) {
         let showing = self.chat_model_open
+            || self.waits_to_send()
             || (self.setup_open && self.setup_provider == crate::SetupProvider::Agents);
         if !showing
             || !self
@@ -1116,9 +1124,10 @@ impl crate::ChatSurface {
             .transcript
             .as_ref()
             .is_some_and(|transcript| !chat_is_empty(Some(transcript)));
-        // **Another agent, where the owner takes handoffs** (2026-12-01):
-        // chosen, not sent — the picker offers its levels, the note and
-        // *Switch*. Back on the chat's own agent, the choice is let go.
+        // **Another agent (or a staged account switch), where the owner takes
+        // handoffs**: chosen, not sent — the picker offers its levels, the
+        // note and *Switch*. Back on the chat's own agent without a staged
+        // account switch, the choice is let go.
         if begun
             && self
                 .owned
@@ -1130,14 +1139,32 @@ impl crate::ChatSurface {
                 .as_ref()
                 .is_some_and(|transcript| transcript.chat.current_model.provider == agent);
             if !on {
+                let (account, account_label, note) = match &self.handoff_choice {
+                    Some(existing) if existing.model.provider == agent => (
+                        existing.account.clone(),
+                        existing.account_label.clone(),
+                        existing.note,
+                    ),
+                    Some(existing) => (None, None, existing.note),
+                    None => (None, None, self.handoff_note_default()),
+                };
                 self.handoff_choice = Some(crate::model_picker::HandoffChoice {
                     model: koru_ai_core::ModelSelection {
                         provider: agent,
                         requested_model,
                         default_reasoning: koru_ai_core::ReasoningChoice::Default,
                     },
-                    note: true,
+                    account,
+                    account_label,
+                    note,
                 });
+                return true;
+            }
+            if let Some(staged) = &mut self.handoff_choice
+                && staged.model.provider == agent
+                && staged.account.is_some()
+            {
+                staged.model.requested_model = requested_model;
                 return true;
             }
             self.handoff_choice = None;

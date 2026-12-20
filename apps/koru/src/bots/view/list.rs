@@ -278,18 +278,27 @@ impl BotView {
             self.conversations.owe_read();
             changed = true;
         }
-        // **What *New conversation* made is shown**, at any width: compact,
-        // the list gives the conversation its place back, as choosing a row
-        // does (the third window run: the list stayed up over it).
+        // **What *New conversation* made opens in its own tab**, keeping the
+        // Bot's main tab on its main chat. Compact, the list closes back to the
+        // conversation as before.
         if let Some(made) = self.conversations.take_made() {
             self.conversation_roster_dirty = true;
             changed |= self.close_compact_list();
-            changed |= self.show_conversation(made);
+            if let Some(bot) = self.bot {
+                self.pending_conversation_open = Some(super::ConversationTarget {
+                    bot,
+                    name: self.bot_display_name(),
+                    chat: made,
+                    result: None,
+                });
+                changed = true;
+            }
         }
         if let Some(chat) = self.conversations.surface.take_wants_open() {
-            // A row chosen from the compact list: the conversation is back.
+            // A row chosen from the list: open in its own tab (or focus the tab
+            // already showing it), leaving the Bot's main tab on its main chat.
             changed |= self.close_compact_list();
-            changed |= self.show_conversation(chat);
+            changed |= self.request_conversation_open(chat);
         }
         // **A rename the owner refused says why under the list** (the
         // fourth window run: refused in silence, the reason only in a
@@ -402,6 +411,22 @@ impl BotView {
         true
     }
 
+    pub(super) fn request_conversation_open(&mut self, chat: ChatId) -> bool {
+        let Some(bot) = self.bot else {
+            return false;
+        };
+        if self.chat == chat {
+            return false;
+        }
+        self.pending_conversation_open = Some(super::ConversationTarget {
+            bot,
+            name: self.bot_display_name(),
+            chat,
+            result: None,
+        });
+        true
+    }
+
     /// *Show more*: the next page.
     pub(super) fn more_conversations(&mut self) -> bool {
         let Some(command) = self.conversations.more() else {
@@ -482,6 +507,19 @@ impl BotView {
             None => self.focus = None,
         }
         Some(handled)
+    }
+
+    /// A right-click on the Bot tab: a conversation row's menu when on the
+    /// list, or the active conversation's composer/selection menu otherwise.
+    pub(crate) fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.list_context_menu(x, y) {
+            return true;
+        }
+        if !self.shows_conversation() || self.list_covers() || !self.on_conversation(x, y) {
+            return false;
+        }
+        self.conversation_mut()
+            .is_some_and(|conversation| conversation.context_menu(x, y))
     }
 
     /// **A right-click on a row** asks for the row's menu — the one its ⋯

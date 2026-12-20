@@ -33,6 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 mod home;
+pub mod live_usage;
 #[cfg(feature = "usage")]
 pub mod usage;
 
@@ -52,6 +53,53 @@ pub const FORMAT: u32 = 1;
 /// Whether `kind` is an agent accounts are offered for.
 pub fn supported(kind: &str) -> bool {
     KINDS.contains(&kind)
+}
+
+/// Whether `home`'s locally stored credentials for `kind` are definitively
+/// cleared or expired with no valid refresh token — meaning the agent cannot
+/// start without signing in again.
+///
+/// Conservative by design: if `.credentials.json` is absent (for example,
+/// Claude CLI storing tokens in macOS Keychain rather than on disk), returns
+/// `false` so valid accounts are never falsely locked out.
+pub fn credentials_need_sign_in(kind: &str, home: &Path) -> bool {
+    match kind {
+        CLAUDE => claude_credentials_need_sign_in(home),
+        _ => false,
+    }
+}
+
+fn claude_credentials_need_sign_in(home: &Path) -> bool {
+    let Ok(bytes) = fs::read(home.join(".credentials.json")) else {
+        return false;
+    };
+    let Ok(credentials) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    let Some(oauth) = credentials.get("claudeAiOauth") else {
+        return false;
+    };
+    let now = now_ms();
+    let access_ok = oauth
+        .get("accessToken")
+        .and_then(|v| v.as_str())
+        .is_some_and(|token| !token.trim().is_empty())
+        && oauth
+            .get("expiresAt")
+            .and_then(|v| v.as_i64())
+            .is_none_or(|expires| expires > now);
+    if access_ok {
+        return false;
+    }
+    let refresh_ok = oauth
+        .get("refreshToken")
+        .and_then(|v| v.as_str())
+        .is_some_and(|token| !token.trim().is_empty())
+        && oauth
+            .get("refreshTokenExpiresAt")
+            .and_then(|v| v.as_i64())
+            .is_none_or(|expires| expires > now);
+    !refresh_ok
 }
 
 /// Where an account stands.
@@ -172,6 +220,12 @@ pub struct Registry {
     /// The CLI itself stays signed in; only Koru stops using it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub hidden: std::collections::BTreeSet<String>,
+    /// Custom display names for each agent's default CLI login, keyed by agent kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_names: BTreeMap<String, String>,
+    /// Custom badge colors for each agent's default CLI login, keyed by agent kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_colors: BTreeMap<String, String>,
 }
 
 impl Default for Registry {
@@ -183,11 +237,30 @@ impl Default for Registry {
             accounts: Vec::new(),
             pins: BTreeMap::new(),
             hidden: std::collections::BTreeSet::new(),
+            default_names: BTreeMap::new(),
+            default_colors: BTreeMap::new(),
         }
     }
 }
 
+/// Sentinel id prefix used by Settings when renaming or recoloring an agent's
+/// default CLI login (`default:<kind>`).
+pub const DEFAULT_ACCOUNT_ID_PREFIX: &str = "default:";
+
+pub fn default_account_kind(id: &str) -> Option<&str> {
+    id.strip_prefix(DEFAULT_ACCOUNT_ID_PREFIX)
+        .filter(|kind| !kind.is_empty())
+}
+
 impl Registry {
+    pub fn default_name(&self, kind: &str) -> Option<&str> {
+        self.default_names.get(kind).map(String::as_str)
+    }
+
+    pub fn default_color(&self, kind: &str) -> Option<&str> {
+        self.default_colors.get(kind).map(String::as_str)
+    }
+
     pub fn account(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|account| account.id == id)
     }
@@ -373,6 +446,16 @@ impl Accounts {
         self.sessions.join(REGISTRY_FILE)
     }
 
+    /// The sessions directory holding `accounts.json` and `account-usage-cache.json`.
+    pub fn sessions_dir(&self) -> &Path {
+        &self.sessions
+    }
+
+    /// Path to the shared non-secret usage & rate-limit cooldown cache.
+    pub fn usage_cache_path(&self) -> PathBuf {
+        live_usage::cache_path(&self.sessions)
+    }
+
     fn lock_path(&self) -> PathBuf {
         self.sessions.join("accounts.lock")
     }
@@ -467,10 +550,100 @@ impl Accounts {
         if !home.is_dir() {
             return Err(LaunchRefusal::Unavailable);
         }
+        if credentials_need_sign_in(kind, &home) {
+            let _ = self.mark_needs_sign_in(&account.id);
+            return Err(LaunchRefusal::NeedsSignIn);
+        }
         if let Err(error) = home::refresh_copies(kind, &home, self.person_home(kind).as_deref()) {
             tracing::warn!(target: "koru::accounts", %error, kind, "account copies not refreshed");
         }
         Ok(Some(env_for(kind, &account.id, &home)))
+    }
+
+    /// **Which environments a readiness or model-catalog probe of `kind`
+    /// should try**, in order.
+    ///
+    /// Unlike [`Accounts::launch_env_for`] (which never falls back for a real
+    /// session), a readiness/model probe answers whether the agent can run at
+    /// all and what models it offers:
+    /// - When the active default is a ready managed account, probe it first
+    ///   (falling back to another ready managed account only if the active one
+    ///   reports signed out).
+    /// - When the active default is System default and it is hidden or its
+    ///   home is missing/expired, probe a ready managed account directly.
+    /// - When the active default is System default and present, try it first
+    ///   and fall back to a ready managed account if System default reports
+    ///   signed out (for example, a person who only signed into a managed
+    ///   account).
+    /// - When no managed account is ready, probe System default (`None`).
+    pub fn probe_candidates(&self, kind: &str) -> Vec<Option<AccountEnv>> {
+        if !supported(kind) {
+            return vec![None];
+        }
+        let registry = self.read();
+        let own_usable = !registry.own_hidden(kind)
+            && self
+                .person_home(kind)
+                .as_deref()
+                .is_some_and(|home| home.is_dir() && !credentials_need_sign_in(kind, home));
+        match self.launch_env(kind) {
+            Ok(Some(env)) => {
+                let mut candidates = vec![Some(env)];
+                let active_id = candidates[0]
+                    .as_ref()
+                    .map(|account| account.account.as_str());
+                if let Some(alt) = self.ready_managed_env(kind, &registry, active_id) {
+                    candidates.push(Some(alt));
+                }
+                candidates
+            }
+            Ok(None) => {
+                let managed = self.ready_managed_env(kind, &registry, None);
+                if own_usable {
+                    let mut candidates = vec![None];
+                    if let Some(env) = managed {
+                        candidates.push(Some(env));
+                    }
+                    candidates
+                } else {
+                    match managed {
+                        Some(env) => vec![Some(env)],
+                        None => vec![None],
+                    }
+                }
+            }
+            Err(_) => {
+                let mut candidates = Vec::new();
+                if let Some(env) = self.ready_managed_env(kind, &registry, None) {
+                    candidates.push(Some(env));
+                }
+                if own_usable {
+                    candidates.push(None);
+                }
+                if candidates.is_empty() {
+                    candidates.push(None);
+                }
+                candidates
+            }
+        }
+    }
+
+    fn ready_managed_env(
+        &self,
+        kind: &str,
+        registry: &Registry,
+        exclude_id: Option<&str>,
+    ) -> Option<AccountEnv> {
+        registry.of_kind(kind).find_map(|account| {
+            if !account.launchable() || exclude_id == Some(account.id.as_str()) {
+                return None;
+            }
+            let home = self.home(kind, &account.id);
+            if !home.is_dir() || credentials_need_sign_in(kind, &home) {
+                return None;
+            }
+            Some(env_for(kind, &account.id, &home))
+        })
     }
 
     /// **Add an account**: its folder with `owner.json` first, its home
@@ -518,6 +691,24 @@ impl Accounts {
             Some(account.clone())
         })?;
         Ok(account)
+    }
+
+    /// **Record that a previously ready account needs sign-in again** (for
+    /// example, its OAuth tokens were cleared or rejected by the provider).
+    /// Returns whether the state changed.
+    pub fn mark_needs_sign_in(&self, id: &str) -> io::Result<bool> {
+        let (_, changed) = self.update(|registry| {
+            let Some(account) = registry.account_mut(id) else {
+                return false;
+            };
+            if account.state != State::Ready {
+                return false;
+            }
+            account.state = State::NeedsSignIn;
+            registry.generation += 1;
+            true
+        })?;
+        Ok(changed)
     }
 
     /// **After a sign-in ends, however it ended**: ask the agent who the
@@ -642,6 +833,15 @@ impl Accounts {
             return Ok(false);
         }
         let (_, changed) = self.update(|registry| {
+            if let Some(kind) = default_account_kind(id) {
+                if registry.default_colors.get(kind).map(String::as_str) == Some(color) {
+                    return false;
+                }
+                registry
+                    .default_colors
+                    .insert(kind.to_owned(), color.to_owned());
+                return true;
+            }
             let Some(account) = registry.account_mut(id) else {
                 return false;
             };
@@ -695,14 +895,29 @@ impl Accounts {
         Ok(changed)
     }
 
-    /// **Name an account** ("Work"). An empty name goes back to its email.
+    /// **Name an account** ("Work"). An empty name goes back to its email (or
+    /// *Default* for the CLI's own login).
     pub fn rename(&self, id: &str, name: &str) -> io::Result<bool> {
         let name = name.trim();
         let (_, changed) = self.update(|registry| {
+            let next = (!name.is_empty()).then(|| name.to_owned());
+            if let Some(kind) = default_account_kind(id) {
+                if registry.default_names.get(kind).cloned() == next {
+                    return false;
+                }
+                match next {
+                    Some(value) => {
+                        registry.default_names.insert(kind.to_owned(), value);
+                    }
+                    None => {
+                        registry.default_names.remove(kind);
+                    }
+                }
+                return true;
+            }
             let Some(account) = registry.account_mut(id) else {
                 return false;
             };
-            let next = (!name.is_empty()).then(|| name.to_owned());
             if account.name == next {
                 return false;
             }

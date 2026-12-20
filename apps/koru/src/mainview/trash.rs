@@ -38,7 +38,7 @@ use super::MainView;
 
 /// What a confirmation is about. The dialog carries only strings; this is what
 /// the container matches on when the answer comes back.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(super) enum ConfirmSubject {
     Trash(NodeId),
     /// A whole gesture's worth of documents, already counted.
@@ -87,10 +87,15 @@ pub(super) enum ConfirmSubject {
     /// on this Profile and ends this one; a no keeps the pick for the next
     /// start.
     RestartForRenderer,
-    /// A project in the Agents tree. Not a document at all: a yes sends the
-    /// typed delete verb to the session host, which is the project registry's
-    /// one authority (ADR-264) — nothing in this window's workspace moves.
-    DeleteAgentProject(koru_session_protocol::ProjectId),
+    /// A project in the Code/Agents tree. Not a document at all: a yes sends
+    /// the typed delete verb to the session host, which is the project
+    /// registry's one authority (ADR-264) — nothing on disk is deleted. When
+    /// `terminate_sessions` is true, the user confirmed stopping the project's
+    /// running sessions first.
+    DeleteAgentProject {
+        id: koru_session_protocol::ProjectId,
+        terminate_sessions: bool,
+    },
     /// A schedule retirement: hidden replicated authority, never a manifest
     /// move and never a Trash row. The id is stable across list refreshes.
     RetireSchedules(Vec<koru_delegate_core::ScheduleId>),
@@ -547,7 +552,7 @@ impl MainView {
         }
     }
 
-    /// The alternative answer. See [`ConfirmSubject::TrashRun`].
+    /// The alternative answer. See [`ConfirmSubject::TrashRuns`].
     fn settle_confirm_alternative(&mut self) -> bool {
         match self.confirm.take() {
             Some((_, ConfirmSubject::TrashRuns(runs))) => {
@@ -565,16 +570,42 @@ impl MainView {
     pub(super) fn toast_mouse_move(&mut self, x: f32, y: f32) -> bool {
         let content = self.regions.content;
         let floor = self.toast_floor();
-        let Some((toast, _)) = self.toast.as_mut() else {
-            return false;
-        };
-        toast.mouse_move(&mut self.engine, content, floor, x, y);
-        toast.over_chip()
+        let import_floor = self.import_toast_floor();
+        let mut over = false;
+        if let Some(toast) = self.import_toast.as_mut() {
+            toast.mouse_move(&mut self.engine, content, import_floor, x, y);
+            over |= toast.over_chip();
+        }
+        if let Some((toast, _)) = self.toast.as_mut() {
+            toast.mouse_move(&mut self.engine, content, floor, x, y);
+            over |= toast.over_chip();
+        }
+        over
     }
 
     /// A press on the toast. `true` if it was ours.
     pub(super) fn toast_mouse_down(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
         let content = self.regions.content;
+        let import_floor = self.import_toast_floor();
+        if let Some(toast) = self.import_toast.as_mut() {
+            let out = toast.mouse_down(&mut self.engine, content, import_floor, x, y);
+            let inside = toast.contains(&mut self.engine, content, import_floor, x, y);
+            match out {
+                koru_ui::toast::Outcome::Action => {
+                    self.ask_pane(koru_workspace_host::PaneRequest::CancelImport);
+                    return true;
+                }
+                koru_ui::toast::Outcome::Dismiss => {
+                    self.import_toast = None;
+                    return true;
+                }
+                _ => {
+                    if inside {
+                        return true;
+                    }
+                }
+            }
+        }
         let floor = self.toast_floor();
         let Some((toast, payload)) = self.toast.as_mut() else {
             return false;
@@ -641,11 +672,6 @@ impl MainView {
                     super::ToastPayload::RestoreWorkspaceTo { workspace, profile } => {
                         self.ask_restore_workspace_to(workspace, profile);
                     }
-                    super::ToastPayload::ImportProgress => {
-                        self.ask_pane(koru_workspace_host::PaneRequest::CancelImport);
-                        let _ = ws;
-                        return true;
-                    }
                     // **Stop, not dismiss.** The toast stays up saying
                     // *Canceling* and the shell closes it three seconds later,
                     // so this returns without clearing it — DESIGN's contract,
@@ -685,6 +711,14 @@ impl MainView {
                     } => {
                         self.view_added_task(document, node, target);
                     }
+                    super::ToastPayload::TaskSaved {
+                        document,
+                        node,
+                        target,
+                        ..
+                    } => {
+                        self.view_added_task(document, node, target);
+                    }
                     super::ToastPayload::None | super::ToastPayload::BotChatInTrash { .. } => {}
                 }
                 self.toast = None;
@@ -698,6 +732,12 @@ impl MainView {
                     super::ToastPayload::TaskAdded { document, node, .. } => {
                         self.undo_added_task(document, node);
                     }
+                    super::ToastPayload::TaskSaved {
+                        document,
+                        node,
+                        target,
+                        planted: Some(planted),
+                    } => self.take_back_task(document, node, planted, target),
                     // *Not now* after a download that ended.
                     super::ToastPayload::ReaderEnded { .. } => {
                         self.decline_reader_from_toast();
@@ -799,6 +839,21 @@ impl MainView {
         floor
     }
 
+    /// Floor for the dedicated import-progress chip: stacks cleanly above
+    /// `self.toast` when another notice (such as Cloud sync paused) is visible.
+    fn import_toast_floor(&mut self) -> f32 {
+        let floor = self.toast_floor();
+        let content = self.regions.content;
+        let toast = std::mem::take(&mut self.toast);
+        if let Some((t, payload)) = toast {
+            let y = t.rect(&mut self.engine, content, floor).y;
+            self.toast = Some((t, payload));
+            y
+        } else {
+            floor
+        }
+    }
+
     /// Drop the toast once it has expired. Called from the frame's advance
     /// block; dropping it is what lets `animating` reach `false`.
     pub(super) fn tick_toast(&mut self, now: Instant) -> bool {
@@ -809,13 +864,21 @@ impl MainView {
         if expired {
             self.toast = None;
         }
-        expired
+        let import_expired = self
+            .import_toast
+            .as_ref()
+            .is_some_and(|t| t.alpha(now).is_none());
+        if import_expired {
+            self.import_toast = None;
+        }
+        expired || import_expired
     }
 
     /// Whether the toast wants another frame. **Only during its fade** — see
     /// `koru_ui::toast`.
     pub(super) fn toast_animating(&self, now: Instant) -> bool {
         self.toast.as_ref().is_some_and(|(t, _)| t.animating(now))
+            || self.import_toast.as_ref().is_some_and(|t| t.animating(now))
     }
 
     pub(super) fn draw_toast(&mut self, scene: &mut Scene, root: Affine, now: Instant) {
@@ -827,18 +890,31 @@ impl MainView {
         if let Some((toast, _)) = self.toast.as_mut() {
             toast.set_line_focus(line_focus);
         }
-        let Some((toast, _)) = self.toast.as_ref() else {
-            return;
-        };
-        let Some(alpha) = toast.alpha(now) else {
-            return;
-        };
-        // Split out so the borrow of `self.toast` ends before the engine is
-        // borrowed mutably.
-        let toast = std::mem::take(&mut self.toast);
-        if let Some((t, payload)) = toast {
-            t.draw(scene, root, &mut self.engine, content, floor, alpha, now);
-            self.toast = Some((t, payload));
+        let mut import_floor = floor;
+        if let Some(alpha) = self.toast.as_ref().and_then(|(t, _)| t.alpha(now)) {
+            // Split out so the borrow of `self.toast` ends before the engine is
+            // borrowed mutably.
+            let toast = std::mem::take(&mut self.toast);
+            if let Some((t, payload)) = toast {
+                import_floor = t.rect(&mut self.engine, content, floor).y;
+                t.draw(scene, root, &mut self.engine, content, floor, alpha, now);
+                self.toast = Some((t, payload));
+            }
+        }
+        if let Some(alpha) = self.import_toast.as_ref().and_then(|t| t.alpha(now)) {
+            let import_toast = std::mem::take(&mut self.import_toast);
+            if let Some(t) = import_toast {
+                t.draw(
+                    scene,
+                    root,
+                    &mut self.engine,
+                    content,
+                    import_floor,
+                    alpha,
+                    now,
+                );
+                self.import_toast = Some(t);
+            }
         }
     }
 
@@ -945,14 +1021,17 @@ impl MainView {
             ConfirmSubject::TrashRuns(runs) => {
                 self.send_run_trash(runs, koru_delegate_core::ArtifactDisposition::Keep);
             }
-            // Straight to the wire: delete is bookkeeping on the session
-            // host's registry, and the tree redraws off the `ProjectsChanged`
-            // that answers. A host-side refusal (sessions started running
-            // since the menu dimmed) comes back through the backend's failure
-            // path rather than being swallowed.
-            ConfirmSubject::DeleteAgentProject(id) => {
+            // Straight to the wire: remove is bookkeeping on the session
+            // host's registry (plus terminating the project's running sessions
+            // first when the user explicitly confirmed doing so), and the tree
+            // redraws off the `ProjectsChanged` that answers. Nothing on disk
+            // is deleted.
+            ConfirmSubject::DeleteAgentProject {
+                id,
+                terminate_sessions,
+            } => {
                 if let Some(sender) = self.session_verbs() {
-                    sender.delete_project(id);
+                    sender.delete_project_with_sessions(id, terminate_sessions);
                 }
             }
             ConfirmSubject::RetireSchedules(schedules) => {

@@ -11,6 +11,25 @@ fn convert<T: serde::de::DeserializeOwned>(value: impl serde::Serialize) -> Resu
 }
 
 impl Gateway {
+    pub(super) fn room_view(thread: person::Thread) -> Result<wire::RoomThread, Error> {
+        Ok(wire::RoomThread {
+            thread: thread.id,
+            bot: thread.bot,
+            settings_revision: thread.settings.map(|s| s.revision),
+            title: thread.title,
+            revision: thread.revision,
+            updated_at_ms: thread.updated_at_ms,
+            lifecycle: match thread.lifecycle {
+                person::Lifecycle::Active => "active",
+                person::Lifecycle::Archived => "archived",
+                person::Lifecycle::Trashed => "trashed",
+            }
+            .into(),
+            held_by: thread.held_by.map(|h| h.request),
+            room: thread.room.ok_or(Error::NotAllowed)?,
+        })
+    }
+
     pub(in crate::bots_engine) fn thread_command(
         &self,
         principal: &GatewayPrincipal,
@@ -23,7 +42,233 @@ impl Gateway {
         let owner = self.authority.owner().map_err(authority_error)?;
         let read = |query| self.execute_owner(owner, Command::Read { query });
         let execute = |command| self.validated_execute(principal, command, &validate);
+        let room_change =
+            |id, thread: ChatId, revision, lifecycle, source| -> Result<wire::Response, Refusal> {
+                let current: person::ThreadView = convert(read(Query::Thread {
+                    thread: thread.as_uuid(),
+                })?)?;
+                let room = current.thread.room.ok_or(Error::NotAllowed)?;
+                self.window_workspace(owner, WorkspaceId::from_uuid(room.workspace_id))?;
+                let receipt: Receipt<person::Thread> = convert(execute(Command::Change {
+                    id,
+                    action: Change::ThreadLifecycle {
+                        thread: thread.as_uuid(),
+                        revision,
+                        lifecycle,
+                        source,
+                    },
+                })?)?;
+                Ok(wire::Response::RoomChanged {
+                    request: id,
+                    room: Self::room_view(receipt.answer)?,
+                    replayed: receipt.replayed,
+                })
+            };
         Ok(match command {
+            wire::Command::WorkspaceRooms {
+                workspace,
+                after,
+                limit,
+            } => {
+                self.window_workspace(owner, WorkspaceId::from_uuid(workspace))?;
+                let page = read(Query::WorkspaceRooms {
+                    workspace,
+                    after,
+                    limit,
+                })?;
+                let items: Vec<person::Thread> = convert(&page["items"])?;
+                wire::Response::WorkspaceRooms {
+                    items: items
+                        .into_iter()
+                        .map(Self::room_view)
+                        .collect::<Result<_, _>>()?,
+                    next: convert(&page["next"])?,
+                }
+            }
+            wire::Command::ArchiveRoom {
+                id,
+                thread,
+                revision,
+            } => room_change(id, thread, revision, person::Lifecycle::Archived, None)?,
+            wire::Command::TrashRoom {
+                id,
+                thread,
+                revision,
+            } => room_change(id, thread, revision, person::Lifecycle::Trashed, None)?,
+            wire::Command::RestoreRoom {
+                id,
+                thread,
+                revision,
+                source,
+            } => room_change(
+                id,
+                thread,
+                revision,
+                person::Lifecycle::Active,
+                Some(source),
+            )?,
+            wire::Command::PurgeRoom {
+                id,
+                thread,
+                revision,
+                source,
+            } => {
+                let receipt: Receipt<person::Purged> = convert(execute(Command::PurgeThread {
+                    id,
+                    bot: None,
+                    thread: thread.as_uuid(),
+                    room: Some(person::RoomConfirmation { revision, source }),
+                })?)?;
+                self.remove_purged_folders(&receipt.answer)?;
+                wire::Response::RoomPurged {
+                    request: id,
+                    thread,
+                    replayed: receipt.replayed,
+                }
+            }
+            wire::Command::AssignmentOrigins {
+                workspace_id,
+                document_id,
+                after,
+            } => {
+                let page = read(Query::AssignmentOrigins {
+                    workspace_id,
+                    document_id,
+                    after,
+                })?;
+                wire::Response::AssignmentOrigins {
+                    items: convert(&page["items"])?,
+                    next: convert(&page["next"])?,
+                }
+            }
+            wire::Command::ReferenceSummaries { targets } => wire::Response::ReferenceSummaries {
+                items: convert(read(Query::ReferenceSummaries { targets })?)?,
+            },
+            wire::Command::ThreadArtifacts {
+                thread,
+                before,
+                limit,
+            } => {
+                let page = read(Query::ThreadArtifacts {
+                    thread: thread.as_uuid(),
+                    before,
+                    limit,
+                })?;
+                wire::Response::ThreadArtifacts {
+                    items: convert(&page["items"])?,
+                    next: convert(&page["next"])?,
+                }
+            }
+            wire::Command::PrepareAssignment {
+                id,
+                assignees,
+                entity,
+            } => wire::Response::PreparedAssignment {
+                thread: convert(execute(Command::PrepareAssignment {
+                    id,
+                    assignees: assignees.into_iter().map(|bot| bot.as_uuid()).collect(),
+                    entity,
+                })?)?,
+            },
+            wire::Command::AddParticipant { id, thread, bot } => {
+                let result: Receipt<()> = convert(execute(Command::AddParticipant {
+                    id,
+                    thread: thread.as_uuid(),
+                    bot: bot.as_uuid(),
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::SetRoomLead { id, thread, bot } => {
+                let result: Receipt<()> = convert(execute(Command::SetRoomLead {
+                    id,
+                    thread: thread.as_uuid(),
+                    bot: bot.as_uuid(),
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::ContinueRoom { id, thread, target } => {
+                let result: Receipt<()> = convert(execute(Command::ContinueRoom {
+                    id,
+                    thread: thread.as_uuid(),
+                    target,
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::StopRoom { id, thread, target } => {
+                let result: Receipt<messages::Stopped> = convert(execute(Command::StopRoom {
+                    id,
+                    thread: thread.as_uuid(),
+                    target,
+                })?)?;
+                wire::Response::Stopped {
+                    request: id,
+                    cancelled: result.answer.cancelled,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::CancelPreparedAssignment { thread } => {
+                execute(Command::CancelPreparedAssignment {
+                    thread: thread.as_uuid(),
+                })?;
+                wire::Response::CancelledPreparedAssignment { thread }
+            }
+            wire::Command::Assign {
+                id,
+                thread,
+                assignees,
+                mentions,
+                entity,
+                instructions,
+                supplied_context,
+                attachments,
+            } => {
+                let result: Receipt<messages::Accepted> = convert(execute(Command::Assign {
+                    request: messages::assignment::Assignment {
+                        id,
+                        mentions: mentions.into_iter().map(|bot| bot.as_uuid()).collect(),
+                        thread: thread.map(|t| t.as_uuid()),
+                        assignees: assignees.into_iter().map(|bot| bot.as_uuid()).collect(),
+                        entity,
+                        instructions,
+                        supplied_context,
+                        attachments,
+                    },
+                })?)?;
+                wire::Response::Accepted {
+                    request: id,
+                    message: result.answer.message,
+                    thread: result.answer.thread,
+                    sequence: result.answer.sequence,
+                    replayed: result.replayed,
+                }
+            }
+            wire::Command::ReconcileOriginLink {
+                thread,
+                observed_present,
+                store_doc_rev,
+            } => {
+                let result: messages::assignment::OriginLink =
+                    convert(execute(Command::ReconcileOriginLink {
+                        thread: thread.as_uuid(),
+                        observed_present,
+                        store_doc_rev,
+                    })?)?;
+                wire::Response::OriginLink {
+                    thread,
+                    link_state: result.link_state,
+                    link_seq: result.link_seq,
+                    link_doc_rev: result.link_doc_rev,
+                }
+            }
             wire::Command::Cards { thread, after } => {
                 let page = read(Query::Cards {
                     thread: thread.as_uuid(),
@@ -127,19 +372,29 @@ impl Gateway {
                 let view: person::ThreadView = convert(read(Query::Thread {
                     thread: thread.as_uuid(),
                 })?)?;
-                let bot = self.bot_view(
-                    owner,
-                    convert(read(Query::Bot {
-                        bot: view.thread.bot,
-                    })?)?,
-                )?;
+                // A held Room needs the same inspectable read-only surface
+                // as one without a remaining Bot, including the exact holder.
+                let Some(bot) = view.thread.bot.filter(|_| {
+                    view.thread.room.is_none() || view.thread.lifecycle == person::Lifecycle::Active
+                }) else {
+                    let room = Self::room_view(view.thread)?;
+                    self.window_workspace(owner, WorkspaceId::from_uuid(room.room.workspace_id))?;
+                    return Ok(wire::Response::Room { room });
+                };
+                let bot = self.bot_view(owner, convert(read(Query::Bot { bot })?)?)?;
                 let profile = self.window_profile(owner, bot.home_workspace)?;
                 let team: person::Team = convert(read(Query::Team)?)?;
                 wire::Response::Read {
                     snapshot: wire::Snapshot {
                         conversation: Self::conversation_view(&bot, &view.thread, profile)?,
                         revision: view.thread.revision,
-                        settings_revision: view.thread.settings.revision,
+                        settings_revision: view
+                            .thread
+                            .settings
+                            .as_ref()
+                            .ok_or(Error::StorageUnavailable)?
+                            .revision,
+                        room: view.thread.room,
                         paused: bot.paused,
                         team_paused: team.paused,
                         waiting_messages: view.waiting_messages,
@@ -148,6 +403,10 @@ impl Gateway {
                         joined: view.joined,
                         participants: convert(view.participants)?,
                         origin: convert(view.origin)?,
+                        context_usage: view
+                            .context_usage
+                            .filter(|&(_, size)| size > 0)
+                            .map(|(used, size)| koru_ai_wire::ReportedContextUsage { used, size }),
                     },
                 }
             }
@@ -179,6 +438,7 @@ impl Gateway {
             wire::Command::Send {
                 id,
                 bot,
+                mentions,
                 thread,
                 body,
                 in_reply_to,
@@ -188,6 +448,7 @@ impl Gateway {
                 let result: Receipt<messages::Accepted> = convert(execute(Command::Send {
                     envelope: messages::Envelope {
                         id,
+                        mentions: mentions.into_iter().map(|bot| bot.as_uuid()).collect(),
                         to: bot.as_uuid(),
                         thread: Some(thread.as_uuid()),
                         body,
@@ -230,6 +491,7 @@ impl Gateway {
                     })?)?;
                 wire::Response::Observed {
                     boot: page.boot,
+                    assign_summary_rev: page.assign_summary_rev,
                     cursor: page.cursor,
                     gap: page.gap,
                     entries: convert(page.entries)?,
@@ -255,7 +517,11 @@ impl Gateway {
                 let target = koru_ai_provider_agent::agent_kind_of(&model.provider)
                     .ok_or(Error::InvalidRequest)?
                     .kind;
-                if target != held.configuration.provider {
+                if target != held.configuration.provider
+                    || handoff
+                        .as_ref()
+                        .is_some_and(|choice| choice.account.is_some())
+                {
                     let handoff = handoff.ok_or(Error::InvalidRequest)?;
                     return self.hand_off(
                         owner,
@@ -263,6 +529,7 @@ impl Gateway {
                         HandoffAsk {
                             id,
                             current: &current,
+                            held: &held.configuration,
                             thread: thread.as_uuid(),
                             revision,
                             model,
@@ -378,7 +645,7 @@ impl Gateway {
                 let bot = self.bot_view(
                     owner,
                     convert(read(Query::Bot {
-                        bot: view.thread.bot,
+                        bot: view.thread.bot.ok_or(Error::NotAllowed)?,
                     })?)?,
                 )?;
                 // The Bot's own workspace, where its Role and Memory live.
@@ -480,6 +747,7 @@ impl Gateway {
 struct HandoffAsk<'a> {
     id: Uuid,
     current: &'a person::Bot,
+    held: &'a koru_bots_engine::configuration::Configuration,
     thread: Uuid,
     revision: u64,
     model: koru_ai_core::ModelSelection,
@@ -502,26 +770,34 @@ impl Gateway {
         let HandoffAsk {
             id,
             current,
+            held,
             thread,
             revision,
             model,
             handoff: choice,
         } = ask;
         let bot = current.id;
-        // Mode and Fast belong to an agent: the new one starts on the
-        // Bot's own when the Bot is on it, else on its defaults.
+        // Mode and Fast belong to an agent: a same-provider account switch
+        // keeps the conversation's own; another agent starts on the Bot's
+        // own when returning to the Bot's agent, else on its defaults.
+        let same_provider = koru_ai_provider_agent::agent_kind_of(&model.provider)
+            .is_some_and(|kind| kind.kind == held.provider);
         let on_bots_agent = koru_ai_provider_agent::agent_kind_of(&model.provider)
             .is_some_and(|kind| kind.kind == current.definition.configuration.provider);
-        let own = &current.definition.configuration.selection;
+        let source = if same_provider {
+            Some(&held.selection)
+        } else if on_bots_agent {
+            Some(&current.definition.configuration.selection)
+        } else {
+            None
+        };
         let configuration = configured(
             &BotCreationConfig {
                 name: current.definition.name.clone(),
                 avatar: current.definition.avatar,
                 model,
-                mode: on_bots_agent
-                    .then(|| own.mode.as_ref().map(|mode| mode.as_str().to_owned()))
-                    .flatten(),
-                fast: on_bots_agent.then_some(own.fast).flatten(),
+                mode: source.and_then(|sel| sel.mode.as_ref().map(|mode| mode.as_str().to_owned())),
+                fast: source.and_then(|sel| sel.fast),
             },
             None,
         )?;
@@ -535,8 +811,40 @@ impl Gateway {
         let answered = lines
             .iter()
             .any(|line| matches!(line.sender, handoff::Sender::Bot { .. }));
-        // A paused Bot runs no turn: no note can be written.
-        if answered && !choice.skip_note && !state.stuck && !state.paused && state.note.is_none() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        // An outgoing account that is already out of quota or needs sign-in
+        // cannot write a handoff note; skip straight to exporting the
+        // conversation transcript and switching.
+        let outgoing_unusable = {
+            let kind = held.provider.as_str();
+            if koru_agent_accounts::supported(kind) {
+                let accounts = koru_agent_accounts::Accounts::in_root(&self.root);
+                let bot_id = bot.hyphenated().to_string();
+                let registry = accounts.read();
+                let holder = Some(koru_agent_accounts::Holder::Bot(&bot_id));
+                let current_account = registry.chosen(kind, holder);
+                registry.launch_account_for(kind, holder).is_err()
+                    || koru_agent_accounts::live_usage::is_exhausted(
+                        accounts.sessions_dir(),
+                        kind,
+                        current_account,
+                        now_ms,
+                    )
+            } else {
+                false
+            }
+        };
+        // A paused Bot runs no turn, and an exhausted or signed-out account
+        // cannot write a note: export the transcript and switch directly.
+        if answered
+            && !choice.skip_note
+            && !state.stuck
+            && !state.paused
+            && !outgoing_unusable
+            && state.note.is_none()
+        {
             execute(Command::Change {
                 id: Uuid::new_v5(&id, b"handoff-note"),
                 action: Change::HandoffNote {
@@ -572,9 +880,7 @@ impl Gateway {
             note: note.as_deref(),
             lines: &lines,
             tools: &tools,
-            now_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as i64),
+            now_ms,
         };
         // By its full path: the chat opens it, and the agent reads it, from
         // wherever they are.
@@ -590,6 +896,31 @@ impl Gateway {
                     .display()
                     .to_string()
             });
+        // Pin the Bot's new account atomically right before SwitchAgent runs
+        // (after any HandoffNote turn on the previous account has completed),
+        // so any interrupted stuck turn immediately re-admits on the new
+        // account rather than racing with the UI.
+        if let Some(account) = choice.account.as_ref() {
+            let target_id = match account {
+                wire::HandoffAccount::SystemDefault => None,
+                wire::HandoffAccount::Account { id } => Some(id.as_str()),
+            };
+            let accounts = koru_agent_accounts::Accounts::in_root(&self.root);
+            let bot_id = bot.hyphenated().to_string();
+            let kind = configuration.provider.as_str();
+            if koru_agent_accounts::supported(kind)
+                && let Err(error) =
+                    accounts.pin(kind, koru_agent_accounts::Holder::Bot(&bot_id), target_id)
+            {
+                tracing::warn!(
+                    target: "koru::accounts",
+                    %error,
+                    kind,
+                    "handoff account pin failed"
+                );
+            }
+        }
+        let account_switch = same_provider && choice.account.is_some();
         let result: Receipt<koru_bots_engine::configuration::ConversationSettings> =
             convert(execute(Command::Change {
                 id: Uuid::new_v5(&id, b"handoff-switch"),
@@ -603,6 +934,7 @@ impl Gateway {
                     to: choice.to,
                     handoff: path,
                     note: note.is_some(),
+                    account_switch,
                 },
             })?)?;
         Ok(wire::Response::Settings {

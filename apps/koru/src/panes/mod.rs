@@ -128,6 +128,8 @@ pub enum Outcome {
     /// container asks for a name and sends the typed create verb — the pane
     /// holds no project truth (ADR-264).
     NewAgentProject,
+    /// A Code project row's trailing `+`: create a new Git worktree in that project.
+    NewWorktree(ProjectId),
     /// A chat row in the **Chats** navigator was chosen. The container
     /// focuses the tab already showing that chat, or opens one on it
     /// (`open_ai_chat_tab_for`).
@@ -163,6 +165,18 @@ pub enum Outcome {
     /// boundary [`Outcome::NodeMenu`] keeps.
     AgentTreeMenu {
         project: Option<ProjectId>,
+        at: (f32, f32),
+    },
+    /// A press on a Koru Code worktree row: open its agent chat (or start it).
+    OpenWorktree {
+        project: ProjectId,
+        path: String,
+    },
+    /// A right-click on a Koru Code worktree row: Start agent, Open terminal,
+    /// Remove worktree….
+    WorktreeMenu {
+        project: ProjectId,
+        path: String,
         at: (f32, f32),
     },
     /// A right-click on a **session** row in the Agents navigator. The
@@ -244,6 +258,13 @@ pub enum Outcome {
         workspace: WorkspaceId,
         at: (f32, f32),
     },
+    /// A right-click on the rail's profile tile or a Profile row in the
+    /// switcher popover. The container builds and owns the menu, matching
+    /// [`WorkspaceMenu`](Self::WorkspaceMenu).
+    ProfileMenu {
+        profile: koru_core::ProfileId,
+        at: (f32, f32),
+    },
     /// A Documents row's `+` (the review's note, Notion's *Add a page inside*):
     /// the container asks for a name and has the shell make a document as
     /// this row's last child.
@@ -302,6 +323,9 @@ pub enum Outcome {
     LibraryNew {
         at: (f32, f32),
     },
+    /// The Library's heading — the workspace's name — was pressed: show Home,
+    /// the cards of the workspace's top level.
+    LibraryHome,
     /// A row of the context column's **Tasks** section: go to that task's row
     /// in the document the column is about.
     ///

@@ -11,6 +11,7 @@ mod debug;
 mod enex;
 mod enml;
 mod entities;
+mod icon;
 mod resources;
 mod stage;
 
@@ -283,11 +284,6 @@ impl PreparedImport for PreparedEvernote {
                 &mut warnings,
             )?;
         }
-        progress.update(
-            ImportStage::BuildingBundle,
-            self.sources.len(),
-            Some(self.sources.len()),
-        );
         Ok(ImportProduct::Documents(ImportedContent {
             documents,
             warnings,
@@ -329,13 +325,21 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
     // thousand behind. Only the envelope can refuse the source. A note that
     // cannot be imported is decided below, where it is left out on its own.
     let mut input = input;
-    let security_pass =
-        parse_enex_content(&mut input, &plan.path, &NoExternalEntityFetcher, |_, _| {
+    let total_notes = plan.notes.len();
+    let security_pass = parse_enex_content(
+        &mut input,
+        &plan.path,
+        &NoExternalEntityFetcher,
+        |note, _| {
+            if let Some(progress) = progress {
+                progress.update(ImportStage::Inspecting, note.ordinal, Some(total_notes));
+            }
             if progress.is_some_and(ImportProgress::cancelled) {
                 return Err(ImportError::cancelled());
             }
             Ok(())
-        })?;
+        },
+    )?;
 
     if plan.outcome == SourceOutcome::SecurityRejected
         || security_pass.outcome == SourceOutcome::SecurityRejected
@@ -346,6 +350,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 && warning.code == Some(koru_import::ImportWarningCode::EnexSecurityRejected)
         }) {
             warnings.push(koru_import::ImportWarning {
+                subject: None,
                 source: plan.path.clone(),
                 code: Some(koru_import::ImportWarningCode::EnexSecurityRejected),
                 arguments: Vec::new(),
@@ -367,6 +372,8 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
         ImportError::new(format!("could not rewind {}: {error}", plan.path.display()))
     })?;
 
+    let notes_by_ordinal: std::collections::HashMap<usize, &PlannedNote> =
+        plan.notes.iter().map(|note| (note.ordinal, note)).collect();
     let parsed = parse_enex_content(
         &mut input,
         &plan.path,
@@ -382,22 +389,25 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
             if progress.is_some_and(ImportProgress::cancelled) {
                 return Err(ImportError::cancelled());
             }
-            let Some(note) = plan
-                .notes
-                .iter()
-                .find(|note| note.ordinal == parsed_note.ordinal)
-            else {
+            let Some(&note) = notes_by_ordinal.get(&parsed_note.ordinal) else {
                 return Ok(());
             };
             debug::note(note.ordinal);
-            let (note_resources, resource_warnings, invalid_resource) =
+            let (mut note_resources, mut resource_warnings, invalid_resource) =
                 resolved_resources(parsed_note, &resource_data, &plan.path);
             if invalid_resource {
-                for warning in resource_warnings {
+                for mut warning in resource_warnings {
+                    warning.subject = Some(note.title.clone());
                     stage.push_warning(warning);
                 }
                 return Ok(());
             }
+            icons_to_pictures(
+                &mut note_resources,
+                stage.spools_mut(),
+                &plan.path,
+                &mut resource_warnings,
+            )?;
             match convert_note_with_resources(
                 workspace,
                 note.id,
@@ -406,6 +416,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 content,
                 &plan.path,
                 &note_resources,
+                Some(&*stage.spools_mut()),
                 Some(LinkContext {
                     file_index: plan.file_index,
                     guids,
@@ -474,10 +485,28 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                             binding.filename,
                         );
                     }
-                    for warning in resource_warnings {
-                        stage.push_warning(warning);
+                    for picture in converted.inline_pictures {
+                        let spool = stage.spools_mut().store(&picture.bytes).map_err(|error| {
+                            ImportError::io(
+                                format_args!(
+                                    "could not spool a picture from {}",
+                                    plan.path.display()
+                                ),
+                                &error,
+                            )
+                        })?;
+                        stage.bind_resource(
+                            picture.document,
+                            picture.node,
+                            spool,
+                            picture.mime.to_owned(),
+                            Some(picture.filename),
+                        );
                     }
-                    for warning in converted.warnings {
+                    // Each one names its note, so the report of what failed
+                    // can list reasons under the title a person knows it by.
+                    for mut warning in resource_warnings.into_iter().chain(converted.warnings) {
+                        warning.subject = Some(note.title.clone());
                         stage.push_warning(warning);
                     }
                 }
@@ -487,9 +516,12 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 Err(error) => {
                     debug::warning(koru_import::ImportWarningCode::EvernoteNoteOmitted);
                     stage.push_warning(koru_import::ImportWarning {
+                        subject: Some(note.title.clone()),
                         source: plan.path.clone(),
                         code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
-                        arguments: vec![(note.ordinal + 1).to_string(), note.title.clone()],
+                        // The note's position in the file is in `message`
+                        // for the log; nobody can look a note up by it.
+                        arguments: vec![error.reason()],
                         message: format!(
                             "note {} was left out: {}",
                             note.ordinal + 1,
@@ -511,6 +543,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
                 && warning.code == Some(koru_import::ImportWarningCode::EnexSecurityRejected)
         }) {
             warnings.push(koru_import::ImportWarning {
+                subject: None,
                 source: plan.path.clone(),
                 code: Some(koru_import::ImportWarningCode::EnexSecurityRejected),
                 arguments: Vec::new(),
@@ -556,6 +589,7 @@ fn push_warning_once(
         return;
     }
     warnings.push(koru_import::ImportWarning {
+        subject: None,
         source: source.to_path_buf(),
         code: Some(code),
         arguments,
@@ -616,33 +650,61 @@ fn resolved_resources(
             } else {
                 metadata.mime.clone()
             };
-            if let Some(detected) = decoded.and_then(|decoded| decoded.detected_mime)
+            // An office document, an e-book and many other files are zip
+            // archives inside. Finding a zip there is the declared type
+            // being right, and the declared type is the one worth keeping.
+            let detected = decoded
+                .and_then(|decoded| decoded.detected_mime)
+                .filter(|detected| {
+                    !(*detected == "application/zip" && is_zip_container(&declared_mime))
+                });
+            // An icon file declared as a picture is made a picture below, so
+            // there is nothing lost to report here.
+            let icon = detected == Some(icon::MIME) && is_image(&declared_mime);
+            if let Some(detected) = detected
+                && !icon
                 && !declared_mime.eq_ignore_ascii_case(detected)
             {
                 warnings.push(resource_warning(
                     source,
                     koru_import::ImportWarningCode::EvernoteMimeMismatch,
-                    "Evernote resource MIME did not match its data",
+                    &format!(
+                        "a resource declared {} holds {detected}",
+                        resources::log_token(&declared_mime)
+                    ),
                 ));
-            } else if decoded.is_some_and(|decoded| decoded.detected_mime.is_none())
-                && mime_has_signature(&declared_mime)
+            } else if detected.is_none() && decoded.is_some() && mime_has_signature(&declared_mime)
             {
                 warnings.push(resource_warning(
                     source,
                     koru_import::ImportWarningCode::EvernoteMimeMismatch,
-                    "Evernote resource data did not match its declared MIME",
+                    &format!(
+                        "a resource declared {} was not recognized as one: {}",
+                        resources::log_token(&declared_mime),
+                        decoded
+                            .and_then(|decoded| decoded.starts.as_deref())
+                            .unwrap_or("unread")
+                    ),
                 ));
             }
-            let mime = decoded
-                .and_then(|decoded| decoded.detected_mime)
-                .map_or(declared_mime, str::to_owned);
+            let mime = detected.map_or(declared_mime, str::to_owned);
             if let Some(extension_mime) = mime_from_filename(filename.as_deref())
+                && !icon
                 && !mime.eq_ignore_ascii_case(extension_mime)
             {
                 warnings.push(resource_warning(
                     source,
                     koru_import::ImportWarningCode::EvernoteMimeMismatch,
-                    "Evernote resource MIME did not match its filename",
+                    &format!(
+                        "a resource stored as {} is named .{}",
+                        resources::log_token(&mime),
+                        resources::log_token(
+                            filename
+                                .as_deref()
+                                .and_then(|name| name.rsplit_once('.'))
+                                .map_or("", |(_, extension)| extension)
+                        )
+                    ),
                 ));
             }
             NoteResource {
@@ -664,12 +726,98 @@ fn resolved_resources(
     (resources, warnings, invalid)
 }
 
+/// Make each icon file a PNG picture, so it shows in its note as it did in
+/// the note it came from. The export calls these pictures, and nothing draws
+/// an icon file stored as one. One that cannot be converted is kept as a
+/// file beside the note, named as what it is, and the log says why.
+fn icons_to_pictures(
+    resources: &mut [NoteResource],
+    spools: &mut resources::SpoolSet,
+    source: &Path,
+    warnings: &mut Vec<koru_import::ImportWarning>,
+) -> Result<(), ImportError> {
+    for resource in resources
+        .iter_mut()
+        .filter(|resource| resource.mime == icon::MIME)
+    {
+        let Some(spool) = resource.spool else {
+            continue;
+        };
+        let converted = spools
+            .read_within(spool, icon::MAX_BYTES)
+            .map_err(|_| "an icon too large to convert".to_owned())
+            .and_then(|bytes| icon::to_png(&bytes));
+        match converted {
+            Ok(png) => {
+                let stored = spools.store(&png).map_err(|error| {
+                    ImportError::io(
+                        format_args!("could not spool a picture from {}", source.display()),
+                        &error,
+                    )
+                })?;
+                resource.spool = Some(stored);
+                resource.mime = "image/png".to_owned();
+                resource.filename = resource
+                    .filename
+                    .take()
+                    .map(|name| with_extension(&name, "png"));
+            }
+            Err(why) => {
+                resource.attachment = true;
+                resource.filename = resource
+                    .filename
+                    .take()
+                    .map(|name| with_extension(&name, "ico"));
+                warnings.push(resource_warning(
+                    source,
+                    koru_import::ImportWarningCode::EvernoteMimeMismatch,
+                    &format!("an icon was kept as a file and not shown as a picture: {why}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `name` with its extension replaced, or added when it has none.
+fn with_extension(name: &str, extension: &str) -> String {
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    };
+    format!("{stem}.{extension}")
+}
+
+fn is_image(mime: &str) -> bool {
+    mime.get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+}
+
+/// A declared type whose files are zip archives inside.
+fn is_zip_container(mime: &str) -> bool {
+    let mime = mime.to_ascii_lowercase();
+    mime.ends_with("+zip")
+        || [
+            "application/vnd.openxmlformats-officedocument.",
+            "application/vnd.oasis.opendocument.",
+            "application/vnd.apple.",
+            "application/vnd.ms-",
+        ]
+        .iter()
+        .any(|family| mime.starts_with(family))
+        || matches!(
+            mime.as_str(),
+            "application/java-archive" | "application/vnd.android.package-archive"
+        )
+}
+
 fn resource_warning(
     source: &Path,
     code: koru_import::ImportWarningCode,
     message: &str,
 ) -> koru_import::ImportWarning {
     koru_import::ImportWarning {
+        subject: None,
         source: source.to_path_buf(),
         code: Some(code),
         arguments: Vec::new(),
@@ -710,6 +858,7 @@ fn mime_from_filename(filename: Option<&str>) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "gif" => Some("image/gif"),
         "webp" => Some("image/webp"),
+        "ico" => Some(icon::MIME),
         "pdf" => Some("application/pdf"),
         "txt" => Some("text/plain"),
         "html" | "htm" => Some("text/html"),
@@ -773,6 +922,7 @@ fn commit_title_source(
             })
         {
             warnings.push(koru_import::ImportWarning {
+                subject: None,
                 source: plan.path.clone(),
                 code: Some(koru_import::ImportWarningCode::EnexSecurityRejected),
                 arguments: Vec::new(),

@@ -40,6 +40,10 @@ use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, ViewMode};
 use koru_draw::{ImageCache, icons};
 
+mod search;
+use search::draw_search_highlights;
+pub use search::draw_search_range;
+
 /// Every callout box with a row in `visible`: one tinted panel per container,
 /// from its first row through its last — a box that begins above the window
 /// still paints from its top, which the clip takes care of — and the icon
@@ -378,7 +382,7 @@ pub fn draw_document(
         }
         // The page-settings `…`, in the title's own lane. On hover like the
         // grip: a mark sitting permanently beside the name reads as part of it.
-        if row.is_title && (on_row || hover == Some(Hover::TitleMenu)) {
+        if row.is_title && !row.chips_below && (on_row || hover == Some(Hover::TitleMenu)) {
             let (slot, _) = rowlayout::gutter_affordances(row, oy);
             let hovered = hover == Some(Hover::TitleMenu);
             if hovered {
@@ -422,7 +426,38 @@ pub fn draw_document(
 
         // Text selection is suppressed on block-selected rows — the gray chip
         // is the selection; purple range on top of it is a second mode.
-        if focused && active && !row.selected {
+        let cross_sel = outline.text_selection_span();
+        if active
+            && let Some((_, (end_i, _))) = cross_sel
+            && let Some(range) = outline.row_text_selection(i)
+        {
+            if !range.is_empty() {
+                let sel =
+                    Selection::from_byte_index(&row.layout, range.start, Affinity::Downstream)
+                        .extend(Cursor::from_byte_index(
+                            &row.layout,
+                            range.end,
+                            Affinity::Upstream,
+                        ));
+                sel.geometry_with(&row.layout, |bb, _| {
+                    let r = Rect::new(
+                        bb.x0 + ox as f64,
+                        bb.y0 + oy as f64,
+                        bb.x1 + ox as f64,
+                        bb.y1 + oy as f64,
+                    );
+                    scene.fill(Fill::NonZero, root, theme::selection_color(), None, &r);
+                });
+            } else if i < end_i && row.text.is_empty() {
+                let r = Rect::new(
+                    ox as f64,
+                    oy as f64,
+                    (ox + 6.0) as f64,
+                    (oy + row.height) as f64,
+                );
+                scene.fill(Fill::NonZero, root, theme::selection_color(), None, &r);
+            }
+        } else if focused && active && !row.selected {
             row.selection.geometry_with(&row.layout, |bb, _| {
                 let r = Rect::new(
                     bb.x0 + ox as f64,
@@ -592,6 +627,7 @@ pub fn draw_document(
             && !row.ime_caret_hidden
             && selected_pill.is_none()
             && !row.selected
+            && cross_sel.is_none()
             && row.selection.is_collapsed()
         {
             let bb = rowlayout::caret_geometry(row, &engine.pills, theme::caret_w());
@@ -833,6 +869,7 @@ pub(crate) fn reminder_flow_anchor(
             });
     let x = crate::chips::chip_boxes(row, engine, tags, lists)
         .last()
+        .filter(|_| !row.chips_below)
         .map_or(row.text_x() + offset + advance + GAP, |chip| {
             chip.rect.x + chip.rect.w + GAP
         })
@@ -1604,7 +1641,7 @@ pub fn draw_row_content(
     // code sits beneath highlights so a span can be both.
     draw_inline_code(scene, root, row, ox, oy);
     draw_highlights(scene, root, row, ox, oy);
-    draw_search_highlights(scene, root, row, ox, oy, search_highlights);
+    draw_search_highlights(scene, root, row, pills, ox, oy, search_highlights);
 
     for line in row.layout.lines() {
         for item in line.items() {
@@ -1679,25 +1716,6 @@ pub fn draw_highlights(scene: &mut Scene, root: Affine, row: &Paragraph, ox: f32
     }
 }
 
-/// Paint every local-search range for one prose/source row. Geometry comes
-/// from Parley, so wrapped matches remain one logical result with one rect per
-/// visual line.
-fn draw_search_highlights(
-    scene: &mut Scene,
-    root: Affine,
-    row: &Paragraph,
-    ox: f32,
-    oy: f32,
-    highlights: &[SearchHighlight],
-) {
-    for highlight in highlights
-        .iter()
-        .filter(|highlight| highlight.node == row.id && highlight.table_cell.is_none())
-    {
-        draw_search_range(scene, root, &row.layout, highlight, ox, oy);
-    }
-}
-
 /// Paint the squiggle under every misspelled word of one prose row.
 ///
 /// Geometry comes from `Selection` exactly as the highlight bands' does, so a
@@ -1753,51 +1771,6 @@ pub fn draw_spelling_range(
             ox + bb.x1 as f32,
             top,
         );
-    });
-}
-
-/// Shared by prose and rendered table cells.
-pub fn draw_search_range(
-    scene: &mut Scene,
-    root: Affine,
-    layout: &parley::Layout<theme::Brush>,
-    highlight: &SearchHighlight,
-    ox: f32,
-    oy: f32,
-) {
-    if highlight.range.start >= highlight.range.end {
-        return;
-    }
-    let selection =
-        Selection::from_byte_index(layout, highlight.range.start, Affinity::Downstream).extend(
-            Cursor::from_byte_index(layout, highlight.range.end, Affinity::Upstream),
-        );
-    let base = theme::selection_color();
-    let colour = if highlight.active {
-        let [r, g, b, a] = base.components;
-        Color::new([r * 0.8, g * 0.8, b * 0.8, a])
-    } else {
-        base
-    };
-    let grow = highlight
-        .activated
-        .map(|started| {
-            let progress = (std::time::Instant::now()
-                .saturating_duration_since(started)
-                .as_secs_f32()
-                / 0.14)
-                .clamp(0.0, 1.0);
-            2.0 * (std::f32::consts::PI * progress).sin().max(0.0)
-        })
-        .unwrap_or(0.0);
-    selection.geometry_with(layout, |bb, _| {
-        let rect = Rect::new(
-            bb.x0 + ox as f64 - grow as f64,
-            bb.y0 + oy as f64 - grow as f64,
-            bb.x1 + ox as f64 + grow as f64,
-            bb.y1 + oy as f64 + grow as f64,
-        );
-        scene.fill(Fill::NonZero, root, colour, None, &rect);
     });
 }
 
@@ -2081,6 +2054,21 @@ pub fn frame(
         lists,
         reminder_chips,
     );
+    if let Some((row, id)) = view.selected_pill
+        && let Some(split) = crate::assignments::split(body, view, row, id)
+    {
+        let part = if view.artifact_selected {
+            split.artifact
+        } else {
+            split.bot
+        };
+        koru_draw::scene::fill(
+            scene,
+            content_root,
+            koru_draw::theme::p().accent,
+            &koru_draw::scene::rect(part.x - view.content_x, part.y + part.h - 1., part.w, 1.),
+        );
+    }
     draw_drag_feedback(scene, content_root, body, view);
     // Images still loading, in the room the rows were positioned around.
     crate::pending_image::draw(
@@ -2451,12 +2439,15 @@ impl LinkCardAction {
     }
 }
 
-/// Where a link card is, and its copy and action buttons in it.
+/// Where a link card is, and its copy and action buttons in it — and, on a
+/// card for a local folder, the shell button right of the action (Steven,
+/// 2026-12-18: "a shell icon right from the open external").
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct LinkCardGeom {
     pub rect: koru_draw::geometry::Rect,
     pub copy: koru_draw::geometry::Rect,
     pub action: koru_draw::geometry::Rect,
+    pub shell: Option<koru_draw::geometry::Rect>,
 }
 
 /// What on a link card is under a point.
@@ -2466,25 +2457,41 @@ pub enum LinkCardHit {
     Body,
     Copy,
     Action,
+    /// The shell button of a card for a local folder.
+    Shell,
+}
+
+/// The width of a card's `buttons` buttons and the gaps between them.
+fn link_card_buttons_w(buttons: usize) -> f32 {
+    LINK_CHIP_BTN * buttons as f32 + LINK_CHIP_GAP * buttons.saturating_sub(1) as f32
 }
 
 impl LinkCardGeom {
     /// The two buttons at the right end of a card at `rect`.
     pub fn in_rect(rect: koru_draw::geometry::Rect) -> Self {
+        Self::in_rect_with(rect, false)
+    }
+
+    /// The buttons at the right end of a card at `rect`: copy and the
+    /// action, then the shell button when `shell`.
+    pub fn in_rect_with(rect: koru_draw::geometry::Rect, shell: bool) -> Self {
+        let buttons = if shell { 3 } else { 2 };
         let btn_y = rect.y + (rect.h - LINK_CHIP_BTN) * 0.5;
-        let copy = koru_draw::geometry::Rect::new(
-            rect.x + rect.w - LINK_CHIP_PAD - LINK_CHIP_BTN * 2.0 - LINK_CHIP_GAP,
-            btn_y,
-            LINK_CHIP_BTN,
-            LINK_CHIP_BTN,
-        );
-        let action = koru_draw::geometry::Rect::new(
-            copy.x + LINK_CHIP_BTN + LINK_CHIP_GAP,
-            btn_y,
-            LINK_CHIP_BTN,
-            LINK_CHIP_BTN,
-        );
-        Self { rect, copy, action }
+        let button = |index: usize, first: f32| {
+            koru_draw::geometry::Rect::new(
+                first + (LINK_CHIP_BTN + LINK_CHIP_GAP) * index as f32,
+                btn_y,
+                LINK_CHIP_BTN,
+                LINK_CHIP_BTN,
+            )
+        };
+        let first = rect.x + rect.w - LINK_CHIP_PAD - link_card_buttons_w(buttons);
+        Self {
+            rect,
+            copy: button(0, first),
+            action: button(1, first),
+            shell: shell.then(|| button(2, first)),
+        }
     }
 
     pub fn hit(&self, x: f32, y: f32) -> LinkCardHit {
@@ -2492,6 +2499,8 @@ impl LinkCardGeom {
             LinkCardHit::Copy
         } else if self.action.contains(x, y) {
             LinkCardHit::Action
+        } else if self.shell.is_some_and(|shell| shell.contains(x, y)) {
+            LinkCardHit::Shell
         } else if self.rect.contains(x, y) {
             LinkCardHit::Body
         } else {
@@ -2529,7 +2538,18 @@ pub fn link_card_label(
     text: &str,
     bounds_w: f32,
 ) -> parley::Layout<theme::Brush> {
-    let buttons_w = LINK_CHIP_BTN * 2.0 + LINK_CHIP_GAP;
+    link_card_label_with(engine, text, bounds_w, false)
+}
+
+/// [`link_card_label`] beside the buttons of a card that has the shell
+/// button when `shell`.
+pub fn link_card_label_with(
+    engine: &mut TextEngine,
+    text: &str,
+    bounds_w: f32,
+    shell: bool,
+) -> parley::Layout<theme::Brush> {
+    let buttons_w = link_card_buttons_w(if shell { 3 } else { 2 });
     let max_w = (bounds_w - 24.0 - buttons_w - LINK_CHIP_PAD).max(80.0);
     engine.simple_layout_wrapped(&elide_link_label(text), theme::role::hint(), max_w)
 }
@@ -2542,10 +2562,21 @@ pub fn link_card_geom(
     anchor: koru_draw::geometry::Rect,
     bounds: koru_draw::geometry::Rect,
 ) -> LinkCardGeom {
-    let buttons_w = LINK_CHIP_BTN * 2.0 + LINK_CHIP_GAP;
+    link_card_geom_with(label_w, label_h, anchor, bounds, false)
+}
+
+/// [`link_card_geom`] for a card that has the shell button when `shell`.
+pub fn link_card_geom_with(
+    label_w: f32,
+    label_h: f32,
+    anchor: koru_draw::geometry::Rect,
+    bounds: koru_draw::geometry::Rect,
+    shell: bool,
+) -> LinkCardGeom {
+    let buttons_w = link_card_buttons_w(if shell { 3 } else { 2 });
     let w = (label_w + buttons_w + LINK_CHIP_PAD * 3.0).max(120.0);
     let h = label_h.max(LINK_CHIP_BTN) + LINK_CHIP_PAD * 2.0;
-    LinkCardGeom::in_rect(hover_card_rect(w, h, anchor, bounds))
+    LinkCardGeom::in_rect_with(hover_card_rect(w, h, anchor, bounds), shell)
 }
 
 /// **Where a card that hangs off a pill goes**: centred under it, inside
@@ -2772,10 +2803,16 @@ pub fn draw_link_card(
         Some(pal.bubble_fg),
     );
 
+    let shell = card
+        .shell
+        .map(|rect| (rect, icons::TERMINAL, hit == LinkCardHit::Shell));
     for (rect, glyph, active) in [
         (card.copy, icons::COPY, hit == LinkCardHit::Copy),
         (card.action, action.glyph(), hit == LinkCardHit::Action),
-    ] {
+    ]
+    .into_iter()
+    .chain(shell)
+    {
         if active {
             fill(
                 scene,

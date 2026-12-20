@@ -12,6 +12,7 @@ mod directory_mutations;
 mod directory_navigation;
 mod directory_removal;
 mod document_purge;
+mod file_locality;
 mod file_paste;
 mod image_file;
 mod inspector_window;
@@ -19,6 +20,7 @@ mod key_release;
 mod modifiers;
 mod native_input;
 mod native_navigation;
+pub(crate) mod partial_render;
 mod profile_creation;
 mod profile_delivery;
 mod profile_removal;
@@ -50,11 +52,11 @@ use koru_dictation::{Dictation, Interruption};
 
 use crate::cli;
 use crate::profile_runtime::{
-    ProfilePersistence, ProfileRuntime, StoreBlobSink, StoreBlobSource, StoreCatalogRefresh,
+    ProfilePersistence, ProfileRuntime, StoreBlobSource, StoreCatalogRefresh,
 };
 use crate::settings::{
-    PreIdentityPreferences, PreIdentitySettings, Settings, Written, restorable_position,
-    usable_window_position,
+    PreIdentityPreferences, PreIdentitySettings, Settings, Written, fit_window_size_to_monitor,
+    recover_window_size, restorable_position, usable_window_position, usable_window_size,
 };
 
 use crate::startup;
@@ -74,6 +76,10 @@ use koru_window::{
     WindowRequest, desktop_preferences, frame, framestats, hairline, resize, snap, system_theme,
 };
 use koru_workspace::Workspace;
+use koru_workspace::file_import::{
+    KnownFile, StoreBlobSink, known_file_for_import, known_workspace_files, snapshot_file_locator,
+    store_is_busy, store_with_patience,
+};
 use koru_workspace::session;
 #[cfg(test)]
 use modifiers::reconcile_physical_modifiers;
@@ -91,6 +97,16 @@ fn window_theme_for_pref() -> Option<Theme> {
         theme::ThemePreference::System => None,
         theme::ThemePreference::Light => Some(Theme::Light),
         theme::ThemePreference::Dark => Some(Theme::Dark),
+    }
+}
+
+fn pane_min_logical_size<V: View>(view: &V) -> (f32, f32) {
+    if view.is_global_search() {
+        (620.0, desktop_preferences::GLOBAL_SEARCH_MIN_HEIGHT as f32)
+    } else if let Some((_, min)) = view.preferred_window_size() {
+        min
+    } else {
+        crate::settings::MIN_WINDOW_SIZE
     }
 }
 
@@ -321,6 +337,7 @@ fn apply_settings(settings: &Settings) {
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
     theme::set_app_text_size(settings.app_text_size);
+    apply_logo_colors(settings.logo_color_light, settings.logo_color_dark);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -361,6 +378,12 @@ fn wheel_scaled(
     }
 }
 
+/// The Koru logo tone for each theme, `None` showing the colorful mark.
+fn apply_logo_colors(light: Option<u32>, dark: Option<u32>) {
+    theme::set_logo_color(false, light);
+    theme::set_logo_color(true, dark);
+}
+
 /// The window's base color for each theme, `None` following the theme.
 ///
 /// Split out of [`apply_settings`] so a test can prove it without moving
@@ -393,6 +416,7 @@ fn apply_pre_identity_preferences(settings: &PreIdentityPreferences) {
     theme::set_font_setting(theme::FontSlot::Chat, settings.chat_font.clone());
     theme::set_doc_text_size(settings.doc_text_size);
     theme::set_app_text_size(settings.app_text_size);
+    apply_logo_colors(settings.logo_color_light, settings.logo_color_dark);
     apply_base_colors(settings.base_color_light, settings.base_color_dark);
     apply_accent_colors(settings.accent_color_light, settings.accent_color_dark);
     theme::set_density(settings.density);
@@ -422,17 +446,11 @@ fn theme_debug_startup() {
 
 /// The shared product mark used by the taskbar, dock, and window switcher.
 ///
-/// The PNG is embedded so installed builds do not depend on the repository's
-/// `assets/` directory being present beside the executable. Tinted for the
-/// channel so a nightly window in the taskbar looks nightly — the same recipe
-/// the embedded `.ico` went through in `scripts/icons/set-logo.py`.
+/// Follows the active theme's Appearance logo tone: untinted colorful when
+/// `None`, or monochrome-tinted using the mark's alpha channel when chosen.
 fn app_icon() -> Option<Icon> {
-    let rgba = image::load_from_memory(include_bytes!("../../../assets/logo.png"))
-        .ok()?
-        .to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let mut pixels = rgba.into_raw();
-    koru_channel::tint::apply(&mut pixels, koru_channel::tint::tint());
+    let tone = theme::logo_color(theme::is_dark());
+    let (pixels, width, height) = koru_draw::brand::logo_icon_rgba(128, tone);
     Icon::from_rgba(pixels, width, height).ok()
 }
 
@@ -811,6 +829,10 @@ enum DictationKey {
     /// Stop the recording and keep its words; `spent` when the key was
     /// pressed in the window that records and goes no further.
     Stop { spent: bool },
+    /// Cancel the recording and discard its words (Escape during a recording);
+    /// `spent` when pressed in the window that records so Escape cannot arm
+    /// stopping a running chat reply.
+    Cancel { spent: bool },
     /// Throw the dictation away and let the key land — an ordinary local
     /// event, the rule for every dictation that is not a recording.
     Discard,
@@ -819,18 +841,25 @@ enum DictationKey {
 /// **What a key does to a running dictation**, as a value, so the input loop
 /// and its test read one description.
 ///
-/// A recording — a chat composer's dictation, with its own Stop and Cancel
-/// (koru-ai D103) — stops on Escape and on every other key and keeps its
-/// words. In the window that records, the key is spent on the stop: the
-/// composer cannot take a key mid-composition, and Escape must not reach the
-/// chat and arm the stop of a running reply. A modifier pressed on its own is
-/// not typing — it is the start of a chord, the dictation chord included — so
-/// it stops nothing. Every other dictation keeps the settled rule: the key
+/// A recording — a chat composer's dictation (koru-ai D103) — cancels and
+/// discards on Escape, and stops and keeps its words on any other non-modifier
+/// key. In the window that records, the key is spent on the cancel or stop:
+/// the composer cannot take a key mid-composition, and Escape must not reach
+/// the chat and arm the stop of a running reply. A modifier pressed on its own
+/// is not typing — it is the start of a chord, the dictation chord included —
+/// so it stops nothing. Every other dictation keeps the settled rule: the key
 /// discards it and lands.
-fn dictation_key_outcome(live: bool, records: bool, in_pane: bool, modifier: bool) -> DictationKey {
+fn dictation_key_outcome(
+    live: bool,
+    records: bool,
+    in_pane: bool,
+    modifier: bool,
+    escape: bool,
+) -> DictationKey {
     match (live, records) {
         (false, _) => DictationKey::Ignore,
         (true, true) if modifier => DictationKey::Ignore,
+        (true, true) if escape => DictationKey::Cancel { spent: in_pane },
         (true, true) => DictationKey::Stop { spent: in_pane },
         (true, false) => DictationKey::Discard,
     }
@@ -990,6 +1019,9 @@ const PERSIST_EVERY: Duration = Duration::from_secs(1);
 /// this feature schedules anything; `ContentBursts::quiet` is handed the time
 /// this loop already had.
 const BURST_TICK_EVERY: Duration = Duration::from_secs(1);
+/// How often to check Windows z-order occlusion and away-session state so
+/// covered or locked-desktop windows pause GPU rendering.
+const OCCLUSION_CHECK_EVERY: Duration = Duration::from_secs(1);
 /// A stream of `Moved` events is a live native drag. Expensive window-system
 /// queries wait until the stream has gone quiet instead of running per pixel.
 const WINDOW_MOVE_SETTLE: Duration = Duration::from_millis(75);
@@ -1018,13 +1050,12 @@ pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 // literals here and three more in `koru_app_shell::state`; the window menu's
 // zoom row would have been a fourth copy, which is what finally moved them.
 
-/// How often to wake while a view reports itself animating.
-///
-/// Faster than any display refresh on purpose: the loop is unsynced
-/// ([`PRESENT_MODE`]), so this is a *floor* on latency rather than a frame
-/// rate. It applies only to panes that are actually animating, and only until
-/// they stop.
-const ANIMATION_FRAME: Duration = Duration::from_millis(8);
+/// How often to wake and pace frames while a focused view reports itself
+/// animating (60 FPS cap instead of an uncapped back-to-back redraw loop).
+const ANIMATION_FRAME: Duration = Duration::from_millis(16);
+
+/// Slower animation pacing while a visible window is not focused (~15 FPS).
+const UNFOCUSED_ANIMATION_FRAME: Duration = Duration::from_millis(66);
 
 /// How often a hidden Koru process drains agent requests.
 ///
@@ -1297,6 +1328,12 @@ enum ImportMessage {
         name: String,
         image: Arc<koru_ui::media_viewer::ViewerImage>,
     },
+    DocumentImageOpened {
+        source: WindowId,
+        node: NodeId,
+        title: String,
+        image: Arc<koru_ui::media_viewer::ViewerImage>,
+    },
     FilesSaved {
         count: usize,
         destination: PathBuf,
@@ -1318,9 +1355,12 @@ enum ImportMessage {
     /// A whole answer rather than a delta: the sweep is cheap, runs only when the
     /// manifest moves or a fetch lands, and a delta would have to be reconciled
     /// against a list that another window may have changed underneath it.
+    ///
+    /// `None` when the sweep could not run: the last answer stands, and the
+    /// message still arrives so the next sweep may start.
     FileLocality {
         workspace: koru_core::WorkspaceId,
-        remote: Vec<koru_core::DocumentId>,
+        remote: Option<Vec<koru_core::DocumentId>>,
     },
 }
 
@@ -1465,11 +1505,33 @@ struct ContentImportProgress {
     tx: mpsc::Sender<ImportMessage>,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
     cancellation: Arc<koru_import::CancellationToken>,
+    last_sent: std::sync::Mutex<Option<(koru_import::ImportStage, Instant)>>,
 }
 
 impl koru_import::ImportProgress for ContentImportProgress {
     fn update(&self, stage: koru_import::ImportStage, completed: usize, total: Option<usize>) {
         self.stages.note(stage, total);
+        let now = Instant::now();
+        let finished = total.is_some_and(|total| total > 0 && completed >= total);
+        let should_send = if let Ok(mut guard) = self.last_sent.lock() {
+            let send = finished
+                || match *guard {
+                    None => true,
+                    Some((last_stage, last_at)) => {
+                        last_stage != stage
+                            || now.saturating_duration_since(last_at) >= Duration::from_millis(200)
+                    }
+                };
+            if send {
+                *guard = Some((stage, now));
+            }
+            send
+        } else {
+            true
+        };
+        if !should_send {
+            return;
+        }
         let _ = self.tx.send(ImportMessage::ContentProgress {
             stage,
             completed,
@@ -1513,8 +1575,8 @@ impl ContentImportRoot {
 /// Choose the user-visible root without mistaking a dependency for the thing
 /// being imported. OneNote deliberately emits attachments first so their bytes
 /// exist before note pills refer to them; those files are parentless manifest
-/// entries, but they are not the notebook root and FAILED must never land under
-/// one of them.
+/// entries, but they are not the notebook root and `Import report` must never
+/// land under one of them.
 fn content_import_root(
     format: &str,
     kind: &str,
@@ -1534,72 +1596,6 @@ fn content_import_root(
     } else {
         ContentImportRoot::Document(id)
     })
-}
-
-fn snapshot_file_locator(snapshot: &[u8]) -> Option<(String, koru_core::NodeId)> {
-    let doc = koru_core::WorkspaceDoc::from_snapshot(snapshot).ok()?;
-    let hash = doc.blob_hashes().ok()?.into_iter().next()?;
-    let node = doc
-        .children(koru_core::schema::Parent::Root)
-        .ok()?
-        .into_iter()
-        .next()?;
-    Some((hash, node))
-}
-
-#[derive(Clone)]
-struct KnownFile {
-    document: koru_core::DocumentId,
-    node: koru_core::NodeId,
-    title: String,
-}
-
-/// Live file entries already using each content-addressed blob. The blob store
-/// itself deduplicates bytes, but this index prevents a second visible file row
-/// from being created for those same bytes.
-fn known_workspace_files(
-    client: &koru_api_client::Client,
-    workspace: koru_store_core::ids::WorkspaceId,
-) -> Result<std::collections::HashMap<String, Vec<KnownFile>>, String> {
-    let mut known: std::collections::HashMap<String, Vec<KnownFile>> =
-        std::collections::HashMap::new();
-    let entries = client.documents(workspace).map_err(|error| {
-        format!("could not check whether selected files are already known: {error}")
-    })?;
-    for entry in entries
-        .into_iter()
-        .filter(|entry| entry.kind == koru_core::explore::KIND_FILE && entry.trashed_at.is_none())
-    {
-        let snapshot = client.snapshot(workspace, entry.id).map_err(|error| {
-            format!(
-                "could not check existing file {:?} for duplicates: {error}",
-                entry.title
-            )
-        })?;
-        let Some((hash, node)) = snapshot_file_locator(&snapshot) else {
-            continue;
-        };
-        known.entry(hash).or_default().push(KnownFile {
-            document: koru_core::DocumentId::from_uuid(entry.id.as_uuid()),
-            node,
-            title: entry.title,
-        });
-    }
-    Ok(known)
-}
-
-fn known_file_for_import<'a>(
-    known: &'a std::collections::HashMap<String, Vec<KnownFile>>,
-    hash: &str,
-    title: &str,
-    exact_name: bool,
-) -> Option<&'a KnownFile> {
-    let files = known.get(hash)?;
-    if exact_name {
-        files.iter().find(|file| file.title == title)
-    } else {
-        files.first()
-    }
 }
 
 /// Redirect attachment attributes when a content import reuses a file already
@@ -1650,6 +1646,28 @@ fn remap_imported_file_references(
 /// content they describe. The Store write stays in the caller so this helper is
 /// deterministic and directly testable.
 const DOCUMENT_CREATE_TRASHED_AT: &str = "document-create-trashed-at";
+/// The Store capability for storing many imported documents in one call.
+const DOCUMENTS_IMPORT_BATCH: &str = "documents-import-batch-v1";
+/// The most documents one batch carries. Enough that the Store's work on the
+/// workspace's list is paid a few hundred times for a large import instead
+/// of tens of thousands, and few enough that a Stop is answered soon.
+const IMPORT_BATCH_DOCUMENTS: usize = 200;
+/// The most snapshot bytes one batch carries before it is sent. The request
+/// carries them as JSON, several times this size, under the route's limit.
+const IMPORT_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+/// What an import keeps about a document while it waits in a batch: enough
+/// to do, once the Store has answered, what was done after each single call.
+struct QueuedImport {
+    id: koru_store_core::ids::DocumentId,
+    parent: Option<koru_store_core::ids::DocumentId>,
+    kind: String,
+    title: String,
+    source: PathBuf,
+    /// The content hash of a file entry, for taking it back out of the files
+    /// this import knows when the Store refuses it.
+    file_hash: Option<String>,
+}
 
 fn preview_contains_trashed(nodes: &[koru_import::PreviewNode]) -> bool {
     nodes
@@ -1674,6 +1692,68 @@ fn after_deleted_import_capability_check<T>(
     operation()
 }
 
+/// **What a failed import says**, and the way out it offers.
+///
+/// The title names the file. The body says what kind of failure it was, in
+/// words that do not blame the file when the fault is Koru's, and that
+/// nothing was added. The button fits the cause: a report for a failure that
+/// is Koru's, since choosing another file does not help someone who has one
+/// export; trying again once a full disk has room.
+pub(crate) fn import_failure_report(
+    lang: koru_i18n::Lang,
+    format: Option<&'static str>,
+    files: &[PathBuf],
+    error: &koru_import::ImportError,
+) -> ErrorReport {
+    use koru_i18n::{Key, fill, number, t};
+    let title = match files {
+        [] => t(lang, Key::ImportContentFailedTitle).to_owned(),
+        [one] => fill(
+            t(lang, Key::ImportFailedTitleFile),
+            &[&one
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()],
+        ),
+        many => fill(
+            t(lang, Key::ImportFailedTitleFiles),
+            &[&number::decimal(lang, many.len() as u64)],
+        ),
+    };
+    let details = error.to_string();
+    let report = |body: String| ErrorReport::new(title.clone(), body).with_details(&details);
+    if let Some(code) = error.code() {
+        return report(t(lang, import_error_key(code)).to_owned());
+    }
+    match error.failure() {
+        koru_import::ImportFailure::OutOfSpace => {
+            let report = report(t(lang, Key::ImportFailedBodyNoSpace).to_owned());
+            match format {
+                Some(format) if !files.is_empty() => {
+                    report.with_action(ErrorAction::Retry(PaneRequest::ImportContent {
+                        format,
+                        source: crate::ImportSourceSelection::Files(files.to_vec()),
+                    }))
+                }
+                _ => report,
+            }
+        }
+        koru_import::ImportFailure::Fault => {
+            let body = match error.stopped_after() {
+                Some(items) => fill(
+                    t(lang, Key::ImportFailedBodyStopped),
+                    &[&number::decimal(lang, items)],
+                ),
+                None => t(lang, Key::ImportFailedBodyFault).to_owned(),
+            };
+            // What the report opens with: the same title the person saw and
+            // the technical reason under it, so they need not retype either.
+            let message = format!("{title}\n{details}");
+            report(body).with_action(ErrorAction::SendReport(message))
+        }
+    }
+}
+
 fn import_error_key(code: koru_import::ImportErrorCode) -> koru_i18n::Key {
     match code {
         koru_import::ImportErrorCode::StoreUpdateRequired => {
@@ -1686,7 +1766,7 @@ fn import_error_key(code: koru_import::ImportErrorCode) -> koru_i18n::Key {
 /// **What an import's summary notice says**, in the person's language (OCR
 /// Plan 3.5: the notice no longer mixes an English sentence with the
 /// localized reading line under it). Whole sentences, never assembled around
-/// a number; `FAILED` is the title of the page the import writes.
+/// a number; `Import report` is the title of the page the import writes.
 pub(crate) fn import_notice_message(
     lang: koru_i18n::Lang,
     imported: usize,
@@ -1715,80 +1795,23 @@ fn rendered_import_warning(lang: koru_i18n::Lang, warning: &koru_import::ImportW
         return warning.message.clone();
     };
     let values: Vec<&str> = warning.arguments.iter().map(String::as_str).collect();
-    koru_i18n::fill(koru_i18n::t(lang, key), &values)
-}
-
-fn failed_import_document(
-    workspace: koru_store_core::ids::WorkspaceId,
-    parent: koru_store_core::ids::DocumentId,
-    source: &std::path::Path,
-    intro: &str,
-    messages: &[String],
-) -> Result<koru_import::ImportedDocument, String> {
-    use koru_core::node::Node;
-    use koru_core::schema::Parent;
-
-    let mut doc = koru_core::WorkspaceDoc::create(
-        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
-        "FAILED",
-    )
-    .map_err(|error| error.to_string())?;
-    let root = doc
-        .insert(
-            Parent::Root,
-            Node::document("FAILED").map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-    doc.insert(
-        Parent::Node(root),
-        Node::paragraph(intro).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    for message in messages {
-        for line in message
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-        {
-            doc.insert(
-                Parent::Node(root),
-                Node::paragraph(line).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
+    let rendered = koru_i18n::fill(koru_i18n::t(lang, key), &values);
+    if warning.code == Some(koru_import::ImportWarningCode::EvernoteMissingResource)
+        && let Some(detail) = warning
+            .arguments
+            .first()
+            .map(|detail| detail.trim())
+            .filter(|detail| !detail.is_empty())
+    {
+        if let Some(stem) = rendered.strip_suffix('.') {
+            return format!("{stem} ({detail}).");
         }
+        if let Some(stem) = rendered.strip_suffix('。') {
+            return format!("{stem} ({detail})。");
+        }
+        return format!("{rendered} ({detail})");
     }
-    Ok(koru_import::ImportedDocument {
-        id: koru_store_core::ids::DocumentId::new(),
-        source: source.to_path_buf(),
-        title: "FAILED".into(),
-        kind: koru_core::explore::KIND_DOCUMENT.into(),
-        mime: None,
-        parent: Some(parent),
-        trashed: false,
-        trashed_at: None,
-        snapshot: doc.export_snapshot().map_err(|error| error.to_string())?,
-    })
-}
-
-fn failed_import_documents(
-    workspace: koru_store_core::ids::WorkspaceId,
-    fallback_parent: koru_store_core::ids::DocumentId,
-    source_roots: &std::collections::BTreeMap<PathBuf, koru_core::DocumentId>,
-    warning_groups: std::collections::BTreeMap<PathBuf, Vec<String>>,
-    lang: koru_i18n::Lang,
-) -> Vec<Result<koru_import::ImportedDocument, String>> {
-    let intro = koru_i18n::t(lang, koru_i18n::Key::ImportFailedIntro);
-    warning_groups
-        .into_iter()
-        .map(|(source, messages)| {
-            let parent = source_roots
-                .get(&source)
-                .copied()
-                .map(|id| koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()))
-                .unwrap_or(fallback_parent);
-            failed_import_document(workspace, parent, &source, intro, &messages)
-        })
-        .collect()
+    rendered
 }
 
 /// Resolve the stable id on the worker before reading bytes. The currently
@@ -2019,9 +2042,10 @@ fn blob_is_waiting_for_a_device(error: &str) -> bool {
 
 /// Which of these files this device does not hold the bytes for.
 ///
-/// One `snapshot` per file to learn its blob hash, then one listing of the local
-/// blob store — never `get_blob`, which would *fetch* the very thing being asked
-/// about and turn a sweep into a download of the whole workspace.
+/// One request to the Store, which pairs each file with its content hash from
+/// its index and compares it with the blobs held here. A file the index does
+/// not describe yet is read by `snapshot`, once, and its hash kept in `known`
+/// — never `get_blob`, which would *fetch* the very thing being asked about.
 ///
 /// A file whose snapshot cannot be read is reported as present. Being wrong that
 /// way costs one honest error if it is clicked; being wrong the other way paints
@@ -2029,28 +2053,78 @@ fn blob_is_waiting_for_a_device(error: &str) -> bool {
 fn workspace_remote_files(
     segment: &str,
     root: Option<&std::path::Path>,
-    workspace: koru_store_core::ids::WorkspaceId,
+    workspace: koru_core::WorkspaceId,
     files: &[koru_core::DocumentId],
+    known: &std::sync::Mutex<file_locality::Known>,
 ) -> Result<Vec<koru_core::DocumentId>, String> {
+    let began = Instant::now();
+    let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace.as_uuid());
+    let connect_began = Instant::now();
     let client = client_at_segment(segment, root).map_err(|e| e.to_string())?;
-    let local: std::collections::HashSet<String> = client
-        .blobs(workspace)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|blob| blob.hash.as_str().to_owned())
+    let connect_ms = connect_began.elapsed().as_millis() as u64;
+    // The Store answers from its own index in one request. Only the files it
+    // cannot describe yet are read one by one, and those are the few that
+    // arrived since the index last caught up.
+    let locality_began = Instant::now();
+    let answer = client.file_locality(store_ws).map_err(|e| e.to_string())?;
+    let file_locality_ms = locality_began.elapsed().as_millis() as u64;
+    let core =
+        |id: &koru_store_core::ids::DocumentId| koru_core::DocumentId::from_uuid(id.as_uuid());
+    let remote: std::collections::HashSet<koru_core::DocumentId> =
+        answer.remote.iter().map(core).collect();
+    let unindexed: std::collections::HashSet<koru_core::DocumentId> =
+        answer.unindexed.iter().map(core).collect();
+    let mut remote: Vec<koru_core::DocumentId> = files
+        .iter()
+        .copied()
+        .filter(|file| remote.contains(file))
         .collect();
-    let mut remote = Vec::new();
-    for file in files {
-        let store_id = koru_store_core::ids::DocumentId::from_uuid(file.as_uuid());
-        let Ok(snapshot) = client.snapshot(workspace, store_id) else {
-            continue;
-        };
-        let Some(hash) = snapshot_blob_hash(&snapshot) else {
-            continue;
-        };
-        if !local.contains(&hash) {
-            remote.push(*file);
-        }
+    let unanswered: Vec<koru_core::DocumentId> = files
+        .iter()
+        .copied()
+        .filter(|file| unindexed.contains(file))
+        .collect();
+    let mut read = 0;
+    let mut blobs_ms = 0u64;
+    let mut sweep_ms = 0u64;
+    if !unanswered.is_empty() {
+        let blobs_began = Instant::now();
+        let local: std::collections::HashSet<String> = client
+            .blobs(store_ws)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|blob| blob.hash.as_str().to_owned())
+            .collect();
+        blobs_ms = blobs_began.elapsed().as_millis() as u64;
+        let sweep_began = Instant::now();
+        let sweep = known
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .sweep(workspace, &unanswered, &local, |file| {
+                let store_id = koru_store_core::ids::DocumentId::from_uuid(file.as_uuid());
+                let snapshot = client.snapshot(store_ws, store_id).ok()?;
+                snapshot_blob_hash(&snapshot)
+            });
+        sweep_ms = sweep_began.elapsed().as_millis() as u64;
+        read = sweep.read;
+        remote.extend(sweep.remote);
+    }
+    // Written when many documents were read or the answer took long: reading
+    // is one Store call a file, and nothing used to say the window was the
+    // caller.
+    if read >= 100 || began.elapsed() >= Duration::from_secs(1) {
+        tracing::info!(
+            files = files.len(),
+            unindexed = unanswered.len(),
+            read,
+            remote = remote.len(),
+            connect_ms,
+            file_locality_ms,
+            blobs_ms,
+            sweep_ms,
+            took_ms = began.elapsed().as_millis() as u64,
+            "the window asked the Store which files this device holds"
+        );
     }
     Ok(remote)
 }
@@ -2175,6 +2249,10 @@ struct Pane<V> {
     inspector_window: Option<inspector_window::NativeInspector>,
     inspector_geometry: Option<crate::inspector::Geometry>,
     window: Arc<Window>,
+    /// Hidden with the rest of Koru in the notification area, and waiting for
+    /// [`App::show_from_tray`]. A window opened since is not: it is on screen
+    /// while the ones behind it stay where they were.
+    stowed: bool,
     /// What the titlebar currently says, so it is only set when it changes.
     title: String,
     surface: RenderSurface<'static>,
@@ -2229,6 +2307,10 @@ struct Pane<V> {
     /// minutes ago — so the shell tracks the press itself and closes it when
     /// the OS says the button is no longer down. See [`press_ended_unseen`].
     pressed: bool,
+    /// Whether the OS reported this window fully occluded by others (e.g.
+    /// another desktop/fullscreen window). Cleared on `Occluded(false)`,
+    /// `Focused(true)`, and `reveal_pane`.
+    occluded: bool,
     /// Whether anything has asked for a frame since the last one was presented.
     ///
     /// **macOS sends `RedrawRequested` on its own, tens of times a second**, and
@@ -2241,6 +2323,15 @@ struct Pane<V> {
     /// invalidation — is enforced here instead. A `Cell` because
     /// `request_redraw` takes `&self`.
     needs_frame: std::cell::Cell<bool>,
+    /// Opt-in flag set only when an ambient-only maintain tick asked for a
+    /// redraw with no other events, content changes, or pending full redraws.
+    ambient_redraw_only: std::cell::Cell<bool>,
+    /// Retained full-frame texture with `COPY_DST` for ambient partial patching.
+    retained: Option<partial_render::RetainedFrame>,
+    /// Start instant of the most recent presented frame for this pane, used to
+    /// pace continuous animations (`ANIMATION_FRAME` / `UNFOCUSED_ANIMATION_FRAME`)
+    /// so `request_redraw` never spins back-to-back faster than the target cadence.
+    last_frame_began: Option<Instant>,
     /// Whether this window still owes itself a `set_maximized(true)` when it
     /// is first revealed.
     ///
@@ -2251,6 +2342,10 @@ struct Pane<V> {
     /// `ShowWindow(SW_MAXIMIZE)`, which would put the blank window this hides
     /// straight back on screen. A `Cell` because reveal takes `&self` panes.
     maximize_on_reveal: std::cell::Cell<bool>,
+    /// One-shot throttle so recovering a collapsed window (e.g. Windows'
+    /// `160×28` stub after a DPI/display change) cannot enter a resize loop if
+    /// the OS refuses.
+    last_size_recovery: Option<Instant>,
     /// A window drag this shell is running itself — `None` when none is.
     ///
     /// **macOS delivers nothing at all during a drag on a borderless window:**
@@ -2629,6 +2724,8 @@ struct App<H: Host> {
     /// each window opened — measured at 7.6 s for a search window in a debug
     /// build. Nothing in a `Renderer` belongs to a surface.
     renderers: HashMap<usize, Renderer>,
+    /// Reusable per-device scratch textures for ambient dirty-region patches.
+    patch_scratch: HashMap<usize, Option<partial_render::PatchScratch>>,
     /// Every open window. Keyed by id because that is what winit hands back
     /// with each event.
     ///
@@ -2652,16 +2749,32 @@ struct App<H: Host> {
     last_persist: Option<Instant>,
     /// When the idle content-burst boundary last ran. See [`BURST_TICK_EVERY`].
     last_burst_tick: Option<Instant>,
+    /// When Windows occlusion / away-session state was last checked.
+    last_occlusion_check: Option<Instant>,
+    /// Coalesce duplicate `about_to_wait` passes fired immediately after
+    /// `RedrawRequested` with no intervening events before the next deadline.
+    events_since_maintain: bool,
+    redrew_since_maintain: bool,
+    last_maintain_deadline: Option<Instant>,
     /// Whether the application has been observed actually hidden since the last
     /// hide was asked for. Arms the unhide check — see its use in
     /// `about_to_wait`.
     seen_hidden: bool,
-    /// Whether every window is hidden and recoverable through Koru Agent.
+    /// Whether Koru is hidden in the notification area and recoverable
+    /// through Koru Agent.
     ///
     /// **Not the same as having no windows.** The panes are all still here,
     /// holding their tabs and their scroll — hiding is `set_visible(false)`, not
     /// a close — which is what makes coming back instant and lossless.
+    ///
+    /// **Nor the same as nothing being on screen.** A window of its own opened
+    /// from the Launcher shows while the main one stays hidden: which windows
+    /// are hidden is each [`Pane::stowed`]'s to say, and whether any is left
+    /// showing is [`App::nothing_shown`]'s.
     in_tray: bool,
+    /// Set while the windows behind the last visible one are closed with it:
+    /// the question was asked and answered once, for all of them.
+    quitting: bool,
     /// Set for the span of [`Self::close_for_update`]: the last window then
     /// quits like any other instead of asking "keep Koru ready?" or hiding to
     /// the tray. The agent is what keeps search ready through an update, and
@@ -2754,6 +2867,10 @@ struct App<H: Host> {
     wake_proxy: winit::event_loop::EventLoopProxy<Wake>,
     import_tx: mpsc::Sender<ImportMessage>,
     import_rx: mpsc::Receiver<ImportMessage>,
+    /// The file content hashes already read, kept between locality sweeps.
+    file_hashes: std::sync::Arc<std::sync::Mutex<file_locality::Known>>,
+    /// Whether a locality sweep is out, and whether another is owed.
+    file_locality_turn: file_locality::Turn,
     delegate_folder_check: Option<(WindowId, mpsc::Receiver<crate::DelegateFolder>)>,
     /// Session-recording workers' answers (SESSIONRECORD). One channel serves
     /// the start and the finalize worker alike; the [`Wake::Recording`] user
@@ -2767,6 +2884,11 @@ struct App<H: Host> {
     transfer_rx: mpsc::Receiver<TransferResult>,
     selection_move_tx: mpsc::Sender<SelectionMoveJob>,
     selection_move_rx: mpsc::Receiver<SelectionMoveResult>,
+    assignment_tx: mpsc::SyncSender<crate::runpill::AssignmentPill>,
+    assignment_rx: mpsc::Receiver<(
+        crate::runpill::AssignmentPill,
+        Result<(), koru_store_core::Code>,
+    )>,
     profile_cascade_tx: mpsc::Sender<ProfileCascadeCompletion>,
     profile_cascade_rx: mpsc::Receiver<ProfileCascadeCompletion>,
     profile_cascades_in_flight: HashSet<koru_core::ProfileId>,
@@ -2842,6 +2964,12 @@ struct App<H: Host> {
     next_image_ticket: u64,
     import_busy: bool,
     import_source: Option<WindowId>,
+    /// Monotonic high-water mark (0.0..=1.0) for the master import progress bar
+    /// so stage transitions and multi-file sub-passes never jump backwards.
+    import_progress_high_water: f32,
+    /// The files the running content import was given, so a failure can name
+    /// them and offer to try them again.
+    import_files: Vec<PathBuf>,
     /// The running content import's format token, for the completion event —
     /// the summary the worker sends back does not carry it.
     import_format: Option<&'static str>,
@@ -2855,6 +2983,11 @@ struct App<H: Host> {
     /// unwinds sooner. The worker remains the authority for when another import
     /// may begin.
     import_cancel_hide_due: Option<Instant>,
+    /// What keeps the loop awake, written when it does not rest.
+    loop_watch: crate::loop_watch::LoopWatch,
+    /// Tracks GPU surface/device failures so `SurfaceError::Other` or a lost
+    /// device recovers cleanly instead of freezing the window forever.
+    gpu_recovery: GpuRecovery,
     import_cancel_worker_done: bool,
     /// Whether a thread is already watching a download Turn on started from
     /// an import's summary, so a second press does not start a second watch
@@ -2939,6 +3072,9 @@ struct App<H: Host> {
     name: String,
     /// Last theme pushed to the OS titlebar, so it is only set on change.
     titlebar_dark: Option<bool>,
+    /// Last logo tone pushed to open windows and the taskbar/Dock, so OS icons
+    /// are only rebuilt when the effective tone changes.
+    window_icon_tone: Option<Option<u32>>,
     /// Which update file this instance owns, and which settings file. Two
     /// names, because they are two things — see [`session::Instance`].
     instance: session::Instance,
@@ -4091,9 +4227,29 @@ impl<H: Host> OnboardingApp<H> {
             // keep its 16 px modal gutter reachable without clipping.
             .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 640.0))
             .with_theme(window_theme_for_pref());
-        if let Some(icon) = self.host.window_icon().or_else(app_icon) {
-            attributes = attributes.with_window_icon(Some(icon));
+        // **The workspace window's titlebar, not AppKit's own.** The setup
+        // card sits over a drawing of the workspace (`draw_profile_setup_
+        // background`), caption and all; a standard titled window put AppKit's
+        // 28 px strip, titled "Koru", above that caption — two headers. The
+        // same three attributes as `open_window`'s give one: the scene runs to
+        // the top edge and the traffic lights sit in the lane, placed below.
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes = attributes
+                .with_title_hidden(true)
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true);
         }
+        if let Some(icon) = self.host.window_icon().or_else(app_icon) {
+            attributes = attributes.with_window_icon(Some(icon.clone()));
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attributes = attributes.with_taskbar_icon(Some(icon));
+            }
+        }
+        let attributes = frame::with_shadow(attributes);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
@@ -4110,6 +4266,7 @@ impl<H: Host> OnboardingApp<H> {
         self.view.set_maximized(window.is_maximized());
         if cfg!(target_os = "macos") {
             frame::apply_caption(&window, theme::p().bg, theme::p().text);
+            koru_window::traffic_lights::place(&window, f64::from(theme::CAPTION_H));
         } else {
             frame::apply(&window, theme::p().panel_border, window.is_maximized());
         }
@@ -5516,6 +5673,9 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
                     if self.view.set_maximized(maximized) {
                         frame::apply(&live.window, theme::p().panel_border, maximized);
                     }
+                    // AppKit lays its titlebar out again on every resize; seat
+                    // the lights in the lane again, as the workspace window does.
+                    koru_window::traffic_lights::place(&live.window, f64::from(theme::CAPTION_H));
                     live.window.request_redraw();
                 }
             }
@@ -5611,6 +5771,10 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 self.view.set_window_focused(focused);
+                // A change of key window is another titlebar layout.
+                if let Some(live) = &self.live {
+                    koru_window::traffic_lights::place(&live.window, f64::from(theme::CAPTION_H));
+                }
                 self.request_redraw();
                 if !focused {
                     self.mods = ModifiersState::empty();
@@ -5647,10 +5811,87 @@ fn log_device_ready(context: &RenderContext, dev_id: usize) {
     );
 }
 
+static GPU_DEVICE_LOST_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Default)]
+struct GpuRecovery {
+    lost_epoch_seen: u64,
+    consecutive_surface_errors: u32,
+    last_rebuild_at: Option<Instant>,
+    surface_warn_total: u64,
+    surface_warn_suppressed: u64,
+    surface_warn_last: Option<Instant>,
+}
+
+impl GpuRecovery {
+    fn allow_surface_warn(&mut self, now: Instant) -> Option<u64> {
+        self.surface_warn_total += 1;
+        let allow = self.surface_warn_total <= 5
+            || self
+                .surface_warn_last
+                .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(5));
+        if allow {
+            let suppressed = std::mem::take(&mut self.surface_warn_suppressed);
+            self.surface_warn_last = Some(now);
+            Some(suppressed)
+        } else {
+            self.surface_warn_suppressed += 1;
+            None
+        }
+    }
+}
+
 fn watch_device_errors(device: &wgpu::Device) {
-    device.on_uncaptured_error(std::sync::Arc::new(|error| {
-        tracing::error!(target: "koru::gpu", "wgpu uncaptured error: {error}");
+    use std::sync::Mutex;
+    struct ErrorGate {
+        total: u64,
+        suppressed: u64,
+        last_logged: Option<Instant>,
+    }
+    let gate = std::sync::Arc::new(Mutex::new(ErrorGate {
+        total: 0,
+        suppressed: 0,
+        last_logged: None,
     }));
+    device.on_uncaptured_error(std::sync::Arc::new(move |error| {
+        let now = Instant::now();
+        let (should_log, suppressed) = match gate.lock() {
+            Ok(mut state) => {
+                state.total += 1;
+                let allow = state.total <= 5
+                    || state.last_logged.is_none_or(|at| {
+                        now.saturating_duration_since(at) >= Duration::from_secs(5)
+                    });
+                if allow {
+                    let s = std::mem::take(&mut state.suppressed);
+                    state.last_logged = Some(now);
+                    (true, s)
+                } else {
+                    state.suppressed += 1;
+                    (false, 0)
+                }
+            }
+            Err(_) => (true, 0),
+        };
+        if should_log {
+            tracing::error!(
+                target: "koru::gpu",
+                suppressed,
+                "wgpu uncaptured error: {error}"
+            );
+        }
+    }));
+    device.set_device_lost_callback(|reason, message| {
+        if reason != wgpu::DeviceLostReason::Destroyed {
+            GPU_DEVICE_LOST_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+            tracing::error!(
+                target: "koru::gpu",
+                ?reason,
+                %message,
+                "gpu device lost; scheduling context recovery"
+            );
+        }
+    });
 }
 
 struct Warmed {
@@ -6007,7 +6248,13 @@ impl<H: Host> App<H> {
             let mut waited = false;
             loop {
                 match open_store(selected) {
-                    Err(error) if store_open_should_wait(error.code(), started.elapsed()) => {
+                    Err(error)
+                        if store_open_should_wait(
+                            error.code(),
+                            &error.to_string(),
+                            started.elapsed(),
+                        ) =>
+                    {
                         // **Once, on the first retry.** Waiting for a store
                         // that is still binding is ordinary and says nothing;
                         // waiting *at all* is what distinguishes a launch that
@@ -6391,6 +6638,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             });
         let (selection_move_tx, selection_move_jobs) = mpsc::channel::<SelectionMoveJob>();
+        let (assignment_tx, assignment_jobs) =
+            mpsc::sync_channel::<crate::runpill::AssignmentPill>(32);
+        let (committed, assignment_rx) = mpsc::channel();
+        let assignment_proxy = wake_proxy.clone();
+        let assignment_root = gateway_root.clone();
+        let segment = koru_workspace::fromstore::segment().to_owned();
+        let _ = std::thread::Builder::new().name("koru-assignment-writer".into())
+            .spawn(move || {
+                let factory: koru_workspace::store::ClientFactory = std::sync::Arc::new(move ||
+                    client_at_segment(&segment, assignment_root.as_deref()));
+                while let Ok(pill) = assignment_jobs.recv() {
+                    let result = pill.publish(factory.clone()).map_err(|error| error.code);
+                    if let Err(code) = result {
+                        // Keep Pending for explicit repair. Never replay this
+                        // gesture in response to later observer notifications.
+                        tracing::warn!(thread = %pill.thread, document = %pill.document, ?code, "assignment link pending repair");
+                    }
+                    if committed.send((pill, result)).is_err() { break; }
+                    let _ = assignment_proxy.send_event(Wake::Store);
+                }
+            });
         let (selection_move_results, selection_move_rx) = mpsc::channel();
         let selection_move_proxy = wake_proxy.clone();
         // Serial like the transfer worker, and for the same reason: completion
@@ -6601,6 +6869,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             menubar: None,
             last_persist: None,
             last_burst_tick: None,
+            last_occlusion_check: None,
+            events_since_maintain: true,
+            redrew_since_maintain: false,
+            last_maintain_deadline: None,
             seen_hidden: false,
             host,
             name: name.to_string(),
@@ -6612,6 +6884,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             wake_proxy,
             import_tx,
             import_rx,
+            file_hashes: Default::default(),
+            file_locality_turn: Default::default(),
             delegate_folder_check: None,
             recording_tx,
             recording_rx,
@@ -6622,6 +6896,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             transfers_in_flight: HashSet::new(),
             selection_move_tx,
             selection_move_rx,
+            assignment_tx,
+            assignment_rx,
             profile_cascade_tx,
             profile_cascade_rx,
             profile_cascades_in_flight: HashSet::new(),
@@ -6664,10 +6940,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
             next_image_ticket: 0,
             import_busy: false,
             import_source: None,
+            import_progress_high_water: 0.0,
+            import_files: Vec::new(),
             import_format: None,
             import_workspace_count: None,
             import_cancel: None,
             import_cancel_hide_due: None,
+            loop_watch: Default::default(),
+            gpu_recovery: GpuRecovery {
+                lost_epoch_seen: GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire),
+                ..Default::default()
+            },
             import_cancel_worker_done: false,
             reader_watch: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pending_import: None,
@@ -6690,9 +6973,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             from_the_agent: Vec::new(),
             last_agent_pins: Vec::new(),
             titlebar_dark: None,
+            window_icon_tone: None,
             zoom: theme::zoom(),
             context: warmed.context,
             renderers: warmed.renderer.into_iter().collect(),
+            patch_scratch: HashMap::new(),
             panes: HashMap::new(),
             foreign_hover: None,
             primary: None,
@@ -6708,6 +6993,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             last_os_theme_poll: None,
             pending_report: Some(("cold start".into(), timing::started_at())),
             in_tray: false,
+            quitting: false,
             closing_for_update: false,
             reminder_startup_facts: None,
             reminder_startup_reply: None,
@@ -6961,7 +7247,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn request_redraw_all(&self) {
         for pane in self.panes.values() {
             pane.needs_frame.set(true);
-            pane.window.request_redraw();
+            pane.ambient_redraw_only.set(false);
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
         }
     }
 
@@ -7518,65 +7807,68 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // document made, opened or registered by the workspace, and is told
         // where that stands. Idempotent per turn; the registry does the work
         // off this thread.
-        let retries: Vec<koru_core::ids::PageKey> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(_, pane)| pane.view.take_wants_page_retry())
-            .collect();
-        for page in retries {
-            self.runtime.workspace.retry_page(page);
-        }
-        let wanted_pages: Vec<(WindowId, koru_core::ids::PageKey)> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(id, pane)| {
-                pane.view
-                    .take_wants_page_documents()
-                    .into_iter()
-                    .map(move |page| (*id, page))
-            })
-            .collect();
-        for (id, page) in wanted_pages {
-            if let Some(state) = self.runtime.workspace.ensure_page(page)
-                && let Some(pane) = self.panes.get_mut(&id)
-                && pane.view.set_page_state(&state)
-            {
-                pane.window.request_redraw();
+        {
+            let _s = timing::Watch::start("tags.pages");
+            let retries: Vec<koru_core::ids::PageKey> = self
+                .panes
+                .iter_mut()
+                .flat_map(|(_, pane)| pane.view.take_wants_page_retry())
+                .collect();
+            for page in retries {
+                self.runtime.workspace.retry_page(page);
             }
-        }
-        // A note opened in a tab of its own: which page it is the note of,
-        // so a task made there joins the list the way it does in the band.
-        let wanted_page_of: Vec<(WindowId, koru_core::DocumentId)> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(id, pane)| {
-                pane.view
-                    .take_wants_page_of()
-                    .into_iter()
-                    .map(move |document| (*id, document))
-            })
-            .collect();
-        for (id, document) in wanted_page_of {
-            let page = self.runtime.workspace.page_of_document(document);
-            if let Some(pane) = self.panes.get_mut(&id)
-                && pane.view.set_page_of(document, page)
-            {
-                pane.window.request_redraw();
-            }
-        }
-        // A note's deletion conflict answered: Keep deleted or Recover.
-        let decisions: Vec<(koru_core::ids::PageKey, koru_workspace::pages::PageDecision)> = self
-            .panes
-            .iter_mut()
-            .flat_map(|(_, pane)| pane.view.take_wants_page_decisions())
-            .collect();
-        for (page, decision) in decisions {
-            match decision {
-                koru_workspace::pages::PageDecision::Keep => {
-                    self.runtime.workspace.keep_page_deleted(page);
+            let wanted_pages: Vec<(WindowId, koru_core::ids::PageKey)> = self
+                .panes
+                .iter_mut()
+                .flat_map(|(id, pane)| {
+                    pane.view
+                        .take_wants_page_documents()
+                        .into_iter()
+                        .map(move |page| (*id, page))
+                })
+                .collect();
+            for (id, page) in wanted_pages {
+                if let Some(state) = self.runtime.workspace.ensure_page(page)
+                    && let Some(pane) = self.panes.get_mut(&id)
+                    && pane.view.set_page_state(&state)
+                {
+                    pane.window.request_redraw();
                 }
-                koru_workspace::pages::PageDecision::Recover => {
-                    self.runtime.workspace.recover_page(page);
+            }
+            // A note opened in a tab of its own: which page it is the note of,
+            // so a task made there joins the list the way it does in the band.
+            let wanted_page_of: Vec<(WindowId, koru_core::DocumentId)> = self
+                .panes
+                .iter_mut()
+                .flat_map(|(id, pane)| {
+                    pane.view
+                        .take_wants_page_of()
+                        .into_iter()
+                        .map(move |document| (*id, document))
+                })
+                .collect();
+            for (id, document) in wanted_page_of {
+                let page = self.runtime.workspace.page_of_document(document);
+                if let Some(pane) = self.panes.get_mut(&id)
+                    && pane.view.set_page_of(document, page)
+                {
+                    pane.window.request_redraw();
+                }
+            }
+            // A note's deletion conflict answered: Keep deleted or Recover.
+            let decisions: Vec<(koru_core::ids::PageKey, koru_workspace::pages::PageDecision)> =
+                self.panes
+                    .iter_mut()
+                    .flat_map(|(_, pane)| pane.view.take_wants_page_decisions())
+                    .collect();
+            for (page, decision) in decisions {
+                match decision {
+                    koru_workspace::pages::PageDecision::Keep => {
+                        self.runtime.workspace.keep_page_deleted(page);
+                    }
+                    koru_workspace::pages::PageDecision::Recover => {
+                        self.runtime.workspace.recover_page(page);
+                    }
                 }
             }
         }
@@ -7605,6 +7897,32 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     document = %pill.document.to_storage(),
                     "the delegation pill could not be written: {error}"
                 );
+            }
+        }
+        let assignments: Vec<_> = self
+            .panes
+            .values_mut()
+            .flat_map(|pane| pane.view.take_wants_assignment_pills())
+            .collect();
+        for pill in assignments {
+            if let Err(error) = self.assignment_tx.try_send(pill) {
+                let (mpsc::TrySendError::Full(pill) | mpsc::TrySendError::Disconnected(pill)) =
+                    error;
+                tracing::warn!(thread = %pill.thread, document = %pill.document, "assignment writer unavailable, link pending repair");
+                for pane in self.panes.values_mut() {
+                    pane.view.assignment_written(
+                        pill.workspace,
+                        pill.document,
+                        pill.thread,
+                        Err(koru_store_core::Code::StorageFailed),
+                    );
+                }
+            }
+        }
+        while let Ok((pill, result)) = self.assignment_rx.try_recv() {
+            for pane in self.panes.values_mut() {
+                pane.view
+                    .assignment_written(pill.workspace, pill.document, pill.thread, result);
             }
         }
         let schedule_pills: Vec<crate::schedulepill::SchedulePill> = self
@@ -7639,14 +7957,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The workspace rides the same push for the same reason: a tab opened
         // since the last switch still has to be told, and the compare is one
         // `Option<Uuid>`.
-        let workspace = self.runtime.workspace.current();
-        for pane in self.panes.values_mut() {
-            if pane.view.set_tag_table(&self.tag_table)
-                | pane.view.set_list_table(&self.list_table)
-                | pane.view.set_workspace(workspace)
-            {
-                pane.window.request_redraw();
-                repaint = true;
+        {
+            let _s = timing::Watch::start("tags.push");
+            let workspace = self.runtime.workspace.current();
+            for pane in self.panes.values_mut() {
+                if pane.view.set_tag_table(&self.tag_table)
+                    | pane.view.set_list_table(&self.list_table)
+                    | pane.view.set_workspace(workspace)
+                {
+                    pane.window.request_redraw();
+                    repaint = true;
+                }
             }
         }
         if edited {
@@ -7733,6 +8054,29 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .collect();
         for (id, request) in diagram_copies {
             self.copy_diagram(id, &request);
+        }
+        // Double-clicking an inline image opens it in the shared media viewer;
+        // blob reading and decoding stay off the event loop.
+        let image_opens: Vec<(WindowId, crate::OpenDocumentImage)> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(id, pane)| {
+                pane.view
+                    .take_wants_open_image(&self.runtime.workspace.ws)
+                    .map(|request| (*id, request))
+            })
+            .collect();
+        for (id, request) in image_opens {
+            self.open_document_image(id, request);
+        }
+        // *Save as* from the document image viewer writes the blob off-thread.
+        let image_saves: Vec<crate::SaveDocumentImage> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(_, pane)| pane.view.take_wants_save_image_as())
+            .collect();
+        for request in image_saves {
+            self.save_document_image(request);
         }
         // *Save reading to file…* on a picture (`KORU_READ_DEBUG` only), the
         // same way: the view names the bytes, the shell does the rest.
@@ -8277,16 +8621,40 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The title is still set: it is what the taskbar and Alt+Tab show.
         let global_search = view.is_global_search();
         let preferred = view.preferred_window_size();
+        let min_window_size = pane_min_logical_size(&view);
+        let monitors: Vec<(i32, i32, i32, i32)> = event_loop
+            .available_monitors()
+            .map(|monitor| {
+                let origin = monitor.position();
+                let size = monitor.size();
+                (
+                    origin.x,
+                    origin.y,
+                    origin.x.saturating_add(size.width as i32),
+                    origin.y.saturating_add(size.height as i32),
+                )
+            })
+            .collect();
+        let primary_monitor = event_loop.primary_monitor();
+        let scale = primary_monitor
+            .as_ref()
+            .map_or(1.0, |monitor| monitor.scale_factor());
+        let primary_logical = primary_monitor.as_ref().map(|monitor| {
+            let s = monitor.size();
+            let f = monitor.scale_factor().max(0.5);
+            ((s.width as f64 / f) as f32, (s.height as f64 / f) as f32)
+        });
         let window_size = if global_search {
             (620.0, search_window_height(&self.search_geometry))
         } else if let Some((size, _)) = preferred {
             size
         } else {
-            self.runtime.settings.size
+            fit_window_size_to_monitor(self.runtime.settings.size, min_window_size, primary_logical)
         };
+        let icon = self.host.window_icon().or_else(app_icon);
         let mut attrs = Window::default_attributes()
             .with_title(title.to_string())
-            .with_window_icon(self.host.window_icon().or_else(app_icon))
+            .with_window_icon(icon.clone())
             // **Hidden until the first frame is presented.** Shader compilation
             // and the first layout both happen after the window exists, and a
             // visible window during that interval is the blank rectangle the
@@ -8295,15 +8663,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // `koru-window`'s search panel has always used.
             .with_visible(false)
             .with_inner_size(winit::dpi::LogicalSize::new(window_size.0, window_size.1));
-        if global_search {
-            attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(
-                620.0,
-                desktop_preferences::GLOBAL_SEARCH_MIN_HEIGHT as f32,
-            ));
-        } else {
-            let (min_w, min_h) = preferred.map_or(crate::settings::MIN_WINDOW_SIZE, |(_, min)| min);
-            attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h));
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_taskbar_icon(icon);
         }
+        attrs = attrs.with_min_inner_size(winit::dpi::LogicalSize::new(
+            min_window_size.0,
+            min_window_size.1,
+        ));
         // **macOS keeps its titlebar; everywhere else we draw our own.**
         //
         // A borderless window on macOS is the wrong shape in four separate
@@ -8358,22 +8726,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // resolution since dropped, describes nothing, and restoring it opened
         // the window off-screen where only the taskbar could see it.
         let first = self.panes.is_empty();
-        let monitors: Vec<(i32, i32, i32, i32)> = event_loop
-            .available_monitors()
-            .map(|monitor| {
-                let origin = monitor.position();
-                let size = monitor.size();
-                (
-                    origin.x,
-                    origin.y,
-                    origin.x.saturating_add(size.width as i32),
-                    origin.y.saturating_add(size.height as i32),
-                )
-            })
-            .collect();
-        let scale = event_loop
-            .primary_monitor()
-            .map_or(1.0, |monitor| monitor.scale_factor());
         let remembered =
             restorable_position(self.runtime.settings.pos, window_size, scale, &monitors);
         if let (Some((x, y)), true, false) = (remembered, first, global_search) {
@@ -8420,6 +8772,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // `maximize_at_reveal`. Remembered on the pane, applied at reveal.
         let maximize_on_reveal =
             maximize_at_reveal(first, self.runtime.settings.maximized, global_search);
+        let attrs = frame::with_shadow(attrs);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // **Here, and before anything can reveal it.** Every window this file
         // opens is created hidden and shown later — by `reveal_pane`, by a
@@ -8576,6 +8929,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 inspector_window: None,
                 inspector_geometry: None,
                 window,
+                stowed: false,
                 title: title.to_string(),
                 surface,
                 view,
@@ -8595,11 +8949,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 recording: None,
                 last_click: None,
                 pressed: false,
+                occluded: false,
                 drag: None,
                 press_origin: None,
                 // The first frame is always owed.
                 needs_frame: std::cell::Cell::new(true),
+                ambient_redraw_only: std::cell::Cell::new(false),
+                retained: None,
+                last_frame_began: None,
                 maximize_on_reveal: std::cell::Cell::new(maximize_on_reveal),
+                last_size_recovery: None,
                 focused_once: false,
                 native_input: native_input::State::default(),
                 focused: false,
@@ -8621,24 +8980,58 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn open_document(&mut self, event_loop: &ActiveEventLoop, doc: NodeId) {
         let _watch = timing::Watch::start("open_document");
         if let Some(pane) = self.panes.values().find(|p| {
-            p.view.document_root() == Some(doc)
-                || p.view
-                    .tab_presence(koru_core::DocumentId::from_uuid(doc.as_uuid()))
-                    != crate::TabPresence::Absent
+            // A hidden window showing it is not a window to bring forward:
+            // this one opens beside it, and the hidden ones stay hidden.
+            !p.stowed
+                && (p.view.document_root() == Some(doc)
+                    || p.view
+                        .tab_presence(koru_core::DocumentId::from_uuid(doc.as_uuid()))
+                        != crate::TabPresence::Absent)
         }) {
             pane.window.focus_window();
             return;
         }
+        self.open_page(event_loop, self.runtime.workspace.active(), doc);
+    }
+
+    /// A window of its own for the page `doc` of `document`, which this
+    /// process holds and which need not be the active one. The main window
+    /// having it in a tab is no reason not to: both show the one document.
+    fn open_page(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        document: Option<koru_core::DocumentId>,
+        doc: NodeId,
+    ) {
+        if let Some(pane) = self
+            .panes
+            .values()
+            .find(|p| !p.stowed && !p.view.is_container() && p.view.document_root() == Some(doc))
+        {
+            pane.window.focus_window();
+            activate_app();
+            return;
+        }
+        let ws = document
+            .and_then(|document| self.runtime.workspace.document(document))
+            .unwrap_or(&self.runtime.workspace.ws);
         // A host with no document view declines, and nothing opens.
-        let Some(mut view) = self.host.open_document(&self.runtime.workspace.ws, doc) else {
+        let Some(mut view) = self.host.open_document(ws, doc) else {
             return;
         };
         // A popped-out window inherits the remembered close choice, so one that
         // was told to remember skips its close dialog from the first close.
         view.set_popout_close(self.runtime.settings.popout_close);
-        let document = koru_workspace::name_of(&self.runtime.workspace.ws, doc);
+        let document = koru_workspace::name_of(ws, doc);
         let title = self.window_title(&document);
-        let id = self.open_pane(event_loop, view, &title);
+        self.show_own_window(event_loop, view, &title);
+    }
+
+    /// A window of its own for `view`, in front, whatever else of Koru is
+    /// hidden.
+    fn show_own_window(&mut self, event_loop: &ActiveEventLoop, view: H::V, title: &str) {
+        let id = self.open_pane(event_loop, view, title);
+        self.sync_dockable();
         self.reveal_pane(id);
         // **A detached document has to become the key window**, or it draws
         // perfectly and answers no keystroke — which is what it did. Every
@@ -8825,7 +9218,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let mut deadline: Option<Instant> = None;
         let mut changed = Vec::new();
         for (id, pane) in self.panes.iter_mut() {
-            if pane.view.background_maintain(now, app_hidden) {
+            let visible = !app_hidden && !pane.occluded && pane.window.is_minimized() != Some(true);
+            let assignments =
+                pane.view
+                    .maintain_assignments(&self.runtime.workspace, now, visible, pane.focused);
+            if pane.view.background_maintain(now, app_hidden) || assignments {
                 changed.push(*id);
             }
             if let Some(due) = pane.view.background_deadline() {
@@ -8875,7 +9272,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             if *id == except {
                 continue;
             }
-            pane.view.adopt(&self.runtime.workspace.ws);
+            child_document::adopt(&mut pane.view, &self.runtime.workspace);
             pane.window.request_redraw();
         }
     }
@@ -9328,7 +9725,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 // Merely opening global search must leave the session in the
                 // tray. Choosing a destination is the explicit point at which
                 // the ordinary Koru session should return.
-                let was_in_tray = self.in_tray;
+                let was_in_tray = pane.stowed;
                 let visible_before = window.is_visible();
                 let focused_before = window.has_focus();
                 if was_in_tray {
@@ -9409,6 +9806,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
         trash_root: Option<NodeId>,
         match_text: Option<&str>,
     ) {
+        if let Some(document) = document
+            && node.is_none()
+            && trash_root.is_none()
+            && match_text.is_none()
+            && self.runtime.profile.id() == Some(profile)
+            && self.runtime.current == workspace
+            && let document = koru_core::DocumentId::from_uuid(document.as_uuid())
+            && self.is_a_page(document)
+            && self.runtime.workspace.ensure_document(document).is_ok()
+            && let Some(root) = self
+                .runtime
+                .workspace
+                .document(document)
+                .and_then(koru_workspace::document_root)
+        {
+            // A page of the workspace this process has open, and nowhere in
+            // it to land: a window beside the others, over the same document,
+            // that can be docked into the main one.
+            self.open_page(event_loop, Some(document), root);
+            return;
+        }
         if let Some(document) = document {
             // `duplicate` opens a welcome tab in this process; a Store document
             // is not in the live `WorkspaceDoc`, so that window would stay on
@@ -9458,6 +9876,51 @@ Nothing was written. The store starts on demand, so this usually means it could 
             trash_root,
             match_text,
         );
+    }
+
+    /// Whether `document` is an ordinary page that is not in the Trash, the
+    /// one kind a document's own window draws.
+    fn is_a_page(&mut self, document: koru_core::DocumentId) -> bool {
+        let (live, _) = self.runtime.workspace.entries_and_trashed();
+        live.iter()
+            .any(|entry| entry.id == document && entry.kind == koru_core::explore::KIND_DOCUMENT)
+    }
+
+    /// One task in a window of its own. `false` when this process cannot show
+    /// it there; the caller then opens it in Tasks.
+    fn open_task(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        document: koru_core::DocumentId,
+        node: NodeId,
+    ) -> bool {
+        if let Some(pane) = self
+            .panes
+            .values()
+            .find(|pane| !pane.stowed && pane.view.document_root() == Some(node))
+        {
+            pane.window.focus_window();
+            activate_app();
+            return true;
+        }
+        if let Err(error) = self.runtime.workspace.ensure_document(document) {
+            tracing::warn!(
+                target: "koru::navigation",
+                document = %document.to_storage(),
+                error = %error,
+                "the task's document could not be loaded for a window of its own"
+            );
+            return false;
+        }
+        let Some(ws) = self.runtime.workspace.document(document) else {
+            return false;
+        };
+        let Some(view) = self.host.open_task(ws, node) else {
+            return false;
+        };
+        let title = self.window_title(&koru_workspace::name_of(ws, node));
+        self.show_own_window(event_loop, view, &title);
+        true
     }
 
     fn open_background_document(
@@ -9677,6 +10140,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return Some(fallback);
         }
         if navigation.disposition == SearchTargetDisposition::NewWindow {
+            if let crate::TasksTarget::Task { document, node } = tasks
+                && self.open_task(event_loop, document, node)
+            {
+                return None;
+            }
             let mut view = self.host.duplicate(&self.runtime.workspace.ws);
             if !view.open_tasks_target(tasks, navigation.match_text.as_deref()) {
                 return Some(fallback);
@@ -10827,6 +11295,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pane.window.request_redraw();
                 }
             }
+            PaneRequest::ChooseProjectFolder { title, start } => {
+                // Unparented for the same reason as `ChooseAiComputer`: rfd has
+                // silently failed on Windows from this event-loop phase when
+                // parented.
+                if let Some(folder) = crate::dialogs::pick_folder(&title, start.as_deref(), None)
+                    && let Some(pane) = self.panes.get_mut(&source)
+                    && pane.view.project_folder_chosen(folder)
+                {
+                    pane.window.request_redraw();
+                }
+            }
             PaneRequest::ChooseAiComputer { title, folder } => {
                 // The file picker is unparented here: rfd has silently failed
                 // from this event-loop phase on Windows when parented.
@@ -11154,7 +11633,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         );
         self.import_busy = true;
         self.import_source = Some(source);
+        self.import_progress_high_water = 0.0;
         self.import_format = Some(format);
+        self.import_files = match &import_source {
+            koru_import::ImportSource::Files(paths) => paths.clone(),
+            _ => Vec::new(),
+        };
         let cancellation = Arc::new(koru_import::CancellationToken::default());
         self.import_cancel = Some(Arc::clone(&cancellation));
         self.import_cancel_hide_due = None;
@@ -11182,6 +11666,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             workspace = %store_workspace.to_storage(),
                             sources = paths.len(),
                             source_bytes = crate::import_log::source_bytes(paths),
+                            memory_mb = crate::import_log::memory_mb(),
                             "import started"
                         );
                     }
@@ -11189,6 +11674,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         tracing::info!(
                             format,
                             workspace = %store_workspace.to_storage(),
+                            memory_mb = crate::import_log::memory_mb(),
                             "import started"
                         );
                     }
@@ -11198,6 +11684,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     tx: tx.clone(),
                     proxy: proxy.clone(),
                     cancellation,
+                    last_sent: std::sync::Mutex::new(None),
                 };
                 let work = || -> Result<ContentImportSummary, koru_import::ImportError> {
                     let registry = koru_import::ImportRegistry::new(crate::formats::importers(
@@ -11221,6 +11708,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         nodes = preview.node_count,
                         images = preview.image_count,
                         warnings = preview.warnings.len(),
+                        memory_mb = crate::import_log::memory_mb(),
                         "import inspected"
                     );
                     let client = client_at(root.as_deref()).map_err(|error| error.to_string())?;
@@ -11242,7 +11730,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     // Every byte the importer keeps goes through here, so the
                     // count of pictures and PDFs it brought is taken here
                     // (OCR Plan 3.3) — a number, never a name.
-                    let blobs = crate::reader_offer::CountingBlobSink::new(&store_blobs);
+                    let timed_blobs = crate::import_log::TimedBlobSink::new(&store_blobs);
+                    let blobs = crate::reader_offer::CountingBlobSink::new(&timed_blobs);
                     let tags = StoreTagSink::new(segment, root.clone(), store_workspace);
                     let context = koru_import::ImportContext {
                         target_profile: store_profile,
@@ -11273,10 +11762,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
                             "that importer produced a workspace instead of documents".into()
                         );
                     };
+                    // What the Store took of the converting time: the files
+                    // it was handed, and how long it held the import for them.
+                    let blob_times = timed_blobs.times();
                     tracing::info!(
                         format,
                         documents = content.documents.len(),
                         warnings = content.warnings.len(),
+                        files_stored = blob_times.stored,
+                        files_refused = blob_times.failed,
+                        files_store_ms = blob_times.total_ms,
+                        slowest_file_ms = blob_times.slowest_ms,
+                        first_file_after_ms = ?blob_times.first_after_ms,
+                        memory_mb = crate::import_log::memory_mb(),
                         "import converted"
                     );
                     crate::import_log::warnings(format, &content.warnings);
@@ -11288,10 +11786,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     crate::reader_offer::prime(format, pictures_and_scans, &client);
                     let mut succeeded = 0usize;
                     let mut already_known = 0usize;
+                    let mut store_failures: std::collections::BTreeMap<(String, String), usize> =
+                        std::collections::BTreeMap::new();
                     let mut files = Vec::new();
                     let mut root = None;
                     let mut fallback_root = None;
                     let mut source_roots = std::collections::BTreeMap::new();
+                    let mut source_summaries: std::collections::BTreeMap<
+                        PathBuf,
+                        crate::import_failed::ImportReportSummary,
+                    > = std::collections::BTreeMap::new();
                     let dedups_known_files = crate::formats::import_descriptor(format)
                         .is_some_and(|descriptor| descriptor.dedups_known_files);
                     let mut known_files = if dedups_known_files {
@@ -11303,125 +11807,371 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     let lang = koru_i18n::Lang::for_system(
                         koru_window::system_locale::system_locale().as_deref(),
                     );
-                    let mut warning_groups: std::collections::BTreeMap<PathBuf, Vec<String>> =
-                        std::collections::BTreeMap::new();
+                    let mut warning_groups: std::collections::BTreeMap<
+                        PathBuf,
+                        crate::import_failed::Failed,
+                    > = std::collections::BTreeMap::new();
+                    // Kept for a failure that imports nothing: the reasons as
+                    // the importer wrote them, which is what a report needs,
+                    // and how far the reading got.
+                    let mut technical_reasons = Vec::<String>::new();
+                    let mut stopped_after = None;
+                    let converter_warnings = content.warnings.len();
                     for warning in content.warnings {
+                        if !technical_reasons.contains(&warning.message) {
+                            technical_reasons.push(warning.message.clone());
+                        }
+                        if warning.code
+                            == Some(koru_import::ImportWarningCode::EnexSecurityRejected)
+                        {
+                            stopped_after = stopped_after.or_else(|| {
+                                warning
+                                    .arguments
+                                    .first()
+                                    .and_then(|count| count.parse().ok())
+                            });
+                        }
                         warning_groups
                             .entry(warning.source.clone())
                             .or_default()
-                            .push(rendered_import_warning(lang, &warning));
+                            .push(
+                                warning.subject.as_deref(),
+                                rendered_import_warning(lang, &warning),
+                            );
                     }
-                    for mut document in content.documents {
-                        if koru_import::ImportProgress::cancelled(&progress) {
-                            return Err(koru_import::ImportError::cancelled());
-                        }
-                        let parent = document.parent;
-                        let kind = document.kind.clone();
-                        let file_locator = (kind == koru_core::explore::KIND_FILE)
-                            .then(|| snapshot_file_locator(&document.snapshot))
-                            .flatten();
-                        if let Some(known) = file_locator
-                            .as_ref()
-                            .and_then(|(hash, _)| {
-                                known_file_for_import(
-                                    &known_files,
-                                    hash,
-                                    &document.title,
-                                    composer_exact_file_name,
-                                )
-                            })
-                            .cloned()
-                        {
-                            already_known += 1;
-                            let old = koru_core::DocumentId::from_uuid(document.id.as_uuid());
-                            file_remap.insert(old, known.clone());
-                            files.push((known.document, known.title.clone()));
-                            if format == "files" {
-                                root.get_or_insert(ContentImportRoot::File(known.document));
+                    let total_documents = content.documents.len();
+                    let mut processed_documents = 0usize;
+                    koru_import::ImportProgress::update(
+                        &progress,
+                        koru_import::ImportStage::BuildingBundle,
+                        0,
+                        Some(total_documents),
+                    );
+                    let mut storing =
+                        crate::import_log::StoringLog::new(format, total_documents);
+                    // **Stored in batches where the Store takes them.** One
+                    // call per document made the Store snapshot, commit and
+                    // index the workspace's whole list for every document,
+                    // so each cost more than the one before. A Store from
+                    // before the batch call is sent one document at a time,
+                    // as it always was.
+                    let batches = store_capabilities
+                        .iter()
+                        .any(|capability| capability == DOCUMENTS_IMPORT_BATCH);
+                    let mut batch: Vec<(koru_api_client::ImportingDocument, QueuedImport)> =
+                        Vec::new();
+                    let mut batch_bytes = 0usize;
+                    let mut documents = content.documents.into_iter();
+                    loop {
+                        let next = documents.next();
+                        let ended = next.is_none();
+                        if let Some(mut document) = next {
+                            if koru_import::ImportProgress::cancelled(&progress) {
+                                return Err(koru_import::ImportError::cancelled());
                             }
-                            continue;
-                        }
-                        if kind != koru_core::explore::KIND_FILE && !file_remap.is_empty() {
-                            document.snapshot =
-                                remap_imported_file_references(&document.snapshot, &file_remap)?;
-                        }
-                        let trashed_at = document.trashed.then(|| {
-                            document
-                                .trashed_at
-                                .unwrap_or_else(koru_store_core::model::Timestamp::now)
-                        });
-                        match client.import_document_at_position_trashed(
-                            store_workspace,
-                            document.id,
-                            &document.title,
-                            &document.kind,
-                            document.mime.as_deref(),
-                            document.parent,
-                            None,
-                            trashed_at,
-                            document.snapshot,
-                        ) {
-                            Ok(id) => {
-                                succeeded += 1;
-                                let id = koru_core::DocumentId::from_uuid(id.as_uuid());
-                                let imported_root = if kind == koru_core::explore::KIND_FILE {
-                                    ContentImportRoot::File(id)
-                                } else if crate::formats::import_descriptor(format)
-                                    .is_some_and(|descriptor| descriptor.roots_import)
-                                {
-                                    ContentImportRoot::Notebook(id)
-                                } else {
-                                    ContentImportRoot::Document(id)
-                                };
-                                fallback_root.get_or_insert(imported_root);
-                                if root.is_none() {
-                                    root = content_import_root(format, &kind, parent, id);
+                            let kind = document.kind.clone();
+                            let file_locator = (kind == koru_core::explore::KIND_FILE)
+                                .then(|| snapshot_file_locator(&document.snapshot))
+                                .flatten();
+                            let known = file_locator
+                                .as_ref()
+                                .and_then(|(hash, _)| {
+                                    known_file_for_import(
+                                        &known_files,
+                                        hash,
+                                        &document.title,
+                                        composer_exact_file_name,
+                                    )
+                                })
+                                .cloned();
+                            if let Some(known) = known {
+                                already_known += 1;
+                                source_summaries
+                                    .entry(document.source.clone())
+                                    .or_default()
+                                    .already_known += 1;
+                                let old = koru_core::DocumentId::from_uuid(document.id.as_uuid());
+                                file_remap.insert(old, known.clone());
+                                files.push((known.document, known.title.clone()));
+                                if format == "files" {
+                                    root.get_or_insert(ContentImportRoot::File(known.document));
                                 }
-                                if parent.is_none() && kind != koru_core::explore::KIND_FILE {
-                                    source_roots.entry(document.source).or_insert(id);
+                                storing.skipped();
+                                processed_documents += 1;
+                                koru_import::ImportProgress::update(
+                                    &progress,
+                                    koru_import::ImportStage::BuildingBundle,
+                                    processed_documents,
+                                    Some(total_documents),
+                                );
+                            } else {
+                                if kind != koru_core::explore::KIND_FILE && !file_remap.is_empty() {
+                                    document.snapshot = remap_imported_file_references(
+                                        &document.snapshot,
+                                        &file_remap,
+                                    )?;
                                 }
-                                if kind == koru_core::explore::KIND_FILE {
-                                    files.push((id, document.title));
-                                    if let Some((hash, node)) = file_locator {
-                                        known_files.entry(hash).or_default().push(KnownFile {
-                                            document: id,
-                                            node,
-                                            title: files.last().unwrap().1.clone(),
+                                let trashed_at = document.trashed.then(|| {
+                                    document
+                                        .trashed_at
+                                        .unwrap_or_else(koru_store_core::model::Timestamp::now)
+                                });
+                                // A file that is waiting to be stored is
+                                // already one a later copy of the same bytes
+                                // finds, as it was when each was stored
+                                // before the next was looked at. It is taken
+                                // back out if the Store refuses it.
+                                if let Some((hash, node)) = &file_locator {
+                                    known_files
+                                        .entry(hash.clone())
+                                        .or_default()
+                                        .push(KnownFile {
+                                            document: koru_core::DocumentId::from_uuid(
+                                                document.id.as_uuid(),
+                                            ),
+                                            node: *node,
+                                            title: document.title.clone(),
                                         });
+                                }
+                                batch_bytes += document.snapshot.len();
+                                batch.push((
+                                    koru_api_client::ImportingDocument {
+                                        id: document.id,
+                                        title: document.title.clone(),
+                                        kind: document.kind,
+                                        mime: document.mime,
+                                        parent: document.parent,
+                                        index: None,
+                                        trashed_at,
+                                        snapshot: document.snapshot,
+                                    },
+                                    QueuedImport {
+                                        id: document.id,
+                                        parent: document.parent,
+                                        kind,
+                                        title: document.title,
+                                        source: document.source,
+                                        file_hash: file_locator.map(|(hash, _)| hash),
+                                    },
+                                ));
+                            }
+                        }
+                        let full = !batches
+                            || batch.len() >= IMPORT_BATCH_DOCUMENTS
+                            || batch_bytes >= IMPORT_BATCH_BYTES;
+                        if !batch.is_empty() && (ended || full) {
+                            if koru_import::ImportProgress::cancelled(&progress) {
+                                return Err(koru_import::ImportError::cancelled());
+                            }
+                            batch_bytes = 0;
+                            let (sending, queued): (Vec<_>, Vec<_>) =
+                                std::mem::take(&mut batch).into_iter().unzip();
+                            let store_began = std::time::Instant::now();
+                            let mut asked_again = false;
+                            let stored = store_with_patience(&progress, |retried| {
+                                asked_again |= retried;
+                                let answers = if batches {
+                                    client.import_documents(store_workspace, sending.clone())?
+                                } else {
+                                    sending
+                                        .iter()
+                                        .map(|document| {
+                                            client.import_document_at_position_trashed(
+                                                store_workspace,
+                                                document.id,
+                                                &document.title,
+                                                &document.kind,
+                                                document.mime.as_deref(),
+                                                document.parent,
+                                                None,
+                                                document.trashed_at,
+                                                document.snapshot.clone(),
+                                            )
+                                        })
+                                        .collect()
+                                };
+                                // A Store without batches is sent one
+                                // document, so its busy answer is the call's.
+                                if !batches
+                                    && let Some(Err(error)) = answers.first()
+                                    && store_is_busy(error)
+                                {
+                                    return Err(error.clone());
+                                }
+                                Ok((answers, retried))
+                            });
+                            let outcomes: Vec<_> = match stored {
+                                None => return Err(koru_import::ImportError::cancelled()),
+                                Some(Ok((answers, retried))) => answers
+                                    .into_iter()
+                                    .zip(&queued)
+                                    .map(|(answer, queued)| match answer {
+                                        // An attempt whose answer was lost
+                                        // did store the document; the next
+                                        // one says it exists.
+                                        Err(error)
+                                            if retried
+                                                && error.code()
+                                                    == koru_store_core::errors::Code::DocumentExists =>
+                                        {
+                                            Ok(queued.id)
+                                        }
+                                        other => other,
+                                    })
+                                    .collect(),
+                                // The call itself failed, so none of the
+                                // batch was stored and each says why.
+                                Some(Err(error)) => {
+                                    queued.iter().map(|_| Err(error.clone())).collect()
+                                }
+                            };
+                            let batch_count = queued.len();
+                            storing.stored(batch_count, store_began.elapsed(), asked_again);
+                            processed_documents += batch_count;
+                            koru_import::ImportProgress::update(
+                                &progress,
+                                koru_import::ImportStage::BuildingBundle,
+                                processed_documents,
+                                Some(total_documents),
+                            );
+                            for (stored, queued) in outcomes.into_iter().zip(queued) {
+                                let kind = queued.kind;
+                                match stored {
+                                    Ok(id) => {
+                                        succeeded += 1;
+                                        let summary = source_summaries
+                                            .entry(queued.source.clone())
+                                            .or_default();
+                                        if kind == koru_core::explore::KIND_FILE {
+                                            summary.attachments_stored += 1;
+                                        } else if queued.parent.is_some() {
+                                            summary.notes_imported += 1;
+                                        }
+                                        let id = koru_core::DocumentId::from_uuid(id.as_uuid());
+                                        let imported_root = if kind == koru_core::explore::KIND_FILE
+                                        {
+                                            ContentImportRoot::File(id)
+                                        } else if crate::formats::import_descriptor(format)
+                                            .is_some_and(|descriptor| descriptor.roots_import)
+                                        {
+                                            ContentImportRoot::Notebook(id)
+                                        } else {
+                                            ContentImportRoot::Document(id)
+                                        };
+                                        fallback_root.get_or_insert(imported_root);
+                                        if root.is_none() {
+                                            root =
+                                                content_import_root(format, &kind, queued.parent, id);
+                                        }
+                                        if queued.parent.is_none()
+                                            && kind != koru_core::explore::KIND_FILE
+                                        {
+                                            source_roots.entry(queued.source).or_insert(id);
+                                        }
+                                        if kind == koru_core::explore::KIND_FILE {
+                                            files.push((id, queued.title));
+                                        }
+                                    }
+                                    Err(error) => {
+                                        // A file that was not stored is not
+                                        // one a later copy may point at.
+                                        if let Some(hash) = &queued.file_hash
+                                            && let Some(known) = known_files.get_mut(hash)
+                                        {
+                                            let refused = koru_core::DocumentId::from_uuid(
+                                                queued.id.as_uuid(),
+                                            );
+                                            known.retain(|file| file.document != refused);
+                                        }
+                                        // The page of failures names each
+                                        // one; the log has to as well, or a
+                                        // report shows a count that fell with
+                                        // nothing to say why.
+                                        *store_failures
+                                            .entry((kind.clone(), error.to_string()))
+                                            .or_default() += 1;
+                                        warning_groups
+                                            .entry(queued.source)
+                                            .or_default()
+                                            .push(Some(&queued.title), error.to_string());
                                     }
                                 }
                             }
-                            Err(error) => warning_groups
-                                .entry(document.source)
-                                .or_default()
-                                .push(error.to_string()),
+                        }
+                        if ended {
+                            break;
                         }
                     }
+                    // Two different things a report has to tell apart: what
+                    // the converter simplified or left out of notes that were
+                    // imported, and documents that were never stored.
+                    let storing = storing.times();
+                    tracing::info!(
+                        format,
+                        stored = succeeded,
+                        already_known,
+                        not_stored = store_failures.values().sum::<usize>(),
+                        converter_warnings,
+                        store_calls = storing.calls,
+                        store_ms = storing.store_ms,
+                        slowest_ms = storing.slowest_ms,
+                        asked_again = storing.asked_again,
+                        pass_ms = storing.elapsed_ms,
+                        memory_mb = crate::import_log::memory_mb(),
+                        "import stored"
+                    );
+                    for ((kind, error), count) in &store_failures {
+                        tracing::warn!(
+                            format,
+                            kind = kind.as_str(),
+                            count,
+                            error = error.as_str(),
+                            "import could not store a document"
+                        );
+                    }
                     if succeeded == 0 && already_known == 0 {
-                        let details = warning_groups
-                            .values()
-                            .flatten()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        return Err(details.into());
+                        let mut details = technical_reasons;
+                        details.extend(store_failures.keys().map(|(_, error)| error.clone()));
+                        details.truncate(20);
+                        if details.is_empty() {
+                            details = warning_groups
+                                .values()
+                                .flat_map(crate::import_failed::Failed::lines)
+                                .collect();
+                        }
+                        return Err(koru_import::ImportError::new(details.join("\n"))
+                            .with_stopped_after(stopped_after));
                     }
                     let root = root.or(fallback_root).ok_or_else(|| {
                         "the importer completed without a root result".to_string()
                     })?;
                     let had_failures = !warning_groups.is_empty();
+                    let roots_import = crate::formats::import_descriptor(format)
+                        .is_some_and(|descriptor| descriptor.roots_import);
+                    // For single-source rooted imports, include blobs stored
+                    // during conversion (e.g. embedded Evernote images/PDFs)
+                    // when no separate file-kind documents were counted.
+                    if roots_import && source_roots.len() == 1 && blob_times.stored > 0 {
+                        if let Some(only_source) = source_roots.keys().next().cloned() {
+                            let entry = source_summaries.entry(only_source).or_default();
+                            entry.attachments_stored =
+                                entry.attachments_stored.max(blob_times.stored as usize);
+                        }
+                    }
                     let mut warnings = Vec::new();
-                    if had_failures {
+                    if had_failures || roots_import {
                         if koru_import::ImportProgress::cancelled(&progress) {
                             return Err(koru_import::ImportError::cancelled());
                         }
                         let fallback_parent =
                             koru_store_core::ids::DocumentId::from_uuid(root.id().as_uuid());
-                        for failed in failed_import_documents(
+                        for failed in crate::import_failed::documents_with_summary(
                             store_workspace,
                             fallback_parent,
                             &source_roots,
                             warning_groups,
+                            &source_summaries,
+                            roots_import,
                             lang,
                         ) {
                             match failed {
@@ -11438,13 +12188,15 @@ Nothing was written. The store starts on demand, so this usually means it could 
                                         failed.snapshot,
                                     ) {
                                         warnings.push(format!(
-                                            "{}: FAILED could not be created: {error}",
+                                            "{}: Import report could not be created: {error}",
                                             source.display()
                                         ));
                                     }
                                 }
                                 Err(error) => {
-                                    warnings.push(format!("FAILED could not be created: {error}"));
+                                    warnings.push(format!(
+                                        "Import report could not be created: {error}"
+                                    ));
                                 }
                             }
                         }
@@ -11481,8 +12233,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         files = summary.files.len(),
                         imported = summary.imported,
                         already_known = summary.already_known,
-                        partial_failures = summary.had_failures,
-                        warnings = summary.warnings.len(),
+                        // A page of what was changed or left out was added
+                        // (converter warnings count, not only failures), and
+                        // how many of those pages could not be created.
+                        report_page = summary.had_failures,
+                        report_pages_not_created = summary.warnings.len(),
                         pictures_and_scans = summary
                             .reading
                             .as_ref()
@@ -11573,7 +12328,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// [ADR-416]: ../../../docs/decisions/ADR-416-macshare.md
     /// [TECHDEBT 76]: ../../../docs/contributing/techdebt/README.md
     fn start_share_drain(&mut self) {
-        if !self.share_drain_due || self.import_busy || self.in_tray {
+        if !self.share_drain_due || self.import_busy || self.nothing_shown() {
             return;
         }
         // No window is no place for the toast to land and no `WindowId` to
@@ -11655,6 +12410,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         self.import_busy = true;
         self.import_source = Some(source);
+        self.import_progress_high_water = 0.0;
         let tx = self.import_tx.clone();
         let proxy = self.wake_proxy.clone();
         let root = self.gateway_root.clone();
@@ -11788,7 +12544,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 // turn a transient failure into lost content, which is the one
                 // unrecoverable bug. It stays, and the next activation retries.
                 self.share_import_in_flight = None;
-                if let Some(format) = self.import_format.take() {
+                let format = self.import_format.take();
+                if let Some(format) = format {
                     crate::events_host::import_completed(
                         format,
                         0,
@@ -11798,20 +12555,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let lang = koru_i18n::Lang::for_system(
                     koru_window::system_locale::system_locale().as_deref(),
                 );
-                let body = koru_i18n::t(
-                    lang,
-                    error
-                        .code()
-                        .map(import_error_key)
-                        .unwrap_or(koru_i18n::Key::ImportContentFailedBody),
-                );
-                self.report(
-                    ErrorReport::new(
-                        koru_i18n::t(lang, koru_i18n::Key::ImportContentFailedTitle),
-                        body,
-                    )
-                        .with_details(error),
-                );
+                let files = std::mem::take(&mut self.import_files);
+                self.report(import_failure_report(lang, format, &files, &error));
             }
             ImportMessage::ContentImported(Ok(summary)) => {
                 if self
@@ -11941,7 +12686,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     self.report(
                         ErrorReport::new(
                             "Some imported content needs attention",
-                            "The successful content was kept, but FAILED could not be created.",
+                            "The successful content was kept, but Import report could not be created.",
                         )
                         .with_details(warnings.join("\n")),
                     );
@@ -12125,6 +12870,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     pane.window.request_redraw();
                 }
             }
+            ImportMessage::DocumentImageOpened {
+                source,
+                node,
+                title,
+                image,
+            } => {
+                if let Some(pane) = self.panes.get_mut(&source)
+                    && pane.view.show_document_image(node, title, image)
+                {
+                    pane.needs_frame.set(true);
+                    pane.window.request_redraw();
+                }
+            }
             ImportMessage::FileOpened { name, result } => match result {
                 Ok(()) => self.notice(format!("Opened \u{201c}{name}\u{201d}.")),
                 Err(error) if blob_is_waiting_for_a_device(&error) => match waiting_device_names(&error) {
@@ -12212,7 +12970,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             }
             ImportMessage::FileLocality { workspace, remote } => {
-                self.apply_file_locality(workspace, remote)
+                if let Some(remote) = remote {
+                    self.apply_file_locality(workspace, remote);
+                }
+                if self.file_locality_turn.end() {
+                    self.refresh_file_locality();
+                }
             }
         }
     }
@@ -12611,6 +13374,96 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
+    /// Decode an inline document image off the event loop and open it in the
+    /// requesting pane's shared media viewer.
+    fn open_document_image(&mut self, source: WindowId, request: crate::OpenDocumentImage) {
+        let blobs = self.runtime.workspace.active_blobs();
+        let fallback_rgba = self.images.get(&request.hash).map(|brush| {
+            (
+                brush.image.width,
+                brush.image.height,
+                brush.image.data.data().to_vec(),
+            )
+        });
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-open-image".into())
+            .spawn(move || {
+                let decoded = blobs
+                    .as_ref()
+                    .and_then(|blobs| blobs.get(&BlobHash(request.hash.clone())).ok())
+                    .and_then(|bytes| image_file::decode(&bytes).ok().flatten())
+                    .or_else(|| {
+                        let (w, h, bytes) = fallback_rgba?;
+                        let rgba = image::RgbaImage::from_raw(w, h, bytes)?;
+                        koru_ui::media_viewer::ViewerImage::from_rgba(rgba, (w, h))
+                    });
+                if let Some(image) = decoded {
+                    let _ = tx.send(ImportMessage::DocumentImageOpened {
+                        source,
+                        node: request.node,
+                        title: request.title,
+                        image: Arc::new(image),
+                    });
+                    let _ = proxy.send_event(Wake::Import);
+                }
+            })
+        {
+            self.report(
+                ErrorReport::new("Couldn't open the image", "Nothing was changed.")
+                    .with_details(error),
+            );
+        }
+    }
+
+    /// Save an inline document image's blob bytes to a path chosen by the user.
+    fn save_document_image(&mut self, request: crate::SaveDocumentImage) {
+        let Some(blobs) = self.runtime.workspace.active_blobs() else {
+            return;
+        };
+        let default_name = crate::diagram::default_file_name(&request.title);
+        let Some(destination) = crate::dialogs::pick_save_file(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::MenuSaveAs),
+            &default_name,
+            &[],
+            self.runtime.settings.last_export_dir.as_deref(),
+            None,
+        ) else {
+            return;
+        };
+        if let Some(dir) = destination.parent() {
+            self.remember_export_dir(dir.to_path_buf());
+        }
+        let name = crate::diagram::file_name(&destination);
+        let tx = self.import_tx.clone();
+        let proxy = self.wake_proxy.clone();
+        let worker_destination = destination.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-save-image".into())
+            .spawn(move || {
+                let result = blobs
+                    .get(&BlobHash(request.hash))
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| {
+                        koru_export_markdown::write_bytes_atomic(&worker_destination, &bytes)
+                            .map_err(|error| error.to_string())
+                    });
+                let _ = tx.send(ImportMessage::FileSaved {
+                    name,
+                    destination: worker_destination,
+                    result,
+                });
+                let _ = proxy.send_event(Wake::Import);
+            })
+        {
+            self.report(
+                ErrorReport::new("Couldn't start saving the file", "Nothing was written.")
+                    .with_details(error),
+            );
+        }
+    }
+
     /// Save a picture's bytes, already in hand, at a path the person picks:
     /// the dialog a workspace file's Save raises, the write on a worker, and
     /// the same notice when it lands or fails.
@@ -12959,28 +13812,34 @@ Nothing was written. The store starts on demand, so this usually means it could 
             self.apply_file_locality(workspace_id, Vec::new());
             return;
         }
+        // One sweep at a time. The listing moves several times in a row after
+        // an import, and each move used to start its own sweep of every file.
+        if !self.file_locality_turn.begin() {
+            return;
+        }
         let tx = self.import_tx.clone();
         let proxy = self.wake_proxy.clone();
         let root = self.gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
-        let store_ws = koru_store_core::ids::WorkspaceId::from_uuid(workspace_id.as_uuid());
-        let _ = std::thread::Builder::new()
+        let known = self.file_hashes.clone();
+        let spawned = std::thread::Builder::new()
             .name("koru-file-locality".into())
             .spawn(move || {
-                let Ok(remote) =
-                    workspace_remote_files(&segment, root.as_deref(), store_ws, &files)
-                else {
-                    // A sweep that cannot run leaves the last answer standing.
-                    // Guessing "everything is remote" would turn the whole list
-                    // into placeholders because the Store was busy.
-                    return;
-                };
+                // A sweep that cannot run leaves the last answer standing.
+                // Guessing "everything is remote" would turn the whole list
+                // into placeholders because the Store was busy.
+                let remote =
+                    workspace_remote_files(&segment, root.as_deref(), workspace_id, &files, &known)
+                        .ok();
                 let _ = tx.send(ImportMessage::FileLocality {
                     workspace: workspace_id,
                     remote,
                 });
                 let _ = proxy.send_event(Wake::Import);
             });
+        if spawned.is_err() {
+            self.file_locality_turn.end();
+        }
     }
 
     /// Hand a locality answer to every pane.
@@ -13582,7 +14441,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn foreground_pane(&mut self, id: WindowId) {
-        if self.in_tray {
+        if self.panes.get(&id).is_some_and(|pane| pane.stowed) {
             self.show_from_tray();
         }
         if let Some(pane) = self.panes.get(&id) {
@@ -13697,26 +14556,30 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(source) = self.import_source else {
             return;
         };
-        let stage = match stage {
-            koru_import::ImportStage::Inspecting => "Inspecting",
-            koru_import::ImportStage::Converting => "Converting",
-            koru_import::ImportStage::ReadingMedia => "Reading media",
-            koru_import::ImportStage::BuildingBundle => "Finishing",
+        let (step, stage_label, start, end) = match stage {
+            koru_import::ImportStage::Inspecting => (1u8, "Inspecting", 0.00_f32, 0.10_f32),
+            koru_import::ImportStage::Converting => (2u8, "Converting", 0.10_f32, 0.45_f32),
+            koru_import::ImportStage::ReadingMedia => (3u8, "Reading media", 0.45_f32, 0.75_f32),
+            koru_import::ImportStage::BuildingBundle => (4u8, "Saving", 0.75_f32, 1.00_f32),
         };
-        let (message, progress) = match total.filter(|total| *total > 0) {
+        let stage_fraction = match total.filter(|total| *total > 0) {
+            Some(total) => completed.min(total) as f32 / total as f32,
+            None => 0.0,
+        };
+        let master = (start + (end - start) * stage_fraction).clamp(0.0, 1.0);
+        self.import_progress_high_water = self.import_progress_high_water.max(master);
+        let overall = self.import_progress_high_water;
+        let overall_pct = (overall * 100.0).round() as u8;
+        let message = match total.filter(|total| *total > 1) {
             Some(total) => {
-                let fraction = completed.min(total) as f32 / total as f32;
-                let percent = (fraction * 100.0).round() as u8;
-                (
-                    format!("Importing content… {stage} {percent}%"),
-                    crate::ImportNoticeProgress::Determinate(fraction),
+                let completed = completed.min(total);
+                format!(
+                    "Importing… {overall_pct}% — Step {step} of 4: {stage_label} ({completed}/{total})"
                 )
             }
-            None => (
-                format!("Importing content… {stage}"),
-                crate::ImportNoticeProgress::Indeterminate,
-            ),
+            None => format!("Importing… {overall_pct}% — Step {step} of 4: {stage_label}"),
         };
+        let progress = crate::ImportNoticeProgress::Determinate(overall);
         if let Some(pane) = self.panes.get_mut(&source)
             && pane.view.update_import_progress(message, progress)
         {
@@ -13725,6 +14588,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn clear_import_progress(&mut self) {
+        self.import_progress_high_water = 0.0;
         for pane in self.panes.values_mut() {
             if pane.view.clear_import_progress() {
                 pane.window.request_redraw();
@@ -13946,12 +14810,24 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if self.runtime.workspace.document_purge_frozen(id) {
             return;
         }
-        if !self.runtime.workspace.close_document(id)
+        if (self.shown_in_its_own_window(id) || !self.runtime.workspace.close_document(id))
             && self.runtime.workspace.document(id).is_some()
             && !self.releasing.contains(&id)
         {
             self.releasing.push(id);
         }
+    }
+
+    /// Whether a window that is one document, or one task of it, is open over
+    /// `id`. It has no tab to keep the document open with.
+    fn shown_in_its_own_window(&self, id: koru_core::DocumentId) -> bool {
+        self.panes.values().any(|pane| {
+            !pane.view.is_container()
+                && pane
+                    .view
+                    .editing_document()
+                    .is_some_and(|(_, document)| document == id)
+        })
     }
 
     /// A document became the active one; retry whatever release was owed.
@@ -14134,7 +15010,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
         for owed in std::mem::take(&mut self.releasing) {
-            if !self.runtime.workspace.close_document(owed)
+            if (self.shown_in_its_own_window(owed) || !self.runtime.workspace.close_document(owed))
                 && self.runtime.workspace.document(owed).is_some()
             {
                 self.releasing.push(owed);
@@ -16370,7 +17246,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
 
     fn adopt_everywhere(&mut self) {
         for pane in self.panes.values_mut() {
-            pane.view.adopt(&self.runtime.workspace.ws);
+            child_document::adopt(&mut pane.view, &self.runtime.workspace);
             pane.window.request_redraw();
         }
     }
@@ -16379,7 +17255,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn repaint_everywhere(&self) {
         for pane in self.panes.values() {
             pane.needs_frame.set(true);
-            pane.window.request_redraw();
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
         }
     }
 
@@ -16388,6 +17266,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// Answers whether anything was done.
     fn show_appearance_change(&mut self, before: &AppearanceShown) -> bool {
         let now = AppearanceShown::now();
+        if now.logo != before.logo {
+            self.sync_window_icons();
+        }
         if now.typography_moved(before) {
             self.invalidate_everywhere();
             true
@@ -16404,6 +17285,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for pane in self.panes.values_mut() {
             pane.view.invalidate();
             pane.needs_frame.set(true);
+            pane.ambient_redraw_only.set(false);
+            if let Some(retained) = pane.retained.as_mut() {
+                retained.invalidate();
+            }
             pane.window.request_redraw();
         }
     }
@@ -16447,7 +17332,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // geometry is deliberately *not* updated: `pos`/`size` hold the
             // shape to un-maximise back to, and overwriting them with the
             // maximised bounds would leave the window nothing to restore to.
-            let maximized = pane.window.is_maximized();
+            //
+            // A window started in the background and never shown still owes
+            // itself the maximise; it is maximised as far as the next launch
+            // is concerned.
+            let maximized = pane.window.is_maximized() || pane.maximize_on_reveal.get();
             self.runtime.settings.maximized = maximized;
             if pane.window.is_minimized() != Some(true) && !maximized {
                 let scale = pane.window.scale_factor() as f32;
@@ -16461,12 +17350,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     .is_some_and(|pos| !usable_window_position(pos.x, pos.y));
                 if !sentinel {
                     let size = pane.window.inner_size();
-                    if size.width > 0 && size.height > 0 {
-                        self.runtime.settings.size =
-                            (size.width as f32 / scale, size.height as f32 / scale);
-                    }
-                    if let Some(pos) = pos {
-                        self.runtime.settings.pos = Some((pos.x, pos.y));
+                    let logical_w = size.width as f32 / scale;
+                    let logical_h = size.height as f32 / scale;
+                    let min = pane_min_logical_size(&pane.view);
+                    // Windows can temporarily expose its 160×28 minimised stub
+                    // at a non-sentinel coordinate after a DPI/monitor change;
+                    // never overwrite the remembered size or position with it.
+                    if usable_window_size(logical_w, logical_h, min) {
+                        self.runtime.settings.size = (logical_w, logical_h);
+                        if let Some(pos) = pos {
+                            self.runtime.settings.pos = Some((pos.x, pos.y));
+                        }
                     }
                 }
             }
@@ -16518,6 +17412,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The size chosen, not one Settings is previewing; `None` follows.
         self.runtime.settings.doc_text_size = theme::chosen_doc_text_size();
         self.runtime.settings.app_text_size = theme::chosen_app_text_size();
+        self.runtime.settings.logo_color_light = theme::logo_color(false);
+        self.runtime.settings.logo_color_dark = theme::logo_color(true);
         self.runtime.settings.base_color_light = theme::base_color(false);
         self.runtime.settings.base_color_dark = theme::base_color(true);
         self.runtime.settings.accent_color_light = theme::accent_color(false);
@@ -16583,18 +17479,56 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // finds are still ordered out, so Koru comes forward with its menu bar
         // and nothing else on screen. Exactly what the bug report showed.
         if !cfg!(target_os = "macos") {
-            for pane in self.panes.values() {
+            for pane in self.panes.values_mut() {
                 pane.window.set_visible(false);
+                pane.stowed = true;
+                pane.retained = None;
                 if let Some(native) = pane.inspector_window.as_ref() {
                     native.set_visible(false);
                 }
             }
+        } else {
+            for pane in self.panes.values_mut() {
+                pane.stowed = true;
+                pane.retained = None;
+            }
         }
+        self.patch_scratch.clear();
         hide_application(true);
         // Not hidden *yet*: `hide:` is asynchronous.
         self.seen_hidden = false;
         self.in_tray = true;
         true
+    }
+
+    /// Whether Koru is in the notification area with no window on screen. A
+    /// window opened since it was hidden, and the search window while it
+    /// shows, are on screen.
+    fn nothing_shown(&self) -> bool {
+        self.in_tray
+            && !self.panes.values().any(|pane| {
+                if pane.view.is_global_search() || pane.view.is_auxiliary() {
+                    pane.window.is_visible() == Some(true)
+                } else {
+                    !pane.stowed
+                }
+            })
+    }
+
+    /// Let a window show while the rest of Koru stays hidden.
+    ///
+    /// **Only macOS needs anything done**: it hides the application, not its
+    /// windows, so the application is brought back with every hidden window
+    /// ordered out one by one. `show_from_tray` shows them all again.
+    fn show_beside_the_tray(&mut self) {
+        if !cfg!(target_os = "macos") || !self.in_tray {
+            return;
+        }
+        for pane in self.panes.values().filter(|pane| pane.stowed) {
+            pane.window.set_visible(false);
+        }
+        hide_application(false);
+        self.seen_hidden = false;
     }
 
     /// Make every window available again without choosing which one is front.
@@ -16603,11 +17537,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // Undo `hide_application`. Harmless when macOS already unhid us,
         // which is what a Dock click does by itself.
         hide_application(false);
-        for pane in self.panes.values_mut() {
+        let mut shown = Vec::new();
+        for (&id, pane) in self.panes.iter_mut() {
+            let was_stowed = std::mem::take(&mut pane.stowed);
             if !pane.view.visible_after_restore() {
                 continue;
             }
-            pane.view.adopt(&self.runtime.workspace.ws);
+            child_document::adopt(&mut pane.view, &self.runtime.workspace);
+            // A window that was on screen all along stays as it is, minimized
+            // included: it was never part of what was hidden.
+            if was_stowed && pane.window.is_minimized() == Some(true) {
+                pane.window.set_minimized(false);
+            }
+            // Started in the background, this window has never been revealed,
+            // so it still owes itself the maximise it was remembered with.
+            if pane.maximize_on_reveal.replace(false) {
+                pane.window.set_maximized(true);
+            }
             pane.window.set_visible(true);
             pane.view.window_shown();
             if let Some(native) = pane.inspector_window.as_ref() {
@@ -16617,6 +17563,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // otherwise be whatever was on screen when it went — and after a
             // remote edit that is stale.
             pane.window.request_redraw();
+            shown.push(id);
+        }
+        for id in shown {
+            self.recover_collapsed_pane(id);
         }
     }
 
@@ -16815,9 +17765,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .values()
             .filter(|pane| !pane.view.is_auxiliary())
             .count();
+        let others = self
+            .panes
+            .iter()
+            .filter(|(other, _)| **other != id)
+            .map(|(_, pane)| WindowKind::of(pane));
+        if !self.closing_for_update
+            && !self.quitting
+            && self
+                .panes
+                .get(&id)
+                .is_some_and(|pane| last_one_shown(WindowKind::of(pane), others))
+        {
+            self.close_the_last_one_shown(event_loop, id);
+            return;
+        }
         let mut notify_last_close = false;
         if !closing_auxiliary
-            && last_window_close_asks_about_the_tray(documents, self.closing_for_update)
+            && last_window_close_asks_about_the_tray(
+                documents,
+                self.closing_for_update || self.quitting,
+            )
         {
             let search_only = self
                 .panes
@@ -16828,42 +17796,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     return;
                 }
             } else {
-                use desktop_preferences::CloseBehavior;
-                let choice = match self.runtime.settings.close_behavior {
-                    CloseBehavior::Background => Some(true),
-                    CloseBehavior::Quit => Some(false),
-                    CloseBehavior::Ask => {
-                        let answer = self
-                            .message_dialog()
-                            .set_title("Keep Koru ready for global search?")
-                            .set_description(
-                                "Yes keeps Koru in the notification area, so Ctrl+Shift+K remains ready.\n\nNo quits Koru completely. Cancel leaves this window open.",
-                            )
-                            .set_buttons(rfd::MessageButtons::YesNoCancel)
-                            .show();
-                        match answer {
-                            rfd::MessageDialogResult::Yes => Some(true),
-                            rfd::MessageDialogResult::No => Some(false),
-                            _ => None,
-                        }
-                    }
+                let Some(background) = self.keep_running_in_the_background() else {
+                    return;
                 };
-                let Some(background) = choice else { return };
-                if self.runtime.settings.close_behavior == CloseBehavior::Ask {
-                    let remember = self
-                        .message_dialog()
-                        .set_title("Remember this choice?")
-                        .set_description("Koru will remember this choice on this computer.")
-                        .set_buttons(rfd::MessageButtons::YesNo)
-                        .show();
-                    if remember == rfd::MessageDialogResult::Yes {
-                        self.set_close_behavior(if background {
-                            CloseBehavior::Background
-                        } else {
-                            CloseBehavior::Quit
-                        });
-                    }
-                }
                 if background && self.hide_to_tray() {
                     return;
                 }
@@ -16877,13 +17812,100 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // the process — and every session with it — running, so nothing is at
         // stake and a dialog would be noise. Going to the tray is the same:
         // still running, still owed, still fine.
-        if !closing_auxiliary && documents == 1 && !self.may_close_with_unsent_work() {
+        if !closing_auxiliary
+            && documents == 1
+            && !self.quitting
+            && !self.may_close_with_unsent_work()
+        {
             return;
         }
         if notify_last_close {
             self.host.last_window_closing();
         }
         self.close_pane_with_restore(event_loop, id);
+    }
+
+    /// The answer to ✕ on the last window: `true` keeps Koru in the
+    /// notification area, `false` quits it, `None` leaves the window open.
+    /// Asked only while the person has not settled it.
+    fn keep_running_in_the_background(&mut self) -> Option<bool> {
+        use desktop_preferences::CloseBehavior;
+        let choice = match self.runtime.settings.close_behavior {
+            CloseBehavior::Background => Some(true),
+            CloseBehavior::Quit => Some(false),
+            CloseBehavior::Ask => {
+                let answer = self
+                    .message_dialog()
+                    .set_title("Keep Koru ready for global search?")
+                    .set_description(
+                        "Yes keeps Koru in the notification area, so Ctrl+Shift+K remains ready.\n\nNo quits Koru completely. Cancel leaves this window open.",
+                    )
+                    .set_buttons(rfd::MessageButtons::YesNoCancel)
+                    .show();
+                match answer {
+                    rfd::MessageDialogResult::Yes => Some(true),
+                    rfd::MessageDialogResult::No => Some(false),
+                    _ => None,
+                }
+            }
+        };
+        let background = choice?;
+        if self.runtime.settings.close_behavior == CloseBehavior::Ask {
+            let remember = self
+                .message_dialog()
+                .set_title("Remember this choice?")
+                .set_description("Koru will remember this choice on this computer.")
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show();
+            if remember == rfd::MessageDialogResult::Yes {
+                self.set_close_behavior(if background {
+                    CloseBehavior::Background
+                } else {
+                    CloseBehavior::Quit
+                });
+            }
+        }
+        Some(background)
+    }
+
+    /// Close `id`, the last window on screen, while others are hidden behind
+    /// it in the notification area. What closing the last window means is the
+    /// person's setting, and it is about Koru rather than about this window:
+    /// *Background* leaves the hidden ones where they are, and *Quit* closes
+    /// them too, so no process is left that nobody can see.
+    fn close_the_last_one_shown(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        let Some(background) = self.keep_running_in_the_background() else {
+            return;
+        };
+        // With no icon to come back through, staying behind is not an answer.
+        if background && self.host.agent_has_notification_area() {
+            self.close_pane_with_restore(event_loop, id);
+            if cfg!(target_os = "macos") && self.nothing_shown() {
+                hide_application(true);
+                self.seen_hidden = false;
+            }
+            return;
+        }
+        if !self.may_close_with_unsent_work() {
+            return;
+        }
+        self.host.last_window_closing();
+        self.close_pane_with_restore(event_loop, id);
+        self.quitting = true;
+        let behind: Vec<WindowId> = self
+            .panes
+            .iter()
+            .filter(|(_, pane)| !pane.view.is_auxiliary())
+            .map(|(&id, _)| id)
+            .collect();
+        for id in behind {
+            self.initiate_close(event_loop, id);
+        }
+        self.quitting = false;
+        // Whatever refused is asking something, and has to be seen to ask.
+        if self.panes.values().any(|pane| pane.stowed) {
+            self.show_from_tray();
+        }
     }
 
     /// Ask before closing with work the store has not confirmed.
@@ -17048,6 +18070,143 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
     }
 
+    /// Open the windows views asked for, one each, in the order asked.
+    fn drain_new_windows(&mut self, event_loop: &ActiveEventLoop) {
+        let mut asked = Vec::new();
+        for (_, pane) in self.panes.iter_mut() {
+            while let Some(opens_on) = pane.view.take_wants_new_window() {
+                asked.push(opens_on);
+            }
+        }
+        for opens_on in asked {
+            self.open_new_tab_window(event_loop, opens_on);
+        }
+    }
+
+    /// Another window of this process, in front. It is never the primary one:
+    /// that window's tabs and pins are the session, and stay as they are.
+    fn open_new_tab_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        opens_on: Box<dyn std::any::Any>,
+    ) {
+        let Some(view) = self
+            .host
+            .duplicate_new_tab(&self.runtime.workspace.ws, opens_on)
+        else {
+            return;
+        };
+        let title = self.app_window_title();
+        self.show_own_window(event_loop, view, &title);
+    }
+
+    /// Tell every window whether it could be docked: into the main window, or
+    /// into the one that opens for it once the person has closed that.
+    fn sync_dockable(&mut self) {
+        let main = self.primary;
+        let takes = main
+            .and_then(|id| self.panes.get(&id))
+            .is_none_or(|main| main.view.is_container());
+        for (&id, pane) in self.panes.iter_mut() {
+            let dockable = takes
+                && main != Some(id)
+                && !pane.view.is_auxiliary()
+                && !pane.view.is_global_search();
+            if pane.view.set_dockable(dockable) {
+                pane.window.request_redraw();
+            }
+        }
+    }
+
+    /// The main window again, after the person closed it: with the tabs it had,
+    /// as at the next start.
+    fn open_main_window(&mut self, event_loop: &ActiveEventLoop) -> WindowId {
+        reopen_remembered_documents(&mut self.runtime.workspace, &self.runtime.settings);
+        let mut view = self.host.duplicate(&self.runtime.workspace.ws);
+        view.restore(&self.runtime.workspace, &self.runtime.settings);
+        let title = self.app_window_title();
+        let id = self.open_pane(event_loop, view, &title);
+        self.primary = Some(id);
+        if let Some(pane) = self.panes.get(&id) {
+            pane.maximize_on_reveal.set(self.runtime.settings.maximized);
+        }
+        self.sync_pane_context();
+        self.sync_dockable();
+        self.reveal_pane(id);
+        id
+    }
+
+    /// Dock the windows that asked to be.
+    fn drain_docks(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_dockable();
+        let asked: Vec<WindowId> = self
+            .panes
+            .iter_mut()
+            .filter_map(|(&id, pane)| pane.view.take_wants_dock().then_some(id))
+            .collect();
+        for id in asked {
+            self.dock(event_loop, id);
+        }
+    }
+
+    /// *Dock in Koru*: what the window `id` holds opens in the main window,
+    /// which comes back with the tabs it had, and the window closes.
+    ///
+    /// The main window takes it **before** anything is shown or closed, so a
+    /// refusal leaves everything where it was.
+    fn dock(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        let main = match self.primary {
+            Some(main) if main == id => return,
+            Some(main) => main,
+            None => self.open_main_window(event_loop),
+        };
+        // What is docked is a place in this window's document, and the main
+        // window opens it out of the active one.
+        self.restore_window_document(id);
+        let Some(item) = self
+            .panes
+            .get_mut(&id)
+            .and_then(|pane| pane.view.take_docked())
+        else {
+            return;
+        };
+        let ws = &self.runtime.workspace.ws;
+        let refused = match self.panes.get_mut(&main) {
+            Some(pane) => pane.view.dock(ws, item, false),
+            None => Some(item),
+        };
+        if let Some(item) = refused {
+            let replace = self
+                .message_dialog()
+                .set_title(koru_i18n::t(
+                    crate::accessibility::ui_lang(),
+                    koru_i18n::Key::DockDraftTitle,
+                ))
+                .set_description(koru_i18n::t(
+                    crate::accessibility::ui_lang(),
+                    koru_i18n::Key::DockDraftBody,
+                ))
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                == rfd::MessageDialogResult::Ok;
+            let ws = &self.runtime.workspace.ws;
+            let left = if replace && let Some(pane) = self.panes.get_mut(&main) {
+                pane.view.dock(ws, item, true)
+            } else {
+                Some(item)
+            };
+            if let Some(item) = left {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.view.keep_docked(item);
+                    pane.window.request_redraw();
+                }
+                return;
+            }
+        }
+        self.foreground_pane(main);
+        self.close_pane(event_loop, id);
+    }
+
     /// A new container window seated on `session` — the receiving end of *Move
     /// to new window*. Mirrors [`open_documents_in_new_window`]: `duplicate` a
     /// container, seat the session in it, reveal and focus it. The new window's
@@ -17060,12 +18219,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let mut view = self.host.duplicate(&self.runtime.workspace.ws);
         view.open_session_tab(session);
         let title = self.app_window_title();
-        let id = self.open_pane(event_loop, view, &title);
-        self.reveal_pane(id);
-        if let Some(pane) = self.panes.get(&id) {
-            pane.window.focus_window();
-        }
-        self.request_redraw(id);
+        self.show_own_window(event_loop, view, &title);
     }
 
     /// Write settings only when they differ from what is already on disk, so
@@ -17257,6 +18411,30 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // the live palette. Corners stay on maximised state, not flush.
             frame::apply(&pane.window, border, pane.window.is_maximized());
         }
+        self.sync_window_icons();
+    }
+
+    /// Push the active theme's Appearance logo tone to every open window's
+    /// taskbar/window icon and the running macOS Dock icon, only when the
+    /// effective tone changed.
+    fn sync_window_icons(&mut self) {
+        let tone = theme::logo_color(theme::is_dark());
+        if self.window_icon_tone == Some(tone) {
+            return;
+        }
+        self.window_icon_tone = Some(tone);
+        if self.host.window_icon().is_none() {
+            let icon = app_icon();
+            for pane in self.panes.values() {
+                pane.window.set_window_icon(icon.clone());
+                #[cfg(windows)]
+                {
+                    use winit::platform::windows::WindowExtWindows;
+                    pane.window.set_taskbar_icon(icon.clone());
+                }
+            }
+            set_dock_icon();
+        }
     }
 
     /// Apply the current theme preference: resolve paint, chrome, invalidate
@@ -17368,10 +18546,71 @@ Nothing was written. The store starts on demand, so this usually means it could 
         self.request_redraw(id);
     }
 
+    /// Whether `pane` is not currently on screen — occluded, minimized, or
+    /// hidden in the tray — so GPU rendering and visual-only animations should
+    /// pause until it comes back. Note: a newly created window being revealed
+    /// for its first frame (`reveal_pane`) is not stowed and is NOT skipped,
+    /// so its first frame still paints before `set_visible(true)`.
+    fn pane_unshown(&self, pane: &Pane<H::V>) -> bool {
+        pane.occluded
+            || pane.window.is_minimized() == Some(true)
+            || (pane.stowed && pane.window.is_visible() == Some(false))
+    }
+
+    #[cfg(windows)]
+    fn poll_windows_occlusion(&mut self) {
+        let away = koru_window::is_session_away();
+        let mut uncovered = Vec::new();
+        for (&id, pane) in &mut self.panes {
+            if pane.recording.is_some() {
+                if pane.occluded {
+                    pane.occluded = false;
+                    uncovered.push(id);
+                }
+                continue;
+            }
+            let now_occluded = if away {
+                true
+            } else if pane.focused {
+                false
+            } else {
+                koru_window::is_window_occluded(&pane.window)
+            };
+            if pane.occluded && !now_occluded {
+                uncovered.push(id);
+            }
+            pane.occluded = now_occluded;
+        }
+        for id in uncovered {
+            self.request_redraw(id);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn poll_windows_occlusion(&mut self) {}
+
     fn request_redraw(&self, id: WindowId) {
         if let Some(pane) = self.panes.get(&id) {
             pane.needs_frame.set(true);
-            pane.window.request_redraw();
+            pane.ambient_redraw_only.set(false);
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
+        }
+    }
+
+    /// Ask for an ambient-only redraw (swaying Bot faces, turning tab spinners).
+    /// If a full redraw is already owed on this pane, leaves `ambient_redraw_only`
+    /// false so the full redraw wins.
+    fn request_ambient_redraw(&self, id: WindowId) {
+        if let Some(pane) = self.panes.get(&id) {
+            let already_owed = pane.needs_frame.replace(true);
+            if !already_owed {
+                pane.ambient_redraw_only.set(true);
+            }
+            if !self.pane_unshown(pane) {
+                pane.window.request_redraw();
+            }
         }
     }
 
@@ -18040,6 +19279,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// an already-visible pane costs nothing: the frame guard skips the draw
     /// and the visibility calls are no-ops.
     fn reveal_pane(&mut self, id: WindowId) {
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.occluded = false;
+            if !pane.stowed && !pane.view.is_global_search() && !pane.view.is_auxiliary() {
+                self.show_beside_the_tray();
+            }
+        }
         self.redraw(id);
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
@@ -18056,6 +19301,67 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pane.window.set_maximized(true);
         }
         pane.window.set_visible(true);
+        self.recover_collapsed_pane(id);
+    }
+
+    /// Self-heal a visible, non-minimised, non-size-locked pane whose client
+    /// area Windows collapsed below its minimum size (for example, `160×28`
+    /// after `WM_DPICHANGED` or a display/resolution change bypassed
+    /// `WM_GETMINMAXINFO`).
+    fn recover_collapsed_pane(&mut self, id: WindowId) {
+        let Some(pane) = self.panes.get_mut(&id) else {
+            return;
+        };
+        if pane.size_locked
+            || pane.window.is_visible() == Some(false)
+            || pane.window.is_minimized() == Some(true)
+            || pane.window.is_maximized()
+        {
+            return;
+        }
+        if pane
+            .window
+            .outer_position()
+            .ok()
+            .is_some_and(|pos| !usable_window_position(pos.x, pos.y))
+        {
+            return;
+        }
+        let scale = pane.window.scale_factor().max(0.5) as f32;
+        let size = pane.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let current = (size.width as f32 / scale, size.height as f32 / scale);
+        let min = pane_min_logical_size(&pane.view);
+        let Some(target) = recover_window_size(current, self.runtime.settings.size, min) else {
+            return;
+        };
+        let now = Instant::now();
+        if pane
+            .last_size_recovery
+            .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(250))
+        {
+            return;
+        }
+        pane.last_size_recovery = Some(now);
+        let monitor_logical = pane.window.current_monitor().map(|monitor| {
+            let s = monitor.size();
+            let f = monitor.scale_factor().max(0.5);
+            ((s.width as f64 / f) as f32, (s.height as f64 / f) as f32)
+        });
+        let (w, h) = fit_window_size_to_monitor(target, min, monitor_logical);
+        tracing::warn!(
+            target: "koru::window",
+            collapsed_w = current.0,
+            collapsed_h = current.1,
+            restored_w = w,
+            restored_h = h,
+            "recovered collapsed window size"
+        );
+        let _ = pane
+            .window
+            .request_inner_size(winit::dpi::LogicalSize::new(w, h));
     }
 
     /// Tell a pane's view that the window filled the screen, or stopped, and
@@ -18064,8 +19370,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// There is no "maximised changed" event — it arrives as a resize like any
     /// other — so the last state is remembered and this only acts on a real
     /// change. Two things depend on it: the caption's maximise button becomes a
-    /// restore button, and [`frame::apply`] squares corners and turns off the
-    /// drop shadow (a mere snap must keep both — see [`Self::sync_flush`] for
+    /// restore button, and [`frame::apply`] squares corners. Windows skips the
+    /// shadow inset while maximized (a snap keeps both — see [`Self::sync_flush`] for
     /// the hairline, which does follow flush edges).
     fn sync_maximized(&mut self, id: WindowId) {
         let border = theme::p().panel_border;
@@ -18264,6 +19570,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // screen. Safe because every source of change already asks for its own
         // redraw, which is the rule `AGENTS.md` states — this makes the rule
         // load-bearing rather than advisory.
+        if self.panes.get(&id).is_some_and(|p| self.pane_unshown(p)) {
+            return;
+        }
         if self
             .panes
             .get(&id)
@@ -18271,8 +19580,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
         {
             return;
         }
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.last_frame_began = Some(Instant::now());
+        }
+        let lost_epoch = GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        if lost_epoch != self.gpu_recovery.lost_epoch_seen {
+            self.gpu_recovery.lost_epoch_seen = lost_epoch;
+            if self.recover_gpu_context(Instant::now()) {
+                return;
+            }
+        }
         let _stall = timing::Watch::start("redraw");
         let caret_on = self.caret_on();
+        let caret_unchanged = self.caret_phase == Some(caret_on);
         let mut timing = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         // Recorded here rather than where the timer runs, so it is always what
         // was last *drawn* — which is what makes "has anything changed" answerable.
@@ -18280,7 +19600,107 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
+        let ambient_only = pane.ambient_redraw_only.replace(false);
         let scale = pane.scale();
+        let scale_zoom = scale * self.zoom as f64;
+        let theme_ptr = theme::p() as *const _ as usize;
+        let (width, height) = (pane.surface.config.width, pane.surface.config.height);
+        if width == 0 || height == 0 {
+            return;
+        }
+        // Fast path: when only ambient visual clocks ticked, no overlays or
+        // inspector are active, caret phase did not flip, and the retained
+        // full-frame texture matches current dimensions/DPI/theme, rasterize
+        // only the small dirty patches and copy them onto the retained frame.
+        if ambient_only
+            && caret_unchanged
+            && pane.inspector.is_none()
+            && pane
+                .retained
+                .as_ref()
+                .is_some_and(|r| r.matches(width, height, scale_zoom, theme_ptr))
+        {
+            let t = framestats::Phase::start();
+            let patches = pane.view.ambient_dirty_patches(scale_zoom, width, height);
+            timing.0 = t.stop();
+            if let Some(mut patches) = patches
+                && partial_render::should_use_partial(&patches, width, height)
+            {
+                let t = framestats::Phase::start();
+                let acquired = {
+                    let _phase = timing::Watch::start("redraw.acquire");
+                    pane.surface.surface.get_current_texture()
+                };
+                timing.2 = t.stop();
+                let frame = match acquired {
+                    Ok(f) => {
+                        self.gpu_recovery.consecutive_surface_errors = 0;
+                        f
+                    }
+                    Err(e) => {
+                        let _ = pane;
+                        self.handle_surface_error(id, width, height, e);
+                        return;
+                    }
+                };
+                let dev_id = pane.surface.dev_id;
+                let device = &self.context.devices[dev_id];
+                let Some(renderer) = self.renderers.get_mut(&dev_id) else {
+                    return;
+                };
+                let max_w = patches.iter().map(|p| p.width).max().unwrap_or(64);
+                let max_h = patches.iter().map(|p| p.height).max().unwrap_or(64);
+                let scratch_slot = self.patch_scratch.entry(dev_id).or_default();
+                let scratch = partial_render::PatchScratch::ensure(
+                    scratch_slot,
+                    &device.device,
+                    max_w,
+                    max_h,
+                );
+                let retained = pane
+                    .retained
+                    .as_mut()
+                    .expect("retained frame matched above");
+                let t = framestats::Phase::start();
+                let rendered = {
+                    let _phase = timing::Watch::start("redraw.render_partial");
+                    partial_render::apply_patches(
+                        renderer,
+                        &device.device,
+                        &device.queue,
+                        scratch,
+                        retained,
+                        &mut patches,
+                    )
+                };
+                timing.1 = t.stop();
+                if let Err(e) = rendered {
+                    retained.invalidate();
+                    eprintln!("vello partial render failed: {e:?}");
+                    return;
+                }
+                let _present_phase = timing::Watch::start("redraw.present");
+                let mut encoder =
+                    device
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("blit"),
+                        });
+                pane.surface.blitter.copy(
+                    &device.device,
+                    &mut encoder,
+                    &retained.view,
+                    &frame
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default()),
+                );
+                device.queue.submit([encoder.finish()]);
+                let t = framestats::Phase::start();
+                frame.present();
+                self.frames.record(timing.0, timing.1, timing.2, t.stop());
+                return;
+            }
+        }
         let cursor = pane.cursor;
         let t = framestats::Phase::start();
         // Clearing the scene is the frame's business, not a view's. A view may
@@ -18377,6 +19797,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pane.flush,
             theme::p().panel_border,
         );
+        // Acquire the swapchain frame *before* running the Vello render pass so
+        // an unavailable/lost surface never wastes GPU work on a discarded frame
+        // and can trigger surface reconfiguration or full device recovery.
+        let t = framestats::Phase::start();
+        let acquired = {
+            let _phase = timing::Watch::start("redraw.acquire");
+            pane.surface.surface.get_current_texture()
+        };
+        timing.2 = t.stop();
+        let frame = match acquired {
+            Ok(f) => {
+                self.gpu_recovery.consecutive_surface_errors = 0;
+                f
+            }
+            Err(e) => {
+                let _ = pane;
+                self.handle_surface_error(id, width, height, e);
+                return;
+            }
+        };
+
         let device = &self.context.devices[pane.surface.dev_id];
         // Shared with every other window on this device — see `renderers`. A
         // window whose device has somehow gone has nothing to draw with, and
@@ -18384,6 +19825,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(renderer) = self.renderers.get_mut(&pane.surface.dev_id) else {
             return;
         };
+        let retained = partial_render::RetainedFrame::ensure(
+            &mut pane.retained,
+            &device.device,
+            width,
+            height,
+        );
 
         let t = framestats::Phase::start();
         let rendered = {
@@ -18393,7 +19840,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 &device.device,
                 &device.queue,
                 &self.scene,
-                &pane.surface.target_view,
+                &retained.view,
                 &vello::RenderParams {
                     base_color: theme::p().bg,
                     width,
@@ -18404,25 +19851,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         };
         timing.1 = t.stop();
         if let Err(e) = rendered {
+            retained.invalidate();
             eprintln!("vello render failed: {e:?}");
             return;
         }
-
-        // **The number that matters for latency.** With a vsync'd surface and a
-        // frame already in flight, this is where the thread blocks.
-        let t = framestats::Phase::start();
-        let acquired = {
-            let _phase = timing::Watch::start("redraw.acquire");
-            pane.surface.surface.get_current_texture()
-        };
-        timing.2 = t.stop();
-        let frame = match acquired {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("surface texture unavailable: {e:?}");
-                return;
-            }
-        };
+        retained.mark_valid(scale_zoom, theme_ptr);
         let _present_phase = timing::Watch::start("redraw.present");
         let mut encoder = device
             .device
@@ -18435,7 +19868,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         pane.surface.blitter.copy(
             &device.device,
             &mut encoder,
-            &pane.surface.target_view,
+            &retained.view,
             &frame
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default()),
@@ -18472,6 +19905,158 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if !self.health_signaled {
             self.signal_update_health();
             self.health_signaled = true;
+        }
+    }
+
+    fn handle_surface_error(
+        &mut self,
+        id: WindowId,
+        width: u32,
+        height: u32,
+        error: wgpu::SurfaceError,
+    ) {
+        let now = Instant::now();
+        self.gpu_recovery.consecutive_surface_errors = self
+            .gpu_recovery
+            .consecutive_surface_errors
+            .saturating_add(1);
+        let attempts = self.gpu_recovery.consecutive_surface_errors;
+        if let Some(suppressed) = self.gpu_recovery.allow_surface_warn(now) {
+            tracing::warn!(
+                target: "koru::gpu",
+                ?error,
+                width,
+                height,
+                attempts,
+                suppressed,
+                "surface texture unavailable"
+            );
+        }
+        match error {
+            wgpu::SurfaceError::Timeout => {}
+            wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated if attempts <= 2 => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    self.context
+                        .resize_surface(&mut pane.surface, width, height);
+                }
+                self.request_redraw(id);
+            }
+            wgpu::SurfaceError::Other | wgpu::SurfaceError::OutOfMemory if attempts == 1 => {
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    self.context
+                        .resize_surface(&mut pane.surface, width, height);
+                }
+                self.request_redraw(id);
+            }
+            _ => {
+                let _ = self.recover_gpu_context(now);
+            }
+        }
+    }
+
+    /// Rebuild the GPU `RenderContext`, every open pane's `RenderSurface`, and
+    /// each device's Vello `Renderer` after a lost device or persisting
+    /// `SurfaceError::Other`. Backed off so a driver mid-reset cannot spin.
+    fn recover_gpu_context(&mut self, now: Instant) -> bool {
+        if self
+            .gpu_recovery
+            .last_rebuild_at
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.gpu_recovery.last_rebuild_at = Some(now);
+        let ids: Vec<WindowId> = self.panes.keys().copied().collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let configured_custom = koru_window::configured_backends().is_some();
+        let try_rebuild = |backends: wgpu::Backends| -> Result<
+            (
+                RenderContext,
+                HashMap<usize, Renderer>,
+                Vec<(WindowId, RenderSurface<'static>)>,
+            ),
+            String,
+        > {
+            let mut context = context_with(backends);
+            let mut surfaces = Vec::with_capacity(ids.len());
+            let mut renderers = HashMap::new();
+            for pane_id in &ids {
+                let Some(pane) = self.panes.get(pane_id) else {
+                    continue;
+                };
+                let size = pane.window.inner_size();
+                let mut surface = pollster::block_on(context.create_surface(
+                    pane.window.clone(),
+                    size.width.max(1),
+                    size.height.max(1),
+                    PRESENT_MODE,
+                ))
+                .map_err(|e| format!("create_surface failed: {e}"))?;
+                surface.config.desired_maximum_frame_latency = 1;
+                context.set_present_mode(&mut surface, PRESENT_MODE);
+                let dev_id = surface.dev_id;
+                if let std::collections::hash_map::Entry::Vacant(entry) = renderers.entry(dev_id) {
+                    watch_device_errors(&context.devices[dev_id].device);
+                    let renderer = koru_window::build_renderer(&context.devices[dev_id].device)?;
+                    entry.insert(renderer);
+                }
+                surfaces.push((*pane_id, surface));
+            }
+            Ok((context, renderers, surfaces))
+        };
+
+        let preferred = koru_window::configured_backends().unwrap_or_else(default_backends);
+        let rebuilt = try_rebuild(preferred).or_else(|err| {
+            if configured_custom && preferred != default_backends() {
+                tracing::warn!(
+                    target: "koru::gpu",
+                    error = %err,
+                    "gpu recovery on configured backend failed; falling back to default backend"
+                );
+                try_rebuild(default_backends())
+            } else {
+                Err(err)
+            }
+        });
+        match rebuilt {
+            Ok((context, renderers, surfaces)) => {
+                if let Some(dev) = context.devices.first() {
+                    let info = dev.adapter().get_info();
+                    koru_window::renderer::record_adapter(
+                        &info.name,
+                        &format!("{:?}", info.backend),
+                    );
+                }
+                self.context = context;
+                self.renderers = renderers;
+                self.patch_scratch.clear();
+                for (pane_id, surface) in surfaces {
+                    if let Some(pane) = self.panes.get_mut(&pane_id) {
+                        pane.surface = surface;
+                        pane.retained = None;
+                    }
+                    self.request_redraw(pane_id);
+                }
+                self.gpu_recovery.consecutive_surface_errors = 0;
+                self.gpu_recovery.lost_epoch_seen =
+                    GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+                tracing::warn!(
+                    target: "koru::gpu",
+                    windows = ids.len(),
+                    "gpu context and surfaces recovered"
+                );
+                true
+            }
+            Err(error) => {
+                tracing::error!(
+                    target: "koru::gpu",
+                    error = %error,
+                    "gpu context recovery failed"
+                );
+                false
+            }
         }
     }
 
@@ -18788,6 +20373,41 @@ impl<H: Host> App<H> {
         }
     }
 
+    /// Persist High accuracy as the active dictation tier and refresh every
+    /// surface that mirrors voice preferences.
+    fn apply_high_accuracy_tier(&mut self) {
+        crate::voice_prefs::set_tier(crate::voice_prefs::ModelTier::HighAccuracy);
+        self.sync_dictation_mode();
+        self.capture_preferences();
+        self.persist_if_changed();
+        self.voice_models_changed();
+        self.invalidate_everywhere();
+    }
+
+    /// **Switch from Compact batch recording to High accuracy realtime
+    /// dictation**, triggered by the inline *Switch to High accuracy* link in a
+    /// chat composer. If the High accuracy model is already installed, switch
+    /// immediately and restart realtime dictation in the same composer; if it
+    /// must be downloaded first, arm inline composer progress and run the
+    /// normal model consent + download flow.
+    fn switch_dictation_to_high_accuracy(&mut self, id: WindowId) {
+        self.interrupt_dictation(Interruption::LocalEvent);
+        if crate::voice_install::installed_models_at(self.voice.root.as_deref())
+            .has_tier(koru_voice::ModelTier::HighAccuracy)
+        {
+            self.apply_high_accuracy_tier();
+            self.dictation_command(id);
+            return;
+        }
+        if !self.voice.busy() && !koru_dictation::disabled() {
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.view.arm_chat_voice_download();
+            }
+            self.voice.select_high_accuracy_on_finish = true;
+        }
+        self.offer_voice_model(id);
+    }
+
     /// Whether the running dictation is a recording that stops rather than
     /// discards — see [`View::dictation_records`].
     fn dictation_records(&self) -> bool {
@@ -18912,12 +20532,11 @@ impl<H: Host> App<H> {
         // Hidden in the notification area is not looking at a bar, whatever
         // the panel was left as.
         let wanted = !koru_dictation::disabled()
-            && !self.in_tray
             && !self.dictation.is_live()
             && self
                 .panes
                 .values()
-                .any(|pane| pane.view.voice_meter_wanted());
+                .any(|pane| !pane.stowed && pane.view.voice_meter_wanted());
         self.dictation.meter(wanted.then(crate::voice_prefs::input));
         let Some(level) = self.dictation.meter_level() else {
             return;
@@ -19088,6 +20707,7 @@ impl<H: Host> App<H> {
         };
         if !accepted {
             self.voice.settle();
+            self.clear_voice_download();
             return;
         }
         // **Recorded before the download starts**, not after it succeeds. The
@@ -19126,6 +20746,7 @@ impl<H: Host> App<H> {
             });
         if let Err(error) = started {
             self.voice.settle();
+            self.clear_voice_download();
             tracing::warn!(
                 target: "koru::voice",
                 error = %error,
@@ -19202,8 +20823,18 @@ impl<H: Host> App<H> {
         match message {
             VoiceMessage::Offered(chosen) => match *chosen {
                 Ok(entries) if entries.is_empty() => {
+                    let switch = self.voice.select_high_accuracy_on_finish;
+                    let source = self.voice.source;
                     self.voice.settle();
-                    self.voice_notice(koru_i18n::Key::VoiceDownloadReady);
+                    self.clear_voice_download();
+                    if switch {
+                        self.apply_high_accuracy_tier();
+                        if let Some(id) = source {
+                            self.dictation_command(id);
+                        }
+                    } else {
+                        self.voice_ready_notice();
+                    }
                 }
                 Ok(entries) => {
                     let offer = crate::voice_install::VoiceOffer {
@@ -19248,6 +20879,7 @@ impl<H: Host> App<H> {
                         // cannot show it -- which somebody who pressed a
                         // button is owed a sentence about.
                         self.voice.settle();
+                        self.clear_voice_download();
                         tracing::info!(
                             target: "koru::voice",
                             cause = match outcome {
@@ -19277,6 +20909,7 @@ impl<H: Host> App<H> {
                 }
                 Err(error) => {
                     self.voice.settle();
+                    self.clear_voice_download();
                     tracing::info!(
                         target: "koru::voice",
                         code = error.code.as_str(),
@@ -19310,6 +20943,7 @@ impl<H: Host> App<H> {
                     .as_ref()
                     .err()
                     .is_some_and(crate::voice_install::was_cancelled);
+                let switch = std::mem::take(&mut self.voice.select_high_accuracy_on_finish);
                 self.voice.installing = false;
                 self.voice.cancel = None;
                 self.voice.entries = None;
@@ -19324,7 +20958,10 @@ impl<H: Host> App<H> {
                 match *done {
                     Ok(()) => {
                         tracing::info!(target: "koru::voice", "a voice model was installed");
-                        self.voice_notice(koru_i18n::Key::VoiceDownloadReady);
+                        if switch {
+                            self.apply_high_accuracy_tier();
+                        }
+                        self.voice_ready_notice();
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -19488,10 +21125,17 @@ impl<H: Host> App<H> {
         }
     }
 
-    /// One translated sentence, in whichever window will take it.
-    fn voice_notice(&mut self, key: koru_i18n::Key) {
-        let message = koru_i18n::t(crate::voice_install::lang(), key).to_owned();
-        self.notice(message);
+    /// **Ready, and how to use it.** Said when a download finishes and when
+    /// set-up finds every model already installed — both are the moment
+    /// somebody wants the next step, which is the shortcut, in this
+    /// platform's spelling (`⌘⇧D` on a Mac, `Ctrl+Shift+D` elsewhere).
+    fn voice_ready_notice(&mut self) {
+        let template = koru_i18n::t(
+            crate::voice_install::lang(),
+            koru_i18n::Key::VoiceDownloadReady,
+        );
+        let chord = koru_keys::label_of(koru_keys::ShortcutId::Dictate);
+        self.notice(koru_i18n::fill(template, &[&chord]));
     }
 }
 
@@ -19501,6 +21145,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
     /// included, and that is where the drain has always been. Doing the work
     /// here as well would give it two entry points and one of them would drift.
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
+        self.events_since_maintain = true;
+        let kind = format!("wake:{wake:?}");
+        self.loop_watch.woke(|| kind.clone(), |name| name == kind);
         // Do not ask the accessibility revision to walk document rows on every
         // inspector redraw. An asynchronous app change instead retires the pin;
         // AT revisions are reused only when the normal AT pass computes them.
@@ -19516,6 +21163,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.events_since_maintain = true;
         if !self.panes.is_empty() {
             return;
         }
@@ -19535,6 +21183,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             set_dock_icon();
         }
         self.titlebar_dark = Some(theme::is_dark());
+        self.window_icon_tone = Some(theme::logo_color(theme::is_dark()));
         self.request_redraw(id);
         // A process launched for a new workspace has been granted foreground
         // permission by its parent, but Windows still requires the destination
@@ -19590,6 +21239,26 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // Before the match, deliberately: a `MouseButton` no arm below names
         // falls into the catch-all and vanishes, and that is the case worth
         // seeing. Inert unless `KORU_INPUT_DEBUG` is set.
+        if matches!(&event, WindowEvent::RedrawRequested) {
+            self.redrew_since_maintain = true;
+        } else {
+            self.events_since_maintain = true;
+            if let Some(pane) = self.panes.get(&id) {
+                pane.ambient_redraw_only.set(false);
+            }
+            if matches!(
+                &event,
+                WindowEvent::CursorMoved { .. }
+                    | WindowEvent::CursorEntered { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+            ) && let Some(pane) = self.panes.get_mut(&id)
+                && pane.occluded
+            {
+                pane.occluded = false;
+                self.request_redraw(id);
+            }
+        }
         inputdebug::observe(&event, self.mods);
         // **Where a freeze is actually felt.** `about_to_wait` was watched from
         // the beginning and this was not, so a stall in the idle loop was
@@ -19598,6 +21267,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // and it names the *kind* of event, never its content: a log somebody
         // can attach to a report must not be a record of what they typed.
         let _stall = timing::Watch::start(stall_name(&event));
+        let kind = stall_name(&event);
+        self.loop_watch
+            .woke(|| kind.to_owned(), |name| name == kind);
         note_focus_modality(&event);
         if note_scrollbar_pointer(id, &event) {
             self.request_redraw(id);
@@ -19657,6 +21329,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // — delivered after this event — sees the window as unfocused.
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.focused = focused;
+                    if focused {
+                        pane.occluded = false;
+                    }
                     pane.view.set_window_focused(focused);
                 }
                 if focused {
@@ -19751,6 +21426,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                             remembered_search_height(size.height, pane.window.scale_factor());
                         self.search_geometry.resized(height as f32);
                     }
+                    self.recover_collapsed_pane(id);
+                } else if let Some(pane) = self.panes.get_mut(&id) {
+                    // Minimized: drop the full-window retained texture so hidden
+                    // windows do not keep extra GPU render targets pinned.
+                    pane.retained = None;
                 }
                 self.sync_viewport(id);
                 // AppKit lays its titlebar out again on every resize and on
@@ -19786,7 +21466,37 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 }
             }
 
-            WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                // On Windows, `WM_DPICHANGED` scales whatever `GetClientRect`
+                // currently reports and hands it to `SetWindowPos`, which
+                // bypasses `WM_GETMINMAXINFO`. If the window was temporarily in
+                // Windows' 160×28 iconic stub, clamp the proposed physical size
+                // here before winit stamps it onto the desktop.
+                if let Some(pane) = self.panes.get(&id)
+                    && !pane.size_locked
+                    && pane.window.is_minimized() != Some(true)
+                    && !pane.window.is_maximized()
+                {
+                    let scale = scale_factor.max(0.5);
+                    let raw = pane.window.inner_size();
+                    let current = (
+                        (raw.width as f64 / scale) as f32,
+                        (raw.height as f64 / scale) as f32,
+                    );
+                    let min = pane_min_logical_size(&pane.view);
+                    if let Some(target) =
+                        recover_window_size(current, self.runtime.settings.size, min)
+                    {
+                        let physical = winit::dpi::PhysicalSize::new(
+                            (f64::from(target.0) * scale).round() as u32,
+                            (f64::from(target.1) * scale).round() as u32,
+                        );
+                        let _ = inner_size_writer.request_inner_size(physical);
+                    }
+                }
                 self.sync_viewport(id);
                 // Every published rectangle is logical times this scale.
                 self.invalidate_accessibility(id);
@@ -19966,10 +21676,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     self.dictation_records(),
                     self.dictation_pane == Some(id),
                     is_modifier_key(event.physical_key, &logical_key),
+                    matches!(logical_key, Key::Named(NamedKey::Escape)),
                 ) {
                     DictationKey::Ignore => {}
                     DictationKey::Stop { spent } => {
                         self.stop_dictation();
+                        if spent {
+                            return;
+                        }
+                    }
+                    DictationKey::Cancel { spent } => {
+                        self.interrupt_dictation(Interruption::Escape);
                         if spent {
                             return;
                         }
@@ -20145,8 +21862,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // Font roles and density are process-global and baked into every
                 // parley layout — a change has to relay out every window.
                 let was_shown = AppearanceShown::now();
-                // Voice preferences use the same process-global path as typography.
+                // Voice and spelling preferences use the same process-global path as typography.
                 let was_voice = crate::voice_prefs::snapshot();
+                let was_spelling = crate::spelling::prefs_version();
                 let document_before = self.runtime.workspace.ws.version();
                 let Some(pane) = self.panes.get_mut(&id) else {
                     return;
@@ -20195,16 +21913,20 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let shown = AppearanceShown::now();
                 let typography_moved = shown.typography_moved(&was_shown);
                 let voice_moved = crate::voice_prefs::snapshot() != was_voice;
+                let spelling_moved = crate::spelling::prefs_version() != was_spelling;
                 let choice_moved = shown.choice_moved(&was_shown);
+                if shown.logo != was_shown.logo {
+                    self.sync_window_icons();
+                }
                 if !typography_moved && shown.paint_moved(&was_shown) {
                     self.repaint_everywhere();
                 }
-                if typography_moved || voice_moved || choice_moved {
+                if typography_moved || voice_moved || spelling_moved || choice_moved {
                     // A font, size or density change is baked into every layout,
-                    // and a voice preference change has to be visible in every
-                    // Settings tab — so every window has to relay out, not just
-                    // this one. A choice that changed nothing drawn only saves.
-                    if typography_moved || voice_moved {
+                    // and a voice or spelling preference change has to be
+                    // visible in every open tab and window. A choice that
+                    // changed nothing drawn only saves.
+                    if typography_moved || voice_moved || spelling_moved {
                         self.invalidate_everywhere();
                     }
                     // And it is committed by the keystroke that made it, for
@@ -20220,10 +21942,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     // looking at the same document.
                     self.adopt_others(id);
                 }
-                if voice_moved {
-                    // Voice preferences live in process globals; write them back
-                    // to Settings immediately so a restart does not lose a choice
-                    // made in this session.
+                if voice_moved || spelling_moved {
+                    // Voice and spelling preferences live in process globals;
+                    // write them back to Settings immediately so a restart does
+                    // not lose a choice made in this session.
                     self.persist_if_changed();
                 }
                 self.wake(id);
@@ -20313,8 +22035,33 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // would throw away the sentence the button exists to keep; the
                 // press is consumed by the surface and reaches no view.
                 if state == ElementState::Pressed {
-                    // A recording's ✕ (koru-ai D103) is the one press that
-                    // throws the words away on purpose, and it is spent there.
+                    let on_switch = self.dictation.is_live()
+                        && self.panes.get(&id).is_some_and(|pane| {
+                            pane.view.dictation_switch_high_accuracy_hit(
+                                pane.cursor.0 / self.zoom,
+                                pane.cursor.1 / self.zoom,
+                            )
+                        });
+                    if on_switch {
+                        self.switch_dictation_to_high_accuracy(id);
+                        return;
+                    }
+                    let on_send = self.dictation.is_live()
+                        && self.panes.get(&id).is_some_and(|pane| {
+                            pane.view.dictation_send_hit(
+                                pane.cursor.0 / self.zoom,
+                                pane.cursor.1 / self.zoom,
+                            )
+                        });
+                    if on_send {
+                        if let Some(pane) = self.panes.get_mut(&id) {
+                            pane.view.arm_dictation_send();
+                        }
+                        self.stop_dictation();
+                        return;
+                    }
+                    // A recording's Cancel (if exposed) throws the words away
+                    // on purpose, and is spent there.
                     let on_cancel = self.dictation.is_live()
                         && self.panes.get(&id).is_some_and(|pane| {
                             pane.view.dictation_cancel_hit(
@@ -20449,6 +22196,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // snapshot, so a guard extended for two of them cannot
                         // silently miss the third.
                         let was_voice = crate::voice_prefs::snapshot();
+                        let was_spelling = crate::spelling::prefs_version();
                         pane.view.mouse_down(
                             &mut self.runtime.workspace.ws,
                             x / self.zoom,
@@ -20465,6 +22213,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                             || theme::caret_width() != was_caret_w
                             || theme::caret_height() != was_caret_h;
                         let voice_moved = crate::voice_prefs::snapshot() != was_voice;
+                        let spelling_moved = crate::spelling::prefs_version() != was_spelling;
                         let choice_moved = shown.choice_moved(&was_shown);
                         let layout_moved = theme::default_view_mode() != was_view_mode
                             || theme::default_canvas_bg() != was_canvas_bg;
@@ -20621,7 +22370,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // all panes; theme also retargets window chrome).
                         if theme_pref_moved {
                             self.apply_theme_preference();
-                        } else if typography_moved || voice_moved {
+                        } else if typography_moved || voice_moved || spelling_moved {
                             self.invalidate_everywhere();
                         }
                         // **Saved as you click, not on the next tick.** The
@@ -20630,12 +22379,16 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // committed — a second later is a second in which the
                         // app can be closed, and a preference that did not
                         // survive that is a preference nobody trusts.
+                        if shown.logo != was_shown.logo {
+                            self.sync_window_icons();
+                        }
                         if shown.paint_moved(&was_shown) {
                             self.repaint_everywhere();
                         }
                         if theme_pref_moved
                             || typography_moved
                             || voice_moved
+                            || spelling_moved
                             || layout_moved
                             || choice_moved
                         {
@@ -20689,7 +22442,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 if self.dictation_records() {
                     let on_surface = self.panes.get(&id).is_some_and(|pane| {
                         let (x, y) = (pane.cursor.0 / self.zoom, pane.cursor.1 / self.zoom);
-                        pane.view.dictation_hit(x, y) || pane.view.dictation_cancel_hit(x, y)
+                        pane.view.dictation_hit(x, y)
+                            || pane.view.dictation_cancel_hit(x, y)
+                            || pane.view.dictation_send_hit(x, y)
+                            || pane.view.dictation_switch_high_accuracy_hit(x, y)
                     });
                     self.stop_dictation();
                     if on_surface {
@@ -20775,7 +22531,28 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 }
             }
 
-            WindowEvent::RedrawRequested => self.redraw(id),
+            WindowEvent::Occluded(occluded) => {
+                let was = self.panes.get(&id).is_some_and(|p| p.occluded);
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.occluded = occluded;
+                }
+                if was && !occluded {
+                    self.request_redraw(id);
+                }
+            }
+
+            WindowEvent::RedrawRequested => {
+                if self
+                    .panes
+                    .get(&id)
+                    .is_some_and(|pane| self.pane_unshown(pane))
+                {
+                    return;
+                }
+                let began = Instant::now();
+                self.redraw(id);
+                self.loop_watch.frame(began.elapsed());
+            }
 
             _ => {}
         }
@@ -20807,8 +22584,21 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         timing::report_stalls();
     }
 
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        let label = match cause {
+            winit::event::StartCause::Poll => "start:poll",
+            winit::event::StartCause::ResumeTimeReached { .. } => "start:resume_time",
+            winit::event::StartCause::WaitCancelled { .. } => "start:wait_cancelled",
+            winit::event::StartCause::Init => "start:init",
+        };
+        self.loop_watch
+            .woke(|| label.to_owned(), |seen| seen == label);
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let _stall = timing::Watch::start("about_to_wait");
+        let pass_began = Instant::now();
+        self.loop_watch.begin(pass_began);
         // **A native Windows move owns the interaction until it settles.**
         //
         // `drag_window` enters Windows' modal move loop. winit still calls this
@@ -20845,10 +22635,31 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now)));
             return;
         }
+        // When `about_to_wait` fires again before `last_maintain_deadline` with
+        // no intervening events (e.g. Windows delivering `RedrawRequested` right
+        // after a `WaitUntil` wake, or macOS `CFRunLoopBeforeWaiting` waking on
+        // an internal AppKit source), re-arm the already-computed deadline
+        // instead of running full maintenance again.
+        if !self.events_since_maintain
+            && !self
+                .panes
+                .values()
+                .any(|p| p.drag.is_some() || p.needs_frame.get())
+            && let Some(deadline) = self.last_maintain_deadline
+            && now < deadline
+        {
+            self.redrew_since_maintain = false;
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            return;
+        }
+        let had_events_since_maintain = self.events_since_maintain;
+        self.events_since_maintain = false;
+        self.redrew_since_maintain = false;
         self.service_child_documents();
         for id in self.panes.keys().copied().collect::<Vec<_>>() {
             self.sync_native_input(id);
         }
+        self.loop_watch.step("documents");
         // The connected-Profile worker wakes this loop after every filesystem
         // boundary. Only this drain advances to the hosted acknowledgement.
         self.service_embedded_profile_restores();
@@ -20873,6 +22684,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.finish_connected_profile_creation(profile, false);
             }
         }
+        self.loop_watch.step("profile setup");
 
         // The whole of what this process now does about updating: notice that
         // the agent said something, and draw. The checking, the downloading and
@@ -20953,6 +22765,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         if self.host.take_update_redraw() {
             self.request_redraw_all();
         }
+        self.loop_watch.step("account");
         // OS light/dark while System — ThemeChanged alone has missed the first
         // flip after launch; registry poll is the backstop.
         {
@@ -20965,6 +22778,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.menubar");
             self.service_menubar(event_loop);
         }
+        self.loop_watch.step("theme and menu");
         // A window drag, which on macOS has no events of its own to ride on.
         let dragging = self.drive_window_drags() | self.drive_view_drags();
         // A press whose release the OS never delivered — see
@@ -20975,6 +22789,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // **Free when nothing is held**: a `bool` per pane and no further call,
         // which is the bar anything added here has to meet.
         self.end_presses_the_os_dropped();
+        self.loop_watch.step("drags");
         // **The dictation drain, and the whole of what a partial costs an idle
         // loop.** Free when nothing is running: `pump` on an idle controller
         // drains an empty inbox and answers an empty vector. The reader thread
@@ -21045,6 +22860,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.host
                 .agent_showing(profile, workspace, &profile_name, &workspace_name, &pins);
         }
+        self.loop_watch.step("activations");
         // **Before the tray early-return below**, for the same reason profile
         // activations are: a window sitting in the notification area is exactly
         // the one an agent's `Restore` is addressed to, and a queue drained
@@ -21164,13 +22980,18 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // `open_session_tab` on the winner focuses the tab it already
                 // has or opens one attached by id; it never launches.
                 crate::AgentAsk::ShowSession(session) => {
-                    self.show_from_tray();
-                    let target = self
+                    let showing = self
                         .panes
                         .iter()
-                        .find(|(_, pane)| pane.view.shows_session(session))
-                        .map(|(id, _)| *id)
-                        .or_else(|| self.container_pane());
+                        .filter(|(_, pane)| pane.view.shows_session(session))
+                        .min_by_key(|(_, pane)| pane.stowed)
+                        .map(|(id, pane)| (*id, pane.stowed));
+                    // A window of its own already shows it: that one comes
+                    // forward, and whatever is hidden stays hidden.
+                    if !matches!(showing, Some((_, false))) {
+                        self.show_from_tray();
+                    }
+                    let target = showing.map(|(id, _)| id).or_else(|| self.container_pane());
                     if let Some(id) = target
                         && let Some(pane) = self.panes.get_mut(&id)
                     {
@@ -21194,6 +23015,24 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     }
                     activate_app();
                 }
+                crate::AgentAsk::Launch {
+                    opens_on,
+                    own_window: true,
+                } => {
+                    self.open_new_tab_window(event_loop, opens_on);
+                    activate_app();
+                }
+                crate::AgentAsk::Launch { opens_on, .. } => {
+                    self.show_from_tray();
+                    if let Some(id) = self.container_pane()
+                        && let Some(pane) = self.panes.get_mut(&id)
+                        && pane.view.open_on(opens_on)
+                    {
+                        pane.window.focus_window();
+                        pane.window.request_redraw();
+                    }
+                    activate_app();
+                }
                 crate::AgentAsk::ShowSupport => {
                     self.restore_from_tray();
                     self.open_support(event_loop);
@@ -21203,6 +23042,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 }
             }
         }
+        self.loop_watch.step("agent asks");
         // Profile activations are machine-local input, not visible-window
         // maintenance. A background/tray process can own the profile pipe, so
         // this must run before the tray early return or the listener will keep
@@ -21218,6 +23058,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.start_pending_content_drop();
             self.start_share_drain();
         }
+        self.loop_watch.step("import");
         self.drain_delegate_folder_checks();
         self.drain_recording_answers();
         {
@@ -21268,11 +23109,8 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.agent_requests");
             self.drain_agent_requests(event_loop);
         }
-        let search_visible = self.panes.values().any(|pane| {
-            (pane.view.is_global_search() || pane.view.is_auxiliary())
-                && pane.window.is_visible() == Some(true)
-        });
-        if self.in_tray && !search_visible {
+        self.loop_watch.step("requests");
+        if self.nothing_shown() {
             // **macOS may have unhidden us already** — a Dock click does it
             // directly. Sync the shell's own state to what the OS did, or the
             // status item lingers over a visible window.
@@ -21315,6 +23153,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // otherwise try to hide into an agent that is not there, and
                 // this branch must not be re-entered on the next poll.
                 self.in_tray = false;
+                for pane in self.panes.values_mut() {
+                    pane.stowed = false;
+                }
                 self.seen_hidden = false;
                 for id in self.panes.keys().copied().collect::<Vec<_>>() {
                     self.initiate_close(event_loop, id);
@@ -21347,9 +23188,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             if let Some(due) = background {
                 wake = wake.min(due);
             }
+            self.last_maintain_deadline = Some(wake);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             return;
         }
+        self.loop_watch.step("tray");
         // Touches disk only when one of the three files' contents actually
         // moved — which, until the clock stamp in `capture_geometry` was made
         // coarse, was every tick of every session.
@@ -21394,6 +23237,13 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 tasks_debug_log(format_args!("{}", crate::tasks::counters().describe()));
             }
         }
+        if self
+            .last_occlusion_check
+            .is_none_or(|t| t.elapsed() >= OCCLUSION_CHECK_EVERY)
+        {
+            self.last_occlusion_check = Some(Instant::now());
+            self.poll_windows_occlusion();
+        }
         // **Unthrottled, because it is a `try_recv` and nothing else.** The
         // startup wait resolving and another window's change both arrive here,
         // and a settings correction a second late is a settings correction the
@@ -21414,7 +23264,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.popouts");
             self.drain_popouts(event_loop);
             self.drain_session_popouts(event_loop);
+            self.drain_new_windows(event_loop);
+            self.drain_docks(event_loop);
         }
+        self.loop_watch.step("settings and popouts");
         // `/image` requests (a blocking file dialog) and any images not yet
         // decoded — on startup, after a peer added one, anywhere. A decode has
         // to paint, so it is a reason to draw alongside the caret.
@@ -21422,6 +23275,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _s = timing::Watch::start("service_images");
             self.service_images()
         };
+        self.loop_watch.step("images");
         // Tag traffic: create-tag requests up to the workspace system
         // document, the resolved table down into every pane. Lazy — a
         // workspace that never used a tag joins nothing.
@@ -21435,6 +23289,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _s = timing::Watch::start("workspace.tick");
             self.runtime.workspace.tick()
         };
+        self.loop_watch.step("workspace");
         let entries_changed = self.runtime.workspace.take_entries_changed();
         self.report_write_failure();
         self.reconcile_document_purge_ui(event_loop);
@@ -21455,12 +23310,14 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _s = timing::Watch::start("adopt_everywhere");
             self.adopt_everywhere();
         }
+        self.loop_watch.step("adopt");
         if entries_changed {
             // The manifest is separate from the active `WorkspaceDoc`. Refresh
             // Explore and pill captions without rebuilding the editor that may
             // currently be typing the title which caused this change.
             self.push_entries();
         }
+        self.loop_watch.step("entries");
         // The profile has its own, much slower loop: another window on this
         // folder may have added or renamed a workspace, and the switcher should
         // grow a row without either window knowing about the other.
@@ -21472,14 +23329,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.pane_context");
             self.poll_pane_context();
         }
+        self.loop_watch.step("profile and context");
         // Every one of these ends in a document swap, a folder picker or a new
         // process, and none of those may happen inside a press.
         {
             let _phase = timing::Watch::start("maintenance.pane_requests");
             self.drain_pane_requests(event_loop);
         }
+        self.loop_watch.step("pane requests");
         let background = self.background_maintain_all(Instant::now(), false);
         self.drain_background_intents(event_loop);
+        self.loop_watch.step("background");
         {
             let _phase = timing::Watch::start("maintenance.sync_titles");
             self.sync_titles();
@@ -21495,29 +23355,46 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             self.service_accessibility(event_loop);
             self.service_inspector_accessibility();
         }
+        self.loop_watch.step("titles and accessibility");
 
         // A view with motion in flight is the one thing that needs frames on a
         // clock rather than on input, so it gets a fast one — and only it does.
         // The slow timer stays the rule; this is the exception, and it ends by
         // itself when `animating` goes false.
         let now = Instant::now();
-        let maintained: Vec<WindowId> = {
+        let maintained: Vec<(WindowId, bool)> = {
             let _phase = timing::Watch::start("maintenance.views");
             let workspace = &mut self.runtime.workspace.ws;
             self.panes
                 .iter_mut()
-                .filter_map(|(id, pane)| pane.view.maintain(workspace, now).then_some(*id))
+                .filter_map(|(id, pane)| {
+                    pane.view
+                        .maintain(workspace, now)
+                        .then_some((*id, pane.view.last_maintain_was_ambient_only()))
+                })
                 .collect()
         };
+        self.loop_watch.step("views");
         for id in self.panes.keys().copied().collect::<Vec<_>>() {
             self.reconcile_surface(id);
         }
-        for id in maintained {
-            self.request_redraw(id);
+        let allow_ambient = !had_events_since_maintain
+            && !changed
+            && !entries_changed
+            && !images_decoded
+            && !dragging;
+        for (id, ambient_only) in maintained {
+            if allow_ambient && ambient_only {
+                self.request_ambient_redraw(id);
+            } else {
+                self.request_redraw(id);
+            }
         }
+        self.loop_watch.step("after views");
         self.service_profile_opening();
         self.service_directory_navigation();
         self.service_profile_waits(event_loop);
+        self.loop_watch.step("profile waits");
         // **Window requests a maintain pass raised** — presses drain their own
         // inside the press, but a maintain-raised request (the recording
         // countdown's `StartRecording`, a close re-asked after a finalize) has
@@ -21532,23 +23409,51 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 self.perform_window_request(event_loop, id, request);
             }
         }
+        self.loop_watch.step("pane upkeep");
+        let any_visible = self.panes.values().any(|p| !self.pane_unshown(p));
+        let any_focused = self
+            .panes
+            .values()
+            .any(|p| p.focused && !self.pane_unshown(p));
         // A scrollbar fading in or out (koru_draw::scrollbar::reveal) is an
         // animation of its window's.
         let fading = |id: &WindowId| {
             koru_draw::scrollbar::due(u64::from(*id))
                 .is_some_and(|due| due <= now + ANIMATION_FRAME)
         };
-        let animating: Vec<WindowId> = self
+        let animating: Vec<(WindowId, Duration, Instant)> = self
             .panes
             .iter()
-            .filter(|(id, p)| p.view.animating() || fading(id))
-            .map(|(id, _)| *id)
+            .filter(|(id, p)| !self.pane_unshown(p) && (p.view.animating() || fading(id)))
+            .map(|(id, p)| {
+                let step = if p.focused {
+                    ANIMATION_FRAME
+                } else {
+                    UNFOCUSED_ANIMATION_FRAME
+                };
+                let due = p.last_frame_began.map(|began| began + step).unwrap_or(now);
+                (*id, step, due)
+            })
             .collect();
-        let mut deadline = if animating.is_empty() {
+        // Each clock is offered by name, so a loop that does not rest can
+        // say which one kept it awake (`loop_watch`).
+        let mut earliest = if let Some(next_anim) = animating
+            .iter()
+            .map(|(_, step, due)| if *due <= now { now + *step } else { *due })
+            .min()
+        {
+            crate::loop_watch::Earliest::new(next_anim, "animation")
+        } else if any_focused {
             // Wake on a slow timer so the caret can blink, instead of spinning.
-            now + CARET_BLINK / 3
+            crate::loop_watch::Earliest::new(now + CARET_BLINK / 3, "caret")
+        } else if any_visible {
+            // Visible but unfocused: no caret blink needed; wake every 1 s to
+            // refresh Windows occlusion state and handle slow clocks.
+            crate::loop_watch::Earliest::new(now + OCCLUSION_CHECK_EVERY, "unfocused")
         } else {
-            now + ANIMATION_FRAME
+            // Every window is minimized, occluded, or in the tray: no caret
+            // blink needed; wake only for non-visual clocks or a slow fallback.
+            crate::loop_watch::Earliest::new(now + Duration::from_secs(5), "hidden")
         };
         // **And no later than the document needs.** The caret's timer used to be
         // the only clock, so a 300 ms poll checked on a 177 ms wake really ran
@@ -21556,55 +23461,79 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // before it was even written. Both were latency the peer at the other
         // window could feel, and neither was anybody's intent — the constants
         // now mean what they say.
-        if let Some(due) = self.runtime.workspace.next_due() {
-            deadline = deadline.min(due);
-        }
+        earliest.offer(self.runtime.workspace.next_due(), "workspace");
+        earliest.offer(self.import_cancel_hide_due, "import");
+        earliest.offer(
+            self.pending_reveal.as_ref().map(|pending| pending.deadline),
+            "reveal",
+        );
+        earliest.offer(self.image_loader.retry_due(), "images");
+        earliest.offer(background, "background");
         if self.directory_removal.running() || self.directory_mutations.running() {
-            deadline = deadline.min(now + Duration::from_millis(30));
-        }
-        if let Some(due) = self.import_cancel_hide_due {
-            deadline = deadline.min(due);
-        }
-        if let Some(pending) = &self.pending_reveal {
-            deadline = deadline.min(pending.deadline);
-        }
-        if let Some(due) = self.image_loader.retry_due() {
-            deadline = deadline.min(due);
-        }
-        if let Some(due) = background {
-            deadline = deadline.min(due);
+            earliest.offer(Some(now + Duration::from_millis(30)), "directory");
         }
         // The hold cap and the finalisation timeout, and nothing else.
         // `None` whenever no dictation is running, so an idle window is never
         // woken by this feature.
-        if let Some(due) = self.dictation.deadline() {
-            deadline = deadline.min(due);
-        }
+        earliest.offer(self.dictation.deadline(), "dictation");
         for (id, pane) in &self.panes {
-            if let Some(due) = pane.view.maintenance_deadline() {
-                deadline = deadline.min(due);
+            let unshown = self.pane_unshown(pane);
+            if let Some((at, name)) = pane.view.maintenance_clock() {
+                // Visual-only animation clocks (`view:bot_faces`, `view:chat_status`,
+                // `ai:work_tick`) do not need to wake the process while this window
+                // is hidden/minimized/occluded.
+                let visual_only =
+                    matches!(name, "view:bot_faces" | "view:chat_status" | "ai:work_tick");
+                if !(unshown && visual_only) {
+                    earliest.offer(Some(at), name);
+                }
             }
-            // A bar shown while the pointer moved fades once it stops.
-            if let Some(due) = koru_draw::scrollbar::due(u64::from(*id)) {
-                deadline = deadline.min(due);
+            // A bar shown while the pointer moved fades once it stops. Only
+            // offer future idle-fade deadlines here: any `due <= now + ANIMATION_FRAME`
+            // is already covered by `animating` above, whereas offering a past
+            // `due` before `WM_PAINT` delivers would spin with `no_sleep`.
+            if !unshown {
+                let future_bar = koru_draw::scrollbar::due(u64::from(*id))
+                    .filter(|due| *due > now + ANIMATION_FRAME);
+                earliest.offer(future_bar, "scrollbar");
             }
-            if let Some(moved_at) = pane.moved_at {
-                deadline = deadline.min(moved_at + WINDOW_MOVE_SETTLE);
-            }
+            earliest.offer(
+                pane.moved_at.map(|moved_at| moved_at + WINDOW_MOVE_SETTLE),
+                "window move",
+            );
         }
+        let deadline = earliest.at;
         // **A live drag polls.** It is the one thing here with no event to
         // wake it and no clock of its own — waiting on the caret's would move
         // the window a few times a second. `ControlFlow::Poll` is confined to
         // the gesture: it ends when the button does, so it cannot swallow the
         // maintenance deadline above for longer than a press.
         if dragging {
+            self.last_maintain_deadline = None;
             event_loop.set_control_flow(ControlFlow::Poll);
         } else {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now)));
+            let wake_at = deadline.max(now);
+            self.last_maintain_deadline = Some(wake_at);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
+        }
+        {
+            let ended = Instant::now();
+            self.loop_watch.pass(
+                crate::loop_watch::Pass {
+                    began: pass_began,
+                    clock: if dragging { "drag" } else { earliest.clock },
+                    sleep: deadline.saturating_duration_since(ended),
+                    polled: dragging,
+                    animating: !animating.is_empty(),
+                },
+                ended,
+            );
         }
         if !animating.is_empty() {
-            for id in animating {
-                self.request_redraw(id);
+            for (id, _, due) in animating {
+                if now >= due {
+                    self.request_redraw(id);
+                }
             }
             return;
         }
@@ -21613,8 +23542,11 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // one in the queue three times a second with nothing new in it, and a
         // keystroke arriving behind one waits for it to go out first. Every
         // *other* source of change asks for its own redraw, so the only ones
-        // left here are the caret changing phase and an image just decoded.
-        if !images_decoded && self.caret_phase == Some(self.caret_on()) {
+        // left here are the caret changing phase (while focused) and an image
+        // just decoded.
+        if !any_visible
+            || (!images_decoded && (!any_focused || self.caret_phase == Some(self.caret_on())))
+        {
             return;
         }
         let ids: Vec<WindowId> = self.panes.keys().copied().collect();
@@ -21836,20 +23768,32 @@ fn stop_the_store_if_nothing_else_wants_it(root: Option<&std::path::Path>) {
 }
 
 /// How long a window waits for the store it expects its agent to be starting,
-/// and how often it asks again. The bound is `ensure_running`'s own launch
-/// timeout, because the thing being waited for is the same process coming up.
-const STORE_OPEN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+/// and how often it asks again. Large workspaces (tens of thousands of notes)
+/// can take several seconds to open their search index and projection on cold
+/// start before the gateway binds its listener.
+const STORE_OPEN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 const STORE_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Only "nothing is listening" is worth waiting on, and only inside the
-/// patience window. A refused session, a version mismatch or a missing profile
-/// would still be one after a wait, and waiting on those hides the real error
-/// behind ten seconds of nothing.
+/// Only "nothing is listening yet" or a transient `EAGAIN` / `WouldBlock`
+/// (`Resource temporarily unavailable (os error 35)` on macOS while the gateway
+/// socket is still coming up) is worth waiting on, and only inside the patience
+/// window. A refused session, a version mismatch, a missing profile, or a real
+/// storage failure would still fail after a wait, so those surface immediately.
 fn store_open_should_wait(
     code: koru_store_core::errors::Code,
+    message: &str,
     elapsed: std::time::Duration,
 ) -> bool {
-    code == koru_store_core::errors::Code::StoreUnreachable && elapsed < STORE_OPEN_PATIENCE
+    if elapsed >= STORE_OPEN_PATIENCE {
+        return false;
+    }
+    if code == koru_store_core::errors::Code::StoreUnreachable {
+        return true;
+    }
+    code == koru_store_core::errors::Code::StorageFailed
+        && (message.contains("Resource temporarily unavailable")
+            || message.contains("os error 35")
+            || message.contains("WouldBlock"))
 }
 
 /// Whether closing this window is the moment to ask "keep Koru ready?" (or to
@@ -21859,6 +23803,42 @@ fn store_open_should_wait(
 /// hid and the update is reported as "a window did not close in time".
 fn last_window_close_asks_about_the_tray(open_windows: usize, closing_for_update: bool) -> bool {
     open_windows == 1 && !closing_for_update
+}
+
+/// What closing one window has to know about another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowKind {
+    auxiliary: bool,
+    search: bool,
+    stowed: bool,
+}
+
+impl WindowKind {
+    fn of<V: View>(pane: &Pane<V>) -> Self {
+        Self {
+            auxiliary: pane.view.is_auxiliary(),
+            search: pane.view.is_global_search(),
+            stowed: pane.stowed,
+        }
+    }
+}
+
+/// Whether `closing` is the last of Koru's own windows on screen while others
+/// are hidden in the notification area. A search window beside it does not
+/// count as one: it is summoned and dismissed, and the hidden windows were
+/// there before it.
+fn last_one_shown(closing: WindowKind, others: impl Iterator<Item = WindowKind>) -> bool {
+    if closing.auxiliary || closing.search || closing.stowed {
+        return false;
+    }
+    let mut hidden = false;
+    for other in others.filter(|other| !other.auxiliary && !other.search) {
+        if !other.stowed {
+            return false;
+        }
+        hidden = true;
+    }
+    hidden
 }
 
 /// Whether a new window's remembered maximise is deferred to its reveal.
@@ -22054,6 +24034,44 @@ mod tests {
         );
         let pixels = MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, 40.0));
         assert_eq!(wheel_scaled(pixels, 4), pixels);
+    }
+
+    /// What ✕ on a window means depends on what else is on screen, not on how
+    /// many windows there are: a window opened beside a hidden Koru is the
+    /// last one a person can see.
+    #[test]
+    fn the_last_window_on_screen_is_found_among_hidden_ones() {
+        let window = |stowed| WindowKind {
+            auxiliary: false,
+            search: false,
+            stowed,
+        };
+        let search = WindowKind {
+            search: true,
+            ..window(false)
+        };
+        let float = WindowKind {
+            auxiliary: true,
+            ..window(false)
+        };
+        let last = |closing, others: &[WindowKind]| last_one_shown(closing, others.iter().copied());
+
+        assert!(last(window(false), &[window(true)]));
+        assert!(last(window(false), &[window(true), search, float]));
+        assert!(
+            !last(window(false), &[window(true), window(false)]),
+            "another of Koru's windows is still there"
+        );
+        assert!(
+            !last(window(false), &[]),
+            "the only window there is has its own question already"
+        );
+        assert!(!last(search, &[window(true)]), "summoned and dismissed");
+        assert!(!last(float, &[window(true)]));
+        assert!(
+            !last(window(true), &[window(true)]),
+            "nothing was on screen"
+        );
     }
 
     /// **The first window waits for its settings, and only so long** (D8). A
@@ -22792,6 +24810,16 @@ mod tests {
         assert_eq!(theme::accent_color(true), None);
     }
 
+    #[test]
+    fn applying_settings_sets_each_themes_logo_color() {
+        apply_logo_colors(Some(0x191919), Some(0xF5F5F5));
+        assert_eq!(theme::logo_color(false), Some(0x191919));
+        assert_eq!(theme::logo_color(true), Some(0xF5F5F5));
+        apply_logo_colors(None, None);
+        assert_eq!(theme::logo_color(false), None);
+        assert_eq!(theme::logo_color(true), None);
+    }
+
     /// **A Chat font change lays every window out again** (koru-ai D79), as
     /// an App font change does — the chat's finished messages included,
     /// which `ChatSurface::invalidate` lays out afresh — and it is a choice
@@ -22970,28 +24998,56 @@ mod tests {
         ));
     }
 
-    /// **A recording stops on a key and keeps its words** (koru-ai D103):
-    /// Escape or any other key in the window that records is spent on the
-    /// stop — it never reaches the chat to arm a reply's stop — a key in
-    /// another window stops it and lands, and a modifier alone stops
+    /// **A recording cancels on Escape, stops on any other non-modifier key**
+    /// (koru-ai D103): in the window that records, the key is spent on the
+    /// cancel or stop — Escape never reaches the chat to arm a reply's stop —
+    /// a key in another window acts and lands, and a modifier alone stops
     /// nothing. A document's dictation still discards and lets the key land.
     #[test]
     fn a_key_stops_a_recording_and_discards_any_other_dictation() {
         use DictationKey::*;
-        // (live, records, in the recording window, a modifier alone)
-        assert_eq!(dictation_key_outcome(false, false, true, false), Ignore);
-        assert_eq!(dictation_key_outcome(false, true, true, false), Ignore);
+        // (live, records, in the recording window, a modifier alone, escape)
         assert_eq!(
-            dictation_key_outcome(true, true, true, false),
+            dictation_key_outcome(false, false, true, false, false),
+            Ignore
+        );
+        assert_eq!(
+            dictation_key_outcome(false, true, true, false, false),
+            Ignore
+        );
+        assert_eq!(
+            dictation_key_outcome(false, true, true, false, true),
+            Ignore
+        );
+        assert_eq!(
+            dictation_key_outcome(true, true, true, false, false),
             Stop { spent: true }
         );
         assert_eq!(
-            dictation_key_outcome(true, true, false, false),
+            dictation_key_outcome(true, true, false, false, false),
             Stop { spent: false }
         );
-        assert_eq!(dictation_key_outcome(true, true, true, true), Ignore);
-        assert_eq!(dictation_key_outcome(true, false, true, false), Discard);
-        assert_eq!(dictation_key_outcome(true, false, true, true), Discard);
+        assert_eq!(
+            dictation_key_outcome(true, true, true, false, true),
+            Cancel { spent: true }
+        );
+        assert_eq!(
+            dictation_key_outcome(true, true, false, false, true),
+            Cancel { spent: false }
+        );
+        assert_eq!(dictation_key_outcome(true, true, true, true, false), Ignore);
+        assert_eq!(
+            dictation_key_outcome(true, false, true, false, false),
+            Discard
+        );
+        assert_eq!(
+            dictation_key_outcome(true, false, true, false, true),
+            Discard
+        );
+        assert_eq!(
+            dictation_key_outcome(true, false, true, true, false),
+            Discard
+        );
     }
 
     /// **Q44.** Two windows on one workspace, and the second one holds the
@@ -23065,22 +25121,37 @@ mod tests {
         use std::time::Duration;
         assert!(store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             Duration::ZERO
         ));
         assert!(store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             Duration::from_secs(9)
         ));
         assert!(!store_open_should_wait(
             Code::StoreUnreachable,
+            "",
             STORE_OPEN_PATIENCE
+        ));
+        assert!(store_open_should_wait(
+            Code::StorageFailed,
+            "storage_failed: Resource temporarily unavailable (os error 35)",
+            Duration::from_secs(5)
+        ));
+        assert!(!store_open_should_wait(
+            Code::StorageFailed,
+            "storage_failed: database disk image is malformed",
+            Duration::ZERO
         ));
         assert!(!store_open_should_wait(
             Code::ProfileNotFound,
+            "",
             Duration::ZERO
         ));
         assert!(!store_open_should_wait(
             Code::Unauthenticated,
+            "",
             Duration::ZERO
         ));
     }
@@ -23192,86 +25263,27 @@ mod tests {
     #[test]
     fn evernote_task_warning_names_the_note_and_the_details_that_were_not_imported() {
         let warning = koru_import::ImportWarning {
+            subject: None,
             source: PathBuf::from("Notebook.enex"),
             code: Some(koru_import::ImportWarningCode::EvernoteTaskPayloadUnsupported),
             arguments: vec!["2".into(), "Project launch".into()],
             message: "fallback".into(),
         };
+        let omitted = koru_import::ImportWarning {
+            subject: Some("Project launch".into()),
+            source: PathBuf::from("Notebook.enex"),
+            code: Some(koru_import::ImportWarningCode::EvernoteNoteOmitted),
+            arguments: vec!["malformed markup: an unclosed element".into()],
+            message: "fallback".into(),
+        };
+        assert_eq!(
+            rendered_import_warning(koru_i18n::Lang::En, &omitted),
+            "This note could not be imported and was left out (malformed markup: an unclosed element)."
+        );
 
         assert_eq!(
             rendered_import_warning(koru_i18n::Lang::En, &warning),
             "Evernote note 2 (“Project launch”): task completion status, due date, reminder, recurrence, flag, and assignee were not imported. Visible task text was kept."
-        );
-    }
-
-    #[test]
-    fn partial_import_failures_become_a_failed_child_with_readable_details() {
-        let workspace = koru_store_core::ids::WorkspaceId::new();
-        let parent = koru_store_core::ids::DocumentId::new();
-        let imported = failed_import_document(
-            workspace,
-            parent,
-            Path::new("Notebook.one"),
-            koru_i18n::t(koru_i18n::Lang::En, koru_i18n::Key::ImportFailedIntro),
-            &[
-                "Notebook.one: page 3 could not be decoded".into(),
-                "Archive.one: attachment missing\nsecond detail".into(),
-            ],
-        )
-        .unwrap();
-
-        assert_eq!(imported.title, "FAILED");
-        assert_eq!(imported.parent, Some(parent));
-        let doc = koru_core::WorkspaceDoc::from_snapshot(&imported.snapshot).unwrap();
-        let root = doc.children(koru_core::schema::Parent::Root).unwrap()[0];
-        assert_eq!(doc.read(root).unwrap().content.as_text(), Some("FAILED"));
-        let details: Vec<String> = doc
-            .children(koru_core::schema::Parent::Node(root))
-            .unwrap()
-            .into_iter()
-            .map(|id| doc.read(id).unwrap().content.as_text().unwrap().to_owned())
-            .collect();
-        assert_eq!(
-            details,
-            [
-                "Some content from this source could not be imported.",
-                "Notebook.one: page 3 could not be decoded",
-                "Archive.one: attachment missing",
-                "second detail",
-            ]
-        );
-    }
-
-    #[test]
-    fn partial_failures_create_one_failed_child_per_source_container() {
-        let workspace = koru_store_core::ids::WorkspaceId::new();
-        let fallback = koru_store_core::ids::DocumentId::new();
-        let a = koru_core::DocumentId::new();
-        let b = koru_core::DocumentId::new();
-        let roots = std::collections::BTreeMap::from([
-            (PathBuf::from("a.enex"), a),
-            (PathBuf::from("b.enex"), b),
-        ]);
-        let groups = std::collections::BTreeMap::from([
-            (PathBuf::from("a.enex"), vec!["first".into()]),
-            (PathBuf::from("b.enex"), vec!["second".into()]),
-        ]);
-        let failed =
-            failed_import_documents(workspace, fallback, &roots, groups, koru_i18n::Lang::En)
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-
-        assert_eq!(failed.len(), 2);
-        assert_eq!(failed[0].source, PathBuf::from("a.enex"));
-        assert_eq!(
-            failed[0].parent,
-            Some(koru_store_core::ids::DocumentId::from_uuid(a.as_uuid()))
-        );
-        assert_eq!(failed[1].source, PathBuf::from("b.enex"));
-        assert_eq!(
-            failed[1].parent,
-            Some(koru_store_core::ids::DocumentId::from_uuid(b.as_uuid()))
         );
     }
 
@@ -23299,7 +25311,77 @@ mod tests {
 
     /// **An import's summary is in the person's language** (OCR Plan 3.5):
     /// every form of it, with the count written the language's way and the
-    /// page `FAILED` named as it is titled.
+    /// page `Import report` named as it is titled.
+    /// A failure that is Koru's names the file, says how far the reading
+    /// got and that the notes are not at fault, and offers a report that
+    /// opens with the title and the technical reason.
+    #[test]
+    fn a_failed_import_that_is_korus_fault_offers_a_report() {
+        let error = koru_import::ImportError::new(
+            "enex security rejected after 2036 notes: a tag is longer than the import limit",
+        )
+        .with_stopped_after(Some(2036));
+        let report = import_failure_report(
+            koru_i18n::Lang::En,
+            Some("evernote"),
+            &[PathBuf::from("/exports/Default (31211 notes).enex")],
+            &error,
+        );
+
+        assert_eq!(
+            report.title,
+            "Couldn\u{2019}t import \u{201c}Default (31211 notes).enex\u{201d}"
+        );
+        assert!(report.body.contains("after 2,036 notes"), "{}", report.body);
+        assert!(report.body.contains("not a problem with your notes"));
+        assert!(report.body.contains("Nothing was added"));
+        assert!(!report.body.contains("unsafe"));
+        assert_eq!(
+            report.details.as_deref(),
+            Some("enex security rejected after 2036 notes: a tag is longer than the import limit")
+        );
+        let [ErrorAction::SendReport(message)] = report.actions.as_slice() else {
+            panic!("a report is the one way out: {:?}", report.actions)
+        };
+        assert!(message.starts_with(&report.title));
+        assert!(message.contains("a tag is longer than the import limit"));
+    }
+
+    /// A full disk is nobody's bug: it says so, and offers the same files
+    /// again once there is room.
+    #[test]
+    fn a_failed_import_on_a_full_disk_offers_to_try_again() {
+        let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "no space");
+        let error = koru_import::ImportError::io("could not spool a resource", &full);
+        let files = [PathBuf::from("a.enex"), PathBuf::from("b.enex")];
+        let report = import_failure_report(koru_i18n::Lang::En, Some("evernote"), &files, &error);
+
+        assert_eq!(report.title, "Couldn\u{2019}t import 2 files");
+        assert!(report.body.contains("ran out of disk space"));
+        let [ErrorAction::Retry(PaneRequest::ImportContent { format, source })] =
+            report.actions.as_slice()
+        else {
+            panic!("trying again is the way out: {:?}", report.actions)
+        };
+        assert_eq!(*format, "evernote");
+        assert_eq!(*source, crate::ImportSourceSelection::Files(files.to_vec()));
+    }
+
+    /// With no file to name and nothing known about how far it got, the
+    /// report still does not blame the content, and still offers a report.
+    #[test]
+    fn a_failed_import_with_no_file_keeps_the_plain_title() {
+        let error = koru_import::ImportError::new("the picker closed the connection");
+        let report = import_failure_report(koru_i18n::Lang::En, None, &[], &error);
+
+        assert_eq!(report.title, "The content could not be imported");
+        assert!(report.body.contains("likely a problem in Koru"));
+        assert!(matches!(
+            report.actions.as_slice(),
+            [ErrorAction::SendReport(_)]
+        ));
+    }
+
     #[test]
     fn the_import_summary_is_worded_in_every_language() {
         assert_eq!(
@@ -23308,15 +25390,15 @@ mod tests {
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 0, 1, false),
-            "File is already known."
+            "File is already in this workspace (skipped)."
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1, true),
-            "Import succeeded. One file was already known. See FAILED for items that need attention."
+            "Import succeeded. One file was already in this workspace and was skipped. See Import report for items that need attention."
         );
         assert_eq!(
             import_notice_message(koru_i18n::Lang::En, 2, 1_204, false),
-            "Import succeeded. 1,204 files were already known."
+            "Import succeeded. 1,204 files were already in this workspace and were skipped."
         );
         for lang in koru_i18n::Lang::ALL {
             let forms = [
@@ -23340,7 +25422,11 @@ mod tests {
                     );
                 }
                 if failed {
-                    assert!(message.contains("FAILED"), "{}: {message}", lang.tag());
+                    assert!(
+                        message.contains("Import report"),
+                        "{}: {message}",
+                        lang.tag()
+                    );
                 }
             }
             assert_ne!(
@@ -23383,52 +25469,6 @@ mod tests {
             ),
             Some(ContentImportRoot::Notebook(id)) if id == notebook
         ));
-    }
-
-    #[test]
-    fn file_snapshot_exposes_the_content_address_used_for_deduplication() {
-        use koru_core::node::{BlobHash, Node};
-        use koru_core::schema::Parent;
-
-        let workspace = koru_core::WorkspaceId::new();
-        let mut doc = koru_core::WorkspaceDoc::create(workspace, "same.pdf").unwrap();
-        doc.insert(
-            Parent::Root,
-            Node::file("same.pdf", BlobHash("b3:abc".into()), "application/pdf").unwrap(),
-        )
-        .unwrap();
-        let snapshot = doc.export_snapshot().unwrap();
-        assert_eq!(
-            snapshot_file_locator(&snapshot).map(|(hash, _)| hash),
-            Some("b3:abc".into())
-        );
-    }
-
-    #[test]
-    fn composer_file_import_reuses_only_matching_hash_and_name() {
-        let hash = "b3:same".to_owned();
-        let first = KnownFile {
-            document: koru_core::DocumentId::new(),
-            node: koru_core::NodeId::new(),
-            title: "first.pdf".into(),
-        };
-        let second = KnownFile {
-            document: koru_core::DocumentId::new(),
-            node: koru_core::NodeId::new(),
-            title: "second.pdf".into(),
-        };
-        let known = [(hash.clone(), vec![first.clone(), second.clone()])]
-            .into_iter()
-            .collect();
-        assert_eq!(
-            known_file_for_import(&known, &hash, "second.pdf", true).map(|file| file.document),
-            Some(second.document)
-        );
-        assert!(known_file_for_import(&known, &hash, "third.pdf", true).is_none());
-        assert_eq!(
-            known_file_for_import(&known, &hash, "third.pdf", false).map(|file| file.document),
-            Some(first.document)
-        );
     }
 
     #[test]
@@ -24045,6 +26085,9 @@ struct AppearanceShown {
     app_text_size: f32,
     density: theme::Density,
     icon_paint: koru_draw::icons::IconPack,
+    /// The Koru logo tone per theme: paint only, like the base color, and
+    /// a saved choice.
+    logo: [Option<u32>; 2],
     /// The base color per theme: paint only, like the icons' artwork, and
     /// a saved choice, which the icons' artwork is not.
     base: [Option<u32>; 2],
@@ -24079,6 +26122,7 @@ impl AppearanceShown {
             app_text_size: theme::app_text_size(),
             density: theme::density(),
             icon_paint: koru_draw::icons::rendered_pack(),
+            logo: [theme::logo_color(false), theme::logo_color(true)],
             base: [theme::base_color(false), theme::base_color(true)],
             accent: [theme::accent_color(false), theme::accent_color(true)],
             choices: (
@@ -24108,6 +26152,7 @@ impl AppearanceShown {
     /// Artwork, backgrounds and text rasterization need paint, never layout.
     fn paint_moved(&self, before: &Self) -> bool {
         self.icon_paint != before.icon_paint
+            || self.logo != before.logo
             || self.base != before.base
             || self.raster != before.raster
     }
@@ -24117,6 +26162,7 @@ impl AppearanceShown {
     fn choice_moved(&self, before: &Self) -> bool {
         self.choices != before.choices
             || self.saved_text != before.saved_text
+            || self.logo != before.logo
             || self.base != before.base
             || self.accent != before.accent
     }

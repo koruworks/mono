@@ -19,6 +19,7 @@ pub enum Reason {
     FileAllowance,
     UsageUnknown,
     AccountQuota,
+    NoteLimit,
 }
 
 impl Reason {
@@ -34,6 +35,7 @@ impl Reason {
             "file_exceeds_plan_allowance" => Self::FileAllowance,
             "usage_unknown" => Self::UsageUnknown,
             "account_over_quota" => Self::AccountQuota,
+            "account_note_limit" => Self::NoteLimit,
             _ => return None,
         })
     }
@@ -50,6 +52,7 @@ impl Reason {
             Self::FileAllowance => "file_exceeds_plan_allowance",
             Self::UsageUnknown => "usage_unknown",
             Self::AccountQuota => "account_over_quota",
+            Self::NoteLimit => "account_note_limit",
         }
     }
 
@@ -200,6 +203,13 @@ impl Hold {
                         || o.allowance != next.allowance
                         || o.used_bytes != next.used_bytes
                         || o.reserved_bytes != next.reserved_bytes
+                }),
+                Reason::NoteLimit => old.is_none_or(|o| {
+                    o.policy_revision != next.policy_revision
+                        || o.usage_revision != next.usage_revision
+                        || o.generation != next.generation
+                        || o.allowance != next.allowance
+                        || o.ordinary_write != next.ordinary_write
                 }),
                 Reason::PolicyUnavailable | Reason::PlanRequired => old.is_none_or(|o| {
                     o.policy_revision != next.policy_revision

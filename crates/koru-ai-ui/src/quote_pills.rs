@@ -503,17 +503,25 @@ impl ChatSurface {
         Some(false)
     }
 
-    /// Open the shared popover menu only when the press lands in the selected
-    /// response text. Hosts call this from their ordinary `View::context_menu`
-    /// path, so the context pane and a chat tab behave alike.
+    /// Open the composer's button popovers (microphone settings, approval
+    /// modes) or the shared response-selection menu. Hosts call this from their
+    /// ordinary `View::context_menu` path, so the context pane and a chat tab
+    /// behave alike.
     pub fn context_menu(&mut self, x: f32, y: f32) -> bool {
         if self.viewer_context_menu(x, y) {
             return true;
         }
         self.pointer = (x, y);
+        if self.composer_context_menu(x, y) {
+            return true;
+        }
+        if self.review_context_menu(x, y) {
+            return true;
+        }
+        let review_dismissed = self.dismiss_review_menu();
         if !self.response_selection_contains(x, y) {
             self.response_menu_anchor = None;
-            return self.response_menu.take().is_some();
+            return review_dismissed || self.response_menu.take().is_some();
         }
         let add = koru_i18n::t(self.lang, koru_i18n::Key::AiAddToChat);
         let mut menu = Menu::aligned(

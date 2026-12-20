@@ -28,7 +28,6 @@ use koru_core::{MarkSet, TextStyle};
 use koru_draw::theme;
 
 use crate::paragraph::Paragraph;
-use crate::pillinfo::info_for_node;
 use crate::tasks::{ActivitySink, TaskActivity};
 
 /// Answer SPEC §5's concurrent residue for one row, from the document.
@@ -56,6 +55,11 @@ fn note_unfinished_children(ws: &WorkspaceDoc, row: &mut Paragraph) {
 #[derive(Default)]
 pub struct Body {
     pub rows: Vec<Paragraph>,
+    // Built as rows are adopted. A status wake should visit only rows with
+    // assignments, even in a large document. Never rescan Loro on a tick.
+    pub(crate) assignments: HashMap<NodeId, crate::assignments::AssignmentRow>,
+    pub(crate) assignment_captions: HashMap<uuid::Uuid, crate::assignments::Caption>,
+    pub(crate) assignment_heights: HashMap<NodeId, (usize, f32, f32)>,
     /// Whether this body's text follows the person's document size.
     ///
     /// A document follows it. The chat composer is an editor too, laid out
@@ -76,6 +80,11 @@ pub struct Body {
     /// escalation performs would otherwise destroy it. Shrinking back to the
     /// anchor row restores it, and the move picker prefills from it.
     pub anchor_text: Option<(NodeId, usize, usize)>,
+    /// Cross-row text selection anchor `(row_id, byte_offset)` used when
+    /// `Policy::Composer` selects text continuously across paragraphs rather
+    /// than escalating to whole-row block chips. The focus end is always
+    /// `(rows[focus].id, rows[focus].caret())`.
+    pub text_anchor: Option<(NodeId, usize)>,
     /// Canonical members of the block selection, by stable node id.
     ///
     /// `anchor` describes a range while Shift or a drag is extending it; this
@@ -110,6 +119,10 @@ pub struct Body {
     /// [`is_title_row`](Self::is_title_row). Off for a view with no
     /// root, and for a `ListBlock` opened as its own view.
     pub title_row: bool,
+    /// The title's chips stand under it and edit what they say — for a window
+    /// that is one task, whose list, due date and priority are its controls.
+    /// Off everywhere else: they trail the title's words.
+    pub title_chips_below: bool,
     /// A name drawn where the title row would be, for a document whose
     /// title is resolved rather than written — a note above a Tasks page in
     /// a tab of its own, named for its page. Shown only while `title_row` is
@@ -360,6 +373,8 @@ impl Body {
         let mut previous: HashMap<NodeId, Paragraph> =
             self.rows.drain(..).map(|r| (r.id, r)).collect();
         self.callout_boxes.clear();
+        self.assignments.clear();
+        self.assignment_heights.clear();
         self.list_blocks.clear();
         let mut reread = 0usize;
 
@@ -380,19 +395,21 @@ impl Body {
                 Some(mut row) => {
                     reread += 1;
                     let runs = ws.runs(root).unwrap_or_default();
-                    let pills = info_for_node(ws, &node);
+                    let pills = self.row_pills(ws, &node);
                     row.adopt(&node, 0, runs, pills, None, 0);
                     row
                 }
                 None => {
                     reread += 1;
                     let runs = ws.runs(root).unwrap_or_default();
-                    let pills = info_for_node(ws, &node);
+                    let pills = self.row_pills(ws, &node);
                     Paragraph::from_node(&node, 0, runs, pills, None, 0)
                 }
             };
             row.is_title = true;
+            row.chips_below = self.title_chips_below;
             row.wear_title_chips();
+            self.index_assignments(&node, self.rows.len(), &row.runs);
             note_unfinished_children(ws, &mut row);
             self.rows.push(row);
         }
@@ -543,7 +560,8 @@ impl Body {
                 };
 
             let runs = ws.runs(id).unwrap_or_default();
-            let pills = info_for_node(ws, &node);
+            let pills = self.row_pills(ws, &node);
+            self.index_assignments(&node, self.rows.len(), &runs);
             // A flat view zeroes depth for prose, but a list subtree keeps its
             // tree depth so items indent and sub-items nest. The list stack
             // being non-empty is the ADR-23 exception.
@@ -746,10 +764,12 @@ impl Body {
             return false;
         };
         let runs = ws.runs(id).unwrap_or_default();
-        let pills = info_for_node(ws, &node);
-        let Some(row) = self.rows.iter_mut().find(|r| r.id == id) else {
+        let pills = self.row_pills(ws, &node);
+        let Some(index) = self.rows.iter().position(|r| r.id == id) else {
             return false;
         };
+        self.index_assignments(&node, index, &runs);
+        let row = &mut self.rows[index];
         let depth = row.depth;
         let list_style = row.list_style;
         let list_index = row.list_index;
@@ -969,6 +989,8 @@ impl Body {
             r.text.is_empty()
                 && r.range().is_empty()
                 && r.at_start()
+                && r.list_style.is_none()
+                && r.callout.is_none()
                 && r.image.is_none()
                 && r.kind != koru_core::node::Kind::Divider
                 && r.kind != koru_core::node::Kind::Image
@@ -1065,13 +1087,62 @@ impl Body {
         }
     }
 
-    /// Drop the selection back to the focused row alone.
-    pub fn clear_selection(&mut self) {
+    /// Drop whole-row block marks without touching a cross-row text anchor.
+    pub fn clear_row_selection(&mut self) {
         self.anchor = None;
         self.anchor_text = None;
         self.selected.clear();
         for row in &mut self.rows {
             row.selected = false;
+        }
+    }
+
+    /// Drop the selection back to the focused row alone.
+    pub fn clear_selection(&mut self) {
+        self.clear_row_selection();
+        self.text_anchor = None;
+    }
+
+    /// Ordered `((start_row, start_byte), (end_row, end_byte))` for an active
+    /// cross-row text selection (`Policy::Composer`), or `None` when no
+    /// cross-row text selection is active.
+    pub fn text_selection_span(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (anchor_id, anchor_byte) = self.text_anchor?;
+        let anchor_i = self.index_of(anchor_id)?;
+        let focus_i = self.focus;
+        let anchor_row = self.rows.get(anchor_i)?;
+        let focus_row = self.rows.get(focus_i)?;
+        if anchor_i == focus_i {
+            return None;
+        }
+        let a = anchor_byte.min(anchor_row.text.len());
+        let f = focus_row.caret().min(focus_row.text.len());
+        if anchor_i < focus_i {
+            Some(((anchor_i, a), (focus_i, f)))
+        } else {
+            Some(((focus_i, f), (anchor_i, a)))
+        }
+    }
+
+    /// Whether a cross-row text selection is currently active.
+    pub fn has_cross_row_text_selection(&self) -> bool {
+        self.text_selection_span().is_some()
+    }
+
+    /// Selected byte range for row `index` under an active cross-row text
+    /// selection, or `None` if `index` is outside the span.
+    pub fn row_text_selection(&self, index: usize) -> Option<std::ops::Range<usize>> {
+        let ((start_i, start_byte), (end_i, end_byte)) = self.text_selection_span()?;
+        if index < start_i || index > end_i {
+            return None;
+        }
+        let len = self.rows.get(index)?.text.len();
+        if index == start_i {
+            Some(start_byte.min(len)..len)
+        } else if index == end_i {
+            Some(0..end_byte.min(len))
+        } else {
+            Some(0..len)
         }
     }
 
@@ -1224,10 +1295,17 @@ impl Body {
             if !row.is_title {
                 continue;
             }
+            let gap_start = row.y + row.height;
+            // Its own line of chips is the title's.
+            if row.chips_below
+                && doc_y > gap_start
+                && doc_y <= gap_start + crate::chips::BELOW_GAP + koru_draw::chip::CHIP_H
+            {
+                return Some(i);
+            }
             let Some(next) = self.rows.get(i + 1) else {
                 break;
             };
-            let gap_start = row.y + row.height;
             if doc_y > gap_start && doc_y < next.y - next.space_above {
                 return Some(i + 1);
             }
@@ -1815,6 +1893,21 @@ impl Body {
             }
         }
         self.apply_composition(ws);
+    }
+
+    /// Preserve the pre-reflow geometry once even if multiple pills change.
+    pub fn mark_row_dirty(&mut self, node_id: NodeId) -> Option<usize> {
+        let i = self
+            .assignments
+            .get(&node_id)
+            .map(|entry| entry.index)
+            .or_else(|| self.rows.iter().position(|row| row.id == node_id))?;
+        let row = self.rows.get_mut(i).filter(|row| row.id == node_id)?;
+        self.assignment_heights
+            .entry(node_id)
+            .or_insert((i, row.y, row.height));
+        row.dirty = true;
+        Some(i)
     }
 
     /// Take the activity this view's task gestures owe, leaving none behind.
@@ -3669,6 +3762,75 @@ mod sync_tests {
         assert!(
             !body.is_stale(),
             "a local rebuild must not leave its own structural flag in the tracker"
+        );
+    }
+
+    /// Backspacing at the start of an outermost bullet with nested children
+    /// turns only that bullet into a plain paragraph and promotes its children
+    /// one level left inside the list instead of flattening the whole subtree.
+    #[test]
+    fn backspacing_first_bullet_shifts_nested_list_left_without_flattening() {
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "List").unwrap();
+        let doc = ws
+            .insert(Parent::Root, Node::document("Notes").unwrap())
+            .unwrap();
+        let first = ws
+            .insert(Parent::Node(doc), Node::paragraph("").unwrap())
+            .unwrap();
+        ws.wrap_in_list_block(first, koru_core::ListStyle::Bullet)
+            .unwrap();
+        let link = ws
+            .insert(Parent::Node(first), Node::paragraph("link").unwrap())
+            .unwrap();
+        let topic = ws
+            .insert(Parent::Node(first), Node::paragraph("topic").unwrap())
+            .unwrap();
+        let nested = ws
+            .insert(Parent::Node(topic), Node::paragraph("nested").unwrap())
+            .unwrap();
+        let deep = ws
+            .insert(Parent::Node(nested), Node::paragraph("deep").unwrap())
+            .unwrap();
+
+        let mut body = Body::empty_over(&ws);
+        body.root = Some(doc);
+        body.flat = true;
+        body.rebuild(&ws);
+        body.focus_on(first);
+        body.focused_mut().unwrap().place_caret(0);
+
+        let before: Vec<_> = body
+            .rows
+            .iter()
+            .map(|r| (r.id, r.list_style, r.depth))
+            .collect();
+        assert_eq!(
+            before,
+            vec![
+                (first, Some(koru_core::ListStyle::Bullet), 1),
+                (link, Some(koru_core::ListStyle::Bullet), 2),
+                (topic, Some(koru_core::ListStyle::Bullet), 2),
+                (nested, Some(koru_core::ListStyle::Bullet), 3),
+                (deep, Some(koru_core::ListStyle::Bullet), 4),
+            ]
+        );
+
+        assert_eq!(body.merge(&mut ws, true), Some(0));
+
+        let after: Vec<_> = body
+            .rows
+            .iter()
+            .map(|r| (r.id, r.list_style, r.depth))
+            .collect();
+        assert_eq!(
+            after,
+            vec![
+                (first, None, 0),
+                (link, Some(koru_core::ListStyle::Bullet), 1),
+                (topic, Some(koru_core::ListStyle::Bullet), 1),
+                (nested, Some(koru_core::ListStyle::Bullet), 2),
+                (deep, Some(koru_core::ListStyle::Bullet), 3),
+            ]
         );
     }
 }

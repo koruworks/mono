@@ -56,10 +56,7 @@ fn paid_trial_grant_and_cancellation_boundaries() {
                 effective_bytes: PLUS_BYTES
             }
         );
-        assert_eq!(
-            CloudPlanPolicy::evaluate(&input, 300).tier,
-            CloudTier::Free
-        );
+        assert_eq!(CloudPlanPolicy::evaluate(&input, 300).tier, CloudTier::Free);
     }
 }
 
@@ -92,10 +89,7 @@ fn unpaid_and_expired_purchases_remain_manageable() {
         CloudPlanPolicy::evaluate(&trial, 199).reason,
         CloudAccessReason::TrialActive
     );
-    assert_eq!(
-        CloudPlanPolicy::evaluate(&trial, 200).tier,
-        CloudTier::Free
-    );
+    assert_eq!(CloudPlanPolicy::evaluate(&trial, 200).tier, CloudTier::Free);
 }
 
 #[test]
@@ -143,10 +137,7 @@ fn selection_preserves_configured_prices_and_conflicts() {
 #[test]
 fn unavailable_unbilled_and_free_are_distinct() {
     let mut input = input(&[], None, 100);
-    assert_eq!(
-        CloudPlanPolicy::evaluate(&input, 100).tier,
-        CloudTier::Free
-    );
+    assert_eq!(CloudPlanPolicy::evaluate(&input, 100).tier, CloudTier::Free);
     input.subscription = Err(PolicyUnavailable);
     let unknown = CloudPlanPolicy::evaluate(&input, 100);
     assert_eq!(unknown.tier, CloudTier::Unknown);
@@ -192,6 +183,10 @@ fn every_active_account_gets_free_one_gigabyte_and_cloud_mcp_automatically() {
         assert_eq!(policy.tier, CloudTier::Free, "{place:?}");
         assert_eq!(policy.allowance, free_allowance());
         assert_eq!(FREE_BYTES, 1_000_000_000);
+        assert_eq!(
+            daily_tool_calls_for_tier(policy.tier),
+            Some(FREE_DAILY_TOOL_CALLS)
+        );
         assert_eq!(policy.access, CloudAccessState::ReadWrite);
         assert_eq!(policy.reason, CloudAccessReason::FreeActive);
         assert_eq!(policy.mcp_allowed, Some(true));
@@ -217,6 +212,7 @@ fn plus_overrides_free_and_a_lapse_returns_to_free() {
         input.free_place = Ok(place);
         let plus = CloudPlanPolicy::evaluate(&input, 100);
         assert_eq!(plus.tier, CloudTier::Plus);
+        assert_eq!(daily_tool_calls_for_tier(plus.tier), None);
         assert_eq!(
             plus.allowance,
             CloudAllowance::Finite {
@@ -226,9 +222,14 @@ fn plus_overrides_free_and_a_lapse_returns_to_free() {
         );
         assert_eq!(plus.valid_until_millis, Some(200));
 
-        // Once the paid period ends, the account seamlessly falls back to 1 GB Free + MCP.
+        // Once the paid period ends, the account falls back to Free: 1 GB,
+        // unlimited notes and the daily assistant allowance.
         let lapsed = CloudPlanPolicy::evaluate(&input, 200);
         assert_eq!(lapsed.tier, CloudTier::Free);
+        assert_eq!(
+            daily_tool_calls_for_tier(lapsed.tier),
+            Some(FREE_DAILY_TOOL_CALLS)
+        );
         assert_eq!(lapsed.allowance, free_allowance());
         assert!(matches!(
             lapsed.mcp_entitlement(),
@@ -272,4 +273,29 @@ fn paid_subscription_uses_its_recorded_storage_allowance() {
             effective_bytes: MAX_TB_BYTES * 3,
         }
     );
+}
+
+#[test]
+fn notes_are_unlimited_and_the_assistant_allowance_is_free_only() {
+    assert_eq!(FREE_DAILY_TOOL_CALLS, 500);
+    assert_eq!(daily_tool_calls_for_tier(CloudTier::Free), Some(500));
+    for tier in [
+        CloudTier::Plus,
+        CloudTier::Unbilled,
+        CloudTier::Local,
+        CloudTier::Unknown,
+    ] {
+        assert_eq!(daily_tool_calls_for_tier(tier), None, "{tier:?}");
+    }
+}
+
+#[test]
+fn a_utc_day_resets_at_the_next_midnight() {
+    const DAY: i64 = 86_400_000;
+    // 16:00 UTC on day 20_000 resets at 00:00 of day 20_001.
+    let afternoon = 20_000 * DAY + 16 * 3_600_000;
+    assert_eq!(next_utc_midnight_millis(afternoon), 20_001 * DAY);
+    // Midnight itself starts a new day: the next reset is a full day later.
+    assert_eq!(next_utc_midnight_millis(20_001 * DAY), 20_002 * DAY);
+    assert_eq!(next_utc_midnight_millis(20_001 * DAY - 1), 20_001 * DAY);
 }

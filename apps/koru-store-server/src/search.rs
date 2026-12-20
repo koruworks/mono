@@ -128,16 +128,9 @@ impl koru_store_api::routes::search::SearchService for Port {
                 .map_err(failed)?,
             recent_queries: request
                 .recent_queries
-                // Recent query text is not attributable to one workspace.
-                // Suppress it under a restricted grant rather than risk
-                // leaking a query made in another profile/workspace.
-                .filter(|_| {
-                    matches!(
-                        scope,
-                        koru_store_api::routes::search::WorkspaceSearchScope::AllLocal
-                    )
-                })
-                .map(|limit| self.0.recent_queries(limit))
+                // Scoped as the page is: a search made in a workspace this
+                // query does not cover is not told.
+                .map(|limit| self.0.recent_queries(&query, limit))
                 .transpose()
                 .map_err(failed)?,
         })
@@ -283,11 +276,21 @@ pub fn spawn(
             if let Err(why) = indexer.index().warm_fuzzy_vocabulary() {
                 tracing::error!("the fuzzy vocabulary could not be warmed: {why}");
             }
+            // Re-query SQLite document/fragment counts and publish only when a
+            // tick did work or any in-memory queue/reconcile counter moved
+            // (such as `behind` dropping back to 0 on a quiet reconcile), so
+            // `/v1/debug/search` stays accurate without running `COUNT(*)` over
+            // `documents`/`fragments` four times a second while idle.
+            let mut last_queue_stats: Option<IndexStats> = None;
             while !stop.load(std::sync::atomic::Ordering::Acquire) {
                 let now = koru_store_core::model::Timestamp::now().millis();
                 let busy = indexer.tick(now);
-                if let Ok(mut slot) = published.lock() {
-                    *slot = report(&search.stats());
+                let current_queue_stats = indexer.queue().stats();
+                if busy || last_queue_stats.as_ref() != Some(&current_queue_stats) {
+                    if let Ok(mut slot) = published.lock() {
+                        *slot = report(&search.stats());
+                    }
+                    last_queue_stats = Some(current_queue_stats);
                 }
                 if !busy {
                     // A vocabulary that has lost a fifth of its terms is worth

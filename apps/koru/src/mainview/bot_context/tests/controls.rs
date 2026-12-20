@@ -1164,6 +1164,65 @@ fn instructions_open_as_a_note_that_saves_itself() {
     );
 }
 
+/// Opening a Markdown-formatted Routine objective does not look dirty or save
+/// on read, cursor navigation, or close — even when the Bot used alternate
+/// Markdown syntax (such as `*` bullets) that Koru normalizes on export.
+#[test]
+fn markdown_instructions_round_trip_without_spurious_save_until_edited() {
+    use crate::bots::routine_note::{NoteSource, NoteState, RoutineNoteView};
+    use std::time::{Duration, Instant};
+
+    let (_v, mut w) = on_document();
+    let bot = bot();
+    let row = routine("State backup", true, RoutineNextObservation::Inactive {});
+    let id = row.schedule_id;
+    let listed = listing(&bot, vec![row]);
+
+    let (link, commands, answers) = crate::bots::link::BotsLink::test_pair();
+    let mut note =
+        RoutineNoteView::with_link(bot.id, NoteSource::Instructions(id), "State backup", link);
+    note.set_viewport(800.0, 600.0);
+    let now = Instant::now();
+    note.background(now);
+    let Some(Command::ReadRoutineDetail { seq, .. }) = commands.try_iter().next() else {
+        panic!("it reads the Routine")
+    };
+    let mut detail = detail_page(&bot, &listed, id);
+    detail.objective = Some(
+        "## Goal\n\nKeep state current.\n\n## Steps\n* Check `list_routines`\n* Update open items"
+            .into(),
+    );
+    detail_answer_to(&answers, &bot, seq, id, detail);
+    assert!(note.background(now));
+    assert_eq!(note.state(), NoteState::Saved);
+    let rendered = note.text().expect("markdown text");
+    assert!(rendered.contains("## Goal"), "{rendered}");
+    assert!(rendered.contains("## Steps"), "{rendered}");
+    assert!(rendered.contains("- Check `list_routines`"), "{rendered}");
+
+    // Arrow navigation alone must neither flip state to Saving nor save.
+    View::key(
+        &mut note,
+        &mut w.ws,
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowDown),
+        None,
+        Default::default(),
+    );
+    assert_eq!(note.state(), NoteState::Saved);
+    note.background(now + Duration::from_secs(2));
+    assert!(
+        commands.try_iter().next().is_none(),
+        "untouched Markdown note must not trigger EditRoutine"
+    );
+
+    // Dropping untouched also sends no save.
+    drop(note);
+    assert!(
+        commands.try_iter().next().is_none(),
+        "closing untouched Markdown note must not trigger EditRoutine"
+    );
+}
+
 /// Answer a note's detail read with `detail`.
 fn detail_answer_to(
     tx: &SyncSender<Answer>,
@@ -1187,12 +1246,12 @@ fn detail_answer_to(
     .unwrap();
 }
 
-/// **Seen lists, beside the Routines** (2026-11-25): read with the list,
+/// **Seen lists in Routine details**: read with the list,
 /// each shown with its count; a name opens the list as a note, one item per
 /// line. The note's save names only what changed, and what the Bot added
 /// meanwhile comes in at the next quiet read, still *Saved*.
 #[test]
-fn a_seen_list_shows_under_the_routines_and_opens_as_a_note() {
+fn a_seen_list_only_shows_in_routine_details_and_opens_as_a_note() {
     use crate::bots::routine_note::{NoteSource, NoteState, RoutineNoteView};
     use crate::bots::view::context_routines::seen_key;
     use koru_api_client::bot_routines::{Command as Wire, Response, SeenList};
@@ -1200,6 +1259,7 @@ fn a_seen_list_shows_under_the_routines_and_opens_as_a_note() {
     let (mut v, mut w) = on_document();
     let bot = bot();
     let row = routine("Morning reading", true, RoutineNextObservation::Inactive {});
+    let id = row.schedule_id;
     let listed = listing(&bot, vec![row]);
     let (commands, tx) = setup(&mut v, &bot, listed);
     held(&mut v).shown_pass(None);
@@ -1227,6 +1287,10 @@ fn a_seen_list_shows_under_the_routines_and_opens_as_a_note() {
     held(&mut v).shown_pass(None);
     v.sync_bot_context();
     let key = seen_key("reported-handles");
+    assert!(label(&v, key).is_none());
+    assert!(!v.bot_context_action(key));
+    assert!(v.bot_context_action(details_key(id)));
+    v.sync_bot_context();
     assert_eq!(label(&v, key).as_deref(), Some("reported-handles, 2 items"));
     let tabs = v.tabs().len();
     assert!(v.bot_context_action(key));

@@ -139,6 +139,9 @@ pub struct Paragraph {
     /// Each pill's palette, caption and dangling state, resolved once per
     /// rebuild so drawing a frame never reads the document.
     pub pills: HashMap<koru_core::AttrId, PillInfo>,
+    /// Width used by the last reflow. A live caption update, hit test and
+    /// paint must use the exact same fitted visual as the inline box.
+    pub(crate) assignment_width: f32,
     /// The attribute chips this row's node earns — a tag chip per `koru.tag`,
     /// a swatch for `koru.color` — derived once per rebuild/refresh by
     /// [`crate::chips::attribute_chips`]. Empty for the common row, and an
@@ -212,6 +215,11 @@ pub struct Paragraph {
     /// [`theme::TITLE_LEVEL`] without carrying `meta.heading`, so making the
     /// title a heading is not an edit anybody's peer receives.
     pub is_title: bool,
+    /// The title's chips stand on a line of their own under it, in the gap
+    /// the title keeps below itself, rather than after its last word. They
+    /// are the page's controls there: a press edits the value, and what has
+    /// none yet is offered. See [`Body::title_chips_below`](crate::Body::title_chips_below).
+    pub chips_below: bool,
     /// The dictation splice this row is carrying, or `None`.
     ///
     /// **While it is `Some`, [`text`](Self::text) is the *composed* string** —
@@ -311,6 +319,7 @@ impl Paragraph {
             text: node.content.as_text().unwrap_or_default().to_string(),
             runs,
             pills,
+            assignment_width: f32::INFINITY,
             chips: crate::chips::attribute_chips(node),
             icon: node.meta.icon.clone(),
             level_name: node.meta.level_name.clone(),
@@ -329,6 +338,7 @@ impl Paragraph {
             metrics: theme::DocMetrics::BASE,
             shaped: 0,
             is_title: false,
+            chips_below: false,
             composition: None,
             ime_caret_hidden: false,
             selected: false,
@@ -493,6 +503,9 @@ impl Paragraph {
         {
             chips.insert(0, crate::chips::ChipSpec::List(list));
         }
+        if self.chips_below {
+            crate::chips::offer_unset(&mut chips);
+        }
         chips
     }
 
@@ -501,12 +514,14 @@ impl Paragraph {
     /// the due chip, in the Tasks page's order: where the task is filed, then
     /// when it is due.
     pub(crate) fn wear_title_chips(&mut self) {
-        let Some(list) = self.list else {
-            return;
-        };
-        let chip = crate::chips::ChipSpec::List(list);
-        if self.is_title && !self.chips.contains(&chip) {
-            self.chips.insert(0, chip);
+        if let Some(list) = self.list {
+            let chip = crate::chips::ChipSpec::List(list);
+            if self.is_title && !self.chips.contains(&chip) {
+                self.chips.insert(0, chip);
+                self.dirty = true;
+            }
+        }
+        if self.chips_below && crate::chips::offer_unset(&mut self.chips) {
             self.dirty = true;
         }
     }
@@ -534,7 +549,9 @@ impl Paragraph {
                 next.trashed = current.trashed;
                 if matches!(
                     current.kind,
-                    koru_draw::pill::PillKind::Schedule | koru_draw::pill::PillKind::SchedulePaused
+                    koru_draw::pill::PillKind::Schedule
+                        | koru_draw::pill::PillKind::SchedulePaused
+                        | koru_draw::pill::PillKind::Assignment(..)
                 ) {
                     next.kind = current.kind;
                 }

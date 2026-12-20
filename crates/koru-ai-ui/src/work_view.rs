@@ -114,6 +114,9 @@ pub(crate) struct WorkLayout {
     pub live: bool,
     /// Bot conversations keep prose visible and disclose work below it.
     pub bot: bool,
+    /// Live Bot turn currently in its quiet `Thinking` fallback (no active
+    /// tool call), so paint may display a reasoning headline or rotate phrases.
+    pub thinking: bool,
     /// When the reply started, for the ticking header.
     pub started_ms: i64,
     /// The finished header, laid out once.
@@ -244,6 +247,7 @@ pub(crate) fn build(
     detail: &mut Detail<'_>,
 ) -> WorkLayout {
     let open = !input.bot && (input.live || opened.replies.contains(&input.message));
+    let thinking = crate::bot_presentation::is_thinking_fallback(&input);
     let header_text = if input.bot {
         crate::bot_presentation::status_text(lang, &input)
     } else {
@@ -388,6 +392,7 @@ pub(crate) fn build(
         top: 0.0,
         live: input.live,
         bot: input.bot,
+        thinking,
         started_ms: input.started_ms,
         header,
         header_text,
@@ -443,6 +448,7 @@ pub(crate) fn draw(
     hover: Option<WorkHit>,
     focused: Option<WorkHit>,
     now_ms: i64,
+    reasoning: &str,
     sweep: Option<f32>,
     bot: Option<&WorkingBot>,
     picture: &mut PictureDrawer<'_>,
@@ -454,11 +460,14 @@ pub(crate) fn draw(
             canvas,
             root,
             engine,
+            lang,
             work,
             Rect::new(x, y, w, crate::bot_presentation::STATUS_H),
             bot,
             hover,
             focused,
+            now_ms,
+            reasoning,
             sweep,
         );
     } else {

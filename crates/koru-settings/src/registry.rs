@@ -101,7 +101,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Token,
-        doc: "Native window sampling: area, msaa8 or msaa16. Windows defaults to msaa16; other platforms to area. Sampling applies to the whole scene.",
+        doc: "Whole-window sampling accepts area, msaa8 or msaa16. Light theme defaults to area.",
     },
     SettingSpec {
         field: "text_offset",
@@ -117,7 +117,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Glyph coverage exponent, 0.5 to 3. Light theme; Windows default 1.75, otherwise neutral 1.",
+        doc: "Glyph coverage exponent, 0 to 3. Light theme defaults to 1.25 on Windows DX12/Auto and Vulkan, and 1 elsewhere.",
     },
     SettingSpec {
         field: "text_cutoff",
@@ -125,7 +125,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows default 0.05 in light and 0.15 in dark, otherwise 0.",
+        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Light theme defaults to 0.",
     },
     SettingSpec {
         field: "text_hinting_dark",
@@ -141,7 +141,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Token,
-        doc: "Native window sampling: area, msaa8 or msaa16. Windows defaults to msaa16; other platforms to area. Sampling applies to the whole scene.",
+        doc: "Native window sampling: area, msaa8 or msaa16. Defaults to area on DX12/Auto and non-Windows (msaa16 on Windows Vulkan). Sampling applies to the whole scene.",
     },
     SettingSpec {
         field: "text_offset_dark",
@@ -157,7 +157,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Glyph coverage exponent, 0.5 to 3. Dark theme; Windows default 0.75, otherwise neutral 1.",
+        doc: "Glyph coverage exponent, 0 to 3. Dark theme; Windows DX12/Auto default 1, Vulkan default 0.75, otherwise neutral 1.",
     },
     SettingSpec {
         field: "text_cutoff_dark",
@@ -165,7 +165,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows default 0.05 in light and 0.15 in dark, otherwise 0.",
+        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Dark theme defaults to 0.15 on Windows Vulkan and 0 elsewhere.",
     },
     SettingSpec {
         field: "icon_pack",
@@ -307,6 +307,26 @@ pub const REGISTRY: &[SettingSpec] = &[
               `doc_text_size=`. Headings, code and block spacing scale with it; the app's \
               own text does not. Absent until chosen, which follows the build's default \
               (16).",
+    },
+    SettingSpec {
+        field: "logo_color_light",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Nullable,
+        doc: "The Koru logo tone in the light theme, written as `logo_color_light=#rrggbb`. \
+              Any `#rrggbb`, not only the swatches offered. Absent, or `null` in a patch, \
+              shows the colorful logo.",
+    },
+    SettingSpec {
+        field: "logo_color_dark",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Nullable,
+        doc: "The Koru logo tone in the dark theme, written as `logo_color_dark=#rrggbb`. \
+              Kept apart from the light one. Absent, or `null` in a patch, shows the colorful \
+              logo.",
     },
     SettingSpec {
         field: "base_color_light",
@@ -671,6 +691,47 @@ pub const REGISTRY: &[SettingSpec] = &[
               built-in order, Claude first; an agent it does not name \
               follows the named ones. Device-local beside disabled_agents.",
     },
+    SettingSpec {
+        field: "launcher_destination_workspace",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The workspace the launcher puts new documents, tasks and chats \
+              in, by workspace id. `null` — and an absent key — is the \
+              workspace last used, and so is one that no longer exists.",
+    },
+    SettingSpec {
+        field: "default_task_lists",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The list a new task goes to, by workspace id. A workspace that \
+              is not named, or whose list is gone, uses its Inbox. A patch \
+              changes only the workspaces it names; `null` for one puts its \
+              Inbox back.",
+    },
+    SettingSpec {
+        field: "default_agent_terminal",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The agent a new agent terminal starts, by agent key. `null` — \
+              and an absent key — is the last one used. Separate from \
+              default_agent, which is the chat's.",
+    },
+    SettingSpec {
+        field: "text_rendering_backends",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "Per-GPU-backend text rendering overrides (`dx12`, `vulkan`, `gl`, `metal`), \
+              split into light and dark themes. Device-local because DX12 (Windows Auto) \
+              and Vulkan rasterize edge coverage differently and keep separate defaults.",
+    },
     // ------------------------------------- Terminal, roaming: terminal.conf
     SettingSpec {
         field: "theme",
@@ -742,6 +803,15 @@ pub const REGISTRY: &[SettingSpec] = &[
         doc: "Whether a **new** terminal window opens with its composer \
               showing. Whether an existing window's composer is open is that \
               window's furniture and stays its `input_area` row.",
+    },
+    SettingSpec {
+        field: "default_shell",
+        section: Section::Terminal,
+        storage: StorageClass::Roaming,
+        backing: Backing::TerminalConf,
+        kind: ValueKind::Nullable,
+        doc: "Built-in shell profile key to launch for new terminals \
+              (`powershell`, `bash`, …). `null` uses the OS platform shell.",
     },
     // --------------------------------------------- AI, delegated: ai.db
     SettingSpec {

@@ -70,7 +70,7 @@ fn active_page(v: &MainView) -> &LibraryPage {
 #[test]
 fn new_folder_asks_for_a_name_and_files_it_where_the_person_is() {
     let (mut v, mut workspace) = container();
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::NewFolder));
+    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::LibraryAddFolder));
     typed(&mut v, &mut workspace.ws, "Trips");
     enter(&mut v, &mut workspace.ws);
     assert_eq!(
@@ -434,11 +434,12 @@ fn the_library_plus_offers_document_folder_import_and_external_folder() {
     );
 }
 
-/// **Home is the cards of the workspace's top level** — where the window
-/// lands when its last tab is closed — under the workspace's name, kept up
-/// to date by the listing like any folder page.
+/// **Home is the cards of the workspace's top level** — opened from the
+/// Library's heading or the Launcher's *Home* place (closing the last tab
+/// leaves a New Tab since the 2026-12-20 merge) — under the workspace's
+/// name, kept up to date by the listing like any folder page.
 #[test]
-fn closing_the_last_tab_shows_the_workspaces_top_level_as_cards() {
+fn home_shows_the_workspaces_top_level_as_cards() {
     let (mut v, _) = container();
     let trips = DocumentId::new();
     View::set_entries(
@@ -450,10 +451,7 @@ fn closing_the_last_tab_shows_the_workspaces_top_level_as_cards() {
         ],
         None,
     );
-    while v.tabs().len() > 1 {
-        assert!(v.close_requested(v.tabs().active()));
-    }
-    assert!(v.close_requested(v.tabs().active()));
+    assert!(v.open_library_home());
     let page = active_page(&v);
     assert_eq!(page.folder, None);
     let titles: Vec<&str> = page.items().iter().map(|i| i.title.as_str()).collect();
@@ -549,10 +547,7 @@ fn back_returns_from_a_folder_to_home() {
         vec![listed(trips, "Trips", KIND_FOLDER, None)],
         None,
     );
-    while v.tabs().len() > 1 {
-        assert!(v.close_requested(v.tabs().active()));
-    }
-    assert!(v.close_requested(v.tabs().active()));
+    assert!(v.open_library_home());
     assert_eq!(active_page(&v).folder, None, "Home");
     let tab = v.tabs().active_tab().id;
     assert_eq!(open_card(&mut v, &mut workspace.ws, 0), Some(trips));
@@ -642,4 +637,36 @@ fn a_cards_right_click_is_its_rows_menu_and_renames_on_the_card() {
         menu.items(),
         crate::mainview::context_menu::node_items(1).as_slice()
     );
+}
+
+/// **The ways to Home** (the user, 2026-12-20): the Library's heading, and
+/// the Launcher's *Home* place. A second ask goes to the Home already open
+/// rather than opening another.
+#[test]
+fn the_library_heading_and_the_launchers_home_place_open_home_once() {
+    let (mut v, _) = container();
+    v.explore.show_library();
+    let area = v.explore_area();
+    let title = v.explore.library_heading_rect(area);
+    assert_eq!(
+        v.explore.mouse_down(
+            area,
+            (area.w, area.h),
+            title.x + title.w * 0.5,
+            title.y + title.h * 0.5,
+            false
+        ),
+        crate::panes::Outcome::LibraryHome
+    );
+    let before = v.tabs().len();
+    assert!(v.open_library_home());
+    assert_eq!(active_page(&v).folder, None);
+    assert_eq!(v.tabs().len(), before + 1);
+    let home = v.tabs().active();
+    assert!(v.choose(
+        crate::search::Choice::LibraryHome,
+        koru_search_ui::Disposition::CurrentWindow
+    ));
+    assert_eq!(v.tabs().len(), before + 1, "no second Home");
+    assert_eq!(v.tabs().active(), home);
 }

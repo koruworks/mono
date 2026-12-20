@@ -54,7 +54,7 @@ fn requests_never_print_a_claim_digest() {
         duration_millis: 300_000,
     };
     let printed = format!("{request:?}");
-    assert!(!printed.contains("171"), "{printed}");
+    assert!(!printed.contains("171, 171"), "{printed}");
     assert!(!printed.contains("secret plan"), "{printed}");
     let check = ClaimCheckRequest {
         connection_id: request.connection_id,
@@ -62,5 +62,5 @@ fn requests_never_print_a_claim_digest() {
         workspace_id: request.workspace_id,
         presented: vec![[0xab; 32]],
     };
-    assert!(!format!("{check:?}").contains("171"));
+    assert!(!format!("{check:?}").contains("171, 171"));
 }

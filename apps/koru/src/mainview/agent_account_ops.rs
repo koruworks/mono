@@ -38,12 +38,16 @@ impl MainView {
             .filter(|row| row.on && agent_accounts::supported(&row.key))
             .map(|row| {
                 let active = registry.active.get(&row.key).cloned();
-                let own_label = t(lang, Key::AgentAccountSystemDefault).to_owned();
+                let own_label = registry
+                    .default_name(&row.key)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| t(lang, Key::AgentAccountSystemDefault).to_owned());
+                let own_color = registry.default_color(&row.key).map(str::to_owned);
                 let own: Who = (row.key.clone(), None);
                 let mut rows = vec![AgentAccountRow {
                     id: None,
                     letter: agent_accounts::tile_letter(&own_label),
-                    color: None,
+                    color: own_color,
                     label: own_label.clone(),
                     detail: detail(
                         active.is_none(),
@@ -136,15 +140,27 @@ impl MainView {
     /// window: the page and the popovers read again. Called on every
     /// maintenance pass; costs a comparison when nothing moved.
     pub(super) fn maintain_agent_accounts(&mut self) -> bool {
-        // A Settings tab shows every account's usage: ask for what it shows,
-        // at most once in five minutes per account (`want_usage`'s floor).
-        if agent_accounts::available()
-            && self
-                .panes
-                .iter_groups()
-                .any(|(_, group)| matches!(group.tabs().active_tab().view, TabView::Settings(_)))
-        {
-            want_every_usage();
+        if agent_accounts::available() {
+            // Pick up live rate-limit updates written by `koru-session-host`
+            // or `koru-bot` workers (one `fs::metadata` stat when unchanged).
+            agent_accounts::sync_cached_usage();
+            // Poll usage only when Settings is actually showing the Agent
+            // providers page — active account per agent, plus every account of
+            // an agent whose accounts drawer is explicitly expanded.
+            for (_, group) in self.panes.iter_groups() {
+                if let TabView::Settings(settings) = &group.tabs().active_tab().view
+                    && settings.page() == koru_settings_ui::PageId::AgentProviders
+                {
+                    let expanded = settings.open_agent_accounts_kind();
+                    for kind in koru_agent_accounts::KINDS {
+                        if expanded == Some(kind) {
+                            agent_accounts::want_kind_usage(kind, false);
+                        } else {
+                            agent_accounts::want_active_usage(kind, false);
+                        }
+                    }
+                }
+            }
         }
         let seen = Some((
             agent_accounts::generation(),
@@ -159,6 +175,11 @@ impl MainView {
         }
         self.sync_agent_accounts();
         self.sync_chat_accounts();
+        for kind in agent_accounts::take_provider_refreshes() {
+            if let Ok(provider) = kind.parse() {
+                self.refresh_managed_provider(provider);
+            }
+        }
         true
     }
 
@@ -194,14 +215,30 @@ impl MainView {
     }
 
     /// Hand every chat — the pane's and every chat tab's, and chat tabs
-    /// opened later — the accounts.
+    /// opened later — the accounts. A Bot tab's conversation follows its
+    /// Bot's own holder (`Holder::Bot`), the same one the Bot worker runs on.
     pub(super) fn sync_chat_accounts(&mut self) -> bool {
         let views = self.chat_account_views();
         crate::ai_chat_view::set_agent_accounts(views.clone());
         let mut moved = self.ai_chat.set_agent_accounts(views.clone());
-        moved |= self.each_tab_mut(|tab| match tab.view.chat_view_mut() {
-            Some(view) => view.set_agent_accounts(views.clone()),
-            None => false,
+        moved |= self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::Bot(view) => {
+                let bot_views = match view.bot() {
+                    Some(bot) => {
+                        agent_accounts::bot_chat_views(&bot.as_uuid().hyphenated().to_string())
+                    }
+                    None => views.clone(),
+                };
+                let banner = bot_allowance_banner(view.facts());
+                view.conversation_mut().is_some_and(|chat| {
+                    let a = chat.set_agent_accounts(bot_views);
+                    let b = chat.set_allowance_banner(banner);
+                    a || b
+                })
+            }
+            other => other
+                .chat_view_mut()
+                .is_some_and(|chat| chat.set_agent_accounts(views.clone())),
         });
         moved
     }
@@ -211,30 +248,61 @@ impl MainView {
     /// the **+** pressed there is carried out. Answers whether anything
     /// changed.
     pub(super) fn maintain_chat_accounts(&mut self) -> bool {
-        let mut open = self.ai_chat.model_picker_open();
-        let mut requests = Vec::new();
-        if let Some(request) = self.ai_chat.take_account_request() {
-            requests.push(request);
+        let mut shown_accounts: Vec<(String, Option<String>)> = Vec::new();
+        if let Some(shown) = self.ai_chat.model_picker_shown_account() {
+            shown_accounts.push(shown);
         }
+        let mut requests: Vec<(
+            Option<String>,
+            Option<(String, Option<String>)>,
+            koru_ai_ui::AccountRequest,
+        )> = Vec::new();
+        let mut banner_actions: Vec<(
+            koru_ai_core::bots::BotId,
+            koru_ai_core::ChatId,
+            koru_ai_core::AiProviderId,
+            koru_ai_ui::AllowanceBannerAction,
+        )> = Vec::new();
+        if let Some(request) = self.ai_chat.take_account_request() {
+            requests.push((None, self.ai_chat.model_picker_shown_account(), request));
+        }
+        let mut banner_updated = false;
         self.each_tab_mut(|tab| {
+            let bot = match &tab.view {
+                TabView::Bot(view) => view.bot().map(|id| id.as_uuid().hyphenated().to_string()),
+                _ => None,
+            };
+            if let TabView::Bot(view) = &mut tab.view {
+                let facts = view.facts().cloned();
+                let banner = bot_allowance_banner(facts.as_ref());
+                if let Some(chat) = view.conversation_mut() {
+                    banner_updated |= chat.set_allowance_banner(banner);
+                    if let (Some(f), Some(action)) = (facts, chat.take_allowance_banner_action()) {
+                        banner_actions.push((f.id, f.main_chat, f.provider, action));
+                    }
+                }
+            }
             if let Some(view) = tab.view.chat_view_mut() {
-                open |= view.model_picker_open();
+                let shown = view.model_picker_shown_account();
+                if let Some(shown) = &shown {
+                    shown_accounts.push(shown.clone());
+                }
                 if let Some(request) = view.take_account_request() {
-                    requests.push(request);
+                    requests.push((bot, shown, request));
                 }
             }
             // *Sign in to …* in a Bot's *Agent and model* card.
             if let TabView::Bot(view) = &mut tab.view
                 && let Some(key) = view.take_sign_in_request()
             {
-                requests.push(koru_ai_ui::AccountRequest::SignIn(key));
+                requests.push((None, None, koru_ai_ui::AccountRequest::SignIn(key)));
             }
             false
         });
         // **Signing in needs no accounts service**: an agent without
         // accounts signs in through its own command.
-        let mut changed = false;
-        requests.retain(|request| match request {
+        let mut changed = banner_updated;
+        requests.retain(|(_, _, request)| match request {
             koru_ai_ui::AccountRequest::SignIn(key) => {
                 changed |= self.sign_in_agent(key);
                 false
@@ -244,24 +312,89 @@ impl MainView {
         if !agent_accounts::available() {
             return changed;
         }
-        if open {
-            want_every_usage();
+        for shown in shown_accounts {
+            agent_accounts::want_usage(&shown, false);
         }
-        for request in requests {
-            changed |= match request {
-                // A made chat switches alone; a chat not made yet starts on
-                // the default, so that is what it changes.
-                koru_ai_ui::AccountRequest::Switch { key, chat, account } => match chat {
-                    Some(chat) => agent_accounts::switch(
-                        &key,
-                        koru_agent_accounts::Holder::Chat(&chat),
-                        account.as_deref(),
-                    ),
-                    None => agent_accounts::use_account(&key, account.as_deref()),
-                },
+        let mut switched = false;
+        for (bot, shown, request) in requests {
+            let applied = match request {
+                // A Bot's conversation switches its Bot (`Holder::Bot`),
+                // matching the Bot worker and *Agent and model* card; a made
+                // ordinary chat switches alone (`Holder::Chat`); a chat not
+                // made yet starts on the default, so that is what it changes.
+                koru_ai_ui::AccountRequest::Switch { key, chat, account } => {
+                    match switch_holder(bot.as_deref(), chat.as_deref()) {
+                        Some(holder) => agent_accounts::switch(&key, holder, account.as_deref()),
+                        None => agent_accounts::use_account(&key, account.as_deref()),
+                    }
+                }
                 koru_ai_ui::AccountRequest::Add(key) => self.add_agent_account(&key),
                 koru_ai_ui::AccountRequest::SignIn(_) => false,
+                koru_ai_ui::AccountRequest::RefreshUsage(key) => {
+                    // Refresh only the account currently shown for `key`
+                    // (respecting any active `Retry-After` cooldown), not
+                    // every account of `key`.
+                    if let Some((_, account)) = shown.filter(|(k, _)| k == &key) {
+                        agent_accounts::want_usage(&(key, account), true);
+                    } else {
+                        agent_accounts::want_active_usage(&key, true);
+                    }
+                    true
+                }
             };
+            switched |= applied;
+            changed |= applied;
+        }
+        for (bot_id, main_chat, provider, action) in banner_actions {
+            let applied = match action {
+                koru_ai_ui::AllowanceBannerAction::AddAccount(kind) => {
+                    self.add_agent_account(&kind)
+                }
+                koru_ai_ui::AllowanceBannerAction::Switch {
+                    kind,
+                    from_label,
+                    target_account,
+                    target_label,
+                    rerun_missed,
+                } => {
+                    let existing = crate::bots::allowance::bot_exhaustion(bot_id, &provider);
+                    let holder_id = bot_id.as_uuid().hyphenated().to_string();
+                    let _ = agent_accounts::switch(
+                        &kind,
+                        koru_agent_accounts::Holder::Bot(&holder_id),
+                        target_account.as_deref(),
+                    );
+                    crate::bots::allowance::hand_over_main_chats(vec![
+                        crate::bots::allowance::HandoverTarget {
+                            bot_id,
+                            main_chat,
+                            from_label,
+                            to_label: target_label,
+                            target_account,
+                        },
+                    ]);
+                    if let Some((exhausted, routines)) = existing {
+                        if rerun_missed && !routines.missed_routines.is_empty() {
+                            crate::bots::allowance::rerun_missed_routines(routines.missed_routines);
+                        }
+                        crate::bots::allowance::clear_episode(&(
+                            exhausted.kind,
+                            exhausted.account_id,
+                            exhausted.resets_at_ms,
+                        ));
+                    }
+                    true
+                }
+            };
+            switched |= applied;
+            changed |= applied;
+        }
+        // `maintain_agent_accounts` ran earlier in this pass: push the new
+        // selection back into the open picker (and any Settings tab) now so
+        // this frame draws the moved checkmark instead of waiting for another
+        // event.
+        if switched {
+            self.maintain_agent_accounts();
         }
         changed
     }
@@ -302,20 +435,6 @@ impl MainView {
     /// A name typed for an account.
     pub(super) fn rename_agent_account(&mut self, id: &str, name: &str) -> bool {
         agent_accounts::rename(id, name)
-    }
-}
-
-/// Ask for the usage of every account the window can show, at most once in
-/// five minutes each.
-fn want_every_usage() {
-    let registry = agent_accounts::registry();
-    for kind in koru_agent_accounts::KINDS {
-        agent_accounts::want_usage(&(kind.to_owned(), None), false);
-        for account in registry.of_kind(kind) {
-            if account.state == State::Ready {
-                agent_accounts::want_usage(&(kind.to_owned(), Some(account.id.clone())), false);
-            }
-        }
     }
 }
 
@@ -374,4 +493,67 @@ fn detail(active: bool, what: &str, who: &Who) -> String {
         None => {}
     }
     parts.join(" \u{b7} ")
+}
+
+/// Which account holder a picker switch targets: a Bot tab's conversation
+/// pins the Bot (`Holder::Bot`), an ordinary made chat pins the chat
+/// (`Holder::Chat`), and a chat not made yet changes the agent's default.
+fn switch_holder<'a>(
+    bot: Option<&'a str>,
+    chat: Option<&'a str>,
+) -> Option<koru_agent_accounts::Holder<'a>> {
+    if let Some(bot) = bot {
+        Some(koru_agent_accounts::Holder::Bot(bot))
+    } else {
+        chat.map(koru_agent_accounts::Holder::Chat)
+    }
+}
+
+fn bot_allowance_banner(
+    facts: Option<&crate::bots::view::BotFacts>,
+) -> Option<koru_ai_ui::AllowanceBannerView> {
+    let facts = facts?;
+    if facts.paused || facts.archived || facts.trashed {
+        return None;
+    }
+    let (exhausted, routines) = crate::bots::allowance::bot_exhaustion(facts.id, &facts.provider)?;
+    crate::bots::allowance::ensure_bot_scanned(
+        facts.id,
+        (
+            exhausted.kind.clone(),
+            exhausted.account_id.clone(),
+            exhausted.resets_at_ms,
+        ),
+    );
+    Some(koru_ai_ui::AllowanceBannerView {
+        kind: exhausted.kind,
+        provider_name: exhausted.provider_name,
+        account_id: exhausted.account_id,
+        account_letter: exhausted.account_letter,
+        account_label: exhausted.account_label,
+        resets_at_ms: exhausted.resets_at_ms,
+        resets_short: exhausted.resets_short,
+        missed_routines: routines.missed_routines.len(),
+        choices: exhausted.choices,
+        has_ready_alternative: exhausted.has_ready_alternative,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::switch_holder;
+    use koru_agent_accounts::Holder;
+
+    #[test]
+    fn bot_conversation_switch_targets_the_bot_holder_not_the_thread() {
+        assert_eq!(
+            switch_holder(Some("bot-1"), Some("thread-9")),
+            Some(Holder::Bot("bot-1"))
+        );
+        assert_eq!(
+            switch_holder(None, Some("chat-2")),
+            Some(Holder::Chat("chat-2"))
+        );
+        assert_eq!(switch_holder(None, None), None);
+    }
 }

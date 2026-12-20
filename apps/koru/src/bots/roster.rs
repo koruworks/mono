@@ -20,8 +20,8 @@
 //! - **The service did not answer**: it says so, **over what it showed
 //!   before** — a failed read is never *you have no Bots*.
 //! - **The service answered with none**: one short line, *No bots yet*
-//!   (QUESTIONS O155). What a Bot is and the *New bot* button are the main
-//!   area's while there is none (`bots::empty`), and the navigator heading
+//!   (QUESTIONS O155). The main area embeds the *New bot* surface directly
+//!   while there is none (`bots::view::new_bot`), and the navigator heading
 //!   keeps its `+`.
 //!
 //! ## Unfinished creations (S8)
@@ -72,8 +72,10 @@ use vello::kurbo::Affine;
 
 use super::link::{Answer, BotsLink, Command, Failure, Reread};
 
+mod allowance_strip;
 mod navigation;
 mod summary;
+pub(crate) use allowance_strip::AllowanceAction;
 pub(crate) use navigation::more_key;
 
 /// The surface every key below that names no Bot belongs to.
@@ -98,6 +100,11 @@ pub(crate) const TEAM_LINE: Key = Key::surface(SURFACE, "team-pause-line");
 /// reply — moves nothing here, so an older read is not trusted to say
 /// nothing runs, and the question then defaults to Cancel.
 pub(crate) const ACTIVITY_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+/// While the shown roster holds any `Running` Bot activity — for example a
+/// scheduled Routine or a background conversation whose tab is not open — re-read
+/// activity on this slow cadence so finished work clears automatically instead of
+/// leaving the sidebar stuck animating at 20 FPS indefinitely.
+const ACTIVITY_RUNNING_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 /// The bounded clock an unanswered listing is asked again on: 250 ms,
 /// doubling to two seconds, the lifecycle UI's own.
 const LIST_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
@@ -171,7 +178,7 @@ pub(crate) fn unarchive_key(bot: BotId) -> Key {
 pub(crate) fn activity_status(state: BotActivityState) -> ChatStatus {
     match state {
         BotActivityState::Running => ChatStatus::Working,
-        BotActivityState::NeedsYou => ChatStatus::NeedsYou,
+        BotActivityState::NeedsYou | BotActivityState::CouldNotStart => ChatStatus::NeedsYou,
     }
 }
 
@@ -346,8 +353,12 @@ pub(crate) struct BotsRoster {
     /// roster being hidden (nothing is read while hidden) and by a change
     /// of workspace.
     activity_read_at: Option<std::time::Instant>,
+    /// Next bounded re-read of activity while any Bot is reported `Running`
+    /// on a shown roster, so work that finishes outside an open tab clears.
+    activity_next: Option<std::time::Instant>,
     work: Cell<Work>,
     cache: RefCell<TextCache>,
+    cached_frame: RefCell<Option<CachedRosterFrame>>,
     started: bool,
     link: Option<BotsLink>,
     // ------------------------------------- the Archived filter (S14)
@@ -420,10 +431,9 @@ pub(crate) struct BotsRoster {
     titles: std::collections::HashMap<koru_ai_core::ChatId, String>,
     // ------------------------------------------------ faces (O155)
     /// **A copy of the window's one face clock** and the Bots it says are
-    /// working, handed in by the window (`set_faces`): what a row's face is
-    /// posed from. The roster owns no clock and asks for no frame.
-    face_clock: koru_draw::face::FaceClock,
-    face_working: Vec<BotId>,
+    /// working, handed in by the window (`set_faces`): read by cached face
+    /// leaves at paint time so ambient ticks do not re-layout the roster.
+    face_state: std::rc::Rc<RefCell<super::faces::FaceClockState>>,
     reduced_motion: bool,
     // ------------------------------------------- pause all Bots
     /// **Whether every Bot is paused**, as the service last answered, and
@@ -432,6 +442,10 @@ pub(crate) struct BotsRoster {
     team: super::team_pause::TeamPause,
     /// *Pause all Bots* was pressed: the window asks first. Taken once.
     wants_team_pause: bool,
+    // ----------------------------------------- allowance exhaustion (2.1)
+    /// Dismissed episodes, staged account switch and options for the Global
+    /// Bots pane allowance strip.
+    allowance: allowance_strip::AllowanceState,
 }
 
 impl BotsRoster {
@@ -491,9 +505,10 @@ impl BotsRoster {
     /// The window decides both from what it already knows
     /// (`MainView::sync_bot_faces`).
     pub(crate) fn set_faces(&mut self, clock: &koru_draw::face::FaceClock, working: &[BotId]) {
-        self.face_clock = clock.clone();
-        if self.face_working != working {
-            self.face_working = working.to_vec();
+        let mut state = self.face_state.borrow_mut();
+        state.clock = clock.clone();
+        if state.working != working {
+            state.working = working.to_vec();
         }
     }
 
@@ -523,11 +538,19 @@ impl BotsRoster {
 
     /// The pose `bot`'s face is drawn in now.
     fn face_pose(&self, bot: &RosterBot) -> koru_draw::face::FacePose {
-        self.face_clock.pose(
+        let state = self.face_state.borrow();
+        state.clock.pose(
             bot.avatar,
-            self.face_working.contains(&bot.id),
+            state.working.contains(&bot.id),
             std::time::Instant::now(),
         )
+    }
+
+    fn live_face(&self, bot: BotId) -> super::faces::LiveFacePose {
+        super::faces::LiveFacePose {
+            bot,
+            state: std::rc::Rc::clone(&self.face_state),
+        }
     }
 
     pub(crate) fn selected(&self) -> Option<BotId> {
@@ -566,6 +589,7 @@ impl BotsRoster {
         self.activity_truncated = false;
         self.activity_in_flight = false;
         self.activity_read_at = None;
+        self.activity_next = None;
         self.activity_seq = self.activity_seq.wrapping_add(1);
         self.archived.clear();
         self.archived_load = Load::Cold;
@@ -616,6 +640,7 @@ impl BotsRoster {
             self.archived_fresh = false;
             // Nothing tells a hidden roster that work started or stopped.
             self.activity_read_at = None;
+            self.activity_next = None;
             self.focus = None;
             self.hover = None;
             // Nothing is listed while hidden: shown again, it lists once.
@@ -650,12 +675,42 @@ impl BotsRoster {
             self.list_next = None;
             self.fresh = false;
         }
+        // A running Bot's bounded activity re-read came due: ask again so
+        // finished background work (e.g. a Routine) clears.
+        if self
+            .activity_next
+            .is_some_and(|at| at <= std::time::Instant::now())
+        {
+            self.activity_next = None;
+            self.activity_owed = true;
+        }
         let asked = !self.fresh && self.refresh();
         let archived = self.archived_open && !self.archived_fresh && self.ask_archived();
         let answered = self.poll();
         let activity = self.ask_activity();
         let team = self.ask_team();
-        asked || answered || activity || archived || team
+        let acc_gen = crate::agent_accounts::generation();
+        let allow_gen = super::allowance::generation();
+        let gen_moved = acc_gen != self.allowance.last_accounts_gen
+            || allow_gen != self.allowance.last_allowance_gen;
+        let allowance_changed = if gen_moved {
+            self.allowance.last_accounts_gen = acc_gen;
+            self.allowance.last_allowance_gen = allow_gen;
+            if !self.bots.is_empty() {
+                *self.cached_frame.borrow_mut() = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        asked || answered || activity || archived || team || allowance_changed
+    }
+
+    /// Pending action from the Global Bots pane allowance strip (`+` or `Switch to …`).
+    pub(crate) fn take_allowance_action(&mut self) -> Option<AllowanceAction> {
+        self.allowance.pending_action.take()
     }
 
     /// Every Bot a row stands for, in the order the roster draws them.
@@ -1029,6 +1084,7 @@ impl BotsRoster {
         self.activity_seq = seq;
         self.activity_owed = false;
         self.activity_in_flight = true;
+        self.activity_next = None;
         let mut work = self.work.get();
         work.commands += 1;
         self.work.set(work);
@@ -1319,16 +1375,23 @@ impl BotsRoster {
             return false;
         }
         self.activity_in_flight = false;
+        let now = std::time::Instant::now();
         match result {
             Ok(page) => {
                 self.activity = page.entries;
                 self.activity_truncated = page.truncated;
-                self.activity_read_at = Some(std::time::Instant::now());
+                self.activity_read_at = Some(now);
             }
             // What was shown stays on the rows, but it is not what the
             // window knows is running now.
             Err(_) => self.activity_read_at = None,
         }
+        self.activity_next = (self.shown
+            && self
+                .activity
+                .iter()
+                .any(|entry| entry.state == BotActivityState::Running))
+        .then(|| now + ACTIVITY_RUNNING_POLL);
         true
     }
 
@@ -1351,6 +1414,12 @@ impl BotsRoster {
 
     fn has(&self, id: BotId) -> bool {
         self.row(id).is_some()
+    }
+
+    /// When the shown roster next wants a bounded activity re-read while a Bot
+    /// is reported `Running` (`None` whenever hidden or nothing runs).
+    pub(crate) fn activity_deadline(&self) -> Option<std::time::Instant> {
+        self.shown.then_some(self.activity_next).flatten()
     }
 
     /// Whether an answer is owed — the one reason the window keeps a wake
@@ -1556,6 +1625,13 @@ impl BotsRoster {
             self.navigation.menu = Some((Some(bot), None));
             return true;
         }
+        if allowance_strip::AllowanceState::owns_key(key) {
+            if self.allowance.press(key, &self.bots) {
+                *self.cached_frame.borrow_mut() = None;
+                return true;
+            }
+            return false;
+        }
         if key == TEAM_CONTROL {
             return self.press_team();
         }
@@ -1596,6 +1672,14 @@ impl BotsRoster {
             .find(|bot| Some(more_key(*bot)) == hit)
         {
             self.navigation.menu = Some((Some(bot), Some((x, y))));
+            return true;
+        }
+        if let Some(key) = hit
+            && allowance_strip::AllowanceState::owns_key(key)
+        {
+            if self.allowance.press(key, &self.bots) {
+                *self.cached_frame.borrow_mut() = None;
+            }
             return true;
         }
         if hit == Some(TEAM_CONTROL) {
@@ -1742,6 +1826,22 @@ impl BotsRoster {
     fn bot_row(&self, bot: &RosterBot) -> El {
         let key = row_key(bot.id);
         let selected = self.selected == Some(bot.id);
+        let allowance_exhausted = if !bot.paused && !bot.archived {
+            super::allowance::bot_exhaustion(bot.id, &bot.provider)
+        } else {
+            None
+        };
+        let allowance_subline = allowance_exhausted.as_ref().map(|(_, routines)| {
+            if routines.missed_routines.is_empty() {
+                t(self.lang, Words::BotsAllowanceOutBotPaused).to_owned()
+            } else {
+                let missed = routines.missed_routines.len().to_string();
+                koru_i18n::fill(
+                    t(self.lang, Words::BotsAllowanceOutBotPausedMissed),
+                    &[&missed],
+                )
+            }
+        });
         let mut primary = row("Bot primary")
             .id(key)
             .fill()
@@ -1768,12 +1868,13 @@ impl BotsRoster {
                         face: bot.avatar,
                         name: bot.name.clone(),
                         pose: self.face_pose(bot),
+                        live: Some(self.live_face(bot.id)),
                         size: super::faces::LIST_FACE,
                     },
                 )
                 .decorative(),
             )
-            .child(summary::labels(bot, selected, self.lang));
+            .child(summary::labels(bot, selected, self.lang, allowance_subline));
         if bot.paused {
             primary = primary.child(
                 text(t(self.lang, Words::BotsPaused))
@@ -1790,7 +1891,12 @@ impl BotsRoster {
             );
         }
         primary = primary.child(self.more_button(bot.id));
-        if self.has_unread(bot.id) {
+        if allowance_exhausted.is_some() {
+            primary = primary.child(
+                koru_draw::el::leaf("Bot allowance paused dot", allowance_strip::AmberDotLeaf)
+                    .decorative(),
+            );
+        } else if self.has_unread(bot.id) {
             primary = primary.child(self.unread_mark());
         }
         // The margins press the row's primary, so the whole band is the row.
@@ -1817,8 +1923,118 @@ impl BotsRoster {
             )
     }
 
-    /// The roster as elements.
-    pub(crate) fn tree(&self) -> El {
+    /// Whether the given roster band is narrow enough to render as the compact
+    /// Bots avatar rail (just centered faces and corner attention dots).
+    pub(crate) fn is_rail(area: Rect) -> bool {
+        area.w > 0.0 && area.w < 180.0
+    }
+
+    /// Tooltip target for the hovered avatar or `+` add button in compact Bots rail mode.
+    pub(crate) fn rail_tooltip(
+        &self,
+        area: Rect,
+        top: f32,
+        x: f32,
+        y: f32,
+    ) -> Option<(u64, Rect, String)> {
+        if !Self::is_rail(area) {
+            return None;
+        }
+        self.with_input_frame(area, top, |_, frame| {
+            let key = frame.hit_at(x, y)?;
+            if key == CREATE {
+                let rect = frame.node(key)?.rect;
+                return Some((1u64 << 61, rect, t(self.lang, Words::BotsCreate).to_owned()));
+            }
+            let bot = self.bots.iter().find(|bot| row_key(bot.id) == key)?;
+            let rect = frame.node(key)?.rect;
+            let tip_id = (bot.id.as_uuid().as_u128() as u64) | (1u64 << 62);
+            Some((tip_id, rect, bot.name.clone()))
+        })
+    }
+
+    fn bot_rail_add_row(&self) -> El {
+        row("Bot rail add slot")
+            .pad_y(Space::S2)
+            .child(koru_draw::el::spacer())
+            .child(
+                koru_draw::el::boxed("Bot rail add")
+                    .id(CREATE)
+                    .w(super::faces::RAIL_TILE)
+                    .h(super::faces::RAIL_TILE)
+                    .items_center()
+                    .radius(Radius::L)
+                    .states(&BOT_ROW_STATES)
+                    .hit()
+                    .focusable()
+                    .action(Action::Click)
+                    .action(Action::Focus)
+                    .semantics(Role::Button)
+                    .name(Words::BotsCreate)
+                    .child(koru_draw::el::spacer())
+                    .child(icon(icons::PLUS, IconSize::M).decorative())
+                    .child(koru_draw::el::spacer()),
+            )
+            .child(koru_draw::el::spacer())
+    }
+
+    fn bot_rail_row(&self, bot: &RosterBot) -> El {
+        let key = row_key(bot.id);
+        let selected = self.selected == Some(bot.id);
+        row("Bot rail slot")
+            .child(koru_draw::el::spacer())
+            .child(
+                koru_draw::el::boxed("Bot rail tile")
+                    .id(key)
+                    .w(super::faces::RAIL_TILE)
+                    .h(super::faces::RAIL_TILE)
+                    .items_center()
+                    .radius(Radius::L)
+                    .states(&BOT_ROW_STATES)
+                    .hit()
+                    .focusable()
+                    .action(Action::Click)
+                    .action(Action::Focus)
+                    .semantics(Role::ListItem)
+                    .name_text(self.accessible_name(bot))
+                    .selected(selected)
+                    .child(koru_draw::el::spacer())
+                    .child(
+                        koru_draw::el::leaf(
+                            "Bot rail face",
+                            super::faces::RailFaceLeaf {
+                                face: bot.avatar,
+                                name: bot.name.clone(),
+                                pose: self.face_pose(bot),
+                                live: Some(self.live_face(bot.id)),
+                                size: super::faces::LIST_FACE,
+                                badge: self.has_unread(bot.id),
+                            },
+                        )
+                        .decorative(),
+                    )
+                    .child(koru_draw::el::spacer()),
+            )
+            .child(koru_draw::el::spacer())
+    }
+
+    fn tree_for(&self, rail: bool) -> El {
+        if rail {
+            return col("Bots roster")
+                .id(Key::surface(SURFACE, "roster"))
+                .pad_top(Space::S1)
+                .child(
+                    scroll_y("Bots list")
+                        .id(LIST)
+                        .fill()
+                        .offset(self.scroll)
+                        .gap(Space::S1)
+                        .semantics(Role::List)
+                        .name(Words::BotsTitle)
+                        .children(self.bots.iter().map(|bot| self.bot_rail_row(bot))),
+                )
+                .child(self.bot_rail_add_row());
+        }
         let mut root = col("Bots roster")
             .id(Key::surface(SURFACE, "roster"))
             .pad_top(Space::S1)
@@ -1827,6 +2043,11 @@ impl BotsRoster {
             root = root.child(Self::sentence("Bots notice", NOTICE, t(self.lang, notice)));
         }
         root = root.children(self.team_section());
+        root = root.children(allowance_strip::build(
+            &self.allowance,
+            &self.bots,
+            self.lang,
+        ));
         if self.load == Load::Ready && self.bots.is_empty() {
             // No active Bot: one short line (O155: the pitch and *New bot*
             // are the main area's, and the heading keeps its `+`), what has
@@ -2460,8 +2681,96 @@ impl BotsRoster {
         }
     }
 
+    fn layout_key(&self, area: Rect, top: f32) -> RosterLayoutKey {
+        use std::hash::{Hash, Hasher};
+        let band = Self::band(area, top);
+        let rail = Self::is_rail(area);
+        let cx = FrameCx::root();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.lang as u8).hash(&mut h);
+        (self.load as u8).hash(&mut h);
+        self.selected.map(|id| id.as_uuid()).hash(&mut h);
+        self.activity_truncated.hash(&mut h);
+        self.reduced_motion.hash(&mut h);
+        self.team.holds_bots().hash(&mut h);
+        self.team.line().map(|w| w as usize).hash(&mut h);
+        self.bots.len().hash(&mut h);
+        for bot in &self.bots {
+            bot.id.as_uuid().hash(&mut h);
+            bot.name.hash(&mut h);
+            bot.avatar.hash(&mut h);
+            bot.paused.hash(&mut h);
+            bot.archived.hash(&mut h);
+            self.has_unread(bot.id).hash(&mut h);
+            summary::caption(bot, self.lang).hash(&mut h);
+            if let Some(s) = &bot.summary {
+                if let Some(latest) = &s.latest {
+                    latest.message.as_uuid().hash(&mut h);
+                    latest.at_ms.hash(&mut h);
+                    latest.text.hash(&mut h);
+                }
+                s.pending_results.hash(&mut h);
+                s.open_requests.hash(&mut h);
+                s.failed_starts.hash(&mut h);
+                s.active_at_ms.hash(&mut h);
+            }
+        }
+        self.creations.len().hash(&mut h);
+        for creation in &self.creations {
+            creation.request_id.as_uuid().hash(&mut h);
+            creation.name.hash(&mut h);
+            creation.retryable.hash(&mut h);
+            self.creation_state(creation).hash(&mut h);
+            self.creations_acting
+                .contains(&creation.request_id)
+                .hash(&mut h);
+        }
+        self.creations_more.hash(&mut h);
+        self.creation_refused.map(|w| w as usize).hash(&mut h);
+        if let Some(abandoned) = &self.abandoned {
+            abandoned.request_id.as_uuid().hash(&mut h);
+            abandoned.name.hash(&mut h);
+            abandoned
+                .left_behind
+                .as_ref()
+                .is_some_and(|l| l.role_page.is_some())
+                .hash(&mut h);
+        }
+        self.archived_open.hash(&mut h);
+        if self.archived_open {
+            (self.archived_load as u8).hash(&mut h);
+            self.unarchive_refused.map(|w| w as usize).hash(&mut h);
+            self.archived.len().hash(&mut h);
+            for bot in &self.archived {
+                bot.id.as_uuid().hash(&mut h);
+                bot.config.name.hash(&mut h);
+                self.unarchiving(bot.id).hash(&mut h);
+                self.can_unarchive(bot.id).hash(&mut h);
+            }
+        }
+        RosterLayoutKey {
+            band: [
+                band.x.to_bits(),
+                band.y.to_bits(),
+                band.w.to_bits(),
+                band.h.to_bits(),
+            ],
+            rail,
+            scroll: self.scroll.to_bits(),
+            interaction: self.interaction(),
+            theme: cx.theme.key,
+            contrast: cx.contrast,
+            profile: cx.profile,
+            font: koru_draw::theme::ui_font(),
+            density: koru_draw::theme::density(),
+            palette_ptr: koru_draw::theme::p() as *const _ as usize,
+            content_hash: h.finish(),
+        }
+    }
+
+    #[cfg(test)]
     fn layout(&self, engine: &mut TextEngine, area: Rect, top: f32) -> (El, Frame) {
-        let tree = self.tree();
+        let tree = self.tree_for(Self::is_rail(area));
         let frame = tree.layout(
             engine,
             &mut self.cache.borrow_mut(),
@@ -2474,6 +2783,36 @@ impl BotsRoster {
         (tree, frame)
     }
 
+    fn with_cached_layout<R>(
+        &self,
+        engine: &mut TextEngine,
+        area: Rect,
+        top: f32,
+        read: impl FnOnce(&El, &Frame, &mut TextEngine) -> R,
+    ) -> R {
+        let key = self.layout_key(area, top);
+        {
+            let mut slot = self.cached_frame.borrow_mut();
+            let miss = slot.as_ref().is_none_or(|cached| cached.key != key);
+            if miss {
+                let tree = self.tree_for(Self::is_rail(area));
+                let frame = tree.layout(
+                    engine,
+                    &mut self.cache.borrow_mut(),
+                    Self::band(area, top),
+                    FrameCx::root().with_interaction(key.interaction),
+                );
+                let mut work = self.work.get();
+                work.layouts += 1;
+                self.work.set(work);
+                *slot = Some(CachedRosterFrame { key, tree, frame });
+            }
+        }
+        let slot = self.cached_frame.borrow();
+        let cached = slot.as_ref().expect("cached roster frame populated");
+        read(&cached.tree, &cached.frame, engine)
+    }
+
     /// The frame as input and accessibility read it, laid out with the
     /// thread's input engine: no paint is running when they ask.
     pub(crate) fn with_input_frame<R>(
@@ -2482,8 +2821,9 @@ impl BotsRoster {
         top: f32,
         read: impl FnOnce(&El, &Frame) -> R,
     ) -> R {
-        let (tree, frame) = crate::input_engine::with(|engine| self.layout(engine, area, top));
-        read(&tree, &frame)
+        crate::input_engine::with(|engine| {
+            self.with_cached_layout(engine, area, top, |tree, frame, _| read(tree, frame))
+        })
     }
 
     /// Paint the roster below its host's heading, from `top` down.
@@ -2495,18 +2835,195 @@ impl BotsRoster {
         area: Rect,
         top: f32,
     ) {
-        let (mut tree, mut frame) = self.layout(engine, area, top);
-        if std::mem::take(&mut self.reveal_owed)
-            && let Some((_, offset)) = self.focus.and_then(|key| frame.reveal(key))
+        if std::mem::take(&mut self.reveal_owed) {
+            let revealed = self.with_cached_layout(engine, area, top, |_, frame, _| {
+                self.focus.and_then(|key| frame.reveal(key))
+            });
+            if let Some((_, offset)) = revealed {
+                self.scroll = offset;
+            }
+        }
+        let clamped = self.with_cached_layout(engine, area, top, |tree, frame, engine| {
+            frame.paint(tree, scene, root, engine);
+            frame
+                .node(LIST)
+                .and_then(|node| node.scroll)
+                .map(|(_, offset)| offset)
+        });
+        if let Some(offset) = clamped
+            && offset.to_bits() != self.scroll.to_bits()
         {
             self.scroll = offset;
-            (tree, frame) = self.layout(engine, area, top);
+            if let Some(cached) = self.cached_frame.borrow_mut().as_mut() {
+                cached.key.scroll = offset.to_bits();
+            }
         }
-        if let Some((_, offset)) = frame.node(LIST).and_then(|node| node.scroll) {
-            self.scroll = offset;
-        }
-        frame.paint(&tree, scene, root, engine);
     }
+
+    /// Build exact dirty-region patches for every visible working Bot face in
+    /// the cached roster layout. Returns `None` if the cached layout is stale,
+    /// any working Bot's face is partially clipped by the scroll viewport, or
+    /// its row carries a keyboard focus ring (caller falls back to full draw).
+    pub(crate) fn ambient_face_patches(
+        &self,
+        area: Rect,
+        top: f32,
+        base_color: vello::peniko::Color,
+        engine: &mut TextEngine,
+        scale_zoom: f64,
+        viewport_w: u32,
+        viewport_h: u32,
+    ) -> Option<Vec<koru_workspace_host::AmbientPatch>> {
+        if self.reveal_owed {
+            return None;
+        }
+        let key = self.layout_key(area, top);
+        let slot = self.cached_frame.borrow();
+        let cached = slot.as_ref().filter(|cached| cached.key == key)?;
+        let rail = key.rail;
+        let face_state = self.face_state.borrow();
+        if face_state.working.is_empty() || !face_state.clock.animating() {
+            return Some(Vec::new());
+        }
+        let now = std::time::Instant::now();
+        let frame = &cached.frame;
+        let mut patches = Vec::new();
+        for bot in &self.bots {
+            if !face_state.working.contains(&bot.id) {
+                continue;
+            }
+            let rkey = row_key(bot.id);
+            let row_idx = frame.nodes.iter().position(|n| n.key == Some(rkey))?;
+            let row_node = &frame.nodes[row_idx];
+            if row_node.ring.is_some() {
+                return None;
+            }
+            let face_name = if rail { "Bot rail face" } else { "Bot face" };
+            let face_node = frame.nodes.iter().enumerate().find_map(|(idx, node)| {
+                if node.name != face_name {
+                    return None;
+                }
+                let mut cur = node.parent;
+                while let Some(parent) = cur {
+                    if parent == row_idx {
+                        return Some(&frame.nodes[idx]);
+                    }
+                    cur = frame.nodes[parent].parent;
+                }
+                None
+            })?;
+            let face_rect = super::faces::centred(face_node.rect, super::faces::LIST_FACE.value);
+            let badge = rail && self.has_unread(bot.id);
+            let pad = 1.0;
+            let extra_br = if badge { 4.5 } else { pad };
+            let patch_rect = Rect::new(
+                face_rect.x - pad,
+                face_rect.y - pad,
+                face_rect.w + pad + extra_br,
+                face_rect.h + pad + extra_br,
+            );
+            if let Some(clip) = face_node.clip {
+                let disjoint = patch_rect.x + patch_rect.w <= clip.x
+                    || patch_rect.x >= clip.x + clip.w
+                    || patch_rect.y + patch_rect.h <= clip.y
+                    || patch_rect.y >= clip.y + clip.h;
+                if disjoint {
+                    continue;
+                }
+                let fully_inside = patch_rect.x >= clip.x
+                    && patch_rect.y >= clip.y
+                    && patch_rect.x + patch_rect.w <= clip.x + clip.w
+                    && patch_rect.y + patch_rect.h <= clip.y + clip.h;
+                if !fully_inside {
+                    return None;
+                }
+            }
+            let row_bg = row_node.look.bg.map(|surface| row_node.cx.surface(surface));
+            if row_bg.is_some() {
+                // Ensure the patch lies strictly inside the rounded plate
+                // without overlapping any of its corner arcs (either clear
+                // horizontally or clear vertically of the corner radius).
+                let corner = if rail { 8.0 } else { 6.0 };
+                let inside_box = patch_rect.x >= row_node.rect.x
+                    && patch_rect.y >= row_node.rect.y
+                    && patch_rect.x + patch_rect.w <= row_node.rect.x + row_node.rect.w
+                    && patch_rect.y + patch_rect.h <= row_node.rect.y + row_node.rect.h;
+                let clears_x = patch_rect.x >= row_node.rect.x + corner
+                    && patch_rect.x + patch_rect.w <= row_node.rect.x + row_node.rect.w - corner;
+                let clears_y = patch_rect.y >= row_node.rect.y + corner
+                    && patch_rect.y + patch_rect.h <= row_node.rect.y + row_node.rect.h - corner;
+                if !inside_box || !(clears_x || clears_y) {
+                    return None;
+                }
+            }
+            let palette = face_node.cx.palette();
+            let pose = face_state.clock.pose(bot.avatar, true, now);
+            let patch = koru_workspace_host::AmbientPatch::from_logical(
+                patch_rect,
+                scale_zoom,
+                viewport_w,
+                viewport_h,
+                base_color,
+                |scene, patch_root| {
+                    if let Some(bg) = row_bg {
+                        koru_draw::scene::fill(
+                            scene,
+                            patch_root,
+                            bg,
+                            &koru_draw::scene::rect(
+                                patch_rect.x,
+                                patch_rect.y,
+                                patch_rect.w,
+                                patch_rect.h,
+                            ),
+                        );
+                    }
+                    koru_draw::face::Face::new(bot.avatar, &bot.name)
+                        .posed(pose)
+                        .draw_in(scene, patch_root, engine, face_rect, palette);
+                    if badge {
+                        let cx_dot = face_rect.x + face_rect.w - 3.0;
+                        let cy_dot = face_rect.y + face_rect.h - 3.0;
+                        koru_draw::scene::fill(
+                            scene,
+                            patch_root,
+                            palette.bg,
+                            &koru_draw::scene::circle(cx_dot, cy_dot, 6.5),
+                        );
+                        koru_draw::scene::fill(
+                            scene,
+                            patch_root,
+                            palette.accent,
+                            &koru_draw::scene::circle(cx_dot, cy_dot, 4.5),
+                        );
+                    }
+                },
+            )?;
+            patches.push(patch);
+        }
+        Some(patches)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct RosterLayoutKey {
+    band: [u32; 4],
+    rail: bool,
+    scroll: u32,
+    interaction: Interaction,
+    theme: &'static str,
+    contrast: koru_draw::theme::Contrast,
+    profile: koru_draw::theme::tokens::Profile,
+    font: koru_draw::theme::FontChoice,
+    density: koru_draw::theme::Density,
+    palette_ptr: usize,
+    content_hash: u64,
+}
+
+struct CachedRosterFrame {
+    key: RosterLayoutKey,
+    tree: El,
+    frame: Frame,
 }
 
 /// **The Chats list's status mark**, as an element leaf: the ring of a

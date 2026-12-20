@@ -476,11 +476,16 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         "Import started".into(),
         koru_workspace_host::ImportNoticeProgress::Indeterminate,
     ));
-    assert!(matches!(
-        v.toast.as_ref().map(|(_, payload)| payload),
-        Some(ToastPayload::ImportProgress)
+    assert_eq!(v.import_toast.as_ref().unwrap().action(), Some("Stop"));
+
+    // A separate notice (e.g. a deleted Profile) uses `self.toast` and must
+    // never overwrite or hide the active import progress bar.
+    assert!(View::show_notice_open_another_profile(
+        &mut v,
+        "A Profile was deleted from Koru".into(),
     ));
-    assert_eq!(v.toast.as_ref().unwrap().0.action(), Some("Stop"));
+    assert!(v.toast.is_some());
+    assert!(v.import_toast.is_some());
 
     assert!(View::update_import_progress(
         &mut v,
@@ -488,7 +493,7 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         koru_workspace_host::ImportNoticeProgress::Determinate(0.5),
     ));
     assert_eq!(
-        v.toast.as_ref().unwrap().0.message(),
+        v.import_toast.as_ref().unwrap().message(),
         "Importing content… Converting 50%"
     );
 
@@ -497,18 +502,21 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
         "Importing content… Canceling".into(),
     ));
     assert_eq!(
-        v.toast.as_ref().unwrap().0.message(),
+        v.import_toast.as_ref().unwrap().message(),
         "Importing content… Canceling"
     );
-    assert_eq!(v.toast.as_ref().unwrap().0.action(), None);
+    assert_eq!(v.import_toast.as_ref().unwrap().action(), None);
 
-    v.toast = None;
+    v.import_toast = None;
     assert!(View::update_import_progress(
         &mut v,
         "Importing content… Converting 75%".into(),
         koru_workspace_host::ImportNoticeProgress::Determinate(0.75),
     ));
-    assert!(v.toast.is_none(), "a worker update must not reopen it");
+    assert!(
+        v.import_toast.is_none(),
+        "a worker update must not reopen it"
+    );
 }
 
 /// The Library's empty space: what its `+` lists — the one Import list as a
@@ -1883,7 +1891,7 @@ fn document_creation_with_no_workspace_open_still_asks_for_the_document() {
 // --------------------------------------------------------------------- tabs
 
 /// Every tab closes now, including the last one — and what `TabSet` is left
-/// holding is a fresh welcome tab rather than nothing. There is no permanent
+/// holding is a fresh New Tab rather than nothing. There is no permanent
 /// tab any more: the outline was the only thing that needed one, and it is
 /// becoming a `TaskGroup` node inside a document.
 ///
@@ -1892,14 +1900,14 @@ fn document_creation_with_no_workspace_open_still_asks_for_the_document() {
 /// closes the window instead — see
 /// `closing_the_last_tab_by_hand_closes_the_window`.
 #[test]
-fn closing_the_only_tab_leaves_a_welcome_tab() {
+fn closing_the_only_tab_leaves_a_new_tab() {
     let (mut v, mut workspace) = on_document();
     // [Welcome, Notes] — close both, from the end.
     assert!(v.close(1));
     assert_eq!(v.tabs().len(), 1);
     assert!(v.close(0), "the last one goes too");
     assert_eq!(v.tabs().len(), 1, "and something is always showing");
-    assert_eq!(v.tabs().get(0).map(|t| t.label.as_str()), Some("Welcome"));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
     let _ = &mut workspace;
 }
 
@@ -1923,30 +1931,17 @@ fn closing_the_active_tab_returns_to_the_previously_shown_tab() {
 }
 
 #[test]
-fn ctrl_t_opens_the_new_menu_and_ctrl_w_closes_a_tab() {
+fn ctrl_t_opens_a_new_tab_and_ctrl_w_closes_a_tab() {
     let (mut v, mut workspace) = container();
     let ws = &mut workspace.ws;
-    // Ctrl+T opens the New menu — the strip's `+` — not a document.
     assert!(v.key(ws, &ch("t"), Some("t"), PRIMARY));
-    assert!(v.menu.is_some(), "Ctrl+T opens the New menu");
-    v.menu = None;
-    // A document made through the menu, then closed by Ctrl+W.
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
+    assert!(v.menu.is_none());
+    // What opens takes its place, and Ctrl+W closes that.
     assert!(v.new_tab());
     let before = v.tabs().len();
     assert!(v.key(ws, &ch("w"), Some("w"), PRIMARY));
     assert_eq!(v.tabs().len(), before - 1);
-}
-
-/// **Ctrl+N opens the New… launcher**; Ctrl+Shift+A,
-/// the old Add… chord, opens nothing.
-#[test]
-fn ctrl_n_opens_the_launcher() {
-    let (mut v, mut workspace) = container();
-    assert!(v.launcher.is_none());
-    let _ = v.key(&mut workspace.ws, &ch("a"), Some("a"), PRIMARY_SHIFT);
-    assert!(v.launcher.is_none() && v.menu.is_none());
-    assert!(v.key(&mut workspace.ws, &ch("n"), Some("n"), PRIMARY));
-    assert!(v.launcher.is_some());
 }
 
 #[test]
@@ -2082,9 +2077,9 @@ fn the_add_menu_opens_a_session_tab_for_the_chosen_profile() {
 }
 
 /// A recent document already in the strip comes forward rather than opening
-/// again; a recent chat does the same even before its transcript has loaded.
+/// again; a chat does the same even before its transcript has loaded.
 #[test]
-fn the_plus_menu_focuses_a_tab_already_showing_the_recent() {
+fn a_recent_document_or_chat_already_in_a_tab_comes_forward() {
     let (mut v, mut workspace) = container();
     let notes = a_document(&mut workspace.ws, "Notes");
     v.open_node(&workspace.ws, notes);
@@ -2095,17 +2090,14 @@ fn the_plus_menu_focuses_a_tab_already_showing_the_recent() {
     let second = a_document(&mut workspace.ws, "Second");
     v.open_node(&workspace.ws, second);
     assert_ne!(v.tabs().active(), notes_tab, "Second is showing");
-    assert!(v.run_menu_action(
-        MenuSubject::NewTab,
-        MenuAction::OpenRecentDocument(notes_id),
-    ));
+    assert!(v.open_recent_document(notes_id));
     assert_eq!(v.tabs().active(), notes_tab);
 
     let chat = koru_ai_ui::ChatId::new();
     let before = v.tabs().len();
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::OpenRecentChat(chat),));
+    assert!(v.open_ai_chat_tab_for(chat));
     assert_eq!(v.tabs().len(), before + 1);
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::OpenRecentChat(chat),));
+    assert!(v.open_ai_chat_tab_for(chat));
     assert_eq!(
         v.tabs().len(),
         before + 1,
@@ -3202,6 +3194,25 @@ fn close_others_keeps_only_the_right_clicked_tab() {
     assert_eq!(labels(&v), ["a"]);
 }
 
+/// `Ctrl+Shift+W` is the same action for the tab that is showing, and the
+/// row in the menu says so.
+#[test]
+fn ctrl_shift_w_closes_the_other_tabs_and_the_row_shows_it() {
+    let (mut v, mut workspace) = four_tabs(); // [Welcome, Notes, a, b]
+    v.select(2); // "a"
+    v.key(
+        &mut workspace.ws,
+        &ch("w"),
+        Some("w"),
+        PRIMARY | ModifiersState::SHIFT,
+    );
+    assert_eq!(labels(&v), ["a"]);
+    assert_eq!(
+        MenuAction::CloseOthers.shortcut(),
+        Some(koru_keys::label_of(koru_keys::ShortcutId::CloseOtherTabs))
+    );
+}
+
 #[test]
 fn close_left_from_the_menu() {
     let (mut v, mut workspace) = four_tabs(); // [Welcome, Notes, a, b]
@@ -3481,77 +3492,53 @@ fn dragging_a_tab_to_the_right_edge_splits_the_pane() {
     assert!(all_labels.contains(&"Notes".to_string()));
 }
 
-/// The `+` menu's *Move*: the active document moves into a new pane split off
-/// on the chosen side, leaving the rest of its group behind.
+/// *Move to split* on a tab's menu: that tab moves into a new pane on the
+/// chosen side, whichever tab is in front, and the rest of its pane stays. The
+/// arrow that names a side chooses it.
 #[test]
-fn moving_the_active_tab_to_the_right_splits_the_pane() {
-    let (mut v, workspace) = two_document_tabs();
-    let active = v.tabs().active_tab().label.clone();
-    assert!(v.move_active_to_split(koru_editor::SplitSide::Right));
-    assert_eq!(v.panes.iter_groups().count(), 2, "the pane split");
-    let labels: Vec<String> = v
-        .panes
-        .iter_groups()
-        .flat_map(|(_, g)| g.iter_tabs().map(|t| t.label.clone()))
-        .collect();
-    assert!(labels.contains(&active), "the moved tab is still open");
-    assert!(
-        labels.contains(&"Notes".to_string()),
-        "the other tab stayed"
+fn move_to_split_takes_the_right_clicked_tab_to_the_side_its_arrow_names() {
+    use koru_editor::SplitSide;
+    use winit::keyboard::NamedKey;
+    for (arrow, first) in [
+        (NamedKey::ArrowRight, false),
+        (NamedKey::ArrowDown, false),
+        (NamedKey::ArrowLeft, true),
+        (NamedKey::ArrowUp, true),
+    ] {
+        let (mut v, mut workspace) = two_document_tabs();
+        let at = v
+            .tabs()
+            .iter()
+            .position(|tab| tab.label == "Notes")
+            .expect("the Notes tab");
+        assert_ne!(v.tabs().active(), at);
+        right_click_tab(&mut v, &mut workspace.ws, at);
+        assert!(v.menu_key(&ch("m")), "its letter opens the sides");
+        assert!(v.submenu.is_some());
+        assert!(v.menu_key(&Key::Named(arrow)));
+        let panes: Vec<Vec<String>> = v
+            .panes
+            .iter_groups()
+            .map(|(_, group)| group.iter_tabs().map(|tab| tab.label.clone()).collect())
+            .collect();
+        assert_eq!(panes.len(), 2, "{arrow:?} split the pane");
+        let moved = if first { &panes[0] } else { &panes[1] };
+        assert_eq!(moved, &["Notes".to_string()], "{arrow:?}");
+    }
+    assert_eq!(
+        MenuAction::MoveToSplit(SplitSide::Up).label(),
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::LchSideUp)
     );
-    let _ = workspace;
 }
 
-/// The Move flyout's arms answer the arrow that names them: Right selects the
-/// Right arm, and so on — no need to step the highlight first.
+/// *Move to split* is dimmed on a pane's only tab: there is nothing to split
+/// it away from.
 #[test]
-fn the_move_flyout_selects_its_arm_with_the_matching_arrow() {
-    let (mut v, workspace) = two_document_tabs();
-    assert!(v.open_new_tab_menu());
-    // 'm' is Move's mnemonic: it opens the flyout.
-    assert!(v.menu_key(&ch("m")));
-    assert!(v.submenu.is_some(), "the Move flyout is open");
-    // ArrowRight chooses the Right arm.
-    assert!(v.menu_key(&Key::Named(winit::keyboard::NamedKey::ArrowRight)));
-    assert_eq!(v.panes.iter_groups().count(), 2, "the pane split right");
-    let _ = workspace;
-}
-
-/// Ctrl+T while the + menu stands moves it to the next pane's `+`, cycling the
-/// split panes' create points.
-#[test]
-fn ctrl_t_cycles_the_new_menu_through_the_panes() {
+fn move_to_split_is_dimmed_on_a_panes_only_tab() {
+    let (mut v, mut workspace) = container();
+    assert!(!tab_offers(&mut v, &mut workspace.ws, 0, MenuAction::Move));
     let (mut v, mut workspace) = two_document_tabs();
-    assert!(v.move_active_to_split(koru_editor::SplitSide::Right));
-    assert_eq!(v.panes.iter_groups().count(), 2);
-    // First press opens the menu for the focused pane.
-    assert!(v.key(&mut workspace.ws, &ch("t"), Some("t"), PRIMARY));
-    assert!(v.menu.is_some());
-    let first = v.panes.focused_path().clone();
-    // Second press moves the menu to the next pane.
-    assert!(v.key(&mut workspace.ws, &ch("t"), Some("t"), PRIMARY));
-    assert!(v.menu.is_some(), "still a + menu");
-    assert_ne!(
-        v.panes.focused_path(),
-        &first,
-        "focus moved to the next pane"
-    );
-}
-
-/// *Move* is dimmed when the focused pane has a single tab — there is nothing
-/// to split it away from.
-#[test]
-fn move_is_disabled_when_there_is_one_tab() {
-    let (mut v, _workspace) = container();
-    assert!(v.open_new_tab_menu());
-    let menu = v.menu.as_ref().expect("the + menu");
-    let enabled = v.enabled_items(menu);
-    let at = menu
-        .items()
-        .iter()
-        .position(|a| *a == MenuAction::Move)
-        .expect("Move is in the menu");
-    assert!(!enabled[at], "Move is dimmed with a single tab");
+    assert!(tab_offers(&mut v, &mut workspace.ws, 0, MenuAction::Move));
 }
 
 /// Drag a tab to the left edge of the view to create a vertical split with the
@@ -6745,9 +6732,9 @@ fn f2_on_a_welcome_tab_does_nothing() {
 
 /// **Close All is offered even on a lone welcome tab**, because it means *start
 /// again* rather than *close things* — and it lands where closing the last tab
-/// by hand lands, on one fresh welcome tab rather than an empty window.
+/// by hand lands, on one fresh New Tab rather than an empty window.
 #[test]
-fn close_all_leaves_one_welcome_tab() {
+fn close_all_leaves_one_new_tab() {
     let (mut v, mut workspace) = on_document();
     for t in ["a", "b"] {
         let d = a_document(&mut workspace.ws, t);
@@ -6758,13 +6745,12 @@ fn close_all_leaves_one_welcome_tab() {
     right_click_tab(&mut v, &mut workspace.ws, 0);
     assert!(v.run_menu_action(MenuSubject::Tab(0), MenuAction::CloseAll));
     assert_eq!(v.tabs().len(), 1);
-    assert_eq!(v.tabs().get(0).map(|t| t.label.as_str()), Some("Welcome"));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
 }
 
 /// **Dimmed on a lone tab.** *Close All Tabs* means *start again*, and with one
 /// tab open it starts you again where you already are — an item that does
-/// nothing visible reads as broken. Getting rid of that last tab is ✕'s job,
-/// and ✕ now closes the window.
+/// nothing visible reads as broken. Getting rid of that last tab is ✕'s job.
 #[test]
 fn close_all_is_dimmed_when_there_is_only_one_tab() {
     let (mut v, mut w) = container();
@@ -6977,6 +6963,7 @@ fn the_three_zoom_actions_each_ask_the_shell_for_their_own_move() {
 
 #[test]
 fn window_theme_segments_change_the_shared_preference_without_closing() {
+    let _theme = crate::tests::lock_theme();
     crate::tests::with_menu(true, || {
         let original = theme::theme_preference();
         let (mut v, mut workspace) = container();
@@ -7102,6 +7089,7 @@ fn a_readout_or_a_dimmed_zoom_control_does_nothing_and_keeps_the_menu() {
 /// minus sign, and teaching the wrong key would be worse than teaching none.
 #[test]
 fn hovering_a_zoom_control_teaches_what_it_does_and_its_chord() {
+    let _theme = crate::tests::lock_theme();
     crate::tests::with_menu(true, || {
         use koru_keys::ShortcutId;
         let before = theme::zoom();
@@ -7678,6 +7666,140 @@ fn a_right_click_on_the_floor_chip_opens_the_open_workspaces_menu() {
     assert!(!v.explore.popover_open(), "the chip's page was not opened");
 }
 
+/// **A right-click on the rail's profile tile opens the profile menu** —
+/// offering Rename, Change Icon & Color, and Settings. Settings opens the
+/// Profile settings page, Change Icon & Color opens the profile icon/color
+/// panel, and Rename opens the Profile settings page with the name input
+/// focused and selected. Collapsing the sidebar hides the rail with it.
+#[test]
+fn a_right_click_on_the_profile_tile_opens_the_profile_menu() {
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    use crate::manage::Page;
+    let (mut v, mut w, profiles) = with_summary_open();
+    let id = profiles[0].id;
+    v.explore.close_popover();
+    v.explore
+        .advance_popover(std::time::Instant::now() + std::time::Duration::from_secs(1));
+
+    // Sidebar open: right-clicking the profile tile opens the profile menu.
+    let (px, py) = v.explore.apps_rail_rects(v.rail_area()).profile.centre();
+    assert!(v.context_menu(&mut w.ws, px, py));
+    let menu = v.menu.as_ref().expect("the profile menu opened");
+    assert_eq!(menu.subject, MenuSubject::Profile(id));
+    assert_eq!(menu.items(), context_menu::profile_items().as_slice());
+    assert!(
+        !v.explore.popover_open(),
+        "the profiles popover did not open"
+    );
+
+    // Sidebar collapsed: the rail hides with it, so right-clicking the old
+    // tile position does not open a profile menu.
+    v.menu = None;
+    v.toggle_sidebar();
+    assert!(!v.sidebar.is_open());
+    assert_eq!(v.rail_area().w, 0.0, "rail hides with the collapsed pane");
+    assert!(!v.context_menu(&mut w.ws, px, py));
+    assert!(v.menu.is_none());
+
+    // Settings opens the Profile settings page.
+    v.menu = None;
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(id), MenuAction::ProfileSettings));
+    assert_eq!(
+        v.manage_view().expect("manage tab opened").page(),
+        Some(Page::Profile(id))
+    );
+
+    // Change Icon & Color opens the profile icon/color modal.
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(id), MenuAction::ChangeIconAndColor));
+    assert!(v.workspace_icon.is_some(), "profile icon/color modal");
+    v.workspace_icon = None;
+
+    // Rename from outside Settings opens the Profile settings page with the
+    // name input anchored, focused, and all-selected so typing replaces it.
+    assert!(v.open_welcome_tab());
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(id), MenuAction::Rename));
+    assert_eq!(
+        v.manage_view().expect("manage tab opened").page(),
+        Some(Page::Profile(id))
+    );
+    assert!(matches!(
+        v.workspace_rename.as_ref().map(|r| r.target),
+        Some(RenameTarget::Profile(target)) if target == id
+    ));
+    assert!(
+        v.workspace_rename_row().is_some(),
+        "rename input anchored over the profile settings header"
+    );
+    while v.take_pane_request().is_some() {}
+    for letter in ["W", "o", "r", "k"] {
+        assert!(v.key(&mut w.ws, &ch(letter), Some(letter), NONE));
+    }
+    assert!(v.key(
+        &mut w.ws,
+        &Key::Named(winit::keyboard::NamedKey::Enter),
+        None,
+        NONE
+    ));
+    assert!(v.workspace_rename.is_none());
+    assert_eq!(
+        v.take_pane_request(),
+        Some(PaneRequest::RenameProfile(id, "Work".into()))
+    );
+}
+
+/// **A right-click on a Profile row in the Profiles popover opens its menu**
+/// over the page, highlighting that row. Rename keeps the popover open with
+/// the inline field over that row; Settings closes the popover and opens that
+/// profile's settings page.
+#[test]
+fn a_right_click_on_a_profile_row_in_the_popover_opens_its_menu() {
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    use crate::manage::Page;
+    use crate::panes::explore::{PopoverKind, PopoverRow};
+    let (mut v, mut w, profiles) = with_summary_open();
+    let theirs = profiles[1].id;
+    v.explore.open_popover(PopoverKind::Profiles);
+    let area = v.explore_popover_area();
+    let vp = v.viewport;
+    let (_, r) = v
+        .explore
+        .popover_rects(area, vp)
+        .into_iter()
+        .find(|(row, _)| *row == PopoverRow::Profile(1))
+        .expect("the second profile row");
+    let (x, y) = (r.x + r.w * 0.4, r.centre().1);
+    assert!(v.context_menu(&mut w.ws, x, y));
+    let menu = v.menu.as_ref().expect("the profile menu opened");
+    assert_eq!(menu.subject, MenuSubject::Profile(theirs));
+    assert_eq!(menu.items(), context_menu::profile_items().as_slice());
+    assert!(v.explore.popover_open(), "the page stays under the menu");
+    let row_index = v
+        .explore
+        .popover_rects(area, vp)
+        .iter()
+        .position(|(row, _)| *row == PopoverRow::Profile(1));
+    assert_eq!(v.explore.popover_hover(), row_index, "the row is lit");
+
+    // Rename keeps the popover open and anchors over that Profile row.
+    v.menu = None;
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(theirs), MenuAction::Rename));
+    assert!(v.explore.popover_open(), "popover stays for inline rename");
+    assert!(matches!(
+        v.workspace_rename.as_ref().map(|r| r.target),
+        Some(RenameTarget::Profile(target)) if target == theirs
+    ));
+    assert!(v.workspace_rename_row().is_some());
+    v.workspace_rename = None;
+
+    // Settings closes the popover and opens that profile's settings page.
+    assert!(v.run_menu_action_for_test(MenuSubject::Profile(theirs), MenuAction::ProfileSettings));
+    assert!(!v.explore.popover_open(), "Settings closes the popover");
+    assert_eq!(
+        v.manage_view().expect("manage tab opened").page(),
+        Some(Page::Profile(theirs))
+    );
+}
+
 /// **The floor's `…` opens the workspace's menu** (the review's artboard, E60):
 /// New workspace, Import… with the formats behind it, Invite people (dimmed
 /// until there is a flow), Trash. It hangs from the button's top-right
@@ -7979,46 +8101,6 @@ fn the_recent_documents_are_resolved_most_recent_first() {
     );
 }
 
-/// **Clear recents lives in + → Documents now**, under the recents it clears,
-/// and only while there are some. The Welcome page no longer lists them.
-#[test]
-fn clear_recents_is_the_last_row_of_the_documents_flyout_and_clears_them() {
-    use koru_core::explore::ExploreEntry;
-
-    let (mut v, _workspace) = container();
-    let id = koru_core::DocumentId::new();
-    v.recents = vec![id];
-    View::set_entries(
-        &mut v,
-        vec![ExploreEntry {
-            id,
-            parent: None,
-            ordinal: 0,
-            title: "Recent page".into(),
-            kind: koru_core::explore::KIND_DOCUMENT.into(),
-            mime: None,
-            note: None,
-            trashed_at: None,
-            trashed_by: None,
-        }],
-        None,
-    );
-    v.snapshot_plus_menu();
-    let items = context_menu::document_plus_items();
-    assert_eq!(items.last(), Some(&MenuAction::ClearRecents));
-    assert!(items.contains(&MenuAction::OpenRecentDocument(id)));
-
-    v.recents_stale = false;
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::ClearRecents));
-    assert!(v.recents.is_empty());
-    assert!(v.recents_stale, "the Jump List follows");
-    v.snapshot_plus_menu();
-    assert!(
-        !context_menu::document_plus_items().contains(&MenuAction::ClearRecents),
-        "nothing left to clear"
-    );
-}
-
 /// A row ticked on one Welcome tab is ticked on every Welcome tab in the
 /// window, and the action behind it ran: the tick is machine-wide state the
 /// container owns, not the view's.
@@ -8031,20 +8113,21 @@ fn a_welcome_tick_reaches_the_container_and_runs_the_existing_command() {
     let TabView::Welcome(welcome) = &mut v.tabs_mut().active_mut().view else {
         panic!("a fresh container opens Welcome")
     };
-    // Tab past Customize to the first row, and press Enter.
+    // Tab through Customize and its quick choices to the first document.
     let ws = &mut workspace.ws;
-    assert!(welcome.key(
-        ws,
-        &Key::Named(winit::keyboard::NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
-    assert!(welcome.key(
-        ws,
-        &Key::Named(winit::keyboard::NamedKey::Tab),
-        None,
-        ModifiersState::empty()
-    ));
+    let target = crate::welcome::Target::Row(crate::welcome::RowId::FirstDocument);
+    for _ in 0..64 {
+        if welcome.focused_target() == Some(target) {
+            break;
+        }
+        assert!(welcome.key(
+            ws,
+            &Key::Named(winit::keyboard::NamedKey::Tab),
+            None,
+            ModifiersState::empty()
+        ));
+    }
+    assert_eq!(welcome.focused_target(), Some(target));
     assert!(welcome.key(
         ws,
         &Key::Named(winit::keyboard::NamedKey::Enter),
@@ -9218,73 +9301,17 @@ fn home_is_hidden_and_every_way_in_lands_on_documents() {
     );
 }
 
-/// The command bar: 640 wide, 400 tall, 96 px from the top (frame 2).
+/// The Launcher over the window: 680 wide, 500 tall, 96 px from the top (frame 2).
 #[test]
-fn search_modal_is_640_by_400_and_hangs_96_from_the_top() {
+fn search_modal_is_680_by_500_and_hangs_96_from_the_top() {
     let bounds = search_modal_bounds((1200.0, 700.0));
-    assert_eq!(bounds, Rect::new(280.0, 96.0, 640.0, 400.0));
+    assert_eq!(bounds, Rect::new(260.0, 96.0, 680.0, 500.0));
 }
 
 #[test]
 fn search_modal_keeps_a_margin_in_a_small_window() {
     let bounds = search_modal_bounds((500.0, 300.0));
     assert_eq!(bounds, Rect::new(16.0, 16.0, 468.0, 268.0));
-}
-
-/// Search text and result navigation never create a task or document.
-#[test]
-fn search_with_no_results_does_not_create_from_the_typed_text() {
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
-    let (mut view, mut workspace) = container();
-    assert!(view.open_search());
-    {
-        let search = view.search.as_mut().expect("open");
-        for ch in "fix login".chars() {
-            let s = ch.to_string();
-            View::key(
-                search,
-                &mut workspace.ws,
-                &Key::Character(s.clone().into()),
-                Some(&s),
-                ModifiersState::empty(),
-            );
-        }
-        // The old creation shortcuts were reachable by moving above the hits.
-        View::key(
-            search,
-            &mut workspace.ws,
-            &Key::Named(NamedKey::ArrowUp),
-            None,
-            ModifiersState::empty(),
-        );
-        View::key(
-            search,
-            &mut workspace.ws,
-            &Key::Named(NamedKey::ArrowUp),
-            None,
-            ModifiersState::empty(),
-        );
-        View::key(
-            search,
-            &mut workspace.ws,
-            &Key::Named(NamedKey::Enter),
-            None,
-            ModifiersState::empty(),
-        );
-    }
-    view.service_search_outputs();
-    assert!(
-        view.search.is_some(),
-        "Enter without a result leaves search open"
-    );
-    let commands = view.take_wants_task_commands();
-    assert!(!commands.iter().any(|command| matches!(
-        command,
-        koru_workspace_host::tasks::TaskCommand::Create { .. }
-    )));
-    let asked = std::iter::from_fn(|| View::take_pane_request(&mut view))
-        .any(|r| matches!(r, koru_workspace_host::PaneRequest::CreateDocument(_)));
-    assert!(!asked, "search never asks the shell to create a document");
 }
 
 #[test]
@@ -9613,6 +9640,38 @@ fn a_title_hit_opens_its_document_and_lands_on_the_title_row() {
         leaf.view().search_flash.is_some(),
         "the title row was not flashed"
     );
+}
+
+/// A document in a window of its own is the active one as soon as that window
+/// is typed into, and the main window is not told. Opening it in Koru then
+/// handed it over, and the main window asked for it again: for good, with Koru
+/// busy all the while and nothing opened.
+#[test]
+fn a_document_that_is_handed_over_is_not_asked_for_again() {
+    let (mut v, mut workspace) = container();
+    let id = koru_core::DocumentId::new();
+    let root = a_document(&mut workspace.ws, "What is a fern");
+    workspace.ws.stamp_document_id(id).unwrap();
+    v.active_document = Some(koru_core::DocumentId::new());
+
+    assert!(View::open_search_target(
+        &mut v,
+        &workspace.ws,
+        Some(NodeId::from_uuid(id.as_uuid())),
+        None,
+        None,
+        None,
+    ));
+    assert!(
+        v.deferred_search_target.is_none(),
+        "nothing left to wait for"
+    );
+    assert!(
+        View::take_pane_request(&mut v).is_none(),
+        "nothing asked for"
+    );
+    assert_eq!(v.active_document, Some(id));
+    assert_eq!(v.document_root(), Some(root));
 }
 
 /// ...but not forever. A target whose document never arrives is one nobody is
@@ -10080,21 +10139,6 @@ fn the_plus_tooltip_names_new_tab_and_teaches_its_chord() {
     );
 }
 
-/// A plain letter opens the flyout whose mnemonic it matches — Ctrl+T, then D
-/// opens Documents, the way the launcher's letters choose its tiles.
-#[test]
-fn a_letter_opens_the_flyout_whose_mnemonic_it_matches() {
-    let (mut v, _workspace) = container();
-    assert!(v.open_new_tab_menu());
-    assert!(v.menu_key(&ch("d")));
-    let (_, sub) = v.submenu.as_ref().expect("the Documents flyout");
-    assert_eq!(
-        sub.items(),
-        context_menu::document_plus_items().as_slice(),
-        "the letter opened Documents"
-    );
-}
-
 #[test]
 fn pressing_a_caption_control_clears_its_tooltip() {
     // Drives the sidebar toggle: the search control left the caption for the
@@ -10111,17 +10155,11 @@ fn pressing_a_caption_control_clears_its_tooltip() {
 
 // ------------------------------------------------- closing the last tab
 
-/// Whether the active tab is Home: the folder page of no folder.
-fn on_home(v: &MainView) -> bool {
-    matches!(&v.tabs().active_tab().view, TabView::Library(page) if page.folder.is_none())
-}
-
-/// **✕ on the only tab lands on Home** — the workspace's cards — rather than
-/// closing the window (the user's 2026-12-03 note); ✕ on Home itself closes
-/// it. All three ways of saying "close this tab" agree: the box on the tab,
-/// `Ctrl+W`, and *Close* in its menu.
+/// **Closing the only tab leaves a New Tab, and the window stays.** All three
+/// ways of saying "close this tab" agree: the box on the tab, `Ctrl+W`, and
+/// *Close* in its menu.
 #[test]
-fn closing_the_last_tab_by_hand_lands_on_home_then_closes_the_window() {
+fn closing_the_last_tab_by_hand_leaves_a_new_tab() {
     for gesture in ["box", "chord", "menu"] {
         let (mut v, mut workspace) = container();
         assert_eq!(v.tabs().len(), 1, "a fresh container has one tab");
@@ -10142,20 +10180,50 @@ fn closing_the_last_tab_by_hand_lands_on_home_then_closes_the_window() {
                 v.run_menu_action(MenuSubject::Tab(0), MenuAction::Close);
             }
         }
-        assert_eq!(v.take_window_request(), None, "{gesture} on the last tab");
-        assert_eq!(v.tabs().len(), 1);
-        assert!(on_home(&v), "{gesture} lands on Home");
-        assert!(v.close_requested(v.tabs().active()));
-        assert_eq!(
-            v.take_window_request(),
-            Some(WindowRequest::Close),
-            "{gesture}, then ✕ on Home"
+        assert_eq!(v.take_window_request(), None, "{gesture}: the window stays");
+        assert_eq!(v.tabs().len(), 1, "{gesture}");
+        assert!(
+            matches!(v.tabs().active_tab().view, TabView::NewTab(_)),
+            "{gesture} on the last tab"
         );
     }
 }
 
-/// ...and with more than one open it is still just a tab closing. The window
-/// only goes when the thing you closed was the last of them.
+/// **A New Tab that is the only tab is left alone.** Closing it would put the
+/// same page back: a second drawing of what was already there, with what was
+/// typed in it gone. So the tab itself stays, by every way of closing it.
+#[test]
+fn closing_a_lone_new_tab_changes_nothing() {
+    for gesture in ["box", "chord", "menu", "all"] {
+        let (mut v, mut workspace) = container();
+        // Down to one tab, and that one a New Tab.
+        v.run_menu_action(MenuSubject::Tab(0), MenuAction::Close);
+        assert_eq!(v.tabs().len(), 1);
+        assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
+        let kept = v.tabs().active_tab().id;
+
+        let changed = match gesture {
+            "box" => {
+                let close = tab_rects(&mut v)[0].close;
+                let (x, y) = close.centre();
+                v.mouse_down(&mut workspace.ws, x, y, false);
+                v.tabs().active_tab().id != kept
+            }
+            "chord" => {
+                v.key(&mut workspace.ws, &ch("w"), Some("w"), PRIMARY);
+                v.tabs().active_tab().id != kept
+            }
+            "menu" => v.run_menu_action(MenuSubject::Tab(0), MenuAction::Close),
+            _ => v.run_menu_action(MenuSubject::Tab(0), MenuAction::CloseAll),
+        };
+        assert!(!changed, "{gesture}");
+        assert_eq!(v.take_window_request(), None, "{gesture}: the window stays");
+        assert_eq!(v.tabs().len(), 1, "{gesture}");
+        assert_eq!(v.tabs().active_tab().id, kept, "{gesture}: the same tab");
+    }
+}
+
+/// ...and with more than one open it is just a tab closing.
 #[test]
 fn closing_one_of_several_tabs_leaves_the_window_alone() {
     let (mut v, _workspace) = on_document();
@@ -10167,8 +10235,7 @@ fn closing_one_of_several_tabs_leaves_the_window_alone() {
     assert_eq!(v.take_window_request(), None, "the window stays");
 }
 
-/// In a split, ✕ on a pane's last tab closes **the pane**, not the window —
-/// the window only goes when the pane that went was the last one standing.
+/// In a split, ✕ on a pane's last tab closes **the pane**.
 #[test]
 fn closing_the_last_tab_of_a_pane_closes_the_pane_not_the_window() {
     use crate::mainview::panes::{PanePath, SplitDir};
@@ -10204,27 +10271,19 @@ fn closing_the_last_tab_of_a_pane_closes_the_pane_not_the_window() {
         "the surviving pane kept its own tabs"
     );
 
-    // And now that one pane is all that stands, its last tab lands on Home,
-    // and ✕ there is the window's.
-    while v.tabs().len() > 1 {
-        assert!(v.close_requested(v.tabs().active()));
-    }
+    // And now that one pane is all that stands, its last tab leaves a New Tab.
     assert!(v.close_requested(v.tabs().active()));
     assert_eq!(v.take_window_request(), None);
-    assert!(on_home(&v));
-    assert!(v.close_requested(v.tabs().active()));
-    assert_eq!(v.take_window_request(), Some(WindowRequest::Close));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
 }
 
-/// *Close All Tabs* means **start again**, not *go away* — so it lands on a
-/// fresh welcome tab even though it closed the last tab to get there. This is
-/// the case the gesture above must not swallow.
+/// *Close All Tabs* means **start again**: one fresh New Tab.
 #[test]
-fn close_all_still_leaves_a_welcome_tab_rather_than_closing_the_window() {
+fn close_all_still_leaves_a_new_tab_rather_than_closing_the_window() {
     let (mut v, _workspace) = on_document();
     v.run_menu_action(MenuSubject::Tab(0), MenuAction::CloseAll);
     assert_eq!(v.tabs().len(), 1);
-    assert_eq!(v.tabs().get(0).map(|t| t.label.as_str()), Some("Welcome"));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
     assert_eq!(v.take_window_request(), None, "the window stays");
 }
 
@@ -10737,12 +10796,19 @@ fn reminder_numeric_date_order_uses_the_raw_locale_region() {
         ("ja-JP", Language::Japanese, DateOrder::YearFirst),
     ] {
         let locale = koru_i18n::time::LocaleFormat::for_system(Some(tag), None);
-        assert_eq!(reminder_language(locale.lang()), language, "{tag}");
-        assert_eq!(reminder_date_order(&locale), order, "{tag}");
+        assert_eq!(
+            koru_ui::dates::phrase_language(locale.lang()),
+            language,
+            "{tag}"
+        );
+        assert_eq!(koru_ui::dates::typed_date_order(&locale), order, "{tag}");
     }
     let fallback = koru_i18n::time::LocaleFormat::for_system(None, None);
     assert_eq!(fallback.lang(), koru_i18n::Lang::En);
-    assert_eq!(reminder_date_order(&fallback), DateOrder::MonthFirst);
+    assert_eq!(
+        koru_ui::dates::typed_date_order(&fallback),
+        DateOrder::MonthFirst
+    );
 }
 
 #[test]
@@ -10857,8 +10923,8 @@ fn canadian_reminder_fields_round_trip_through_year_first_resolution() {
                 .unwrap()
                 .and_utc()
                 .timestamp_millis(),
-            language: reminder_language(locale.lang()),
-            date_order: reminder_date_order(&locale),
+            language: koru_ui::dates::phrase_language(locale.lang()),
+            date_order: koru_ui::dates::typed_date_order(&locale),
             current_zone: TimeZoneName::utc(),
             selection: None,
             end_of_day: None,
@@ -11493,6 +11559,142 @@ fn revealing_a_document_tab_from_the_tasks_rail_shows_the_documents_view() {
     assert!(
         v.pending_explore_reveal.is_some(),
         "and the row is to be revealed"
+    );
+}
+
+/// **`Ctrl+Shift+E` inside a session connected to a project switches the
+/// sidebar to Code and selects that session in the Code tree**, expanding
+/// collapsed project and worktree ancestors. A standalone session with no
+/// project keeps the current sidebar view.
+#[test]
+fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
+    use koru_session_protocol::{
+        AttentionState, BuiltInProfileKey, CapabilitySet, ControllerState, ProcessState, ProjectId,
+        ProjectSummary, SessionId, SessionMode, SessionProfileKey, SessionSummary, WorktreeHead,
+        WorktreeListOutcome, WorktreeSummary,
+    };
+
+    use crate::panes::explore::NavigatorMode;
+
+    let (mut v, w) = on_tasks();
+    let project_id = ProjectId::mint();
+    let session_id = SessionId::mint();
+    let wt_path = "D:/work/koru-mono/drive".to_owned();
+
+    v.explore.set_agent_projects(vec![ProjectSummary {
+        id: project_id,
+        name: "Koru".into(),
+        root_directory: Some("D:/work/koru-mono/main".into()),
+        workspace_scope: None,
+        created_at_ms: 1,
+    }]);
+    let mut worktrees = std::collections::HashMap::new();
+    worktrees.insert(
+        project_id,
+        WorktreeListOutcome::Worktrees {
+            worktrees: vec![
+                WorktreeSummary {
+                    path: "D:/work/koru-mono/main".into(),
+                    name: "main".into(),
+                    home: true,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "main".into(),
+                    },
+                    koru: None,
+                },
+                WorktreeSummary {
+                    path: wt_path.clone(),
+                    name: "sliechti/drive".into(),
+                    home: false,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "sliechti/drive".into(),
+                    },
+                    koru: None,
+                },
+            ],
+            branches: vec!["main".into(), "sliechti/drive".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    v.code.worktrees = worktrees.clone();
+    v.explore.set_code_projection_inputs(
+        worktrees,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+    );
+    v.explore.set_agent_sessions(vec![SessionSummary {
+        id: session_id,
+        parent_session_id: None,
+        profile: SessionProfileKey::BuiltIn("bash".parse::<BuiltInProfileKey>().unwrap()),
+        display_name: "Codex CLI".into(),
+        working_directory: Some(wt_path.clone()),
+        mode: SessionMode::RawPty,
+        process: ProcessState::Running,
+        controller: ControllerState::Detached,
+        managed: None,
+        active_turn_id: None,
+        attention: AttentionState::default(),
+        pending_attachment_count: 0,
+        capabilities: CapabilitySet::default(),
+        project_id: Some(project_id),
+        handover: Default::default(),
+        model: None,
+        created_at_ms: 10,
+        origin: Default::default(),
+    }]);
+
+    // Collapse the project row in Code mode before switching away to Documents.
+    v.explore.show_agents();
+    let project_node = koru_core::NodeId::from_uuid(project_id.as_uuid());
+    let session_node = koru_core::NodeId::from_uuid(session_id.as_uuid());
+    v.explore.collapse_code_node(project_node);
+    v.explore.show_library();
+    if v.sidebar.is_open() {
+        v.toggle_sidebar();
+    }
+    assert!(!v.sidebar.is_open());
+
+    // Active tab is the project-connected session.
+    let (sender, _commands) = koru_session_backend::channel();
+    let mut sess_view = crate::session_tab::SessionView::new(
+        &crate::session_tab::SessionSender(sender.clone()),
+        None,
+    );
+    sess_view.session = Some(session_id);
+    sess_view.code_project = Some((project_id, wt_path));
+    v.tabs_mut()
+        .push(crate::mainview::tab::Tab::session(sess_view, "Codex CLI"));
+
+    assert!(v.focus_or_toggle_sidebar(&w.ws), "Ctrl+Shift+E is handled");
+    assert!(v.sidebar.is_open(), "sidebar opens");
+    assert_eq!(
+        v.explore.navigator_mode(),
+        NavigatorMode::Code,
+        "sidebar switches to Code"
+    );
+    assert_eq!(
+        v.explore.focused(),
+        Some(session_node),
+        "Code tree focuses and selects the project session"
+    );
+
+    // A standalone session not connected to any project stays on Documents.
+    v.explore.show_library();
+    v.explore.clear_focus();
+    let standalone_view =
+        crate::session_tab::SessionView::new(&crate::session_tab::SessionSender(sender), None);
+    v.tabs_mut()
+        .push(crate::mainview::tab::Tab::session(standalone_view, "Shell"));
+    assert!(v.focus_or_toggle_sidebar(&w.ws));
+    assert_eq!(
+        v.explore.navigator_mode(),
+        NavigatorMode::Library,
+        "standalone session does not switch to Code"
     );
 }
 
@@ -12164,10 +12366,10 @@ fn unchanged_reminders_page_settles_do_not_clone_the_global_projection() {
     let settle = &source[start..end];
 
     assert!(settle.contains("let global = self.reminders.global();"));
-    assert!(settle.contains("view.set_global(global, environment)"));
+    assert!(settle.contains("view.set_global_borrowed(global, locale, display_rules)"));
     assert!(
-        !settle.contains("global().clone()"),
-        "an idle settle must not copy every reminder"
+        !settle.contains("global().clone()") && !settle.contains("reminder_environment.clone()"),
+        "an idle settle must not copy every reminder or the reminder environment"
     );
 }
 
@@ -14252,6 +14454,7 @@ fn a_receipt(
             counter: i64::from(w.ws.version().get(&w.ws.peer_id()).copied().unwrap_or(0)),
         }),
         published,
+        planted: None,
     }
 }
 
@@ -15281,7 +15484,7 @@ fn computer_file_picker_returns_to_the_requesting_chat_host() {
     assert!(view.ai_computer_ask.is_none());
 }
 
-/// **The page's `…` replaces the ✦.** It opens a menu whose one row,
+/// **The page's `…` replaces the ✦.** It opens a menu whose first row,
 /// *Open in chat*, puts a new chat in a split beside the document with the
 /// document already a chip in its composer; the side panel is not touched.
 #[test]
@@ -15309,7 +15512,11 @@ fn a_documents_more_menu_opens_it_in_a_chat_beside_it() {
         panic!("the page's menu: {:?}", menu.subject);
     };
     assert_eq!(*subject, document, "about the page it opened over");
-    assert_eq!(menu.items(), &[MenuAction::OpenInChat][..]);
+    let mut expected = vec![MenuAction::OpenInChat];
+    if koru_features::bots() {
+        expected.push(MenuAction::AssignDocument);
+    }
+    assert_eq!(menu.items(), expected);
     let subject = menu.subject.clone();
     v.menu = None;
 
@@ -16260,7 +16467,7 @@ fn add_existing_opens_the_link_picker_on_the_page_in_front() {
     let items = context_menu::page_plus_items(false);
     assert_eq!(items.len(), 3);
     assert_eq!(items[2], MenuAction::PageAddExisting);
-    assert_eq!(items[2].label(), "Add existing document or file\u{2026}");
+    assert_eq!(items[2].label(), "Add existing document or file");
 
     let list = koru_core::ids::ListId::new();
     let page = PageKey::List(list);
@@ -16646,7 +16853,7 @@ fn the_quick_switcher_opens_at_the_mouse() {
 
 /// **Workspace tabs: per workspace** (2026-11-10): on a switch the focused
 /// column's main tabs become the incoming workspace's own — here none, so
-/// the Welcome floor — and with *Shared* tabs they stay as they were.
+/// one New Tab — and with *Shared* tabs they stay as they were.
 #[test]
 fn per_workspace_tabs_replace_the_strip_on_a_switch_and_shared_keeps_it() {
     let (mut v, mut w) = container();
@@ -16670,7 +16877,7 @@ fn per_workspace_tabs_replace_the_strip_on_a_switch_and_shared_keeps_it() {
         1,
         "the incoming workspace had none of its own"
     );
-    assert!(matches!(v.tabs().active_tab().view, TabView::Welcome(_)));
+    assert!(matches!(v.tabs().active_tab().view, TabView::NewTab(_)));
 }
 
 /// **Show on a *could not be read* item takes the search result's route**

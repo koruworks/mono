@@ -299,6 +299,35 @@ impl MainView {
     }
 
     /// The first step of a folder page's path: the open workspace's name.
+    /// **Show Home** — the Library heading and the Launcher's *Home* place:
+    /// the Home tab already open, wherever it is, or a new one beside what is
+    /// in front. `false` with no workspace: Home is a workspace's.
+    pub(super) fn open_library_home(&mut self) -> bool {
+        if self.current_workspace().is_none() {
+            return false;
+        }
+        let found = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(
+                    |tab| matches!(&tab.view, TabView::Library(page) if page.folder.is_none()),
+                )
+                .map(|index| (path, index))
+        });
+        if let Some((path, index)) = found {
+            self.panes.set_focus(path);
+            self.select(index);
+            return true;
+        }
+        let home = self.library_home_tab();
+        self.tabs_mut().push(home);
+        self.mark_tab_widths_stale();
+        self.size_visible_groups();
+        self.ensure_tab_visible(self.tabs().active());
+        true
+    }
+
     fn library_root_label(&self) -> String {
         self.explore
             .current_workspace_name()

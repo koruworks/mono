@@ -239,6 +239,13 @@
     "remix_filled": "Document/file-copy-fill",
     "tabler": "copy"
   },
+  "CUBE": {
+    "filled": null,
+    "lucide": "box",
+    "remix": "Others/box-3-line",
+    "remix_filled": "Others/box-3-fill",
+    "tabler": "box"
+  },
   "CURSOR": {
     "filled": "pointer",
     "lucide": "mouse-pointer",
@@ -1078,6 +1085,34 @@
     "remix": "Arrows/arrow-left-line",
     "remix_filled": "Arrows/arrow-left-fill",
     "tabler": "arrow-left"
+  },
+  "ARCHIVE": {
+    "filled": "archive",
+    "lucide": "archive",
+    "remix": "Business/archive-line",
+    "remix_filled": "Business/archive-fill",
+    "tabler": "archive"
+  },
+  "UNARCHIVE": {
+    "filled": null,
+    "lucide": "archive-restore",
+    "remix": "Business/inbox-unarchive-line",
+    "remix_filled": "Business/inbox-unarchive-fill",
+    "tabler": "lucide:archive-restore"
+  },
+  "CHART_BAR": {
+    "filled": null,
+    "lucide": "chart-no-axes-column",
+    "remix": "Business/bar-chart-2-line",
+    "remix_filled": "Business/bar-chart-2-fill",
+    "tabler": "lucide:chart-no-axes-column"
+  },
+  "GEAR": {
+    "filled": "settings",
+    "lucide": "settings",
+    "remix": "System/settings-3-line",
+    "remix_filled": "System/settings-3-fill",
+    "tabler": "settings"
   },
   "ACTIVITY": {
     "filled": null,

@@ -125,9 +125,9 @@ fn a_drop_reorders_the_rail_and_the_order_is_saved() {
 fn escape_cancels_the_drag_and_everything_slides_back() {
     testing::with(Features::ALL_ON, || {
         let mut v = ExploreView::new();
-        let y = press(&mut v, Agents);
+        let y = press(&mut v, Code);
         v.rail_drag_move(rail(), y - STEP * 3.0);
-        assert_eq!(v.rail_modes()[0], Agents, "carried to the top");
+        assert_eq!(v.rail_modes()[0], Code, "carried to the top");
         // Let the views it passed finish sliding out of its way.
         v.rail_slides
             .advance(Instant::now() + Duration::from_millis(theme::TAB_SLIDE_MS as u64 + 50));
@@ -144,7 +144,7 @@ fn escape_cancels_the_drag_and_everything_slides_back() {
         assert_eq!(
             v.rail_slides.offset(3),
             -STEP * 3.0,
-            "Agents starts at the top, where it was let go"
+            "Code starts at the top, where it was let go"
         );
     });
 }

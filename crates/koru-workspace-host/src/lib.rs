@@ -44,8 +44,10 @@ pub mod export;
 pub mod formats;
 mod image_import;
 pub mod images;
+mod import_failed;
 mod import_log;
 mod inspector;
+mod loop_watch;
 /// The F12 inspector for a host that is not [`app`]'s: the same inspector,
 /// handed window events and answering with what the host should do, with its
 /// panel's placement kept in memory only. The inspector itself stays private
@@ -186,15 +188,34 @@ use winit::window::CursorIcon;
 
 use koru_workspace::Workspace;
 
+pub use app::partial_render::AmbientPatch;
 pub use app::{run, run_with_args};
 /// Markdown into [`RichBlock`]s — the same reader a Markdown paste goes through.
 ///
 /// Exposed for the *What's new* tab, which is a document built from a release's
 /// own notes. See the note on the function.
 pub use clipboard_markdown::parse as parse_markdown;
-/// What a view hands the shell when *Save as…* or *Copy image* is asked on
+/// What a view hands the shell when *Save as* or *Copy image* is asked on
 /// a drawn diagram.
 pub use diagram::{CopyDiagram, SaveDiagram};
+
+/// An inline document image the person asked to inspect in the shared media
+/// viewer (by double-clicking it). The shell reads and decodes the blob off
+/// the event loop and hands the ready [`koru_ui::media_viewer::ViewerImage`]
+/// back through [`View::show_document_image`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenDocumentImage {
+    pub node: NodeId,
+    pub hash: String,
+    pub title: String,
+}
+
+/// An inline document image the person asked to save via the viewer's *Save as*.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveDocumentImage {
+    pub hash: String,
+    pub title: String,
+}
 pub use settings::{
     DocViewPrefs, MAX_RECENTS, PinnedTabRef, PopoutClose, SessionRecovery, Settings, TabRef,
     TasksTabRef, TerminalLook,
@@ -385,6 +406,33 @@ pub enum TabPresence {
     Absent,
 }
 
+/// Where somebody is in a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagePlace {
+    /// The row the caret is in, and the caret's byte offset there.
+    pub row: NodeId,
+    pub caret: usize,
+    pub selection: Option<(usize, usize)>,
+    pub scroll: f32,
+}
+
+/// What a window of its own hands to the main one ([`View::take_docked`]).
+pub enum Docked {
+    /// A page, by its node in the window's document, and where it was read and
+    /// written.
+    Page { page: NodeId, at: Option<PagePlace> },
+    /// One task.
+    Task {
+        document: koru_core::DocumentId,
+        node: NodeId,
+    },
+    /// A running session: the main window attaches to it again.
+    Session(koru_session_protocol::SessionId),
+    /// A tab that is moved as it stands, in the host's own terms: a chat with
+    /// what is typed into it.
+    Tab(Box<dyn std::any::Any>),
+}
+
 /// What a window shows.
 ///
 /// The mouse and key methods return whether anything changed, so the loop only
@@ -487,6 +535,11 @@ pub trait View {
     /// The current modifier keys, pushed whenever they change, so a mouse drag
     /// — which has no modifiers argument — can still tell whether Shift is held.
     fn set_mods(&mut self, _mods: ModifiersState) {}
+    /// The document this window is typed into is the one the next `ws` is.
+    ///
+    /// Told when the window gets the keyboard back: meanwhile another window
+    /// may have had its own document open, and this one been told of that.
+    fn document_is_back(&mut self, _document: koru_core::DocumentId) {}
     /// Event-driven refresh seam; never a polling timer.
     fn set_window_focused(&mut self, _focused: bool) {}
     /// Whether the window now fills the screen, pushed whenever it changes.
@@ -797,6 +850,12 @@ pub trait View {
         false
     }
 
+    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Code).
+    /// Called only on a real choice; `true` when the view wants redrawing.
+    fn project_folder_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
+        false
+    }
+
     /// The answer to a Composer This computer file or folder picker.
     fn ai_computer_path_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
         false
@@ -1024,6 +1083,49 @@ pub trait View {
     /// session tabs ever returns one; this crate never dials the session host.
     fn take_wants_session_popout(&mut self) -> Option<koru_session_protocol::SessionId> {
         None
+    }
+
+    /// Whether there is a main window this one could be docked into, told on
+    /// every pass. Answers whether what it draws changed.
+    fn set_dockable(&mut self, _dockable: bool) -> bool {
+        false
+    }
+
+    /// *Dock in Koru* was pressed. Cleared by the asking.
+    fn take_wants_dock(&mut self) -> bool {
+        false
+    }
+
+    /// What docking this window hands over. The window is closed next, unless
+    /// [`keep_docked`](Self::keep_docked) gives it back.
+    fn take_docked(&mut self) -> Option<Docked> {
+        None
+    }
+
+    /// Docking was called off: take back what
+    /// [`take_docked`](Self::take_docked) handed over.
+    fn keep_docked(&mut self, _item: Docked) {}
+
+    /// Open what another window held, as the main window. `ws` is the document
+    /// that window was on.
+    ///
+    /// Gives the item back instead when this window holds unsent text it would
+    /// take the place of, unless `replace`.
+    fn dock(&mut self, _ws: &WorkspaceDoc, item: Docked, _replace: bool) -> Option<Docked> {
+        Some(item)
+    }
+
+    /// Another window, when the view asked for one: what it is to open on, in
+    /// the host's own terms ([`Host::duplicate_new_tab`]). Cleared by the
+    /// asking.
+    fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
+    /// Open what was chosen elsewhere, in the host's own terms
+    /// ([`Host::duplicate_new_tab`]), in this window.
+    fn open_on(&mut self, _opens_on: Box<dyn std::any::Any>) -> bool {
+        false
     }
 
     /// Seat an existing `session` as a tab in this container — the receiving
@@ -1966,6 +2068,11 @@ pub trait View {
         Vec::new()
     }
 
+    /// Assign succeeded. The thread exists even if this separate edit fails.
+    fn take_wants_assignment_pills(&mut self) -> Vec<runpill::AssignmentPill> {
+        Vec::new()
+    }
+
     /// Schedule references accepted from a document-origin Repeat gesture.
     /// They travel separately from Run pills because the two targets have
     /// different identities and open different product surfaces.
@@ -2091,6 +2198,29 @@ pub trait View {
     /// Blob hash of an image the user copied or cut. The shell owns the decoded
     /// bytes and the system clipboard, so it performs the copy.
     fn take_wants_copy_image(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Inline document image the person double-clicked to inspect in the media
+    /// viewer. The shell reads and decodes the blob on a worker and delivers
+    /// the decoded image back via [`View::show_document_image`].
+    fn take_wants_open_image(&mut self, _ws: &WorkspaceDoc) -> Option<OpenDocumentImage> {
+        None
+    }
+
+    /// Deliver a decoded inline document image to the requesting view so its
+    /// modal media viewer opens over it.
+    fn show_document_image(
+        &mut self,
+        _node: NodeId,
+        _title: String,
+        _image: std::sync::Arc<koru_ui::media_viewer::ViewerImage>,
+    ) -> bool {
+        false
+    }
+
+    /// Inline document image the person asked to save from the media viewer.
+    fn take_wants_save_image_as(&mut self) -> Option<SaveDocumentImage> {
         None
     }
 
@@ -2464,6 +2594,26 @@ pub trait View {
     fn background_deadline(&self) -> Option<std::time::Instant> {
         None
     }
+    /// A pill insertion received durable confirmation or requires explicit repair.
+    fn assignment_written(
+        &mut self,
+        _workspace: koru_core::WorkspaceId,
+        _document: koru_core::DocumentId,
+        _thread: uuid::Uuid,
+        _result: Result<(), koru_store_core::Code>,
+    ) {
+    }
+
+    fn maintain_assignments(
+        &mut self,
+        _workspace: &koru_workspace::Workspace,
+        _now: std::time::Instant,
+        _visible: bool,
+        _focused: bool,
+    ) -> bool {
+        false
+    }
+
     fn background_maintain(&mut self, _now: std::time::Instant, _app_hidden: bool) -> bool {
         false
     }
@@ -2500,10 +2650,38 @@ pub trait View {
         None
     }
 
+    /// The view's earliest maintenance deadline together with a short static
+    /// sub-clock name (e.g. `"view:chat_status"`) so `loop_watch` can pinpoint
+    /// which timer kept the window awake. Defaults to `"view"`.
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        self.maintenance_deadline().map(|at| (at, "view"))
+    }
+
     /// Perform due background work. Return true only when visible view state
     /// changed and therefore needs a redraw.
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, _now: std::time::Instant) -> bool {
         false
+    }
+
+    /// True when the most recent [`View::maintain`] call returned `true`
+    /// solely because an ambient visual clock ticked (swaying Bot faces,
+    /// turning tab spinners) with no layout, content, focus, or overlay
+    /// change.
+    fn last_maintain_was_ambient_only(&self) -> bool {
+        false
+    }
+
+    /// Build self-contained dirty patches to re-rasterize onto the retained
+    /// window frame when [`View::last_maintain_was_ambient_only`] was true and
+    /// nothing else dirtied the window. Returning `None` falls back seamlessly
+    /// to a full [`View::draw`].
+    fn ambient_dirty_patches(
+        &mut self,
+        _scale_zoom: f64,
+        _viewport_w: u32,
+        _viewport_h: u32,
+    ) -> Option<Vec<AmbientPatch>> {
+        None
     }
 
     /// Move `delta` tabs from the active one, wrapping. Returns whether anything
@@ -2577,21 +2755,45 @@ pub trait View {
         false
     }
 
-    /// **Whether this press landed on the listening surface's Cancel** — the
-    /// ✕ of a chat composer's recording row (koru-ai D103). It throws the
-    /// dictation away and is spent there, reaching no view. In window
-    /// coordinates, like [`dictation_hit`](Self::dictation_hit).
+    /// **Whether this press landed on the listening surface's Cancel** — if a
+    /// surface exposes one. Throws the dictation away and is spent there,
+    /// reaching no view. In window coordinates, like [`dictation_hit`](Self::dictation_hit).
     fn dictation_cancel_hit(&self, _x: f32, _y: f32) -> bool {
         false
     }
 
+    /// **Whether this press landed on an enabled Send (`↑`) while a chat
+    /// composer is recording.** The host arms send-on-commit via
+    /// [`arm_dictation_send`](Self::arm_dictation_send), stops the recording so
+    /// its final words commit, and sends once the transcript lands.
+    fn dictation_send_hit(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// **Arm sending the active chat composer's message** as soon as the
+    /// stopping dictation commits its final text.
+    fn arm_dictation_send(&mut self) {}
+
+    /// **Whether this press landed on the Compact composer's *Switch to High
+    /// accuracy* link.** The host interrupts the Compact capture, switches to
+    /// High accuracy (downloading the model first if absent), and starts
+    /// realtime dictation when already installed.
+    fn dictation_switch_high_accuracy_hit(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// **Route the next voice model download's progress inline into the active
+    /// chat composer** rather than the global progress toast.
+    fn arm_chat_voice_download(&mut self) {}
+
     /// **Whether the live dictation is a recording that stops rather than
-    /// discards** — a chat composer's (koru-ai D103), which shows its own
-    /// Stop and Cancel. Then Escape and every other key stop it and keep its
-    /// words, the key spent on the stop in the window that records, and a
-    /// press anywhere but the surface stops it too and still lands: only
-    /// Cancel throws the words away. A document's dictation answers `false`
-    /// and keeps the rule that an ordinary local event discards.
+    /// discards** — a chat composer's (koru-ai D103), which shows its inline
+    /// recording pill (`■ 0:07 ·▂█▅·`). Escape cancels and discards the
+    /// recording (spent in the window that records); any other non-modifier key
+    /// stops it and keeps its words (spent in the window that records); and a
+    /// press outside the composer stops it too and still lands. A document's
+    /// dictation answers `false` and keeps the rule that an ordinary local
+    /// event discards.
     fn dictation_records(&self) -> bool {
         false
     }
@@ -3253,6 +3455,13 @@ pub enum PaneRequest {
         title: String,
         start: Option<std::path::PathBuf>,
     },
+    /// **Choose the directory a project points at** (Koru Code / Terminal
+    /// `SetProjectRoot`). A choice returns through
+    /// [`View::project_folder_chosen`]; cancelling answers nothing.
+    ChooseProjectFolder {
+        title: String,
+        start: Option<std::path::PathBuf>,
+    },
     /// A Composer This computer choice; the view remembers the requesting
     /// chat surface and whether it requested a file or a folder.
     ChooseAiComputer {
@@ -3565,6 +3774,7 @@ impl PaneRequest {
             Self::ChooseDelegateFolder { .. } => "request.choose_delegate_folder",
             Self::ChooseRecordingPath { .. } => "request.choose_recording_path",
             Self::ChooseAiChatFolder { .. } => "request.choose_ai_chat_folder",
+            Self::ChooseProjectFolder { .. } => "request.choose_project_folder",
             Self::ChooseAiComputer { .. } => "request.choose_ai_computer",
             Self::ChooseDirectoryRoot { .. } => "request.choose_directory_root",
             Self::ChooseDirectoryFileCopy { .. } => "request.choose_directory_file_copy",
@@ -3766,6 +3976,15 @@ pub enum AgentAsk {
     /// ([`View::open_new_session_chooser`]): which agent to start is the
     /// person's choice, and the notification area has nowhere to ask it.
     NewAgentSession,
+    /// **Something started in the Launcher outside this window**, in the
+    /// host's own terms. With `own_window` it gets one, as from
+    /// [`View::take_wants_new_window`], and a main window that is not on
+    /// screen stays off it. Otherwise the main window comes forward and opens
+    /// it ([`View::open_on`]).
+    Launch {
+        opens_on: Box<dyn std::any::Any>,
+        own_window: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3928,6 +4147,10 @@ pub enum ErrorAction {
     /// Do the whole thing again — including whatever picker it began with,
     /// which is what makes this also the "choose somewhere else" button.
     Retry(PaneRequest),
+    /// Open the feedback page with this written in it and the logs
+    /// included: for a failure that is Koru's, where a report is the only
+    /// thing that helps.
+    SendReport(String),
 }
 
 impl ErrorAction {
@@ -3935,6 +4158,7 @@ impl ErrorAction {
         match self {
             ErrorAction::Reveal(_) => "Reveal Folder",
             ErrorAction::Retry(_) => "Try Again",
+            ErrorAction::SendReport(_) => "Send report\u{2026}",
         }
     }
 }
@@ -4296,8 +4520,23 @@ pub trait Host {
     /// first view may have to seed an empty one, which is a real edit.
     fn initial(&mut self, workspace: &mut Workspace) -> Self::V;
 
-    /// Another window on the same thing — Ctrl+N.
+    /// Another window on the same thing, for the host to put something in.
     fn duplicate(&mut self, ws: &WorkspaceDoc) -> Self::V;
+
+    /// Another window a view asked for ([`View::take_wants_new_window`]), with
+    /// what it passed along. `None` if this host has only the one.
+    fn duplicate_new_tab(
+        &mut self,
+        _ws: &WorkspaceDoc,
+        _opens_on: Box<dyn std::any::Any>,
+    ) -> Option<Self::V> {
+        None
+    }
+
+    /// One task in a window of its own. `None` if this host has no such window.
+    fn open_task(&mut self, _ws: &WorkspaceDoc, _node: NodeId) -> Option<Self::V> {
+        None
+    }
 
     /// The process switched workspaces.
     ///

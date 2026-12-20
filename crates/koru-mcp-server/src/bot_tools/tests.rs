@@ -10,14 +10,17 @@ fn bot_domain_registry_counts_and_eligibility_match_contract() {
         .iter()
         .filter(|spec| spec.family == HandlerFamily::BotDomain)
         .collect();
-    assert_eq!(bot_domain.len(), 19, "19 Bot-domain tools registered");
+    assert_eq!(bot_domain.len(), 23, "23 Bot-domain tools registered");
 
     let bot_only: Vec<_> = bot_domain
         .iter()
         .filter(|spec| spec.callers == Callers::BotOnly)
         .map(|spec| spec.name)
         .collect();
-    assert_eq!(bot_only.len(), 11, "11 Bot-only tools in first delivery");
+    assert_eq!(bot_only.len(), 15);
+    assert!(bot_only.contains(&"handoff_in_room"));
+    assert!(bot_only.contains(&"suggest_participant"));
+    assert!(bot_only.contains(&"publish_artifact"));
 
     let person_only: Vec<_> = bot_domain
         .iter()
@@ -35,12 +38,17 @@ fn bot_domain_registry_counts_and_eligibility_match_contract() {
 
     let engine_from_registry: BTreeSet<_> = bot_domain
         .iter()
-        .filter(|spec| spec.name != "create_bot" && spec.name != "read_bot_memory")
+        .filter(|spec| {
+            !matches!(
+                spec.name,
+                "create_bot" | "read_bot_memory" | "publish_artifact"
+            )
+        })
         .map(|spec| spec.name)
         .collect();
     let engine_const: BTreeSet<_> = ENGINE_TOOLS.iter().copied().collect();
     assert_eq!(engine_from_registry, engine_const);
-    assert_eq!(ENGINE_TOOLS.len(), 17);
+    assert_eq!(ENGINE_TOOLS.len(), 20);
 
     let person_from_registry: BTreeSet<_> = bot_domain
         .iter()
@@ -64,7 +72,7 @@ fn caller_projections_enforce_required_selectors_and_source_message() {
     assert_eq!(person.len(), 8);
     assert_eq!(
         bot.len(),
-        18,
+        22,
         "all Bot-eligible BotDomain tools (including read_bot_memory)"
     );
 
@@ -164,6 +172,12 @@ fn conversation_cursor_union_and_routine_recurrence_schemas_preserve_contract() 
     assert!(
         create.description.contains("native-bot-tools")
             && create.description.contains("invalid_schedule")
+            && create.description.contains("Markdown")
+    );
+    let edit = bot.iter().find(|t| t.name == "edit_routine").unwrap();
+    assert!(
+        edit.description.contains("native-bot-tools") && edit.description.contains("Markdown"),
+        "edit_routine must instruct Bots to write Markdown objectives"
     );
     let recurrence = &create.input_schema["properties"]["recurrence"];
     assert_eq!(recurrence["type"], "object");
@@ -409,7 +423,7 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     // Common tools between Bot and Koru AI share identical names and schemas except
     // the 2 deliberately narrowed native write tools (`create_document`, `edit_document`).
     let common_bot_ai: BTreeSet<&str> = bot_names.intersection(&koru_ai_names).copied().collect();
-    assert_eq!(common_bot_ai.len(), 15);
+    assert_eq!(common_bot_ai.len(), 21);
     for name in &common_bot_ai {
         let b = bot_catalog.iter().find(|t| t.name == *name).unwrap();
         let a = koru_ai_catalog.iter().find(|t| t.name == *name).unwrap();
@@ -431,20 +445,20 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     }
 
     // Every Bot-only tool in bot_names vs M2 external_names is a BotDomain tool
-    // (17 engine tools + composite self `read_bot_memory` enabled at M3).
+    // (20 engine tools and two gateway handlers).
     let bot_only_vs_ext: BTreeSet<&str> = bot_names.difference(&external_names).copied().collect();
     let expected_bot_only: BTreeSet<&str> = ENGINE_TOOLS
         .iter()
         .copied()
-        .chain(std::iter::once("read_bot_memory"))
+        .chain(["read_bot_memory", "publish_artifact"])
         .collect();
     assert_eq!(bot_only_vs_ext, expected_bot_only);
 
     // Every external-only tool vs Bot is explicitly accounted for:
-    // Rung-4 writes (6) + Versions (4) + MiniApps (3) + Views (3) + folders on
-    // disk (4) = 20 tools.
+    // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) + folders on
+    // disk (4) = 19 tools.
     let ext_only_vs_bot: BTreeSet<&str> = external_names.difference(&bot_names).copied().collect();
-    assert_eq!(ext_only_vs_bot.len(), 20);
+    assert_eq!(ext_only_vs_bot.len(), 19);
     for name in &ext_only_vs_bot {
         let entry = registry::spec(name).unwrap();
         assert!(

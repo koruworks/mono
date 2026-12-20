@@ -56,14 +56,12 @@ use koru_draw::el::{Frame, FrameCx, Interaction};
 use koru_draw::geometry::Rect;
 use koru_draw::scene;
 use koru_i18n::{Key as Words, fill, t};
-use koru_ui::icon_button::{self, Metrics};
 use koru_ui::popover::PopoverAlign;
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-use crate::{ChatSurface, paint_turning_caret};
-use std::time::Instant;
+use crate::ChatSurface;
 
 mod elements;
 #[cfg(test)]
@@ -216,34 +214,6 @@ impl ChatSurface {
         shown
     }
 
-    /// The chevron's reserved slot to the right of the microphone. Showing it
-    /// changes only paint, never the microphone or send target positions.
-    pub(crate) fn mic_chooser_slot(&self) -> Option<Rect> {
-        if !self.dictation.microphone.offered {
-            return None;
-        }
-        if let Some(shell) = &self.composer_shell {
-            return shell.microphone_choice();
-        }
-        let mic = self.mic_button()?;
-        Some(Rect::new(mic.x + mic.w, mic.y, crate::BUTTON_H, mic.h))
-    }
-
-    /// The chevron stays visible beside the microphone, except while recording.
-    pub(crate) fn mic_chooser_button(&self) -> Option<Rect> {
-        if self.dictating() {
-            return None;
-        }
-        self.mic_chooser_slot()
-    }
-
-    /// The microphone and its reserved chooser lane form one hover zone.
-    pub(crate) fn mic_chooser_zone(&self) -> Option<Rect> {
-        let slot = self.mic_chooser_slot()?;
-        let mic = self.mic_button()?;
-        Some(Rect::new(mic.x, mic.y, slot.x + slot.w - mic.x, mic.h))
-    }
-
     /// The panel's rows, in order: *Default*, a row a device, *Hold to
     /// record*.
     fn microphone_rows(&self) -> Vec<Row> {
@@ -317,8 +287,7 @@ impl ChatSurface {
         let hold = measured.rect_of(elements::HOLD_ROW)?;
         let top = measured.rect_of(elements::LEVEL_ROW)?.y;
         let height = hold.y + hold.h + top;
-        let anchor = self.mic_chooser_slot().unwrap_or(mic);
-        Some(self.toolbar_popover(anchor, width, height, PopoverAlign::End))
+        Some(self.toolbar_popover(mic, width, height, PopoverAlign::End))
     }
 
     /// **The open panel's frame**: where a press lands and which row it is
@@ -340,7 +309,10 @@ impl ChatSurface {
         spec.devices.iter().position(|device| device.key == key)
     }
 
-    fn open_microphones(&mut self) -> bool {
+    pub(crate) fn open_microphones(&mut self) -> bool {
+        if !self.dictation.microphone.offered || self.dictating() {
+            return false;
+        }
         self.tool_access_open = false;
         self.tool_mode_open = false;
         self.close_approval_modes();
@@ -391,22 +363,11 @@ impl ChatSurface {
         true
     }
 
-    /// **A press**: the chevron opens and shuts the panel, a row acts, and
+    /// **A press**: a row acts, a press inside the panel stays on it, and
     /// a press anywhere else shuts the panel and goes on (`None`).
     pub(crate) fn microphone_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
         if let Some(index) = self.microphone_row_at(x, y) {
             return Some(self.press_microphone_row(index));
-        }
-        if self
-            .mic_chooser_button()
-            .is_some_and(|chevron| chevron.contains(x, y))
-        {
-            self.dictation.tooltip_clear();
-            return Some(if self.dictation.microphone.open {
-                self.close_microphones()
-            } else {
-                self.open_microphones()
-            });
         }
         if self.dictation.microphone.open {
             // A press inside the panel but on no row is the panel's, and
@@ -450,57 +411,6 @@ impl ChatSurface {
     /// The hover part for redraws: each row of the open panel.
     pub(crate) fn microphone_hover_at(&self, x: f32, y: f32) -> Option<(u8, usize)> {
         self.microphone_row_at(x, y).map(|index| (19, index))
-    }
-
-    /// The chevron, beside the microphone, while it shows.
-    pub(crate) fn draw_mic_chooser(
-        &mut self,
-        canvas: &mut Scene,
-        root: Affine,
-        chevron: Rect,
-        shown: bool,
-    ) {
-        if !shown {
-            return;
-        }
-        let open = self.dictation.microphone.open;
-        self.microphone_chevron.set(open, Instant::now());
-        let metrics = Metrics {
-            radius: chevron.h * 0.5,
-            ..Metrics::INLINE
-        };
-        let chip = icon_button::hover_chip_with(chevron, metrics);
-        let hovered = chevron.contains(self.pointer.0, self.pointer.1);
-        let palette = koru_draw::theme::p();
-        if open || hovered {
-            scene::fill(
-                canvas,
-                root,
-                if open {
-                    palette
-                        .accent
-                        .multiply_alpha(if hovered { 0.20 } else { 0.12 })
-                } else {
-                    palette.hover_tint
-                },
-                &scene::rrect(chip.x, chip.y, chip.w, chip.h, metrics.radius),
-            );
-        }
-        paint_turning_caret(
-            canvas,
-            root,
-            &mut self.engine,
-            chevron,
-            metrics.icon_size,
-            self.microphone_chevron.progress(),
-            if open {
-                palette.accent
-            } else if hovered {
-                palette.text
-            } else {
-                palette.text_dim
-            },
-        );
     }
 
     /// **The open panel**: its element tree ([`elements`]) laid out with the

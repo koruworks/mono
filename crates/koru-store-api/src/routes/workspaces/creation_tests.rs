@@ -154,7 +154,9 @@ async fn selection_requires_management_but_authority_is_read_only() {
     assert!(state.store.lock().unwrap().workspaces().unwrap().is_empty());
     // Management is the scope the route takes, but selection creates nothing
     // (root-catalog Plan 1.3): an empty Profile answers `empty`, and asking
-    // again does not mint one behind the grant.
+    // again does not mint one behind the grant. Nor does it say the catalog
+    // changed: every listener would read the catalog again and ask again.
+    let changes = state.subscribe_catalog_changes();
     for _ in 0..2 {
         let response = app
             .clone()
@@ -167,6 +169,10 @@ async fn selection_requires_management_but_authority_is_read_only() {
                 .unwrap();
         assert_eq!(body["state"], "empty");
     }
+    assert!(
+        !changes.has_changed().unwrap(),
+        "an answer that changed nothing announced a catalog change"
+    );
     assert!(state.store.lock().unwrap().workspaces().unwrap().is_empty());
 }
 

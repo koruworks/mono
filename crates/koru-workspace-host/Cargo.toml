@@ -16,6 +16,8 @@ koru-features = { path = "../koru-features" }
 koru-agent-wire = { path = "../koru-agent-wire" }
 koru-oauth-credentials = { path = "../koru-oauth-credentials" }
 koru-env = { path = "../koru-env" }
+# Memory on the import's stage lines (`import_log::memory_mb`).
+koru-process-stats = { path = "../koru-process-stats" }
 # The capture engine the recording WindowRequests perform (SESSIONRECORD).
 # Windows-only in effect; the crate is portable so this links everywhere.
 koru-recording = { path = "../koru-recording" }

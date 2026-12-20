@@ -315,7 +315,7 @@ fn a_reply_link_shows_the_card_with_copy_and_open() {
 /// A bare address's card says the address alone.
 #[test]
 fn a_bare_address_card_says_only_the_address() {
-    let surface = surface_with(&every_kind_of_link());
+    let mut surface = surface_with(&every_kind_of_link());
     let (x, y) = point_on(&surface, "https://k.test/bare");
     let link = surface.conversation_link_at(x, y).unwrap();
     assert_eq!(link.url, "https://k.test/bare");
@@ -459,4 +459,278 @@ fn a_bare_address_reads_as_its_page_and_its_card_shows_the_page() {
     let point = point_on(&surface, url);
     show_card(&mut surface, point);
     assert_eq!(surface.link_card.panel_rect(), None);
+}
+
+/// When the OpenGraph preview sits above the link and the URL pill below it,
+/// clicking the link itself between them still opens the link instead of
+/// being swallowed by the combined hover rectangle.
+#[test]
+fn clicking_the_link_between_an_open_og_preview_and_url_bar_opens_it() {
+    use crate::link_preview::{Preview, insert_for_test};
+    let url = "https://preview-above-link.test/post";
+    insert_for_test(
+        url,
+        Preview {
+            title: Some("Post title".into()),
+            description: Some("Enough preview text to need room above the link.".into()),
+            site: "preview-above-link.test".into(),
+            image: Some("https://preview-above-link.test/og.png".into()),
+            icon: None,
+        },
+    );
+    // Push the link down near the bottom of the viewport so the URL pill
+    // sits below it and the taller OG preview flips above it.
+    let markdown = format!(
+        "{}\n\nCheck [the post]({url}) right here.",
+        "Filler paragraph line to push the link near the bottom.\n\n".repeat(12)
+    );
+    let mut surface = surface_with(&markdown);
+    surface.set_viewport(Rect::new(0.0, 0.0, 1000.0, 520.0));
+    let width = surface.conversation_rect().w;
+    surface.rebuild_messages(width);
+    let point = point_on(&surface, url);
+    let union = show_card(&mut surface, point);
+    let panel = surface
+        .link_card
+        .panel_rect()
+        .expect("OG preview panel is drawn");
+    assert!(
+        panel.y + panel.h <= point.1,
+        "OG preview ({panel:?}) should sit above the link ({point:?})"
+    );
+    assert!(
+        union.contains(point.0, point.1),
+        "link sits inside the combined hover rect so moving between panel and pill keeps it open"
+    );
+
+    let before = opened().len();
+    assert!(surface.mouse_down(point.0, point.1));
+    surface.mouse_up();
+    assert_eq!(opened().len(), before + 1);
+    assert_eq!(opened().last().map(String::as_str), Some(url));
+}
+
+/// A placeholder can become a favicon or give its space back to the label.
+#[test]
+fn link_icon_slot_shows_placeholder_only_while_loading_and_collapses_on_failure() {
+    use crate::link_preview::{
+        LEAD, Preview, insert_failed_for_test, insert_for_test, insert_pending_for_test,
+    };
+    let pending_url = "https://icon-lifecycle.test/pending";
+    let no_icon_url = "https://icon-lifecycle.test/no-icon";
+    let failed_url = "https://icon-lifecycle.test/failed";
+    let icon_url = "https://icon-lifecycle.test/favicon.png";
+
+    // 1. Head fetch in flight: written link reserves icon room and shows placeholder.
+    insert_pending_for_test(pending_url);
+    let mut surface = surface_with(&format!("See [Showcase]({pending_url}) and {pending_url}."));
+    let text = &surface.message_layouts[0].blocks[0].text;
+    assert!(
+        text.contains(&format!("{LEAD}Showcase")),
+        "pending link must reserve icon room right away: {text:?}"
+    );
+    assert!(matches!(
+        crate::link_icon_slot(pending_url, &surface.images),
+        crate::IconSlot::Loading
+    ));
+
+    // 2. Head arrived with an icon URL whose download is still pending: stay on placeholder.
+    insert_for_test(
+        pending_url,
+        Preview {
+            title: Some("Showcase".into()),
+            site: "icon-lifecycle.test".into(),
+            icon: Some(icon_url.into()),
+            ..Preview::default()
+        },
+    );
+    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+    surface.images.insert(
+        icon_url.to_owned(),
+        crate::ImageLoad {
+            link_icon: false,
+            pending: Some(result.clone()),
+            ready: None,
+            failed: false,
+        },
+    );
+    surface.maintain_link_previews(Instant::now());
+    let width = surface.conversation_rect().w;
+    surface.rebuild_messages(width);
+    assert!(surface.images[icon_url].link_icon);
+    assert!(matches!(
+        crate::link_icon_slot(pending_url, &surface.images),
+        crate::IconSlot::Loading
+    ));
+
+    // 3. The failed image invalidates layout even though the page title did not change.
+    *result.lock().unwrap() = Some(Err("no image".into()));
+    assert!(surface.maintain_images());
+    assert!(surface.messages_dirty);
+    surface.rebuild_messages(width);
+    let block = &surface.message_layouts[0].blocks[0];
+    assert_eq!(block.text, "See Showcase and Showcase.");
+    assert_eq!(block.links.len(), 2);
+    assert!(block.links.iter().all(|link| link.url == pending_url));
+    point_on(&surface, pending_url);
+    assert!(!surface.maintain_images());
+    assert!(matches!(
+        crate::link_icon_slot(pending_url, &surface.images),
+        crate::IconSlot::Hidden
+    ));
+
+    // 4. A title still replaces the bare URL when there is no icon.
+    insert_for_test(
+        no_icon_url,
+        Preview {
+            title: Some("Plain".into()),
+            site: "icon-lifecycle.test".into(),
+            icon: None,
+            ..Preview::default()
+        },
+    );
+    assert!(matches!(
+        crate::link_icon_slot(no_icon_url, &surface.images),
+        crate::IconSlot::Hidden
+    ));
+    assert_eq!(
+        surface_with(no_icon_url).message_layouts[0].blocks[0].text,
+        "Plain"
+    );
+
+    // 5. A failed page lookup leaves the written label clickable.
+    insert_failed_for_test(failed_url);
+    let failed_surface = surface_with(&format!("See [Broken]({failed_url})."));
+    let failed_text = &failed_surface.message_layouts[0].blocks[0].text;
+    assert_eq!(failed_text, "See Broken.");
+    point_on(&failed_surface, failed_url);
+    assert!(matches!(
+        crate::link_icon_slot(failed_url, &surface.images),
+        crate::IconSlot::Hidden
+    ));
+}
+
+#[test]
+fn a_decoded_icon_replaces_the_placeholder_without_reflow() {
+    use crate::link_preview::{LEAD, Preview, insert_for_test};
+    let url = "https://loaded-icon.test/page";
+    let icon = "https://loaded-icon.test/icon.png";
+    insert_for_test(
+        url,
+        Preview {
+            icon: Some(icon.into()),
+            ..Preview::default()
+        },
+    );
+    let mut surface = surface_with(&format!("[Guide]({url})"));
+    let png = koru_clipboard::png(1, 1, &[255; 4]).unwrap();
+    let result = crate::decode_image(&png);
+    surface.images.insert(
+        icon.into(),
+        crate::ImageLoad {
+            link_icon: true,
+            pending: Some(std::sync::Arc::new(std::sync::Mutex::new(Some(result)))),
+            ready: None,
+            failed: false,
+        },
+    );
+    assert!(surface.maintain_images());
+    assert!(!surface.messages_dirty);
+    assert!(matches!(
+        crate::link_icon_slot(url, &surface.images),
+        crate::IconSlot::Ready(_)
+    ));
+    assert_eq!(
+        surface.message_layouts[0].blocks[0].text,
+        format!("{LEAD}Guide")
+    );
+}
+
+#[test]
+fn table_links_start_at_the_cell_edge_and_keep_their_targets_without_icons() {
+    use crate::link_preview::{LEAD, Preview, insert_failed_for_test, insert_for_test};
+    let failed = "https://table-icons.test/failed";
+    let iconless = "https://table-icons.test/iconless";
+    let titled = "https://table-icons.test/title";
+    insert_failed_for_test(failed);
+    insert_for_test(iconless, Preview::default());
+    insert_for_test(
+        titled,
+        Preview {
+            title: Some("libkrun".into()),
+            icon: Some("https://table-icons.test/favicon.ico".into()),
+            ..Preview::default()
+        },
+    );
+    let surface = surface_with(&format!(
+        "| MicroVM | Best fit |\n| --- | --- |\n| [Firecracker]({failed}) | Cloud |\n| [OpenVMM]({iconless}) | Desktop |\n| {titled} | Embedded |"
+    ));
+    let grid = surface.message_layouts[0].blocks[0].table.as_ref().unwrap();
+    assert!(!grid.reading_text().contains(LEAD));
+    for (index, (name, url)) in [
+        ("Firecracker", failed),
+        ("OpenVMM", iconless),
+        ("libkrun", titled),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(grid.parsed.rows[index][0].text, name);
+        let link = &grid.links[index + 1][0][0];
+        assert_eq!(link.range, 0..name.len());
+        assert_eq!(link.url, url);
+        point_on(&surface, url);
+    }
+}
+
+/// **A local folder's card opens it in a terminal** (Steven, 2026-12-18:
+/// "a shell icon right from the open external"): a path to a folder on
+/// this computer gets a third button right of *open*; pressing it asks the
+/// host for the person's usual shell in that folder. A file's card keeps
+/// its two buttons.
+#[test]
+fn a_local_folder_card_has_a_shell_button_that_opens_a_terminal_there() {
+    let root = std::env::temp_dir().join(format!("koru-link-card-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let (folder, file) = (
+        root.to_string_lossy().into_owned(),
+        file.to_string_lossy().into_owned(),
+    );
+    let mut surface = surface_with(&format!("The folder: `{folder}`\n\nThe notes: `{file}`"));
+
+    let file_point = point_on(&surface, &surface_url(&surface, &file));
+    show_card(&mut surface, file_point);
+    let names = surface
+        .link_card_buttons()
+        .iter()
+        .map(|(_, name)| *name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["Copy link", "Open link"], "a file has no shell");
+    surface.link_card.hide();
+
+    let point = point_on(&surface, &surface_url(&surface, &folder));
+    let card = show_card(&mut surface, point);
+    let buttons = surface.link_card_buttons();
+    let names = buttons.iter().map(|(_, name)| *name).collect::<Vec<_>>();
+    assert_eq!(names, vec!["Copy link", "Open link", "Open in terminal"]);
+    let (open, shell) = (buttons[1].0, buttons[2].0);
+    assert!(shell.x > open.x, "right of open");
+    assert!(card.contains(middle(shell).0, middle(shell).1));
+
+    let (sx, sy) = middle(shell);
+    surface.mouse_move(sx, sy);
+    assert!(surface.mouse_down(sx, sy));
+    surface.mouse_up();
+    assert_eq!(
+        surface.take_open_terminal_request(),
+        Some(crate::OpenTerminal {
+            directory: std::path::PathBuf::from(&folder),
+            program: String::new(),
+        })
+    );
+    assert!(surface.link_card_buttons().is_empty(), "the card goes");
+    assert!(opened().is_empty(), "nothing goes to the browser");
+    let _ = std::fs::remove_dir_all(&root);
 }

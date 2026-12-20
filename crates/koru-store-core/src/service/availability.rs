@@ -328,6 +328,28 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(EnsuredWorkspace::Empty)
     }
 
+    /// [`ensure_live_workspace`](Self::ensure_live_workspace), and whether it
+    /// left the catalog different from how it found it.
+    ///
+    /// An empty Profile is asked about again whenever the catalog is said to
+    /// have changed. Saying so after an answer that changed nothing made the
+    /// asking its own cause: a window on an empty Profile asked every second
+    /// and a half, and every listener read the whole catalog again each time.
+    /// Only `Empty` can be told apart this way. Every other answer may have
+    /// repaired a listing or its routing, and is reported as a change.
+    pub fn ensure_live_workspace_observed(
+        &mut self,
+        owner: ProfileId,
+        name: &str,
+        at: Timestamp,
+    ) -> Result<(EnsuredWorkspace, bool)> {
+        let before = self.catalog.workspaces_including_deleted()?;
+        let outcome = self.ensure_live_workspace(owner, name, at)?;
+        let changed = !matches!(outcome, EnsuredWorkspace::Empty)
+            || before != self.catalog.workspaces_including_deleted()?;
+        Ok((outcome, changed))
+    }
+
     pub(super) fn flush_workspace_manifest(
         &mut self,
         workspace: WorkspaceId,

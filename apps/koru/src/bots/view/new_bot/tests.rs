@@ -932,15 +932,14 @@ fn a_failure_keeps_the_dialog_open_with_the_forms_own_words() {
         BotCommand::RetryBotCreation { request_id },
         "by the same request"
     );
-    // Closing it now keeps the creation: the create tab, not nothing.
-    assert_eq!(fx.key(NamedKey::Escape), Outcome::OpenForm);
-    assert_eq!(fx.dialog.dismiss(), Outcome::OpenForm);
-    let tab = fx.dialog.into_tab();
-    assert!(tab.is_creating());
+    // Closing it now parks the held creation instead of opening a create tab.
+    assert_eq!(fx.key(NamedKey::Escape), Outcome::Park);
+    assert_eq!(fx.dialog.dismiss(), Outcome::Park);
+    assert!(fx.dialog.held());
     assert_eq!(
-        tab.create_form().map(|form| form.request()),
+        fx.dialog.host.create_form().map(|form| form.request()),
         Some(request_id),
-        "the same draft, in the strip"
+        "the same draft stays parked"
     );
 
     // A refusal before anything was made.
@@ -1092,15 +1091,12 @@ fn every_published_control_has_a_name_and_answers_a_click() {
     fx.nothing_sent();
 }
 
-/// Every word the dialog and the empty view say exists in all eight
-/// languages, with the placeholders English has.
+/// Every word the New bot surface says exists in all eight languages, with
+/// the placeholders English has.
 #[test]
 fn every_new_word_is_in_all_eight_languages() {
     let keys = [
         Words::BotsNoneYet,
-        Words::BotsIntroTitle,
-        Words::BotsIntroBody,
-        Words::BotsIntroExamples,
         Words::BotsNewBotClose,
         Words::BotsNewBotNamePlaceholder,
         Words::BotsNewBotPreview,
@@ -1140,10 +1136,6 @@ fn every_new_word_is_in_all_eight_languages() {
         "Runs on this computer while Koru is running."
     );
     assert!(!en(Words::BotsNewBotCloudNote).contains("plus"));
-    assert!(!en(Words::BotsIntroBody).contains("cloud"));
-    for promise in ["weekly", "every ", "when "] {
-        assert!(!en(Words::BotsIntroExamples).contains(promise), "{promise}");
-    }
 }
 
 /// **A new dialog opens on the default face**: row 0 of the table, the gray
@@ -1313,13 +1305,13 @@ fn the_style_field_lists_every_style_and_jumps_to_it() {
     // Every row leads with a face of its style.
     for index in 0..menu.items().len() {
         let face = menu
-            .lead_rect(fx.dialog.viewport, index)
+            .lead_rect((fx.dialog.area.w, fx.dialog.area.h), index)
             .expect("a face slot");
         assert!(face.w > 16.0 && face.w == face.h, "{face:?}");
     }
     // The pointer on Voxel Bot, the last: the grid previews it at once.
     let last = menu.items().len() - 1;
-    let row = menu.item_rect(fx.dialog.viewport, last);
+    let row = menu.item_rect((fx.dialog.area.w, fx.dialog.area.h), last);
     let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
     assert!(fx.dialog.mouse_move(x, y));
     assert_eq!(fx.dialog.shown_set(), PAGES - 1, "previewed while hovered");
@@ -1386,4 +1378,109 @@ fn the_cloud_note_offers_the_waitlist() {
         koru_editor::browser::last_launch().map(|(url, _)| url),
         Some(WAITLIST_URL.to_owned())
     );
+}
+
+/// **Embedded presentation**: centered inside the content area without a
+/// modal scrim, omits Close/Cancel, ignores Escape unless the style dropdown
+/// is open, and maps the style dropdown in area coordinates.
+#[test]
+fn embedded_presentation_centers_in_area_omits_dismiss_controls_and_draws() {
+    let area = Rect::new(280.0, 40.0, 900.0, 760.0);
+    let home = WorkspaceId::new();
+    let (link, _commands, _answers) = BotsLink::test_pair();
+    let host = BotView::creating_with_link(home, link);
+    let mut embedded = NewBotDialog::over_embedded(host, None, area);
+    assert!(!embedded.is_modal());
+
+    let (panel, has_close, has_cancel, has_create, has_name, style_rect) =
+        embedded.with_frame(|frame, panel| {
+            (
+                panel,
+                frame.contains(CLOSE),
+                frame.contains(CANCEL),
+                frame.contains(CREATE),
+                frame.contains(NAME),
+                frame.node(STYLE).expect("style dropdown").rect,
+            )
+        });
+    assert!(!has_close, "embedded surface has no Close button");
+    assert!(!has_cancel, "embedded surface has no Cancel button");
+    assert!(has_create, "Create remains");
+    assert!(has_name, "Name field remains");
+    assert!(panel.x >= area.x && panel.x + panel.w <= area.x + area.w);
+    assert!(panel.y >= area.y && panel.y + panel.h <= area.y + area.h);
+    assert!(
+        ((panel.x - area.x) - ((area.x + area.w) - (panel.x + panel.w))).abs() <= 1.0,
+        "horizontally centered in content area: panel={panel:?} area={area:?}"
+    );
+
+    // Escape does not dismiss the default embedded page.
+    assert_eq!(
+        embedded.key(
+            &WinitKey::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty()
+        ),
+        Outcome::Ignored
+    );
+
+    // Opening the style menu in an offset area positions and hit-tests in area coords.
+    assert_eq!(
+        embedded.mouse_down(
+            style_rect.x + style_rect.w * 0.5,
+            style_rect.y + style_rect.h * 0.5
+        ),
+        Outcome::Changed
+    );
+    assert!(embedded.style_menu.is_some());
+    // Escape closes the open style menu without dismissing the page.
+    assert_eq!(
+        embedded.key(
+            &WinitKey::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty()
+        ),
+        Outcome::Changed
+    );
+    assert!(embedded.style_menu.is_none());
+
+    // Reopen and pick the last style by pointer in window coordinates.
+    assert_eq!(embedded.activate(STYLE), Outcome::Changed);
+    let last = style_pages().len() - 1;
+    let menu = embedded.style_menu.as_ref().expect("style menu open");
+    let local_rect = menu.item_rect((area.w, area.h), last);
+    let wx = area.x + local_rect.x + local_rect.w * 0.5;
+    let wy = area.y + local_rect.y + local_rect.h * 0.5;
+    assert!(embedded.mouse_move(wx, wy));
+    assert_eq!(embedded.shown_set(), PAGES - 1);
+    assert_eq!(embedded.mouse_down(wx, wy), Outcome::Changed);
+    assert!(embedded.style_menu.is_none());
+    assert_eq!(embedded.set(), PAGES - 1);
+
+    // Drawing embedded (with and without style menu open) succeeds and seeds
+    // the cached frame so hover/cursor queries reuse it.
+    let mut scene = vello::Scene::new();
+    crate::input_engine::with(|engine| {
+        embedded.draw(&mut scene, vello::kurbo::Affine::IDENTITY, engine);
+    });
+    assert!(embedded.cached_frame.borrow().is_some());
+    assert_eq!(embedded.activate(STYLE), Outcome::Changed);
+    crate::input_engine::with(|engine| {
+        embedded.draw(&mut scene, vello::kurbo::Affine::IDENTITY, engine);
+    });
+
+    // Accessibility revision changes when name or style set changes, without
+    // requiring a layout pass.
+    let hash_of = |dialog: &NewBotDialog| {
+        let mut rev = koru_workspace_host::accessibility::Revision::new();
+        dialog.revise(&mut rev);
+        rev.finish()
+    };
+    let rev_before = hash_of(&embedded);
+    assert_eq!(hash_of(&embedded), rev_before);
+    embedded.style_menu = None;
+    let rev_closed = hash_of(&embedded);
+    assert_ne!(rev_before, rev_closed);
+    embedded.type_name("Scout");
+    assert_ne!(rev_closed, hash_of(&embedded));
 }

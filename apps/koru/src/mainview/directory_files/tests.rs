@@ -152,30 +152,23 @@ fn disconnected_read_worker_finishes_as_unavailable_not_an_endless_spinner() {
     assert!(view.directory_files.jobs.is_empty());
 }
 
+/// A file on disk opened lately is remembered apart from the native recents
+/// (it is shown in the Launcher's Recent, fed by the window), and clearing
+/// Recent forgets it too.
 #[test]
-fn directory_recents_do_not_enter_native_recent_ids_and_stale_menu_ids_are_inert() {
+fn directory_recents_do_not_enter_native_recent_ids_and_clear_with_recent() {
     let (mut view, _) = container();
     let native_before = view.recents.clone();
     let target = target();
     view.open_directory_file(target.clone());
     assert_eq!(view.recents, native_before);
     assert_eq!(view.directory_files.recents.as_slice().len(), 1);
-    view.snapshot_plus_menu();
-    let items = context_menu::document_plus_items();
-    assert_eq!(items.last(), Some(&context_menu::MenuAction::ClearRecents));
-    let id = items
-        .into_iter()
-        .find_map(|action| match action {
-            context_menu::MenuAction::OpenRecentFile(id) => Some(id),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(context_menu::plus_file(id), Some(target));
+    assert!(
+        view.recent_directory_files().is_empty(),
+        "a file whose folder the registry does not list is not offered"
+    );
     assert!(view.clear_recents());
     assert!(view.directory_files.recents.as_slice().is_empty());
-    view.snapshot_plus_menu();
-    assert_eq!(context_menu::plus_file(id), None);
-    assert!(!context_menu::document_plus_items().contains(&context_menu::MenuAction::ClearRecents));
 }
 
 #[test]

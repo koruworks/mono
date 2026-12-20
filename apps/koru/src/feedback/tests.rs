@@ -157,3 +157,41 @@ fn general_feedback_comes_first_and_is_chosen_by_default() {
     assert_eq!(Kind::all(), [Kind::General, Kind::Idea, Kind::Bug]);
     assert_eq!(Kind::default(), Kind::General);
 }
+
+/// A report started from a failure opens as a bug report with the logs
+/// included and the failure written in it.
+#[test]
+fn a_report_started_from_a_failure_is_a_bug_report_with_logs() {
+    draft::reset();
+
+    draft::prefill_report("Couldn\u{2019}t import \u{201c}a.enex\u{201d}\nthe reason");
+
+    let view = FeedbackView::new();
+    assert_eq!(view.kind(), Kind::Bug);
+    assert_eq!(
+        view.message(),
+        "Couldn\u{2019}t import \u{201c}a.enex\u{201d}\nthe reason"
+    );
+    assert!(draft::load().include_logs);
+    draft::reset();
+}
+
+/// Words somebody was already writing are not replaced by the failure's:
+/// only the logs are ticked.
+#[test]
+fn a_report_started_from_a_failure_keeps_words_already_written() {
+    draft::reset();
+    draft::save(draft::Draft {
+        kind: Kind::Idea,
+        message: "my own idea".into(),
+        ..draft::Draft::default()
+    });
+
+    draft::prefill_report("a failure");
+
+    let kept = draft::load();
+    assert_eq!(kept.kind, Kind::Idea);
+    assert_eq!(kept.message, "my own idea");
+    assert!(kept.include_logs);
+    draft::reset();
+}

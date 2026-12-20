@@ -73,6 +73,8 @@ fn terminal_shortcuts_are_complete_and_do_not_claim_ctrl_tab() {
             // (owner, 2026-09-02: the chord did nothing in the Terminal because
             // no row here claimed it).
             ShortcutId::TerminalToggleExplore,
+            // Explicit kill for a focused terminal or selected session.
+            ShortcutId::TerminateSession,
         ])
     );
     assert!(super::of_layer(Layer::Terminal).all(|entry| {
@@ -231,6 +233,22 @@ fn saving_a_snapshot_is_the_unshifted_s_and_leaves_strikethrough_alone() {
     assert_eq!(local_file.chord, save.chord);
     assert_eq!(save.shares_chord_with, Some(local_file.id));
     assert_eq!(local_file.shares_chord_with, Some(save.id));
+}
+
+/// **Assign to Bot is `PRIMARY_SHIFT`+`A`, leaving `SelectAll` (`PRIMARY`+`A`)
+/// and `PinWindow` (`PRIMARY_ALT`+`A`) untouched.**
+#[test]
+fn assign_to_bot_is_shifted_a_and_leaves_select_all_and_pin_window_alone() {
+    let assign = get(ShortcutId::AssignToBot);
+    let select_all = get(ShortcutId::SelectAll);
+    let pin = get(ShortcutId::PinWindow);
+
+    assert_eq!(assign.layer, Layer::Container);
+    assert_eq!(assign.chord, Chord::new(On::Letter('a'), PRIMARY_SHIFT));
+    assert!(assign.shares_chord_with.is_none());
+
+    assert_ne!(assign.chord, select_all.chord);
+    assert_ne!(assign.chord, pin.chord);
 }
 
 /// **Ticking a box is Enter's shifted primary form, and it leaves the

@@ -632,15 +632,16 @@ fn ctrl_enter_saves_the_role_and_enter_is_a_new_line() {
 }
 
 /// **Save and Skip both send the first message, and it asks about
-/// Routines** (Steven, 2026-12-03: "even if the user presses cancel, send"
-/// a message, "important is the system message to go out and so we can
-/// move on"; then "have the bot ask" about Routines): the role as typed, or
-/// that there is none yet, then which Routines the Bot could set up, with a
-/// daily brief from today's tasks among the examples. Every language.
+/// Routines** (Steven, 2026-12-03, updated 2026-12-06): the role as typed, or
+/// that there is none yet, then asking for ideal hourly, daily, or weekly
+/// routines for the role and its goals — or clarifying questions if the role
+/// or goals aren't clear — with no canned examples. Every language.
 #[test]
 fn save_and_skip_send_a_first_message_that_asks_about_routines() {
     let request = t(Lang::En, Words::BotsSetupRoutinesRequest);
-    assert!(request.contains("daily brief") && request.contains("today"));
+    assert!(request.contains("hourly") && request.contains("daily") && request.contains("weekly"));
+    assert!(request.contains("questions"));
+    assert!(!request.contains("daily brief"));
     assert_eq!(
         ui::first_message(Lang::En, Some("  Keep a digest.  ")),
         format!("Keep a digest.\n\n{request}"),

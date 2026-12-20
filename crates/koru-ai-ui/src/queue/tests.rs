@@ -1167,6 +1167,38 @@ fn a_stopped_client_leaves_no_title_lookup_marked_as_asked() {
     );
 }
 
+#[test]
+fn assistant_linked_documents_request_their_titles_from_the_store() {
+    let (mut surface, mut transcript, commands) =
+        agent_surface("agent-codex", &[("agent-codex", true)]);
+    let linked = koru_ai_core::DocumentId::new();
+    transcript.messages.push(koru_ai_core::Message {
+        id: koru_ai_core::MessageId::new(),
+        chat_id: transcript.chat.id,
+        ordinal: transcript.messages.len() as u32,
+        role: ChatRole::Assistant,
+        state: MessageState::Complete,
+        markdown: format!("Your briefing is ready: [[koru://doc/{linked}]]"),
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: Timestamp::from_millis(2),
+        completed_at: None,
+    });
+    surface.transcript = Some(transcript);
+    surface.request_document_titles();
+    let asked: Vec<Vec<koru_ai_core::DocumentId>> = drain(&commands)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::DocumentTitles(ids) => Some(ids),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [vec![linked]]);
+}
+
 /// **A steer with the stopped client** goes back to the front of its queue,
 /// paused, as a steer whose delivery is uncertain does
 /// (`steer_refused`): it may have reached the reply, so nothing sends it

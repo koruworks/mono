@@ -86,6 +86,9 @@ pub fn icon_slot_x(pill: Rect, icon_only: bool, closable: bool) -> f32 {
 pub enum TabIcon<'a> {
     Emoji(&'a str),
     Glyph(char),
+    /// A glyph in the accent, whether or not its tab is selected: the mark of
+    /// a page where something is started.
+    Accent(char),
     /// An accent **token**, drawn as the rounded square a list wears in the
     /// tasks rail and on the Tasks page's own heading.
     ///
@@ -653,8 +656,8 @@ fn draw_tab(
     let icon_x = icon_slot_x(pill, tab.is_icon_only(), tab.closable);
     let colour = if selected { p.text } else { p.text_dim };
     let label = if text_w > 0.0 && !tab.label.is_empty() {
-        let fitted = engine.elided(tab.label, theme::role::row(), text_w);
-        (!fitted.is_empty()).then(|| engine.simple_layout(&fitted, theme::role::row()))
+        let layout = engine.elided_layout(tab.label, theme::role::row(), text_w);
+        (layout.width() > 0.0).then_some(layout)
     } else {
         None
     };
@@ -695,13 +698,16 @@ fn draw_tab(
         Some(TabIcon::Emoji(icon)) => {
             crate::draw_page_emoji(scene, root, engine, icon, icon_x, pill, label_centre_y)
         }
-        Some(TabIcon::Glyph(glyph)) => draw_icon(
+        Some(icon @ (TabIcon::Glyph(glyph) | TabIcon::Accent(glyph))) => draw_icon(
             scene,
             root,
             engine,
             glyph,
             Rect::new(icon_x, pill.y, crate::PAGE_ICON_SLOT, pill.h),
-            colour,
+            match icon {
+                TabIcon::Accent(_) => p.accent,
+                _ => colour,
+            },
         ),
         Some(TabIcon::Swatch(token)) => {
             // Centred in the same slot a glyph gets, at the size the label's
@@ -785,6 +791,103 @@ fn draw_tab(
     }
 }
 
+/// One visible spinning tab status mark that can be patched onto the retained
+/// frame without re-rasterizing the full window.
+#[derive(Copy, Clone, Debug)]
+pub struct SpinnerSlot {
+    /// Full icon slot passed to `status_mark::draw` (keeps exact center).
+    pub slot: Rect,
+    /// Tight logical bounding box covering the ring and antialiasing bleed.
+    pub patch_rect: Rect,
+    /// Optional pill tint blended over the strip's base color before drawing.
+    pub fill_tint: Option<peniko::Color>,
+    /// The spinning mark to draw.
+    pub mark: crate::status_mark::StatusMark,
+}
+
+/// Collect exact patch slots for every visible spinning tab in `strip`.
+/// Returns `None` if any spinning tab is dragging, sliding, partially clipped
+/// by the scroll lane, or overlaps a rounded pill corner (caller falls back to
+/// a full redraw).
+#[allow(clippy::too_many_arguments)]
+pub fn spinner_slots(
+    strip: Rect,
+    tabs: &[Tab<'_>],
+    widths: &[f32],
+    scroll_x: f32,
+    active: usize,
+    hovered: Option<usize>,
+) -> Option<Vec<SpinnerSlot>> {
+    let rects = layout(strip, widths, scroll_x);
+    let lane = lane(strip);
+    let p = theme::p();
+    let mut out = Vec::new();
+    for t in &rects {
+        let Some(tab) = tabs.get(t.index) else {
+            continue;
+        };
+        let Some(mark @ crate::status_mark::StatusMark::Spinner { phase: Some(_), .. }) =
+            tab.status
+        else {
+            continue;
+        };
+        if tab.dragging || tab.slide != 0.0 || t.pill.w <= 0.0 || t.pill.h <= 0.0 {
+            return None;
+        }
+        let pill = Rect::new(
+            t.pill.x + tab.slide,
+            t.pill.y,
+            (t.pill.w - tab.gap_after).max(0.0),
+            t.pill.h,
+        );
+        let icon_x = icon_slot_x(pill, tab.is_icon_only(), tab.closable);
+        let icon_slot = Rect::new(icon_x, pill.y, crate::PAGE_ICON_SLOT, pill.h);
+        let r = (icon_slot.w.min(icon_slot.h) * 0.5 - 1.0).clamp(2.0, 6.0);
+        let half = r + 2.5;
+        let cx = icon_slot.x + icon_slot.w * 0.5;
+        let cy = icon_slot.y + icon_slot.h * 0.5;
+        let patch_rect = Rect::new(cx - half, cy - half, half * 2.0, half * 2.0);
+        // Completely scrolled outside the visible tab lane: nothing to draw.
+        if patch_rect.x + patch_rect.w <= lane.x || patch_rect.x >= lane.x + lane.w {
+            continue;
+        }
+        // Partially clipped by the lane or touching the pill's 6 px rounded
+        // corners when a pill fill is present: fall back to full draw.
+        let inside_lane = patch_rect.x >= lane.x
+            && patch_rect.x + patch_rect.w <= lane.x + lane.w
+            && patch_rect.y >= lane.y
+            && patch_rect.y + patch_rect.h <= lane.y + lane.h;
+        if !inside_lane {
+            return None;
+        }
+        let selected = t.index == active;
+        let hot = hovered == Some(t.index);
+        let fill_tint = if selected {
+            Some(p.tab_chosen)
+        } else if hot {
+            Some(p.hover_tint)
+        } else {
+            None
+        };
+        if fill_tint.is_some() {
+            let inside_flat_pill = patch_rect.x >= pill.x + 6.0
+                && patch_rect.x + patch_rect.w <= pill.x + pill.w - 6.0
+                && patch_rect.y >= pill.y + 1.0
+                && patch_rect.y + patch_rect.h <= pill.y + pill.h - 1.0;
+            if !inside_flat_pill {
+                return None;
+            }
+        }
+        out.push(SpinnerSlot {
+            slot: icon_slot,
+            patch_rect,
+            fill_tint,
+            mark,
+        });
+    }
+    Some(out)
+}
+
 pub fn draw_icon(
     scene: &mut Scene,
     root: Affine,
@@ -819,11 +922,7 @@ fn draw_icon_weight(
     colour: peniko::Color,
     filled: bool,
 ) {
-    let layout = if filled {
-        engine.icon_layout_filled(glyph, theme::CAPTION_ICON)
-    } else {
-        engine.icon_layout(glyph, theme::CAPTION_ICON)
-    };
+    let layout = engine.icon_layout_cached(glyph, theme::CAPTION_ICON, filled);
     let (w, h) = (layout.width(), layout.height());
     scene::draw_layout(
         scene,

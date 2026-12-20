@@ -1,6 +1,166 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+#[test]
+fn room_transcript_keeps_host_guest_and_permanently_removed_faces_distinct() {
+    let (mut view, _, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let ids = [host, Uuid::new_v4(), Uuid::new_v4()];
+    let mut room = crate::managed_surface::tests::fixture_room(&ids);
+    room.participants[1].active = false; // archived, not deleted
+    room.participants[2].active = false;
+    room.participants[2].deleted = true;
+    for (index, bot) in ids.iter().enumerate() {
+        let mut message = managed::tests::message(index as u64 + 1, Uuid::new_v4());
+        message.sender = bot.to_string();
+        let mut old = room.participants[index].clone();
+        old.deleted = false; // an older history page
+        message.sender_info = Some(old);
+        state.ingest(message);
+    }
+    state.snapshot.room = Some(room);
+    view.rebuild_managed_navigation(248.);
+    let rows = &view.navigation().rows;
+    assert_eq!(rows.len(), 3);
+    for (index, row) in rows.iter().enumerate() {
+        assert!(row.height > 0. && row.action.is_none());
+        assert_eq!(row.targets[0].avatar, Some(index as u8));
+        assert_eq!(row.targets[0].bot.as_uuid(), ids[index]);
+        assert_eq!(row.targets[0].name.contains("removed"), index == 2);
+        assert!(row.targets[0].name.contains(&format!("Specialist {index}")));
+    }
+    view.place_managed_navigation(None, 0.);
+    view.conversation_hit_rect = Rect::new(0., 0., 248., 440.);
+    let accessible = view.attention_card_semantics().unwrap();
+    assert!(
+        accessible
+            .details
+            .contains("Specialist 2 · removed\nSaved reply")
+    );
+    assert!(accessible.controls.is_empty());
+}
+
+#[test]
+fn typed_suggestions_require_a_visible_invitation_and_an_explicit_person_click() {
+    let (mut view, jobs, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let thread = state.thread();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let new = Uuid::new_v4();
+    state.snapshot.room = Some(crate::managed_surface::tests::fixture_room(&[
+        host,
+        Uuid::new_v4(),
+    ]));
+    let mut note = managed::tests::message(1, Uuid::new_v4());
+    note.sender = host.to_string();
+    note.content
+        .references
+        .push(serde_json::json!({"kind":"suggest_participant","bot":new}));
+    state.ingest(note.clone()); // arbitrary prose cannot offer membership
+    view.set_mention_names(&HashMap::from([(new, "Comms".into())]));
+    view.rebuild_managed_navigation(280.);
+    assert!(view.navigation().room_actions.is_empty());
+    note.id = Uuid::new_v4();
+    note.sequence = 2;
+    note.kind = "setup_note".into();
+    note.content.body.clear();
+    view.managed.as_mut().unwrap().ingest(note);
+    view.rebuild_managed_navigation(280.);
+    view.place_managed_navigation(None, 0.);
+    view.conversation_hit_rect = Rect::new(0., 0., 280., 400.);
+    let controls = view.attention_card_semantics().unwrap().controls;
+    assert_eq!(controls.len(), 1);
+    assert!(controls[0].name.contains("Add @Comms"));
+    assert!(jobs.try_recv().is_err());
+    let key = controls[0].key;
+    assert!(view.attention_card_activate(key));
+    assert!(!view.attention_card_activate(key));
+    let Command::Engine {
+        command:
+            wire::Command::AddParticipant {
+                id,
+                thread: called,
+                bot,
+            },
+        ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((called, bot.as_uuid()), (thread, new));
+    view.managed_reply(
+        thread,
+        wire::Response::Changed {
+            request: id,
+            replayed: false,
+        },
+    );
+    assert!(
+        !view.attention_card_activate(key),
+        "already accepted, refresh not here yet"
+    );
+    view.managed.as_mut().unwrap().snapshot.room =
+        Some(crate::managed_surface::tests::fixture_room(&[host, new]));
+    assert!(
+        !view.attention_card_activate(key),
+        "old rendered actions revalidate membership"
+    );
+    view.rebuild_managed_navigation(280.);
+    assert!(view.navigation().room_actions.is_empty());
+    assert!(jobs.try_recv().is_err());
+}
+
+#[test]
+fn keyboard_can_open_a_lone_pause_even_after_back_to_thread() {
+    let (mut view, jobs, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let thread = state.thread();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let mut room = crate::managed_surface::tests::fixture_room(&[host, Uuid::new_v4()]);
+    room.pause_target = Some(Uuid::new_v4());
+    room.hop_count = 4;
+    room.paused_reason = Some("hop_limit".into());
+    state.snapshot.room = Some(room);
+    state.snapshot.conversation.label.purpose = koru_ai_core::bots::BotChatPurpose::Additional;
+    view.rebuild_managed_navigation(320.);
+    view.place_managed_navigation(None, 0.);
+    for _ in 0..2 {
+        assert!(view.focus_managed_navigation(false));
+        assert_eq!(
+            view.managed_navigation_key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            Some(true)
+        );
+        assert!(view.assignment_attention_open());
+        assert!(
+            matches!(jobs.try_recv().unwrap(),Command::RoutineReview{command:koru_ai_wire::bot_routines::Command::Reviews{thread:Some(id),..},..} if id==thread)
+        );
+        assert!(view.dismiss_assignment_attention());
+    }
+}
+
+#[test]
+fn published_artifact_evidence_is_neither_prose_nor_a_handoff() {
+    let (mut view, _, _) = crate::managed_surface::tests::surface();
+    let mut message = crate::managed::tests::message(1, Uuid::new_v4());
+    let id = message.id;
+    let attachment = Uuid::new_v4();
+    message.kind = "setup_note".into();
+    message.content.body.clear();
+    message.content.attachments.push(serde_json::json!({
+        "id": attachment, "file_name": "report.txt", "mime_type": "text/plain", "byte_count": 7
+    }));
+    message.content.references.push(serde_json::json!({
+        "notice": "artifact_published", "turn": Uuid::new_v4(), "artifact": Uuid::new_v4(),
+        "attachment": attachment, "file_name": "report.txt", "kind": "file"
+    }));
+    assert!(!crate::managed::is_visible_message(&message));
+    assert!(super::handoff::card(&message.content.references[0], koru_i18n::Lang::En).is_none());
+    view.managed.as_mut().unwrap().ingest(message);
+    view.rebuild_managed_navigation(420.0);
+    assert!(!view.navigation().rows.iter().any(|r| r.id == id));
+}
+
 /// **A Bot's own words carry no name in its own conversations**: the tab
 /// says whose chat it is (2026-11-23, replacing the single-Bot-main-only
 /// rule). A Bot that joined is still named on each of its messages.
@@ -79,7 +239,12 @@ fn compact_threads_reserve_their_painted_height_and_the_scroll_tail() {
             let scrolled = row.rect(viewport, 48.0);
             assert_eq!(scrolled.y, at.y - 48.0);
             assert!(scrolled.contains(at.x + 1.0, at.y - 48.0 + 1.0));
-            let tree = row.compact_tree(&mut view.engine, &view.bot_faces, width);
+            let tree = row.compact_tree(
+                &mut view.engine,
+                &view.bot_faces,
+                width,
+                &crate::CardLinkPaint::default(),
+            );
             let frame = questions::elements::layout(
                 &tree,
                 Rect::new(0.0, row.top, width, row.height),
@@ -335,6 +500,7 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
         top: 0.0,
         live: false,
         bot: false,
+        thinking: false,
         started_ms: 0,
         header: std::rc::Rc::new(view.engine.simple_layout("Worked for 1m", role::ui())),
         header_text: "Worked for 1m".into(),
@@ -374,7 +540,12 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
         assert_eq!(row.replies[0].preview.message, answer);
         assert_eq!(row.replies[0].blocks[0].text, "Actual answer");
         assert_eq!(row.replies[0].blocks[1].links[0].url, "https://example.com");
-        let tree = row.compact_tree(&mut view.engine, &view.bot_faces, width);
+        let tree = row.compact_tree(
+            &mut view.engine,
+            &view.bot_faces,
+            width,
+            &crate::CardLinkPaint::default(),
+        );
         let frame = questions::elements::layout(
             &tree,
             Rect::new(0.0, row.top, width, row.height),
@@ -431,7 +602,8 @@ fn returned_words_are_grouped_bounded_markdown_below_the_origin_work() {
     // Legitimate usage survives, without empty body padding or action reserve.
     view.message_layouts[0].usage = Some(view.engine.simple_layout("1k tokens", role::hint()));
     assert_eq!(message_content_height(&view.message_layouts[0]), 0.0);
-    assert_eq!(view.message_layouts[0].padding(), 0.0);
+    assert_eq!(view.message_layouts[0].padding_x(), 0.0);
+    assert_eq!(view.message_layouts[0].padding_y(), 0.0);
     assert_eq!(
         message_height(&view.message_layouts[0]),
         role::hint().metrics.line_height + USAGE_GAP
@@ -614,7 +786,8 @@ fn outputs_open_native_document_and_partial_pages_keep_the_complete_view() {
     assert!(!state.ingest(Page {
         items: vec![],
         next: Some(Uuid::new_v4()),
-        after: None
+        after: None,
+        ..Default::default()
     }));
     assert_eq!(state.items.len(), 1);
     surface.rebuild_managed_navigation(420.0);
@@ -918,7 +1091,7 @@ fn a_document_a_bot_made_is_a_tile_that_asks_once_for_its_preview() {
     assert_eq!(
         surface.take_document_preview_requests(),
         vec![crate::DocumentPreviewRequest {
-            workspace: card.workspace.unwrap(),
+            workspace: card.workspace,
             document,
             revision: 3,
         }]
@@ -1299,4 +1472,479 @@ fn cards_older_than_loaded_history_wait_until_their_history_is_loaded() {
             .before,
         Some(old_msg_id)
     );
+}
+
+#[test]
+fn document_artifact_stays_at_creation_point_never_duplicated_or_stuck_at_bottom() {
+    let (mut surface, _, _) = surface();
+    let bot = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .conversation
+        .label
+        .bot_id
+        .as_uuid();
+    let doc = DocumentId::new();
+
+    // Turn 1: user asks, Bot replies and creates `doc`.
+    let mut u1 = crate::managed::tests::message(1, Uuid::new_v4());
+    u1.sender = "person:owner".into();
+    u1.content.body = "Create the FAQ".into();
+    let mut b1 = crate::managed::tests::message(2, Uuid::new_v4());
+    b1.sender = bot.to_string();
+    b1.content.body = "Created the FAQ.".into();
+    let b1_id = MessageId::from_uuid(b1.id);
+
+    // Turn 2: user sends a follow-up, Bot edits the SAME `doc` at seq 4.
+    let mut u2 = crate::managed::tests::message(3, Uuid::new_v4());
+    u2.sender = "person:owner".into();
+    u2.content.body = "Update the FAQ".into();
+    let u2_id = MessageId::from_uuid(u2.id);
+    let mut b2 = crate::managed::tests::message(4, Uuid::new_v4());
+    b2.sender = bot.to_string();
+    b2.content.body = "Updated the FAQ.".into();
+
+    let mut created = output_card(doc, 2);
+    created.message = b1.id;
+    let mut edited = output_card(doc, 4);
+    edited.message = b2.id;
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(u1);
+        state.ingest(b1);
+        state.ingest(u2);
+        state.ingest(b2);
+        // Deliberately pass the newer edit first (matching SQLite `ORDER BY id`).
+        state.navigation.ingest(Page {
+            items: vec![edited.clone(), created.clone()],
+            ..Default::default()
+        });
+    }
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    let rows: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(rows.len(), 1, "document shows once in the chat timeline");
+    let tile_row = rows[0];
+    assert_eq!(tile_row.id, created.id, "kept at the creation card");
+    assert_eq!(tile_row.after, Some(b1_id), "anchored to creating reply");
+    assert_eq!(
+        tile_row.tile.as_ref().unwrap().revision,
+        4,
+        "preview revision still reflects the latest edit"
+    );
+    let b1_top = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(b1_id))
+        .unwrap()
+        .top;
+    let u2_top = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(u2_id))
+        .unwrap()
+        .top;
+    assert!(
+        tile_row.top > b1_top && tile_row.top < u2_top,
+        "artifact sits between creating reply ({b1_top}) and follow-up ({u2_top}), got {}",
+        tile_row.top
+    );
+}
+
+#[test]
+fn mid_turn_document_sits_above_live_work_indicator() {
+    let (mut surface, _, _) = surface();
+    let doc = DocumentId::new();
+
+    let mut u1 = crate::managed::tests::message(10, Uuid::new_v4());
+    u1.sender = "person:owner".into();
+    u1.content.body = "Create five docs".into();
+    let live_reply = MessageId::new();
+
+    let mut created = output_card(doc, 11);
+    created.message = Uuid::new_v4(); // setup_note, not a visible message
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(u1);
+        state.navigation.ingest(Page {
+            items: vec![created.clone()],
+            ..Default::default()
+        });
+    }
+    let mut transcript = surface.managed.as_ref().unwrap().transcript();
+    transcript.messages.push(koru_ai_core::Message {
+        id: live_reply,
+        chat_id: transcript.chat.id,
+        ordinal: 1,
+        role: ChatRole::Assistant,
+        state: MessageState::Pending,
+        markdown: "The FAQ saved, creating the rest.".into(),
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: koru_ai_core::Timestamp::from_millis(11),
+        completed_at: None,
+    });
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(420.0);
+
+    let tile_row = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .find(|r| r.id == created.id)
+        .expect("mid-turn output tile");
+    assert_eq!(tile_row.after, Some(live_reply));
+    let work = surface
+        .work_layouts
+        .iter()
+        .find(|w| w.message == live_reply)
+        .expect("live work status");
+    assert!(
+        tile_row.top < work.top,
+        "created artifact ({}) sits above live status ({})",
+        tile_row.top,
+        work.top
+    );
+}
+
+#[test]
+fn bot_reply_linking_a_document_renders_a_preview_tile_and_clickable_title_link() {
+    let (mut surface, _, _) = surface();
+    let doc = DocumentId::new();
+    let expected_workspace = surface.owned_destination();
+    surface
+        .document_titles
+        .insert(doc, "Launch-Day Briefing".into());
+
+    let reply_id = Uuid::new_v4();
+    let mut reply = crate::managed::tests::message(10, reply_id);
+    reply.content.body =
+        format!("Your briefing is ready: [[koru://doc/{doc}]]\n\nIt fits on one page.");
+    let reply2_id = Uuid::new_v4();
+    let mut reply2 = crate::managed::tests::message(12, reply2_id);
+    reply2.content.body = format!("[[koru://doc/{doc}]]");
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(reply);
+    }
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    // 1. Inline raw token became a clickable titled link.
+    let layout = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(MessageId::from_uuid(reply_id)))
+        .expect("bot reply layout");
+    let first_block = layout.blocks.first().expect("first block");
+    assert!(
+        !first_block.text.contains("[[koru://doc/"),
+        "raw token must not remain visible: {:?}",
+        first_block.text
+    );
+    assert!(
+        first_block.text.contains("Launch-Day Briefing"),
+        "expected resolved title in block text: {:?}",
+        first_block.text
+    );
+    assert_eq!(first_block.links.len(), 1);
+    assert_eq!(first_block.links[0].url, format!("koru://doc/{doc}"));
+
+    // 2. Preview tile is anchored under the message and requests a preview.
+    let tiles: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(tiles[0].after, Some(MessageId::from_uuid(reply_id)));
+    let tile = tiles[0].tile.as_ref().unwrap();
+    assert_eq!(tile.title, "Launch-Day Briefing");
+    assert_eq!(tile.revision, 10);
+    assert_eq!(
+        surface.take_document_preview_requests(),
+        vec![crate::DocumentPreviewRequest {
+            workspace: expected_workspace,
+            document: doc,
+            revision: 10,
+        }]
+    );
+
+    // 3. Clicking the tile opens the document.
+    let index = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .position(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .unwrap();
+    surface.activate_managed_navigation(index);
+    assert!(matches!(
+        surface.take_open_document_request(),
+        Some(koru_link::KoruLink::Document { document: id, .. }) if id == doc.as_uuid()
+    ));
+
+    // 4. A later standalone link-only reply strips the raw link block and
+    // refreshes the single tile's preview revision without duplicating it.
+    surface.managed.as_mut().unwrap().ingest(reply2);
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    let second_layout = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(MessageId::from_uuid(reply2_id)))
+        .expect("second reply layout");
+    assert!(
+        second_layout.blocks.is_empty() && second_layout.folded_empty_answer(),
+        "standalone link-only Bot message collapses so the preview tile stands for it"
+    );
+    let tiles_after: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(tiles_after.len(), 1, "must not duplicate the preview tile");
+    assert_eq!(tiles_after[0].after, Some(MessageId::from_uuid(reply_id)));
+    assert_eq!(tiles_after[0].tile.as_ref().unwrap().revision, 12);
+    assert_eq!(
+        surface.take_document_preview_requests(),
+        vec![crate::DocumentPreviewRequest {
+            workspace: expected_workspace,
+            document: doc,
+            revision: 12,
+        }]
+    );
+}
+
+#[test]
+fn linked_document_does_not_duplicate_existing_output_card_tile() {
+    let (mut surface, _, _) = surface();
+    let doc = DocumentId::new();
+    let reply_id = Uuid::new_v4();
+    let mut reply = crate::managed::tests::message(10, reply_id);
+    reply.content.body = format!("Created [[koru://doc/{doc}]]");
+    let mut created = output_card(doc, 9);
+    created.message = reply_id;
+
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(reply);
+        state.navigation.ingest(Page {
+            items: vec![created.clone()],
+            ..Default::default()
+        });
+    }
+    surface.transcript = Some(surface.managed.as_ref().unwrap().transcript());
+    surface.rebuild_messages(420.0);
+
+    let tiles: Vec<_> = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .filter(|r| r.tile.as_ref().is_some_and(|t| t.document == doc))
+        .collect();
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(tiles[0].id, created.id);
+    assert_eq!(tiles[0].tile.as_ref().unwrap().revision, 10);
+}
+
+#[test]
+fn handoff_card_anchors_above_live_pending_thinking_row() {
+    let (mut surface, _, _) = surface();
+    let user_id = Uuid::new_v4();
+    let mut user_msg = crate::managed::tests::message(10, user_id);
+    user_msg.sender = "person".into();
+    user_msg.kind = "message".into();
+    user_msg.content.body = "Create the routine".into();
+
+    let handoff_id = Uuid::new_v4();
+    let mut handoff_msg = crate::managed::tests::message(11, handoff_id);
+    handoff_msg.sender = "system".into();
+    handoff_msg.kind = "setup_note".into();
+    handoff_msg.content.references = vec![serde_json::json!({
+        "notice": "agent_switched",
+        "from": "Personal",
+        "to": "Koru",
+        "from_kind": "claude-acp",
+        "to_kind": "claude-acp",
+        "path": "handoffs/2026-12-07-personal-to-koru.md",
+        "note": false
+    })];
+
+    let pending_id = MessageId::new();
+    {
+        let state = surface.managed.as_mut().unwrap();
+        state.messages.clear();
+        state.ingest(user_msg);
+        state.ingest(handoff_msg);
+    }
+    let mut transcript = surface.managed.as_ref().unwrap().transcript();
+    transcript.messages.push(koru_ai_core::Message {
+        id: pending_id,
+        chat_id: transcript.chat.id,
+        ordinal: 1,
+        role: ChatRole::Assistant,
+        state: MessageState::Pending,
+        markdown: String::new(),
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: koru_ai_core::Timestamp::from_millis(12),
+        completed_at: None,
+    });
+    surface.transcript = Some(transcript);
+    surface.rebuild_messages(520.0);
+
+    let handoff_row = surface
+        .managed
+        .as_ref()
+        .unwrap()
+        .navigation
+        .rows
+        .iter()
+        .find(|r| r.id == handoff_id)
+        .expect("handoff row is built");
+    let pending_layout = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.role == ChatRole::Assistant && m.state == MessageState::Pending)
+        .expect("live pending thinking row is built");
+
+    assert_eq!(
+        handoff_row.before, pending_layout.id,
+        "handoff card must anchor before the live pending reply"
+    );
+    assert!(
+        handoff_row.top < pending_layout.top,
+        "thinking indicator ({}) must sit below the handoff card ({})",
+        pending_layout.top,
+        handoff_row.top
+    );
+}
+
+/// Web links in Bot exchange/Routine timeline cards get the same link preview
+/// projection and OpenGraph hover card lookup as main-chat replies.
+#[test]
+fn timeline_card_reply_links_project_previews_and_open_og_card() {
+    use koru_ai_core::bots::BotReplyPreview;
+    let url = "https://timeline-card-og.test/showcase";
+    crate::link_preview::insert_for_test(
+        url,
+        crate::link_preview::Preview {
+            title: Some("Showcase Details".into()),
+            description: Some("Public showcase overview".into()),
+            site: "timeline-card-og.test".into(),
+            image: None,
+            icon: None,
+        },
+    );
+
+    let (mut view, _, _) = surface();
+    view.viewport = Rect::new(0.0, 0.0, 720.0, 520.0);
+    view.conversation_hit_rect = Rect::new(0.0, 0.0, 720.0, 420.0);
+    let sender = MessageId::new();
+    let answer = MessageId::new();
+    let mut ask = view.user_card("", Vec::new(), 420.0);
+    ask.id = Some(sender);
+    ask.role = ChatRole::Assistant;
+    ask.state = MessageState::Complete;
+    ask.markdown = "Checking showcase links".into();
+    view.message_layouts = vec![ask];
+
+    let mut card = side();
+    card.dispatches.push(wire::Dispatch {
+        stalled: None,
+        group: Uuid::new_v4(),
+        origin_reply: Some(sender.as_uuid()),
+        message: Uuid::new_v4(),
+        recipient: card.bot.unwrap(),
+        name: "Research".into(),
+        state: "answered".into(),
+        reply: Some(answer.as_uuid()),
+        preview: BotReplyPreview::new(
+            answer,
+            &format!("Read [Curator's invitation]({url}) and {url}"),
+        ),
+    });
+    view.managed.as_mut().unwrap().navigation = State::new(Page {
+        items: vec![card],
+        ..Default::default()
+    });
+    let width = view.conversation_rect().w;
+    view.rebuild_managed_navigation(width);
+    view.position_conversation_items();
+
+    let row = &view.managed.as_ref().unwrap().navigation.rows[0];
+    let block = &row.replies[0].blocks[0];
+    assert!(
+        !block.text.contains(crate::link_preview::LEAD),
+        "a timeline link without an icon must start with its label: {:?}",
+        block.text
+    );
+    assert!(
+        block.text.contains("Showcase Details"),
+        "bare link in timeline card must project OG title: {:?}",
+        block.text
+    );
+
+    let area = view.conversation_hit_rect;
+    let rect = row.rect(area, view.conversation_scroll);
+    let mut found = None;
+    let mut y = rect.y + 4.0;
+    while y < rect.y + rect.h && found.is_none() {
+        let mut x = rect.x + 4.0;
+        while x < rect.x + rect.w {
+            if let Some(link) = view.conversation_link_at(x, y)
+                && link.url == url
+            {
+                found = Some((x, y, link));
+                break;
+            }
+            x += 4.0;
+        }
+        y += 4.0;
+    }
+    let (x, y, link) = found.expect("conversation_link_at must hit link in timeline card");
+    assert_eq!(link.url, url);
+    assert!(view.mouse_move(x, y));
 }

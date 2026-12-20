@@ -34,6 +34,7 @@ use koru_store_wire::search::{MAX_PAGE_SIZE, SearchRequest, SearchResponse};
 
 mod docs_viewer;
 pub mod mini_app_pins;
+pub mod recents;
 mod session_bridge;
 mod session_routes;
 pub mod settings;
@@ -1074,6 +1075,8 @@ pub struct GatewayState {
     store: WorkerHandle,
     ai: Option<AiDomain>,
     bots_engine: std::sync::OnceLock<Arc<bots_engine::Gateway>>,
+    /// What this device opened lately. Empty when `recents.db` did not open.
+    recents: std::sync::OnceLock<Arc<recents::RecentsStore>>,
     /// The embedded events worker — the same worker-beside-the-gateway shape
     /// as the Store. `None` only in hosts that did not open one (older tests);
     /// its routes then answer 503 rather than 404, because the API exists.
@@ -1200,6 +1203,7 @@ impl GatewayState {
             store,
             ai,
             bots_engine: std::sync::OnceLock::new(),
+            recents: std::sync::OnceLock::new(),
             events,
             session_bridge,
             confirmations: workspaces::Ledger::default(),
@@ -1449,6 +1453,9 @@ impl GatewayState {
         if self.sessions_available() {
             capabilities.push(koru_session_api::CAPABILITY.into());
         }
+        if self.bots_engine.get().is_some() {
+            capabilities.push(koru_api_wire::BOTS_METRICS_CAPABILITY.into());
+        }
         if self.artifacts.get().is_some() {
             capabilities.push(koru_artifact_wire::CAPABILITY.into());
         }
@@ -1544,6 +1551,7 @@ pub fn router(state: Arc<GatewayState>) -> Router {
         .merge(settings::router())
         .merge(directory_roots::router())
         .merge(mini_app_pins::router())
+        .merge(recents::router())
         // Also ahead of it, and inside the Store's own `/v1/workspaces` prefix
         // on purpose: this is the operation the Store's removal routes exist
         // underneath, and a caller that finds it beside them is a caller that
@@ -1602,9 +1610,17 @@ fn is_public_documentation(path: &str) -> bool {
     )
 }
 
-async fn status(State(state): State<Arc<GatewayState>>) -> Response {
-    match state.store.store_status() {
-        Ok(_store) => Json(GatewayStatus {
+/// The readiness snapshot and the optional, independently authorized Bots
+/// probe. Keeping them separate allows the route to run against a fake probe.
+#[derive(Clone)]
+struct StatusInput {
+    ready: Option<GatewayStatus>,
+    bots: Option<Arc<bots_engine::Gateway>>,
+}
+
+impl axum::extract::FromRef<Arc<GatewayState>> for StatusInput {
+    fn from_ref(state: &Arc<GatewayState>) -> Self {
+        let ready = state.store.store_status().ok().map(|_| GatewayStatus {
             api_version: koru_api_wire::API_VERSION,
             capabilities: state.public_capabilities(),
             channel: state.channel.clone(),
@@ -1612,14 +1628,32 @@ async fn status(State(state): State<Arc<GatewayState>>) -> Response {
             gateway: DomainReadiness::Ready,
             store: DomainReadiness::Ready,
             ai: state.ai_readiness(),
-        })
-        .into_response(),
-        Err(_) => failure(
+            engine_boot: None,
+            assign_summary_rev: None,
+            metrics_supported: None,
+            metrics_rev: None,
+            metrics_live_rev: None,
+        });
+        Self {
+            ready,
+            bots: state.bots_engine.get().cloned(),
+        }
+    }
+}
+
+async fn status(
+    State(state): State<StatusInput>,
+    Extension(principal): Extension<GatewayPrincipal>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let Some(status) = state.ready else {
+        return failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "server_unavailable",
             "the Store worker is unavailable",
-        ),
-    }
+        );
+    };
+    bots_engine::status(state.bots, &principal, &headers, status).await
 }
 
 async fn shutdown(
@@ -1870,6 +1904,17 @@ async fn federated_search(
             );
         }
     };
+    let recents_profile = match (request.include_recents, request.profile) {
+        (false, _) => None,
+        (true, Some(profile)) => Some(profile),
+        (true, None) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "include_recents needs the profile whose list it is",
+            );
+        }
+    };
     let cursor = match request
         .cursor
         .as_deref()
@@ -1942,7 +1987,17 @@ async fn federated_search(
             Err(_) => SourceResult::TimedOut,
         }
     };
-    let (store_result, ai_result) = tokio::join!(store_future, ai_future);
+    let recents_future = async {
+        match recents_profile {
+            Some(profile) => recents::page(&state, &principal, profile, &request.query).await,
+            None => None,
+        }
+    };
+    let (store_result, ai_result, recents) = tokio::join!(store_future, ai_future, recents_future);
+    let (recents, recents_cleared_at_ms) = match recents {
+        Some((items, cleared_at_ms)) => (Some(items), cleared_at_ms),
+        None => (None, None),
+    };
 
     let mut sources = Vec::with_capacity(2);
     // The reading counts for the query's workspaces (OCR Plan 2.4), carried
@@ -2065,6 +2120,8 @@ async fn federated_search(
         facets,
         recent_queries,
         sources,
+        recents,
+        recents_cleared_at_ms,
     })
     .into_response()
 }
@@ -2266,6 +2323,34 @@ pub fn public_openapi() -> serde_json::Value {
     document["paths"]["/v1/store/status"]["get"]["operationId"] = serde_json::json!("store_status");
     document["paths"]["/v1/status"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] =
         serde_json::to_value(gateway_status).expect("gateway status reference serializes");
+    let parameters = &mut document["paths"]["/v1/status"]["get"]["parameters"];
+    if parameters.is_null() {
+        *parameters = serde_json::json!([]);
+    }
+    parameters.as_array_mut().expect("status parameters").push(serde_json::json!({
+        "name":"X-Koru-Assignment-Status", "in":"header", "required":false,
+        "description":"A bots.manage session may request the engine boot ID and assignment summary revision for visible references.",
+        "schema":{"type":"string","enum":["1"]}
+    }));
+    parameters.as_array_mut().expect("status parameters").extend([
+        serde_json::json!({
+            "name":"X-Koru-Metrics-Status", "in":"header", "required":false,
+            "description":"A bots.manage session may request workspace access validation, engine boot and Metrics revisions in one probe. Requires X-Koru-Metrics-Workspace.",
+            "schema":{"type":"string","enum":["1"]}
+        }),
+        serde_json::json!({
+            "name":"X-Koru-Metrics-Workspace", "in":"header", "required":false,
+            "description":"Current workspace for a visible Metrics tab.",
+            "schema":{"type":"string","format":"uuid"}
+        }),
+    ]);
+    let responses = &mut document["paths"]["/v1/status"]["get"]["responses"];
+    responses["400"] =
+        serde_json::json!({"description":"Metrics probe needs one valid workspace ID."});
+    responses["403"] =
+        serde_json::json!({"description":"Bot management or workspace access denied."});
+    responses["503"] =
+        serde_json::json!({"description":"The Store or requested Metrics probe is unavailable."});
     let store_search = document["paths"]["/v1/search"].clone();
     document["paths"]["/v1/store/search"] = store_search;
     document["paths"]["/v1/store/search"]["post"]["operationId"] =
@@ -2291,6 +2376,7 @@ pub fn public_openapi() -> serde_json::Value {
     settings::extend_openapi(&mut document);
     directory_roots::extend_openapi(&mut document);
     mini_app_pins::extend_openapi(&mut document);
+    recents::extend_openapi(&mut document);
     workspaces::extend_openapi(&mut document);
     let paths = document["paths"]
         .as_object_mut()
@@ -2479,7 +2565,11 @@ pub fn markdown_reference() -> String {
             koru_delegate_api::CAPABILITY,
         ));
     }
-    for route in settings::ROUTES.iter().chain(mini_app_pins::ROUTES) {
+    for route in settings::ROUTES
+        .iter()
+        .chain(mini_app_pins::ROUTES)
+        .chain(recents::ROUTES)
+    {
         output.push_str(&format!(
             "## {} `{}`\n\n{}\n\nReturns: {}\n\nRequires: `{}`.\n\n",
             route.method, route.path, route.summary, route.returns, route.scope
@@ -2566,7 +2656,11 @@ pub fn internal_markdown_reference() -> String {
             route.scope.as_str()
         ));
     }
-    for route in settings::ROUTES.iter().chain(mini_app_pins::ROUTES) {
+    for route in settings::ROUTES
+        .iter()
+        .chain(mini_app_pins::ROUTES)
+        .chain(recents::ROUTES)
+    {
         output.push_str(&format!(
             "- {} `{}` — {} ({})\n",
             route.method, route.path, route.summary, route.scope

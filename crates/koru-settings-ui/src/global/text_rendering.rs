@@ -6,7 +6,7 @@ use koru_settings::{TextAntialiasing, TextRendering};
 
 pub(super) fn rows(b: &mut Builder<'_>, lang: Lang) {
     let current = koru_draw::text_rendering::saved();
-    let defaults = TextRendering::defaults(theme::is_dark());
+    let defaults = koru_draw::text_rendering::defaults_for_active(theme::is_dark());
     b.caption_with_link(
         koru_i18n::t(lang, Key::SettingsTextRendering),
         koru_i18n::t(lang, Key::SettingsRestoreDefaults),

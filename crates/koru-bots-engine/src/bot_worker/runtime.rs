@@ -7,13 +7,13 @@ mod ports;
 use super::*;
 use crate::{
     capacity::Reservation,
-    carrier::{Command, Reply as ControlReply},
+    carrier::{Command, LaunchAccount, LaunchProvenance, Reply as ControlReply},
     configuration::SetupFailure,
     door, sessions,
 };
 use koru_session_runtime::providers::{
     ManagedProvider, ManagedProviderFactory, ManagedProviderRegistry, ManagedProviderRequest,
-    ProviderDiagnostic, ProviderFailure, ProviderStage, builtin_providers,
+    ProviderDiagnostic, ProviderFailure, ProviderStage, builtin_providers_with_accounts,
 };
 use std::{
     collections::BTreeMap,
@@ -79,6 +79,7 @@ impl ManagedProviderFactory for Factory {
 struct Entry {
     reservation: Reservation,
     port: Option<Arc<ports::Port>>,
+    provenance: Option<LaunchProvenance>,
     finished: Option<(Option<SetupFailure>, bool)>,
     failure_recorded: bool,
     retry: Instant,
@@ -104,6 +105,7 @@ fn retire(
         match call(Command::SetupFailed {
             reservation: entry.reservation,
             code,
+            provenance: entry.provenance.clone(),
         })? {
             ControlReply::Done => entry.failure_recorded = true,
             ControlReply::Refused(Error::StaleTurn) if confirmed => entry.failure_recorded = true,
@@ -124,10 +126,34 @@ fn retire(
         call(Command::Retired {
             reservation: entry.reservation,
             turn: entry.port.as_ref().and_then(|port| port.turn()),
+            stats: entry.port.as_ref().and_then(|port| port.final_stats()),
         })?,
         ControlReply::Done | ControlReply::Refused(Error::StaleTurn)
     ))
 }
+/// The first Poll can arrive after a reservation has already been stopped.
+/// Only the absence of any local provider on the thread proves it never ran.
+fn stop_reservation(
+    stop: Reservation,
+    entry: Option<&Entry>,
+    mut cancel: impl FnMut(Uuid),
+    mut call: impl FnMut(Command) -> Result<ControlReply, Error>,
+) -> Result<(), Error> {
+    match entry {
+        Some(entry) if entry.reservation == stop => cancel(stop.key.thread),
+        Some(_) => {}
+        None => {
+            // A failed commit leaves the exact reservation in the next Poll.
+            call(Command::Retired {
+                reservation: stop,
+                turn: None,
+                stats: None,
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn exchange(stream: &mut koru_ipc::Stream, command: &Command) -> Result<ControlReply, Error> {
     koru_ipc::frame::write_frame(stream, VERSION, command).map_err(|_| Error::EngineUnavailable)?;
     let (version, reply) = koru_ipc::frame::read_frame::<_, super::Reply>(stream)
@@ -148,7 +174,13 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         {
             SetupFailure::Unsupported
         }
-        sessions::Failure::Provider(_) | sessions::Failure::ProviderEnded => SetupFailure::Provider,
+        sessions::Failure::Provider(failure)
+            if failure.diagnostic == ProviderDiagnostic::AuthenticationRequired =>
+        {
+            SetupFailure::AuthenticationRequired
+        }
+        sessions::Failure::Provider(_) => SetupFailure::Provider,
+        sessions::Failure::ProviderEnded => SetupFailure::RunEnded,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,
         sessions::Failure::Engine(Error::MemoryInTrash) => SetupFailure::MemoryInTrash,
@@ -190,7 +222,10 @@ pub(super) fn run(
         })
         .unwrap_or_default();
     let factory: Arc<dyn ManagedProviderFactory> = Arc::new(Factory {
-        registry: builtin_providers(paths.clone()),
+        registry: builtin_providers_with_accounts(
+            paths.clone(),
+            koru_agent_accounts::Accounts::in_root(&bootstrap.root),
+        ),
         root: bootstrap.root.clone(),
         bot: bootstrap.bot,
     });
@@ -213,10 +248,15 @@ pub(super) fn run(
             }
             for finished in pool.finished() {
                 if let Some(entry) = entries.get_mut(&finished.thread) {
-                    entry.finished = Some((
-                        finished.result.as_ref().err().map(failure),
-                        finished.retired,
-                    ));
+                    let mapped = finished.result.as_ref().err().map(failure);
+                    if matches!(mapped, Some(SetupFailure::AuthenticationRequired))
+                        && let Some(LaunchAccount::Managed { id }) =
+                            entry.provenance.as_ref().map(|p| &p.account)
+                    {
+                        let _ = koru_agent_accounts::Accounts::in_root(&bootstrap.root)
+                            .mark_needs_sign_in(id);
+                    }
+                    entry.finished = Some((mapped, finished.retired));
                 }
             }
             let now = Instant::now();
@@ -239,22 +279,25 @@ pub(super) fn run(
                     return Err(Error::InvalidRequest);
                 };
                 for stop in stops {
-                    if entries
-                        .get(&stop.key.thread)
-                        .is_some_and(|e| e.reservation == stop)
-                    {
-                        pool.stop(stop.key.thread);
-                    }
+                    stop_reservation(
+                        stop,
+                        entries.get(&stop.key.thread),
+                        |thread| {
+                            pool.stop(thread);
+                        },
+                        |command| exchange(&mut stream, &command),
+                    )?;
                 }
                 for reservation in starts {
                     if entries.contains_key(&reservation.key.thread) {
                         continue;
                     }
-                    let configuration = match exchange(
+                    let (configuration, assigned) = match exchange(
                         &mut stream,
                         &Command::Configuration { reservation },
                     )? {
-                        ControlReply::Configuration(configuration) => configuration,
+                        ControlReply::Configuration(configuration) => (configuration, false),
+                        ControlReply::AssignedConfiguration(configuration) => (configuration, true),
                         ControlReply::Refused(Error::InvalidRequest) => {
                             tracing::warn!(target: "koru::bots", event = "turn.configuration_refused", thread = %reservation.key.thread);
                             entries.insert(
@@ -262,6 +305,7 @@ pub(super) fn run(
                                 Entry {
                                     reservation,
                                     port: None,
+                                    provenance: None,
                                     finished: Some((Some(SetupFailure::Configuration), true)),
                                     failure_recorded: false,
                                     retry: now,
@@ -283,19 +327,34 @@ pub(super) fn run(
                     let bot = bootstrap.bot.hyphenated().to_string();
                     let holder = koru_agent_accounts::Holder::Bot(&bot);
                     let provider = configuration.provider.as_str();
-                    if let Err(error) = accounts.hold(provider, holder) {
+                    let held = accounts.hold(provider, holder).unwrap_or_else(|error| {
                         tracing::warn!(target: "koru::bots", event = "turn.account_unrecorded", %error);
-                    }
+                        None
+                    });
                     let account = match accounts.launch_env_for(provider, Some(holder)) {
                         Ok(account) => account,
                         Err(refusal) => {
                             tracing::warn!(target: "koru::bots", event = "turn.account_refused", thread = %reservation.key.thread, %refusal);
+                            let code = match refusal {
+                                koru_agent_accounts::LaunchRefusal::NeedsSignIn => {
+                                    SetupFailure::AuthenticationRequired
+                                }
+                                koru_agent_accounts::LaunchRefusal::Unavailable => {
+                                    SetupFailure::Provider
+                                }
+                            };
                             entries.insert(
                                 reservation.key.thread,
                                 Entry {
                                     reservation,
                                     port: None,
-                                    finished: Some((Some(SetupFailure::Provider), true)),
+                                    provenance: Some(LaunchProvenance {
+                                        provider: provider.to_owned(),
+                                        account: held.map_or(LaunchAccount::Unknown, |id| {
+                                            LaunchAccount::Managed { id }
+                                        }),
+                                    }),
+                                    finished: Some((Some(code), true)),
                                     failure_recorded: false,
                                     retry: now,
                                 },
@@ -309,18 +368,26 @@ pub(super) fn run(
                     ) {
                         continue;
                     }
+                    let provenance = LaunchProvenance {
+                        provider: provider.to_owned(),
+                        account: account
+                            .as_ref()
+                            .map_or(LaunchAccount::SystemDefault, |env| LaunchAccount::Managed {
+                                id: env.account.clone(),
+                            }),
+                    };
                     let port = Arc::new(
                         ports::Port::new(
                             client.clone(),
                             reservation,
-                            configuration.selection.clone(),
                             workspace.clone(),
                             server.endpoint(),
                             Arc::clone(&registry),
                             pool.journal_database(),
                             paths.clone(),
                         )
-                        .with_instructions(instructions.clone()),
+                        .with_instructions(instructions.clone(), assigned)
+                        .with_provenance(provenance.clone()),
                     );
                     let request = ManagedProviderRequest {
                         provider: configuration.provider,
@@ -367,6 +434,7 @@ pub(super) fn run(
                         Entry {
                             reservation,
                             port: Some(port),
+                            provenance: Some(provenance),
                             finished: started.err().map(|_| (Some(SetupFailure::Provider), true)),
                             failure_recorded: false,
                             retry: now,

@@ -7,7 +7,7 @@ pub(super) fn needs_attention(bot: &RosterBot, main_unread: bool) -> bool {
         || bot
             .summary
             .as_ref()
-            .is_some_and(|s| s.pending_results > 0 || s.open_requests > 0)
+            .is_some_and(|s| s.pending_results > 0 || s.open_requests > 0 || s.failed_starts > 0)
 }
 
 pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
@@ -17,6 +17,9 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
     if summary.open_requests > 0 {
         return ChatStatus::NeedsYou.spoken(lang).unwrap_or_default().into();
     }
+    if summary.failed_starts > 0 {
+        return koru_i18n::t(lang, koru_i18n::Key::BotsExchangeCouldNotStart).into();
+    }
     summary
         .latest
         .as_ref()
@@ -24,10 +27,14 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
         .unwrap_or_default()
 }
 
-/// A Bot's name over its last message, both at the UI's 14 px; the name
-/// Bold (Steven, 2026-12-02: "font should be 14px … sub title as is 14px
-/// too"; then "Use bold … semibold doesn't look good").
-pub(super) fn labels(bot: &RosterBot, selected: bool, lang: koru_i18n::Lang) -> El {
+/// A semibold Bot name above its last message (or amber allowance-paused status),
+/// both at the UI's 14 px.
+pub(super) fn labels(
+    bot: &RosterBot,
+    selected: bool,
+    lang: koru_i18n::Lang,
+    allowance_subline: Option<String>,
+) -> El {
     let mut labels = col("Bot labels").fill().gap(Space::S1).child(
         text(&bot.name)
             .named("Bot name")
@@ -37,18 +44,28 @@ pub(super) fn labels(bot: &RosterBot, selected: bool, lang: koru_i18n::Lang) -> 
             } else {
                 Ink::Secondary
             })
-            .weight(koru_draw::theme::FontWeight::Bold)
+            .weight(koru_draw::theme::FontWeight::SemiBold)
             .truncate(),
     );
-    let preview = caption(bot, lang);
-    if !preview.is_empty() {
+    if let Some(subline) = allowance_subline {
         labels = labels.child(
-            text(preview)
-                .named("Bot last message")
-                .role(roles::UI)
-                .ink(Ink::Hint)
+            text(subline)
+                .named("Bot allowance paused")
+                .role(roles::META)
+                .ink(Ink::Notice)
                 .truncate(),
         );
+    } else {
+        let preview = caption(bot, lang);
+        if !preview.is_empty() {
+            labels = labels.child(
+                text(preview)
+                    .named("Bot last message")
+                    .role(roles::UI)
+                    .ink(Ink::Hint)
+                    .truncate(),
+            );
+        }
     }
     labels
 }

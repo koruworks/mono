@@ -1004,6 +1004,10 @@ pub struct Settings {
     /// The app's own text size the person chose, in px, or `None` while it
     /// follows the default (14). Every chrome text step is set from it.
     pub app_text_size: Option<u8>,
+    /// The Koru logo tone chosen for the light and the dark theme, as
+    /// `0xRRGGBB`, or `None` for the colorful mark.
+    pub logo_color_light: Option<u32>,
+    pub logo_color_dark: Option<u32>,
     /// The window's base color — the frame around the panes — chosen for the
     /// light theme, as `0xRRGGBB`, or `None` while it follows the theme.
     pub base_color_light: Option<u32>,
@@ -1153,6 +1157,11 @@ pub struct Settings {
     pub recents: Vec<DocumentId>,
     /// Independent local file recents, bounded independently of native documents.
     pub directory_recents: RecentFiles,
+    /// The last clear of Recent this window acted on, as the gateway told it;
+    /// `0` is none. Clearing is profile-wide and can happen while the window
+    /// is closed, so it is compared when the window opens. A token: equal or
+    /// not, never earlier or later.
+    pub recents_cleared_at_ms: i64,
     /// Pinned document tabs in this window, in strip order.
     pub pinned_tabs: Vec<PinnedTabRef>,
     /// Which pin is showing, when the active tab is a pin.
@@ -1311,6 +1320,8 @@ pub(crate) struct PreIdentityPreferences {
     pub(crate) heading_weight: u16,
     pub(crate) doc_text_size: Option<u8>,
     pub(crate) app_text_size: Option<u8>,
+    pub(crate) logo_color_light: Option<u32>,
+    pub(crate) logo_color_dark: Option<u32>,
     pub(crate) base_color_light: Option<u32>,
     pub(crate) base_color_dark: Option<u32>,
     pub(crate) accent_color_light: Option<u32>,
@@ -1365,6 +1376,8 @@ impl PreIdentitySettings {
             heading_weight: self.values.heading_weight,
             doc_text_size: self.values.doc_text_size,
             app_text_size: self.values.app_text_size,
+            logo_color_light: self.values.logo_color_light,
+            logo_color_dark: self.values.logo_color_dark,
             base_color_light: self.values.base_color_light,
             base_color_dark: self.values.base_color_dark,
             accent_color_light: self.values.accent_color_light,
@@ -1474,6 +1487,76 @@ pub fn videos_dir() -> Option<std::path::PathBuf> {
         .or_else(|| Some(dirs.home_dir().to_path_buf()))
 }
 
+/// Whether a logical window size is real enough to save or restore.
+///
+/// Windows shrinks minimised/iconic windows to `160×28` (`SM_CXMINIMIZED` ×
+/// `SM_CYMINIMIZED`), and a DPI/resolution change while iconic can leave that
+/// stub on screen with a valid non-sentinel position. Rejecting anything below
+/// `min` keeps `windows.conf` from remembering a collapsed sliver.
+pub(crate) fn usable_window_size(w: f32, h: f32, min: (f32, f32)) -> bool {
+    w.is_finite()
+        && h.is_finite()
+        && (min.0..=20_000.0).contains(&w)
+        && (min.1..=20_000.0).contains(&h)
+}
+
+/// If `current` (logical pixels) collapsed below `min` — such as Windows'
+/// `160×28` minimised stub surviving a monitor or DPI change — return the
+/// healthy logical size to restore: `remembered` when usable, else
+/// `DEFAULT_WINDOW_SIZE` clamped up to `min`. Returns `None` when `current` is
+/// already valid.
+pub(crate) fn recover_window_size(
+    current: (f32, f32),
+    remembered: (f32, f32),
+    min: (f32, f32),
+) -> Option<(f32, f32)> {
+    const TOLERANCE: f32 = 1.0;
+    if current.0.is_finite()
+        && current.1.is_finite()
+        && current.0 + TOLERANCE >= min.0
+        && current.1 + TOLERANCE >= min.1
+    {
+        return None;
+    }
+    if usable_window_size(remembered.0, remembered.1, min) {
+        Some(remembered)
+    } else {
+        Some((
+            DEFAULT_WINDOW_SIZE.0.max(min.0),
+            DEFAULT_WINDOW_SIZE.1.max(min.1),
+        ))
+    }
+}
+
+/// Clamp a logical window size so it is at least `min` and never larger than
+/// `monitor_logical` (e.g. a window remembered on an ultrawide/4K monitor
+/// reopening on a smaller laptop display).
+pub(crate) fn fit_window_size_to_monitor(
+    size: (f32, f32),
+    min: (f32, f32),
+    monitor_logical: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let mut w = if size.0.is_finite() {
+        size.0
+    } else {
+        DEFAULT_WINDOW_SIZE.0
+    };
+    let mut h = if size.1.is_finite() {
+        size.1
+    } else {
+        DEFAULT_WINDOW_SIZE.1
+    };
+    if let Some((mw, mh)) = monitor_logical {
+        if mw.is_finite() && mw > 0.0 {
+            w = w.min(mw);
+        }
+        if mh.is_finite() && mh > 0.0 {
+            h = h.min(mh);
+        }
+    }
+    (w.max(min.0), h.max(min.1))
+}
+
 /// Whether an OS-reported window position can be remembered or restored.
 ///
 /// Windows uses a point around `(-32000, -32000)` while a window is minimised.
@@ -1548,10 +1631,14 @@ impl Default for Settings {
             code_font: FontSetting::FollowDefault,
             // The app font, whatever it is.
             chat_font: FontSetting::FollowDefault,
-            text_rendering: koru_settings::TextRenderingPreferences::default(),
+            text_rendering: koru_settings::TextRenderingPreferences::defaults_for(
+                koru_window::renderer::resolved_text_backend(),
+            ),
             heading_weight: koru_settings::text_rendering::DEFAULT_HEADING_WEIGHT,
             doc_text_size: None,
             app_text_size: None,
+            logo_color_light: None,
+            logo_color_dark: None,
             base_color_light: None,
             base_color_dark: None,
             accent_color_light: None,
@@ -1582,6 +1669,7 @@ impl Default for Settings {
             sessions: Vec::new(),
             recents: Vec::new(),
             directory_recents: RecentFiles::default(),
+            recents_cleared_at_ms: 0,
             pinned_tabs: Vec::new(),
             pinned_tab: None,
             pinned_show_title: false,
@@ -2514,6 +2602,9 @@ impl Settings {
                         .collect();
                 }
                 "directory_recents" => s.directory_recents = RecentFiles::parse(value),
+                "recents_cleared_at_ms" => {
+                    s.recents_cleared_at_ms = value.trim().parse().unwrap_or(0);
+                }
                 // `collapsed.<workspace id>`, one line per workspace. A line
                 // whose key does not parse is dropped rather than folded into
                 // somebody else's set: the ids in it are meaningless anywhere
@@ -2678,10 +2769,13 @@ impl Settings {
     /// whether it moved without reading the file it would otherwise rewrite.
     fn window_row(&self) -> String {
         let (x, y) = self.pos.unwrap_or((0, 0));
+        let (w, h) = if usable_window_size(self.size.0, self.size.1, MIN_WINDOW_SIZE) {
+            self.size
+        } else {
+            DEFAULT_WINDOW_SIZE
+        };
         let mut row = format!(
-            "x={x};y={y};w={:.0};h={:.0};maximized={};pinned={}",
-            self.size.0,
-            self.size.1,
+            "x={x};y={y};w={w:.0};h={h:.0};maximized={};pinned={}",
             u8::from(self.maximized),
             u8::from(self.pinned),
         );
@@ -2801,6 +2895,12 @@ impl Settings {
             "directory_recents={}\n",
             self.directory_recents.to_storage()
         ));
+        if self.recents_cleared_at_ms != 0 {
+            out.push_str(&format!(
+                "recents_cleared_at_ms={}\n",
+                self.recents_cleared_at_ms
+            ));
+        }
         // The two that came *in* from `preferences.conf` (ADR-266). Written
         // only when they hold something, so a fresh session file does not grow
         // two empty keys that mean nothing.
@@ -2913,6 +3013,31 @@ mod directory_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clear this window last heard of is one line, left out until there
+    /// was one; a file without it, or with something unreadable, has none.
+    #[test]
+    fn the_last_clear_of_recent_round_trips() {
+        assert!(
+            !Settings::default()
+                .profile_body()
+                .contains("recents_cleared_at_ms")
+        );
+        let kept = Settings {
+            recents_cleared_at_ms: 1_797_000_000_123,
+            ..Settings::default()
+        };
+        let text = kept.profile_body();
+        assert!(text.contains("recents_cleared_at_ms=1797000000123\n"));
+        assert_eq!(
+            Settings::from_text(&text).recents_cleared_at_ms,
+            1_797_000_000_123
+        );
+        assert_eq!(
+            Settings::from_text("recents_cleared_at_ms=x\n").recents_cleared_at_ms,
+            0
+        );
+    }
 
     /// The Manage tab is `manage`, beside the legacy `workspaces` and
     /// `profiles` words, which keep their own meanings.
@@ -3060,6 +3185,55 @@ mod tests {
             restorable_position(Some((-900, 0)), (940.0, 620.0), 1.0, &[screen]),
             None,
             "at 100% only 40px of width reaches the screen — not a grip"
+        );
+    }
+
+    #[test]
+    fn collapsed_windows_minimized_stub_is_rejected_and_recovered() {
+        // Windows' SM_CXMINIMIZED x SM_CYMINIMIZED stub (160x28) must never be
+        // treated as a valid window size or written to windows.conf.
+        assert!(!usable_window_size(160.0, 28.0, MIN_WINDOW_SIZE));
+        assert!(!usable_window_size(0.0, 0.0, MIN_WINDOW_SIZE));
+        assert!(!usable_window_size(f32::NAN, 700.0, MIN_WINDOW_SIZE));
+        assert!(usable_window_size(
+            MIN_WINDOW_SIZE.0,
+            MIN_WINDOW_SIZE.1,
+            MIN_WINDOW_SIZE
+        ));
+
+        // Healthy sizes are left untouched; collapsed stubs recover to the
+        // remembered size (or DEFAULT_WINDOW_SIZE if remembered is bad too).
+        assert_eq!(
+            recover_window_size((940.0, 620.0), (1100.0, 760.0), MIN_WINDOW_SIZE),
+            None
+        );
+        assert_eq!(
+            recover_window_size((160.0, 28.0), (1100.0, 760.0), MIN_WINDOW_SIZE),
+            Some((1100.0, 760.0))
+        );
+        assert_eq!(
+            recover_window_size((160.0, 28.0), (160.0, 28.0), MIN_WINDOW_SIZE),
+            Some(DEFAULT_WINDOW_SIZE)
+        );
+
+        // Persisting windows.conf clamps a corrupted in-memory size back to default.
+        let mut s = Settings::default();
+        s.size = (160.0, 28.0);
+        let row = s.window_row();
+        assert!(
+            row.contains("w=940;h=620"),
+            "window_row must not write collapsed stub: {row}"
+        );
+
+        // Oversized remembered dimensions clamp to a smaller monitor while
+        // preserving the minimum floor.
+        assert_eq!(
+            fit_window_size_to_monitor((2200.0, 1400.0), MIN_WINDOW_SIZE, Some((1366.0, 768.0))),
+            (1366.0, 768.0)
+        );
+        assert_eq!(
+            fit_window_size_to_monitor((160.0, 28.0), MIN_WINDOW_SIZE, Some((1920.0, 1080.0))),
+            MIN_WINDOW_SIZE
         );
     }
 

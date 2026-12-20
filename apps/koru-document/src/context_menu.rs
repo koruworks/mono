@@ -31,6 +31,8 @@ pub enum Choice {
     SpellingAddWord,
     /// Add this word to the workspace dictionary — valid for collaborators.
     SpellingAddWorkspaceWord,
+    /// Turn spell checking off (shortcut to Settings' spell check toggle).
+    SpellingDisable,
     Open,
     OpenInNewTab,
     OpenInNewWindow,
@@ -58,12 +60,8 @@ pub enum Choice {
     /// Open the document picker in move mode over the selection — the same
     /// picker `@` over marked rows opens, hence the `@` hint on the row.
     MoveToDocument,
-    /// **Hand this work to an agent** (ROADMAP D7): one of the four gestures
-    /// behind the single delegation entry. Beside *Add reminder* because it is
-    /// the same shape of thought — hand this line to something that will act
-    /// on it later — and the view only *asks*: the modal belongs to the
-    /// container.
-    Delegate,
+    /// Ask the container for a Bot assignment on the selected text or clicked row.
+    AssignToBot,
     /// Open the tag chooser over the selection (or the clicked row) — the
     /// same picker `/tag` and `#tag` open.
     Tags,
@@ -131,6 +129,8 @@ pub enum Choice {
     /// view only asks (`koru_editor::SaveDiagramAs`): the dialog, the raster
     /// and the file are the shell's.
     SaveDiagramAs,
+    /// Rename the focused image block through the editor's inline name prompt.
+    RenameImage,
     /// Save what was read out of the picture to a text file — OCR TECHNICAL
     /// §9's debugging entry, **shown only with `KORU_READ_DEBUG=1`**. The view
     /// names the picture's bytes; the fetch, the dialog and the write are the
@@ -201,11 +201,11 @@ impl ChipMenu {
     /// under the pointer where the other three take the row's only value.
     fn edit_label(self) -> &'static str {
         match self {
-            Self::Tag => "Edit tags…",
-            Self::Color => "Edit colour…",
-            Self::Due => "Edit due date…",
-            Self::Priority => "Edit priority…",
-            Self::List => "Edit list…",
+            Self::Tag => "Edit tags",
+            Self::Color => "Edit colour",
+            Self::Due => "Edit due date",
+            Self::Priority => "Edit priority",
+            Self::List => "Edit list",
         }
     }
 
@@ -364,8 +364,8 @@ impl SpellContext<'_> {
         if self.only {
             // Suggestions (or the one placeholder) + Ignore + Ignore in this
             // document + Add to personal dictionary + Add to workspace
-            // dictionary. No divider: the block is the whole menu.
-            self.suggestions.map_or(1, |s| s.len().max(1)) + 4
+            // dictionary + divider + Disable spell check.
+            self.suggestions.map_or(1, |s| s.len().max(1)) + 6
         } else {
             // The full menu carries one drill-in row and its divider; the
             // corrections live a level down (acceptance: the inline block
@@ -419,6 +419,11 @@ fn spelling_rows(spell: &SpellContext<'_>, lang: koru_i18n::Lang) -> Vec<menu::R
     rows.push(
         menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::SpellingAddToWorkspace))
             .with_icon(icons::TAG),
+    );
+    rows.push(menu::Row::Divider);
+    rows.push(
+        menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::SpellingDisable))
+            .with_icon(icons::EYE_SLASH),
     );
     rows
 }
@@ -484,8 +489,7 @@ impl Choice {
     /// Whether this build shows the surface the choice belongs to
     /// (`koru_features`, guide/contributing/FEATURE-FLAGS.md): the task rows with
     /// tasks (Due stays — it still makes a task), the reminder rows with
-    /// reminders, Delegate with Koru AI and the agent views
-    /// (`koru_features::delegate`).
+    /// reminders and assignment with Bots.
     pub fn shown_in_product(self) -> bool {
         match self {
             Self::GoToTask | Self::CompleteTask | Self::RemoveFromTasks | Self::Priority => {
@@ -496,7 +500,7 @@ impl Choice {
             | Self::ReminderPause
             | Self::ReminderResume
             | Self::ReminderDelete => koru_features::reminders(),
-            Self::Delegate => koru_features::delegate(),
+            Self::AssignToBot => koru_features::bots(),
             // A developer's switch rather than a product flag, filtered the
             // same way so the drawn rows and the map agree.
             Self::SaveReading => koru_workspace_host::reading_file::enabled(),
@@ -798,7 +802,7 @@ fn full_rows(
         menu::Row::Divider,
         // `Literal` because `@` is a trigger *character*, not a chord: it is
         // what typing @ over marked rows does, and the registry models chords.
-        menu::Row::item("Move to document…")
+        menu::Row::item("Move to document")
             .with_icon(icons::DOCUMENT)
             .with_shortcut(menu::Chord::Literal("@"))
             .enabled(has_selection),
@@ -817,7 +821,7 @@ fn full_rows(
             row
         }
     };
-    let tags = menu::Row::item("Tags…").with_icon(icons::TAG);
+    let tags = menu::Row::item("Tags").with_icon(icons::TAG);
     let tags = if mixed_attributes {
         note(tags)
     } else {
@@ -852,9 +856,9 @@ fn full_rows(
             .enabled(has_target && task.is_task()),
         complete.enabled(has_target && task.is_task()),
         tags.enabled(attrs),
-        note(menu::Row::item("Color…").with_icon(icons::PALETTE)).enabled(attrs),
-        note(menu::Row::item("Due…").with_icon(icons::DATE)).enabled(attrs),
-        note(menu::Row::item("Priority…").with_icon(icons::FLAG)).enabled(attrs),
+        note(menu::Row::item("Color").with_icon(icons::PALETTE)).enabled(attrs),
+        note(menu::Row::item("Due").with_icon(icons::DATE)).enabled(attrs),
+        note(menu::Row::item("Priority").with_icon(icons::FLAG)).enabled(attrs),
         // **The reminder row closes the attribute group**, above the hairline:
         // it adds something to the row, the way the four pickers above it do.
         menu::Row::item(koru_i18n::t(
@@ -863,17 +867,14 @@ fn full_rows(
         ))
         .with_icon(icons::CLOCK)
         .enabled(has_reminder_target),
-        // **Delegating is the reminder's sibling**: both hand this line to
-        // something that will act on it later, which is why the row sits
-        // beside it rather than up with Cut and Copy. The Agents identity
-        // glyph, the one the slash command and the `+` menu wear, so four
-        // gestures reaching one modal look like each other. No chord —
-        // `Ctrl+Enter` belongs to the modal this row opens, not to the row.
-        // Enabled whenever there is a row under the pointer: a delegation
-        // needs an objective, not a selection, and the selection is only what
-        // it starts with.
-        menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::DelegateMenuRow))
+        menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::AssignToBot))
             .with_icon(icons::ROBOT)
+            .with_shortcut(menu::Chord::Id(koru_keys::ShortcutId::AssignToBot))
+            .with_trailing(menu::Trailing::Note(if lang.is_rtl() {
+                "‹"
+            } else {
+                "›"
+            }))
             .enabled(has_target),
         // **The last row of the row menu, below a hairline, in red** — the
         // design's card, and the only place in this menu something is taken
@@ -962,6 +963,8 @@ fn full_rows(
     if let Some(BlockContext::Picture { .. }) = block {
         rows.extend([
             menu::Row::Divider,
+            menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ScheduleRename))
+                .with_icon(icons::PENCIL),
             menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::ReadingCopyText))
                 .with_icon(icons::COPY),
             menu::Row::item(koru_workspace_host::reading_file::LABEL)
@@ -1089,20 +1092,23 @@ fn full_choice_at(
                     return (index == 0).then_some(Choice::SpellingMenu);
                 }
                 let suggestions = spell.suggestions.map_or(0, <[String]>::len);
-                // The four action rows close the block, whether the rows
-                // above them hold suggestions or a placeholder.
+                // The four word actions, a divider, and *Disable spell check*
+                // close the block, whether the rows above them hold suggestions
+                // or a placeholder.
                 return if index < suggestions {
                     Some(Choice::Spelling(index))
-                } else if index == prefix - 4 {
+                } else if index == prefix - 6 {
                     Some(Choice::SpellingIgnore)
-                } else if index == prefix - 3 {
+                } else if index == prefix - 5 {
                     Some(Choice::SpellingIgnoreDocument)
-                } else if index == prefix - 2 {
+                } else if index == prefix - 4 {
                     Some(Choice::SpellingAddWord)
-                } else if index == prefix - 1 {
+                } else if index == prefix - 3 {
                     Some(Choice::SpellingAddWorkspaceWord)
+                } else if index == prefix - 1 {
+                    Some(Choice::SpellingDisable)
                 } else {
-                    // The placeholder does nothing.
+                    // The placeholder or divider does nothing.
                     None
                 };
             }
@@ -1195,7 +1201,7 @@ fn choice_at_edit(index: usize, has_table: bool, picture: bool) -> Option<Choice
         13 => Some(Choice::Due),
         14 => Some(Choice::Priority),
         15 => Some(Choice::Remind),
-        16 => Some(Choice::Delegate),
+        16 => Some(Choice::AssignToBot),
         18 => Some(Choice::RemoveFromTasks),
         21 if has_table => Some(Choice::Table(koru_editor::table::Edit::ToggleView)),
         22 if has_table => Some(Choice::Table(koru_editor::table::Edit::InsertRowAbove)),
@@ -1215,9 +1221,10 @@ fn choice_at_edit(index: usize, has_table: bool, picture: bool) -> Option<Choice
                 BLOCK_GROUP_START
             };
             match index.checked_sub(start)? {
-                1 if picture => Some(Choice::CopyPictureText),
-                2 if picture => Some(Choice::SaveReading),
-                3 if picture => Some(Choice::ReadAgain),
+                1 if picture => Some(Choice::RenameImage),
+                2 if picture => Some(Choice::CopyPictureText),
+                3 if picture => Some(Choice::SaveReading),
+                4 if picture => Some(Choice::ReadAgain),
                 _ if picture => None,
                 1 => Some(Choice::DiagramEditText),
                 2 => Some(Choice::DiagramOpen),
@@ -1296,11 +1303,10 @@ mod tests {
         }))
     }
 
-    /// **A picture's group sits where the diagram's would be**: *Copy text*,
-    /// *Save reading to file…*, *Read again*; every ordinary index keeps its
-    /// meaning; and with no read words and nothing offered the debug row is
-    /// drawn exactly when `KORU_READ_DEBUG` is on. Without it the group
-    /// goes, rule and all, and the menu is the ordinary one.
+    /// **A picture's group sits where the diagram's would be**: *Rename* first,
+    /// then *Copy text*, *Save reading to file*, *Read again*; every ordinary
+    /// index keeps its meaning; *Rename* is always shown, and the debug row is
+    /// drawn when `KORU_READ_DEBUG` is on.
     #[test]
     fn a_pictures_group_is_the_debug_reading_row() {
         let picture = Some(BlockContext::Picture {
@@ -1319,38 +1325,44 @@ mod tests {
             None,
             koru_i18n::Lang::En,
         );
-        assert_eq!(full.len(), 23);
+        assert_eq!(full.len(), 24);
         assert!(matches!(full[19], menu::Row::Divider));
-        assert_eq!(label_of(&full[20]), Some("Copy text"));
+        assert_eq!(label_of(&full[20]), Some("Rename"));
+        assert_eq!(label_of(&full[21]), Some("Copy text"));
         assert_eq!(
-            label_of(&full[21]),
+            label_of(&full[22]),
             Some(koru_workspace_host::reading_file::LABEL)
         );
-        assert_eq!(label_of(&full[22]), Some("Read again"));
+        assert_eq!(label_of(&full[23]), Some("Read again"));
         assert_eq!(
             super::full_choice_at(20, PillContext::None, None, false, true),
-            Some(Choice::CopyPictureText)
+            Some(Choice::RenameImage)
         );
         assert_eq!(
             super::full_choice_at(21, PillContext::None, None, false, true),
-            Some(Choice::SaveReading)
+            Some(Choice::CopyPictureText)
         );
         assert_eq!(
             super::full_choice_at(22, PillContext::None, None, false, true),
-            Some(Choice::ReadAgain)
+            Some(Choice::SaveReading)
         );
         assert_eq!(
             super::full_choice_at(23, PillContext::None, None, false, true),
+            Some(Choice::ReadAgain)
+        );
+        assert_eq!(
+            super::full_choice_at(24, PillContext::None, None, false, true),
             None,
             "nothing of the diagram's group on a picture"
         );
-        // No read words and nothing offered: the full list without its Copy
-        // text and Read again rows.
-        let full: Vec<menu::Row> = full[..20]
+        // No read words and nothing offered: Rename stays, plus Save reading
+        // when KORU_READ_DEBUG is enabled.
+        let expected_with_debug: Vec<menu::Row> = full[..21]
             .iter()
-            .chain(std::iter::once(&full[21]))
+            .chain(std::iter::once(&full[22]))
             .cloned()
             .collect();
+        let expected_without_debug: Vec<menu::Row> = full[..21].to_vec();
         for index in 0..18 {
             assert_eq!(
                 super::full_choice_at(index, PillContext::None, None, false, true),
@@ -1371,24 +1383,19 @@ mod tests {
             None,
             koru_i18n::Lang::En,
         );
-        let plain = rows(
-            true,
-            true,
-            false,
-            TaskContext::Open,
-            true,
-            None,
-            PillContext::None,
+        assert_eq!(
+            super::choice_at(20, PillContext::None, None, picture),
+            Some(Choice::RenameImage)
         );
         if koru_workspace_host::reading_file::enabled() {
-            assert_eq!(drawn, full);
+            assert_eq!(drawn, expected_with_debug);
             assert_eq!(
-                super::choice_at(20, PillContext::None, None, picture),
+                super::choice_at(21, PillContext::None, None, picture),
                 Some(Choice::SaveReading)
             );
         } else {
-            assert_eq!(drawn, plain, "no rule left behind");
-            assert_eq!(super::choice_at(19, PillContext::None, None, picture), None);
+            assert_eq!(drawn, expected_without_debug);
+            assert_eq!(super::choice_at(21, PillContext::None, None, picture), None);
         }
     }
 
@@ -1421,9 +1428,9 @@ mod tests {
         assert!(matches!(
             offered[last
                 - if koru_workspace_host::reading_file::enabled() {
-                    2
+                    3
                 } else {
-                    1
+                    2
                 }],
             menu::Row::Divider
         ));
@@ -1448,13 +1455,8 @@ mod tests {
         );
         assert_eq!(
             not_offered.len(),
-            offered.len()
-                - if koru_workspace_host::reading_file::enabled() {
-                    1
-                } else {
-                    2
-                },
-            "and its rule goes with it when it was the group's only row"
+            offered.len() - 1,
+            "Rename stays in the picture group when Read again is absent"
         );
         // In every language, the shared words.
         for lang in koru_i18n::Lang::ALL {
@@ -1516,9 +1518,14 @@ mod tests {
             .iter()
             .position(|row| label_of(row) == Some("Copy text"))
             .expect("shown with read words");
+        assert_eq!(
+            label_of(&with[at - 1]),
+            Some("Rename"),
+            "follows Rename in the picture's group"
+        );
         assert!(
-            matches!(with[at - 1], menu::Row::Divider),
-            "first in the picture's group"
+            matches!(with[at - 2], menu::Row::Divider),
+            "Rename leads the picture's group"
         );
         assert_eq!(
             super::choice_at(at, PillContext::None, None, block),
@@ -1532,13 +1539,8 @@ mod tests {
         );
         assert_eq!(
             with.len(),
-            without.len()
-                + if koru_workspace_host::reading_file::enabled() {
-                    1
-                } else {
-                    2
-                },
-            "and its rule comes with it when it is the group's only row"
+            without.len() + 1,
+            "Rename stays in the picture group when Copy text is absent"
         );
 
         let (both, block) = menu_for(true, true, en);
@@ -1613,7 +1615,7 @@ mod tests {
         assert_eq!(label(&drawn[20]), "Edit text");
         assert_eq!(label(&drawn[21]), "Open");
         assert_eq!(label(&drawn[22]), "Copy image");
-        assert_eq!(label(&drawn[23]), "Save as…");
+        assert_eq!(label(&drawn[23]), "Save as");
         assert_eq!(drawn.len(), 24);
         // One Copy row, the menu's own at index 1: the group adds no second.
         assert_eq!(
@@ -1858,7 +1860,7 @@ mod tests {
         // inline, however many there are.
         assert_eq!(with.len(), plain.len() + 2);
         assert!(
-            matches!(&with[0], menu::Row::Item { label, enabled: true, .. } if label.as_ref() == "Spelling…")
+            matches!(&with[0], menu::Row::Item { label, enabled: true, .. } if label.as_ref() == "Spelling")
         );
         assert!(matches!(with[1], menu::Row::Divider));
 
@@ -1899,13 +1901,16 @@ mod tests {
             Some(&spell),
             koru_i18n::Lang::En,
         );
-        // One suggestion + the four word actions, and nothing else.
-        assert_eq!(with.len(), 5);
+        // One suggestion + the four word actions + divider + Disable spell check.
+        assert_eq!(with.len(), 7);
         assert!(matches!(&with[0], menu::Row::Item { label, .. } if label.as_ref() == "the"));
         assert!(
             matches!(&with[4], menu::Row::Item { label, .. } if label.as_ref() == "Add to workspace dictionary")
         );
-        assert!(!with.iter().any(|row| matches!(row, menu::Row::Divider)));
+        assert!(matches!(&with[5], menu::Row::Divider));
+        assert!(
+            matches!(&with[6], menu::Row::Item { label, .. } if label.as_ref() == "Disable spell check")
+        );
         assert_eq!(
             super::choice_at(0, PillContext::None, Some(&spell), None),
             Some(Choice::Spelling(0))
@@ -1917,6 +1922,14 @@ mod tests {
         assert_eq!(
             super::choice_at(4, PillContext::None, Some(&spell), None),
             Some(Choice::SpellingAddWorkspaceWord)
+        );
+        assert_eq!(
+            super::choice_at(5, PillContext::None, Some(&spell), None),
+            None
+        );
+        assert_eq!(
+            super::choice_at(6, PillContext::None, Some(&spell), None),
+            Some(Choice::SpellingDisable)
         );
     }
 
@@ -1969,7 +1982,7 @@ mod tests {
                 Some(&spell),
                 koru_i18n::Lang::En,
             );
-            assert_eq!(with.len(), 5);
+            assert_eq!(with.len(), 7);
             assert!(
                 matches!(&with[0], menu::Row::Item { label: l, enabled: false, .. } if l.as_ref() == label)
             );
@@ -1996,6 +2009,14 @@ mod tests {
                 super::choice_at(4, PillContext::None, Some(&spell), None),
                 Some(Choice::SpellingAddWorkspaceWord)
             );
+            assert_eq!(
+                super::choice_at(5, PillContext::None, Some(&spell), None),
+                None
+            );
+            assert_eq!(
+                super::choice_at(6, PillContext::None, Some(&spell), None),
+                Some(Choice::SpellingDisable)
+            );
         }
     }
 
@@ -2017,7 +2038,7 @@ mod tests {
                 shortcut: Some(menu::Chord::Literal("@")),
                 enabled: true,
                 ..
-            } if label.as_ref() == "Move to document…"
+            } if label.as_ref() == "Move to document"
         ));
         assert_eq!(
             choice_at(7, PillContext::None),
@@ -2056,7 +2077,7 @@ mod tests {
                 shortcut: Some(menu::Chord::Literal("#")),
                 enabled: true,
                 ..
-            } if label.as_ref() == "Tags…"
+            } if label.as_ref() == "Tags"
         ));
         assert!(matches!(
             &with[12],
@@ -2064,7 +2085,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Color…"
+            } if label.as_ref() == "Color"
         ));
         assert!(matches!(
             &with[13],
@@ -2072,7 +2093,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Due…"
+            } if label.as_ref() == "Due"
         ));
         assert!(matches!(
             &with[14],
@@ -2080,7 +2101,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Priority…"
+            } if label.as_ref() == "Priority"
         ));
         assert_eq!(choice_at(11, PillContext::None), Some(Choice::Tags));
         assert_eq!(choice_at(12, PillContext::None), Some(Choice::Color));
@@ -2317,7 +2338,7 @@ mod tests {
                 label,
                 shortcut: None,
                 ..
-            } if label.as_ref() == "Tags…"
+            } if label.as_ref() == "Tags"
         ));
         assert_eq!(choice_at(11, PillContext::None), Some(Choice::Tags));
         assert_eq!(choice_at(14, PillContext::None), Some(Choice::Priority));
@@ -2481,7 +2502,7 @@ mod tests {
     #[test]
     fn ordinary_context_puts_toolbar_above_click_and_menu_below() {
         // **Higher up the page than it used to be**, because the menu grew a
-        // row: *Delegate…* joined the group the reminder closes, and a
+        // row: *Assign to @* joined the group the reminder closes, and a
         // seven-hundred-pixel window no longer has room below a click at 300
         // for the whole of it. What the test is about — toolbar above the
         // click, menu below, both left-aligned — is unchanged.
@@ -2740,7 +2761,7 @@ mod tests {
                 label,
                 enabled: true,
                 ..
-            } if label.as_ref() == "Save as\u{2026}"
+            } if label.as_ref() == "Save as"
         ));
         assert!(matches!(rows[3], menu::Row::Divider));
         assert!(matches!(
@@ -2864,8 +2885,50 @@ mod chip_menu_tests {
         assert!(labels(TaskContext::NotATask).contains(&"Complete".to_owned()));
     }
 
+    #[test]
+    fn the_document_menu_has_one_localized_assignment_action_when_bots_ship() {
+        koru_features::testing::with(koru_features::Features::ALL_ON, || {
+            for lang in koru_i18n::Lang::ALL {
+                let drawn = rows(
+                    true,
+                    true,
+                    false,
+                    TaskContext::Open,
+                    true,
+                    None,
+                    None,
+                    PillContext::None,
+                    None,
+                    lang,
+                );
+                let expected = koru_i18n::t(lang, koru_i18n::Key::AssignToBot);
+                let mut count = 0;
+                for (index, row) in drawn.iter().enumerate() {
+                    if let menu::Row::Item {
+                        label, shortcut, ..
+                    } = row
+                    {
+                        assert_ne!(label.to_string(), "Delegate…");
+                        if label.to_string() == expected {
+                            count += 1;
+                            assert_eq!(
+                                *shortcut,
+                                Some(menu::Chord::Id(koru_keys::ShortcutId::AssignToBot))
+                            );
+                            assert_eq!(
+                                choice_at(index, PillContext::None, None, None),
+                                Some(Choice::AssignToBot)
+                            );
+                        }
+                    }
+                }
+                assert_eq!(count, 1);
+            }
+        });
+    }
+
     /// **The simplified product's row menu** (koru-features all off): the
-    /// task, reminder and delegate rows are gone, no divider leads, trails or
+    /// task, reminder and assignment rows are gone, no divider leads, trails or
     /// doubles, and every row that is left — table group included — still
     /// maps to the choice its label names. This is the index trap the
     /// identity-based [`kept`] exists for.
@@ -2894,12 +2957,7 @@ mod chip_menu_tests {
                         menu::Row::Item { label, .. } => Some(label.to_string()),
                         _ => None,
                     };
-                    for hidden in [
-                        "View in Tasks",
-                        "Complete",
-                        "Priority…",
-                        "Remove from Tasks",
-                    ] {
+                    for hidden in ["View in Tasks", "Complete", "Priority", "Remove from Tasks"] {
                         assert!(
                             !drawn
                                 .iter()
@@ -2924,10 +2982,10 @@ mod chip_menu_tests {
                             "Copy" => Choice::Copy,
                             "Paste" => Choice::Paste,
                             "Paste as plain text" => Choice::PastePlain,
-                            "Move to document…" => Choice::MoveToDocument,
-                            "Tags…" => Choice::Tags,
-                            "Color…" => Choice::Color,
-                            "Due…" => Choice::Due,
+                            "Move to document" => Choice::MoveToDocument,
+                            "Tags" => Choice::Tags,
+                            "Color" => Choice::Color,
+                            "Due" => Choice::Due,
                             "Edit Markdown" => Choice::Table(koru_editor::table::Edit::ToggleView),
                             "Insert row above" => {
                                 Choice::Table(koru_editor::table::Edit::InsertRowAbove)
