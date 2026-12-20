@@ -222,19 +222,19 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
         .navigation()
         .rows
         .iter()
-        .filter(|r| matches!(r.action, Some(Action::RoutineGroup)))
+        .filter(|r| matches!(r.action, Some(Action::TimelineGroup)))
         .collect();
     assert_eq!(
         groups.len(),
         1,
         "two consecutive completed runs fold into one group"
     );
-    let group = groups[0].routine_group.as_ref().unwrap();
-    assert_eq!(group.runs.len(), 2);
-    assert_eq!(group.runs[0].card_id, first.id);
-    assert_eq!(group.runs[1].card_id, second.id);
-    assert!(group.runs[0].detail.contains("Brief 1"));
-    assert!(group.runs[1].detail.contains("Brief 2"));
+    let group = groups[0].timeline_group.as_ref().unwrap();
+    assert_eq!(group.entries.len(), 2);
+    assert_eq!(group.entries[0].card_id, first.id);
+    assert_eq!(group.entries[1].card_id, second.id);
+    assert!(group.entries[0].detail.contains("Brief 1"));
+    assert!(group.entries[1].detail.contains("Brief 2"));
     assert!(groups[0].height > 0.);
     let index = view
         .navigation()
@@ -248,7 +248,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
     assert!(view.activate_managed_navigation(index));
     assert!(
         view.navigation().rows[index]
-            .routine_group
+            .timeline_group
             .as_ref()
             .unwrap()
             .expanded

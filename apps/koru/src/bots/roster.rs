@@ -864,13 +864,20 @@ impl BotsRoster {
         let team = !self.writes_blocked() && self.ask_team();
         let acc_gen = crate::agent_accounts::generation();
         let allow_gen = super::allowance::generation();
-        let allowance_changed = acc_gen != self.allowance.last_accounts_gen
+        let gen_moved = acc_gen != self.allowance.last_accounts_gen
             || allow_gen != self.allowance.last_allowance_gen;
-        if allowance_changed {
+        let allowance_changed = if gen_moved {
             self.allowance.last_accounts_gen = acc_gen;
             self.allowance.last_allowance_gen = allow_gen;
-            *self.cached_frame.borrow_mut() = None;
-        }
+            if !self.bots.is_empty() {
+                *self.cached_frame.borrow_mut() = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         asked || answered || activity || archived || team || room || allowance_changed
     }
 

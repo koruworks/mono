@@ -6524,13 +6524,37 @@ pub enum Key {
     BotsRoutineTimelineShowMore,
     /// Footer action revealing one remaining run in an expanded routine group.
     BotsRoutineTimelineShowOneMore,
+    /// Singular routine run count inside a mixed collapsed timeline group.
+    BotsTimelineOneRoutineRun,
+    /// Collapsed message count in a Bot's main chat: `{}` is the count.
+    BotsTimelineMessages,
+    /// Singular message count inside a mixed collapsed timeline group.
+    BotsTimelineOneMessage,
+    /// Collapsed assigned thread count in a Bot's main chat: `{}` is the count.
+    BotsTimelineAssignedCount,
+    /// Kind label for a message row inside a mixed expanded timeline group.
+    BotsTimelineKindMessage,
+    /// Filter chip showing every entry in a mixed expanded timeline group: `{}` is the count.
+    BotsTimelineFilterAll,
+    /// Filter chip showing message entries in a mixed expanded timeline group: `{}` is the count.
+    BotsTimelineFilterMessages,
+    /// Filter chip showing routine entries in a mixed expanded timeline group: `{}` is the count.
+    BotsTimelineFilterRoutines,
+    /// Filter chip showing assigned entries in a mixed expanded timeline group: `{}` is the count.
+    BotsTimelineFilterAssigned,
+    /// Footer action revealing more messages in an expanded timeline group: `{}` is the count.
+    BotsTimelineShowMoreMessages,
+    /// Footer action revealing one remaining message in an expanded timeline group.
+    BotsTimelineShowOneMoreMessage,
+    /// Footer action revealing more entries in a mixed or assigned expanded timeline group: `{}` is the count.
+    BotsTimelineShowMoreItems,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4850] = [
+    pub const ALL: [Key; 4862] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11381,6 +11405,18 @@ impl Key {
         Key::BotsRoutineTimelineCollapse,
         Key::BotsRoutineTimelineShowMore,
         Key::BotsRoutineTimelineShowOneMore,
+        Key::BotsTimelineOneRoutineRun,
+        Key::BotsTimelineMessages,
+        Key::BotsTimelineOneMessage,
+        Key::BotsTimelineAssignedCount,
+        Key::BotsTimelineKindMessage,
+        Key::BotsTimelineFilterAll,
+        Key::BotsTimelineFilterMessages,
+        Key::BotsTimelineFilterRoutines,
+        Key::BotsTimelineFilterAssigned,
+        Key::BotsTimelineShowMoreMessages,
+        Key::BotsTimelineShowOneMoreMessage,
+        Key::BotsTimelineShowMoreItems,
     ];
 }
 
@@ -29985,4 +30021,16 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::BotsRoutineTimelineCollapse, en: "Collapse", es: "Contraer", pt_br: "Recolher", de: "Einklappen", fr: "Replier", ar: "طي", zh_hans: "收起", ja: "折りたたむ" },
     Row { key: Key::BotsRoutineTimelineShowMore, en: "Show {} more runs", es: "Mostrar {} ejecuciones más", pt_br: "Mostrar mais {} execuções", de: "{} weitere Läufe anzeigen", fr: "Afficher {} exécutions de plus", ar: "عرض {} عمليات تشغيل إضافية", zh_hans: "显示其余 {} 次运行", ja: "さらに {} 件の実行を表示" },
     Row { key: Key::BotsRoutineTimelineShowOneMore, en: "Show 1 more run", es: "Mostrar 1 ejecución más", pt_br: "Mostrar mais 1 execução", de: "1 weiteren Lauf anzeigen", fr: "Afficher 1 exécution de plus", ar: "عرض عملية تشغيل إضافية واحدة", zh_hans: "显示其余 1 次运行", ja: "さらに 1 件の実行を表示" },
+    Row { key: Key::BotsTimelineOneRoutineRun, en: "1 routine run", es: "1 ejecución de rutina", pt_br: "1 execução de rotina", de: "1 Routine-Lauf", fr: "1 exécution de routine", ar: "عملية تشغيل واحدة للمهام الدورية", zh_hans: "1 次例行运行", ja: "1 件のルーティン実行" },
+    Row { key: Key::BotsTimelineMessages, en: "{} messages", es: "{} mensajes", pt_br: "{} mensagens", de: "{} Nachrichten", fr: "{} messages", ar: "{} رسائل", zh_hans: "{} 条消息", ja: "{} 件のメッセージ" },
+    Row { key: Key::BotsTimelineOneMessage, en: "1 message", es: "1 mensaje", pt_br: "1 mensagem", de: "1 Nachricht", fr: "1 message", ar: "رسالة واحدة", zh_hans: "1 条消息", ja: "1 件のメッセージ" },
+    Row { key: Key::BotsTimelineAssignedCount, en: "{} assigned", es: "{} asignados", pt_br: "{} atribuídos", de: "{} zugewiesen", fr: "{} attribués", ar: "{} مسندة", zh_hans: "{} 项分配", ja: "{} 件の割り当て" },
+    Row { key: Key::BotsTimelineKindMessage, en: "Message", es: "Mensaje", pt_br: "Mensagem", de: "Nachricht", fr: "Message", ar: "رسالة", zh_hans: "消息", ja: "メッセージ" },
+    Row { key: Key::BotsTimelineFilterAll, en: "All · {}", es: "Todo · {}", pt_br: "Tudo · {}", de: "Alle · {}", fr: "Tout · {}", ar: "الكل · {}", zh_hans: "全部 · {}", ja: "すべて · {}" },
+    Row { key: Key::BotsTimelineFilterMessages, en: "Messages · {}", es: "Mensajes · {}", pt_br: "Mensagens · {}", de: "Nachrichten · {}", fr: "Messages · {}", ar: "الرسائل · {}", zh_hans: "消息 · {}", ja: "メッセージ · {}" },
+    Row { key: Key::BotsTimelineFilterRoutines, en: "Routines · {}", es: "Rutinas · {}", pt_br: "Rotinas · {}", de: "Routinen · {}", fr: "Routines · {}", ar: "المهام الدورية · {}", zh_hans: "例行任务 · {}", ja: "ルーティン · {}" },
+    Row { key: Key::BotsTimelineFilterAssigned, en: "Assigned · {}", es: "Asignados · {}", pt_br: "Atribuídos · {}", de: "Zugewiesen · {}", fr: "Attribués · {}", ar: "المسندة · {}", zh_hans: "已分配 · {}", ja: "割り当て · {}" },
+    Row { key: Key::BotsTimelineShowMoreMessages, en: "Show {} more messages", es: "Mostrar {} mensajes más", pt_br: "Mostrar mais {} mensagens", de: "{} weitere Nachrichten anzeigen", fr: "Afficher {} messages de plus", ar: "عرض {} رسائل إضافية", zh_hans: "显示其余 {} 条消息", ja: "さらに {} 件のメッセージを表示" },
+    Row { key: Key::BotsTimelineShowOneMoreMessage, en: "Show 1 more message", es: "Mostrar 1 mensaje más", pt_br: "Mostrar mais 1 mensagem", de: "1 weitere Nachricht anzeigen", fr: "Afficher 1 message de plus", ar: "عرض رسالة إضافية واحدة", zh_hans: "显示其余 1 条消息", ja: "さらに 1 件のメッセージを表示" },
+    Row { key: Key::BotsTimelineShowMoreItems, en: "Show {} more", es: "Mostrar {} más", pt_br: "Mostrar mais {}", de: "{} weitere anzeigen", fr: "Afficher {} de plus", ar: "عرض {} إضافية", zh_hans: "显示其余 {} 项", ja: "さらに {} 件を表示" },
 ];

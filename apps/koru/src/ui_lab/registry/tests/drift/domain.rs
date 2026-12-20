@@ -1707,6 +1707,12 @@ pub(super) const CRATES: &[Crate] = &[
                 ]),
             ),
             (
+                "allowance_banner",
+                Module::Excluded(
+                    "Bots branch: composer-docked out-of-allowance banner for account switching and missed-routine reruns; UI Lab record pending",
+                ),
+            ),
+            (
                 "approval_modes",
                 Module::Records(&["C-AI-CHAT-SURFACE", "H-AI-AGENT-PROVIDERS"]),
             ),
