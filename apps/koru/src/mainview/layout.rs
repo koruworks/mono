@@ -1553,7 +1553,7 @@ impl MainView {
                 // (see the icon chain in `draw`), so its width has to agree.
                 let has_icon =
                     t.strip_shows_icon() || t.document.is_some_and(|d| note_documents.contains(&d));
-                (pinned, has_icon, t.show_title, t.label.clone())
+                (pinned, has_icon, t.show_title, t.strip_label().to_owned())
             })
             .collect();
         let widths: Vec<f32> = tab_data

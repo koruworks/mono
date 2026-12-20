@@ -4313,8 +4313,19 @@ it, **Change folder** to point it at another folder, or to rename or remove it.
 A project whose folder is a Git repository also offers **New worktree**: give
 it a name (it is the branch's name too), see where it will be made and use
 **Change folder** to put it elsewhere, then choose the agent and where it
-starts. Drag a
+starts. Press **Create worktree** and the form becomes the list of what Koru is
+doing: checking the name, fetching the base branch when it comes from a
+remote, checking out the files (with a count, since a large repository takes a
+while), and saving the worktree. The tab is named after the worktree while it
+is made. If a step fails it stops there with Git's own message under it;
+**Retry** tries the same worktree again and **Back to form** returns to the
+form as you filled it in. Drag a
 session onto a project to move it.
+
+**A tab that works in a project says which.** An agent or a terminal started in
+a worktree is titled with it, as in *evernote / Claude*, and one in the
+project's own folder with the project's name, so two worktrees running the same
+agent can be told apart. Hover the tab for the folder.
 Right-click a session for **Open in new tab**, **Move to new window**, **Move
 to project**, or **Terminate**.
 

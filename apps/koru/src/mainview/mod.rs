@@ -4566,7 +4566,7 @@ impl MainView {
                     quick_switch::Entry {
                         tab: tab.id,
                         group: path.clone(),
-                        label: tab.label.clone(),
+                        label: tab.strip_label().to_owned(),
                         glyph: tab.view.icon().unwrap_or(koru_draw::icons::DOCUMENT),
                         emoji: tab.icon.clone(),
                         face: tab.view.face().map(|(face, name)| (face, name.to_owned())),
@@ -15095,6 +15095,13 @@ impl View for MainView {
         if self.help_releases_rx.is_some() {
             return true;
         }
+        // **A worktree is being created.** Its page has a moving bar and a
+        // clock, and its answers come back on the code worker's thread. It
+        // stops when the creation answers, which the client's own timeout
+        // bounds.
+        if self.code.create_in_flight() {
+            return true;
+        }
         self.tooltip.animating(Instant::now())
             || self.reminder_shell.animating()
             || self.sidebar.animating()
@@ -22045,6 +22052,7 @@ impl MainView {
     /// and its **slot's** `Alt+digit`, from the registry
     /// (`ExploreView::rail_shortcut`). Keys past the caption's and well
     /// short of the history rows' 100+.
+    #[cfg(test)]
     fn navigator_mode_tooltip(&self, x: f32, y: f32) -> Option<TooltipContent> {
         if self.carrying() || self.sidebar.animating() {
             return None;

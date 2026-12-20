@@ -95,6 +95,7 @@ pub(crate) struct ImportReportSummary {
     pub already_known: usize,
 }
 
+#[cfg(test)]
 pub(crate) fn document(
     workspace: koru_store_core::ids::WorkspaceId,
     parent: koru_store_core::ids::DocumentId,

@@ -115,13 +115,20 @@ pub const MIN_PROTOCOL_VERSION: u32 = 1;
 /// expected active turn; unlike ordinary input it never starts a new turn.
 /// v26 adds initial-only managed input with retained, lease-independent replay.
 /// v27 adds the Koru Code worktree verbs behind the `code` capability.
-/// v28 adds `RawCommand::PasteAttachment` so a raw terminal paste can deliver
+/// v28 adds `create_worktree_progress` and its `worktree_create_progress`
+/// answer to that family: how far a running `create_worktree` has got, read
+/// on a second connection while the creation is still unanswered. New tags,
+/// so the version; a client asks only a v28 host, and against an older one
+/// the creation simply shows no steps.
+/// v29 adds `RawCommand::PasteAttachment` so a raw terminal paste can deliver
 /// an ingested clipboard image's rooted path into the PTY without exposing
 /// storage paths on the wire, alongside the defaulted `SessionSummary.raw_working`
 /// field that separates active raw-PTY work from unread background attention.
-pub const MAX_PROTOCOL_VERSION: u32 = 28;
+pub const MAX_PROTOCOL_VERSION: u32 = 29;
 /// The first version that carries `RawCommand::PasteAttachment`.
-pub const PASTE_ATTACHMENT_PROTOCOL_VERSION: u32 = 28;
+pub const PASTE_ATTACHMENT_PROTOCOL_VERSION: u32 = 29;
+/// The first version that answers `create_worktree_progress`.
+pub const CODE_CREATE_PROGRESS_PROTOCOL_VERSION: u32 = 28;
 /// The first version that carries the Koru Code worktree verbs behind the
 /// `code` capability (TECHNICAL.final §8).
 pub const CODE_PROTOCOL_VERSION: u32 = 27;
