@@ -489,9 +489,13 @@ async fn refused_uploads_leave_the_carrier_free_for_the_next_upload() {
     let unit = Unit::Identity {
         profile_id: scope.profile,
     };
-    for (round, refusal) in [Some(Reason::AccountQuota), Some(Reason::DocumentCount), None]
-        .into_iter()
-        .enumerate()
+    for (round, refusal) in [
+        Some(Reason::AccountQuota),
+        Some(Reason::DocumentCount),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let doc = loro::LoroDoc::new();
         doc.get_text("fixture")
@@ -541,7 +545,9 @@ async fn refused_uploads_leave_the_carrier_free_for_the_next_upload() {
                             assert_eq!(received, reason);
                             break;
                         }
-                        Event::Uploaded { .. } => panic!("round {round}: a refusal was acknowledged"),
+                        Event::Uploaded { .. } => {
+                            panic!("round {round}: a refusal was acknowledged")
+                        }
                         _ => {}
                     }
                 }
