@@ -55,6 +55,14 @@ impl MainView {
             let mut close = Vec::new();
             for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
                 let id = tab.id;
+                // A page over the folder, or over one inside it, holds
+                // nothing that could be lost: it closes with the folder.
+                if matches!(&tab.view, TabView::Library(page)
+                    if page.disk.as_ref().is_some_and(|folder| folder.root == root))
+                {
+                    close.push(index);
+                    continue;
+                }
                 let Some(file) = tab
                     .notepad_view_mut()
                     .filter(|file| file.target().root == root)

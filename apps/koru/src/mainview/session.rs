@@ -710,7 +710,7 @@ impl MainView {
     /// mapping the flat `tabs` line, every pane group's main tabs and every
     /// pin are written from — it was written out twice, and a pin had a
     /// third, shorter vocabulary that could say only *document* or *chat*.
-    fn saved_tab_ref(&self, t: &Tab) -> Option<TabRef> {
+    pub(super) fn saved_tab_ref(&self, t: &Tab) -> Option<TabRef> {
         if t.notepad_view().is_some_and(|file| {
             !file.can_restore_target() || self.directory_root_was_removed(file.target().root)
         }) {
@@ -812,6 +812,22 @@ impl MainView {
             // read again from the manifest when it comes back.
             // Home is not kept yet: it is where an empty window lands, and
             // one with no tab lands there again.
+            // **An external folder's page is saved as the line a file in it
+            // is** (the user, 2026-12-20): the attached folder and the path
+            // inside it. Restored, the path turns out to name a folder and
+            // the tab becomes its page (`become_disk_folder`). The attached
+            // folder's own page has no path to write and is not saved.
+            TabView::Library(l) if l.disk.is_some() => {
+                let folder = l.disk.as_ref()?;
+                koru_workspace_host::directory_roots::session::FileTabRef::new(
+                    folder.root,
+                    folder.relative.clone(),
+                )?;
+                TabRef::DirectoryFile {
+                    root: folder.root,
+                    relative_path: folder.relative.clone(),
+                }
+            }
             TabView::Library(l) => TabRef::document(t.document.or(l.folder)?, t.home_workspace()),
             // **What the tab is over, by preference.** `Tab.document`
             // is the manifest's id and survives the round trip; the

@@ -386,6 +386,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/directory_roots/generation.rs"),
     ),
     (
+        "apps/koru/src/mainview/directory_roots/pages.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/directory_roots/pages.rs"),
+    ),
+    (
         "apps/koru/src/mainview/dock.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/dock.rs"),
     ),
@@ -2253,6 +2257,12 @@ pub(super) const ROOTS: &[Root] = &[
                 "generation",
                 Module::Excluded(
                     "data: compares directory query generations before adopting worker replies",
+                ),
+            ),
+            (
+                "pages",
+                Module::Excluded(
+                    "orchestration: feeds an external folder's C-LIBRARY-PAGE from its listing and answers its cards' requests; paints nothing",
                 ),
             ),
         ],

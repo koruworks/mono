@@ -22,8 +22,13 @@ use koru_workspace_host::{PaneRequest, View};
 
 use super::MainView;
 
+mod disk_previews;
 mod previews;
+pub(super) use disk_previews::DiskPreviews;
 pub(super) use previews::LibraryPreviews;
+
+/// The largest picture on disk a card reads for its thumbnail.
+pub(super) const MAX_PICTURE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Document links' hover cards: the pages they asked for, and each one's
 /// first screen as drawn, with the preview revision it was drawn from.
@@ -99,7 +104,11 @@ impl MainView {
     pub(super) fn maintain_library_previews(&mut self) -> bool {
         let mut changed = self.library_previews.poll();
         let front = match &self.tabs().active_tab().view {
-            TabView::Library(page) => Some((page.folder, page.in_view().to_vec())),
+            // An external folder's page is fed by `maintain_disk_previews`;
+            // it is not Home coming to the front.
+            TabView::Library(page) if page.disk.is_none() => {
+                Some((page.folder, page.in_view().to_vec()))
+            }
             _ => None,
         };
         if front.as_ref().map(|(folder, _)| *folder) != self.library_front {
@@ -112,7 +121,9 @@ impl MainView {
         let previews = &self.library_previews;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
-                if let TabView::Library(page) = &mut tab.view {
+                if let TabView::Library(page) = &mut tab.view
+                    && page.disk.is_none()
+                {
                     changed |= page.set_previews(|id| previews.get(id));
                 }
             }
@@ -310,9 +321,7 @@ impl MainView {
             group
                 .tabs()
                 .iter()
-                .position(
-                    |tab| matches!(&tab.view, TabView::Library(page) if page.folder.is_none()),
-                )
+                .position(|tab| matches!(&tab.view, TabView::Library(page) if page.is_home()))
                 .map(|index| (path, index))
         });
         if let Some((path, index)) = found {
@@ -328,7 +337,7 @@ impl MainView {
         true
     }
 
-    fn library_root_label(&self) -> String {
+    pub(super) fn library_root_label(&self) -> String {
         self.explore
             .current_workspace_name()
             .unwrap_or_default()
@@ -377,6 +386,7 @@ impl MainView {
                     title: e.title.clone(),
                     kind: shown_in_a_folder(&e.kind)?,
                     mime: e.mime.clone(),
+                    disk: None,
                 })
             })
             .collect();
@@ -391,7 +401,11 @@ impl MainView {
         let mut folders = Vec::new();
         for (_, group) in self.panes.iter_groups() {
             for tab in group.tabs().iter() {
-                if let TabView::Library(page) = &tab.view {
+                // An external folder's page is fed from its listing
+                // (`refresh_disk_pages`), never from the manifest.
+                if let TabView::Library(page) = &tab.view
+                    && page.disk.is_none()
+                {
                     folders.push(page.folder);
                 }
             }
@@ -408,6 +422,7 @@ impl MainView {
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
                 if let TabView::Library(page) = &mut tab.view
+                    && page.disk.is_none()
                     && let Some((title, path, items)) = contents.get(&page.folder).cloned()
                 {
                     changed |= page.set_contents(root.clone(), title, path, items);
@@ -472,11 +487,25 @@ impl MainView {
     /// row would: a page, a canvas or a folder opens in a tab, a file in its
     /// app. Drained with the Trash's and the canvas's asks.
     pub(super) fn drain_library_request(&mut self, ws: &WorkspaceDoc) -> bool {
-        let request = match &mut self.tabs_mut().active_mut().view {
-            TabView::Library(page) => page.take_request(),
-            _ => None,
+        let (request, disk) = match &mut self.tabs_mut().active_mut().view {
+            TabView::Library(page) => (page.take_request(), page.disk.clone()),
+            _ => (None, None),
         };
         match request {
+            // An external folder's cards and path, answered as its rows in
+            // the tree are.
+            Some(Request::Open(Item {
+                disk: Some(item), ..
+            })) => self.open_disk_item(item),
+            Some(Request::Menu(Item {
+                disk: Some(item), ..
+            })) => {
+                self.open_directory_entry_menu(item.target, self.pointer);
+                self.menu.is_some()
+            }
+            Some(Request::OpenFolder(folder)) if disk.is_some() => {
+                self.open_disk_crumb(disk.as_ref().expect("checked"), folder)
+            }
             Some(Request::Open(item)) if item.kind == KIND_FILE => {
                 self.ask_pane(PaneRequest::OpenFile(item.id))
             }

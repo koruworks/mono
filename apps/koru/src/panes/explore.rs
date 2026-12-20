@@ -6530,7 +6530,13 @@ impl ExploreView {
                 )
             } else if entry.kind == koru_api_client::directory_roots::DirectoryEntryKind::Directory
             {
-                super::directory_tree::action_for(&entry)
+                // **The chevron opens and shuts the folder; the row shows
+                // its page** and opens it, as a Koru folder's row does.
+                if entry.available && parts.caret.contains(x, y) {
+                    Some(super::directory_tree::Action::Toggle(entry.target.clone()))
+                } else {
+                    super::directory_tree::action_for(&entry)
+                }
             } else {
                 // **A text file opens in the tab in front on a click**, as a
                 // page does; anything else is only chosen, and its

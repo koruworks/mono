@@ -643,6 +643,9 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             painter("koru::library_page::LibraryPage"),
             support("koru::library_page::Item"),
+            support("koru::library_page::DiskItem"),
+            support("koru::library_page::DiskPreview"),
+            support("koru::library_page::DiskWant"),
             support("koru::library_page::Request"),
         ],
     ),

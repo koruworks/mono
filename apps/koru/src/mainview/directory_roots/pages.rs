@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! **An external folder behind the Library's grid** (Library PLAN.final rung
+//! 6; the user, 2026-12-20: "External folders should also have previews").
+//!
+//! A folder on disk opens as the page a Koru folder opens as
+//! ([`LibraryPage`]): its files and folders as cards, fed from the folder's
+//! listing the way a Koru folder's page is fed from the manifest. This file
+//! is the window's half — which listing a page waits on, what its cards are,
+//! what a press on one means, and where Back finds the page again.
+//!
+//! Nothing here reads the disk. A listing is asked of the gateway on the
+//! directory worker, as the tree's are; a card's preview is read on the
+//! previews worker ([`super::super::library::DiskPreviews`]).
+
+use super::*;
+use crate::library_page::{DiskItem, DiskPreview, Item, LibraryPage};
+use koru_api_client::directory_roots::MAX_TEXT_BYTES;
+use koru_core::DocumentId;
+use koru_core::explore::{KIND_FILE, KIND_FOLDER};
+
+/// **A disk entry's presentation identity as a card**: its row's in the tree
+/// ([`ExploreView::external_node`](crate::panes::explore::ExploreView)),
+/// so a card and its row are one thing to the keyboard and to a reader.
+/// Never a document, and never stored.
+pub(in crate::mainview) fn disk_item_id(target: &DirectoryTarget) -> DocumentId {
+    DocumentId::from_uuid(crate::panes::explore::ExploreView::external_node(target).as_uuid())
+}
+
+/// Whether a file named `name` is a picture a card shows as a thumbnail.
+fn is_picture(name: &str) -> bool {
+    const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+    extension_in(name, PICTURES)
+}
+
+/// Whether a text file named `name` is read as Markdown.
+fn is_markdown(name: &str) -> bool {
+    extension_in(name, &["md", "markdown", "mdown", "mkd"])
+}
+
+fn extension_in(name: &str, extensions: &[&str]) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extensions
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+/// What a disk folder's page is fed: its name, the folders above it, and —
+/// once its listing is known — what it holds.
+struct Feed {
+    title: String,
+    path: Vec<(DocumentId, String)>,
+    items: Option<Vec<Item>>,
+    /// Nothing more is coming: the listing arrived, or the folder cannot be
+    /// reached. An empty page may say it is empty.
+    settled: bool,
+}
+
+impl MainView {
+    /// What the listings know of `item`: its kind, and whether it can be
+    /// reached. Its row in the tree answers when it has one; a card of a
+    /// folder the tree has shut is answered from the folder's listing.
+    pub(in crate::mainview) fn directory_entry_state(
+        &self,
+        item: &DirectoryTarget,
+    ) -> Option<(DirectoryEntryKind, bool)> {
+        if let Some(row) = self
+            .explore
+            .directory_tree
+            .rows
+            .iter()
+            .find(|row| &row.target == item)
+        {
+            return Some((row.kind, row.available));
+        }
+        self.directory_ui
+            .listings
+            .iter()
+            .filter(|(folder, _)| folder.root == item.root)
+            .find_map(|(folder, listing)| {
+                let entry = listing
+                    .entries
+                    .iter()
+                    .find(|entry| entry.relative == item.relative)?;
+                Some((
+                    entry.kind,
+                    entry.locally_available
+                        && self.directory_root_active(folder.root)
+                        && !self.directory_ui.unavailable.contains(folder),
+                ))
+            })
+    }
+
+    /// Whether attached folder `root` belongs to the workspace in front and
+    /// can be reached.
+    pub(in crate::mainview) fn directory_root_active(&self, root: DirectoryRootId) -> bool {
+        let current = self.current_workspace();
+        self.directory_ui.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.roots.iter().any(|state| {
+                state.root.id == root
+                    && state.status == DirectoryRootStatus::Active
+                    && Some(app_id(state.root.workspace)) == current
+            })
+        })
+    }
+
+    /// The folders above `folder`, the attached folder first, each with its
+    /// name; then `folder`'s own name.
+    fn disk_folder_path(
+        &self,
+        folder: &DirectoryTarget,
+    ) -> (Vec<(DirectoryTarget, String)>, String) {
+        let root_name = self.directory_root_name(folder.root).unwrap_or_default();
+        let relative = folder.relative.to_path_buf().unwrap_or_default();
+        let mut above = Vec::new();
+        let mut title = root_name.clone();
+        let mut walked = PathBuf::new();
+        for component in relative.components() {
+            // The folder walked so far is above the one this component names.
+            above.push((target(folder.root, &walked), title));
+            walked.push(component);
+            title = component.as_os_str().to_string_lossy().into_owned();
+        }
+        (above, title)
+    }
+
+    fn disk_folder_feed(&self, folder: &DirectoryTarget) -> Feed {
+        let (above, title) = self.disk_folder_path(folder);
+        let path = above
+            .into_iter()
+            .map(|(target, name)| (disk_item_id(&target), name))
+            .collect();
+        let listing = self
+            .directory_ui
+            .listings
+            .iter()
+            .find(|(key, _)| key == folder)
+            .map(|(_, listing)| listing);
+        // The attached folder, in whichever workspace it is: a page left
+        // open across a workspace switch is still that folder's.
+        let attached = self.directory_ui.snapshot.as_ref().map(|snapshot| {
+            snapshot.roots.iter().any(|state| {
+                state.root.id == folder.root && state.status == DirectoryRootStatus::Active
+            })
+        });
+        // A folder that is gone, or whose attached folder is, holds nothing
+        // a card could open. One still being read — or whose workspace is
+        // not the one in front — keeps what it showed.
+        let gone = attached == Some(false) || self.directory_ui.unavailable.contains(folder);
+        let items = match listing {
+            _ if gone => Some(Vec::new()),
+            Some(listing) => Some(
+                listing
+                    .entries
+                    .iter()
+                    .map(|entry| disk_item(folder.root, entry))
+                    .collect(),
+            ),
+            None => None,
+        };
+        Feed {
+            title,
+            path,
+            settled: items.is_some(),
+            items,
+        }
+    }
+
+    /// The key Back finds `folder`'s page by: its place in a list this
+    /// window keeps, so a stop in the history stays a small value.
+    fn disk_place(&mut self, folder: &DirectoryTarget) -> u32 {
+        let at = match self.disk_places.iter().position(|known| known == folder) {
+            Some(at) => at,
+            None => {
+                self.disk_places.push(folder.clone());
+                self.disk_places.len() - 1
+            }
+        };
+        u32::try_from(at).unwrap_or(u32::MAX)
+    }
+
+    /// The folder Back's key `place` names, if this window made it.
+    pub(in crate::mainview) fn disk_place_target(&self, place: u32) -> Option<DirectoryTarget> {
+        self.disk_places.get(usize::try_from(place).ok()?).cloned()
+    }
+
+    /// The page for the folder at `folder` on disk and its tab's label,
+    /// already holding what its listing says, if that is known.
+    fn disk_folder_view(&mut self, folder: &DirectoryTarget) -> (TabView, String) {
+        let place = self.disk_place(folder);
+        let mut page = LibraryPage::disk(folder.clone(), place);
+        let feed = self.disk_folder_feed(folder);
+        page.set_contents(
+            self.library_root_label(),
+            feed.title.clone(),
+            feed.path,
+            feed.items.unwrap_or_default(),
+        );
+        if feed.settled {
+            page.set_listed();
+        }
+        self.disk_pages_fresh = true;
+        (TabView::Library(Box::new(page)), feed.title)
+    }
+
+    /// The folders on disk an open page shows, each once.
+    fn disk_page_targets(&self) -> Vec<DirectoryTarget> {
+        let mut targets = Vec::new();
+        for (_, group) in self.panes.iter_groups() {
+            for tab in group.tabs().iter() {
+                if let TabView::Library(page) = &tab.view
+                    && let Some(folder) = &page.disk
+                    && !targets.contains(folder)
+                {
+                    targets.push(folder.clone());
+                }
+            }
+        }
+        targets
+    }
+
+    /// **A click on an external folder — its row, or its card** (the user,
+    /// 2026-12-20): its page opens, and its row opens in the tree as a Koru
+    /// folder's does. The row's chevron alone opens and shuts it.
+    pub(in crate::mainview) fn open_disk_folder(&mut self, folder: DirectoryTarget) -> bool {
+        if !self.directory_ui.expanded.contains(&folder) {
+            self.directory_action(Action::Toggle(folder.clone()));
+        }
+        self.show_disk_folder(folder)
+    }
+
+    /// Show `folder`'s page: the tab already on it, else the tab in front
+    /// when that holds nothing it would lose, else a new tab. Back returns
+    /// to what the tab showed before.
+    pub(in crate::mainview) fn show_disk_folder(&mut self, folder: DirectoryTarget) -> bool {
+        // Shown on purpose: what it holds is read again, so the page is as
+        // fresh as a row just opened.
+        self.request_disk_listing(&folder);
+        let existing = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| {
+                    matches!(&tab.view, TabView::Library(page) if page.disk.as_ref() == Some(&folder))
+                })
+                .map(|index| (path, index))
+        });
+        if let Some((path, index)) = existing {
+            if &path != self.panes.focused_path() || index != self.tabs().active() {
+                self.record_jump();
+            }
+            self.panes.set_focus(path);
+            self.select(index);
+            return true;
+        }
+        self.record_jump();
+        let (view, label) = self.disk_folder_view(&folder);
+        let active = self.tabs().active_tab();
+        let id = active.id;
+        let replaceable = !active.is_pinned()
+            && (active.is_reusable()
+                || active
+                    .notepad_view()
+                    .is_some_and(|view| !view.requires_close_guard()));
+        if replaceable {
+            // The file this tab showed, if any, is gone: nothing still on
+            // its way for it may reach the page that replaces it.
+            self.forget_file_tab(id);
+            let tab = self.tabs_mut().active_mut();
+            tab.view = view;
+            tab.label = label;
+            tab.document = None;
+            tab.invalidate_size();
+            self.mark_tab_widths_stale();
+            self.slides_mut().clear();
+            self.relayout();
+        } else {
+            let mut tab = Tab::welcome();
+            tab.view = view;
+            tab.label = label;
+            self.tabs_mut().push(tab);
+            self.slides_mut().clear();
+            self.relayout();
+            self.select(self.tabs().len() - 1);
+        }
+        true
+    }
+
+    /// **A restored tab turned out to name a folder**: the tab becomes the
+    /// folder's page, where it stands.
+    pub(in crate::mainview) fn become_disk_folder(&mut self, tab: u64, folder: DirectoryTarget) {
+        let (view, label) = self.disk_folder_view(&folder);
+        self.forget_file_tab(tab);
+        for (_, group) in self.panes.iter_groups_mut() {
+            if let Some(tab) = group.tabs_mut().iter_mut().find(|t| t.id == tab) {
+                tab.view = view;
+                tab.label = label;
+                tab.document = None;
+                tab.invalidate_size();
+                break;
+            }
+        }
+        self.mark_tab_widths_stale();
+        self.slides_mut().clear();
+        self.relayout();
+    }
+
+    /// A folder's listing read for a tab that was restored over it: kept as
+    /// any listing is, so the page it becomes has its cards at once.
+    pub(in crate::mainview) fn adopt_disk_listing(
+        &mut self,
+        folder: &DirectoryTarget,
+        listing: DirectoryListing,
+    ) {
+        self.directory_ui.listings.retain(|(key, _)| key != folder);
+        self.directory_ui.unavailable.retain(|key| key != folder);
+        self.directory_ui.listings.push((folder.clone(), listing));
+    }
+
+    /// What a card of an external folder's page opens: a folder its page, a
+    /// text file here as its row does, anything else in its own app. The
+    /// tree is left as the person set it: a card opens no row.
+    pub(in crate::mainview) fn open_disk_item(&mut self, item: DiskItem) -> bool {
+        match self.directory_entry_state(&item.target) {
+            Some((DirectoryEntryKind::Directory, true)) => self.show_disk_folder(item.target),
+            Some((DirectoryEntryKind::Directory, false)) | None => false,
+            Some((DirectoryEntryKind::File, true)) if item.opens_here => {
+                self.directory_action(Action::OpenHere(item.target))
+            }
+            Some(_) => self.directory_action(Action::OpenInApp(item.target)),
+        }
+    }
+
+    /// A step of an external folder page's path was pressed: the folder
+    /// above `folder` that `crumb` names.
+    pub(in crate::mainview) fn open_disk_crumb(
+        &mut self,
+        folder: &DirectoryTarget,
+        crumb: DocumentId,
+    ) -> bool {
+        let (above, _) = self.disk_folder_path(folder);
+        match above
+            .into_iter()
+            .find(|(target, _)| disk_item_id(target) == crumb)
+        {
+            Some((target, _)) => self.show_disk_folder(target),
+            None => false,
+        }
+    }
+
+    /// **Every open external-folder page is handed what its listing says** —
+    /// its name, its path and its cards — whenever the listings move. A page
+    /// whose listing has not arrived keeps what it showed. Answers whether
+    /// anything drawn changed.
+    pub(in crate::mainview) fn refresh_disk_pages(&mut self) -> bool {
+        let targets = self.disk_page_targets();
+        if targets.is_empty() {
+            return false;
+        }
+        let feeds: Vec<(DirectoryTarget, Feed)> = targets
+            .into_iter()
+            .map(|folder| {
+                let feed = self.disk_folder_feed(&folder);
+                (folder, feed)
+            })
+            .collect();
+        let root = self.library_root_label();
+        let mut changed = false;
+        let mut relabelled = false;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                let TabView::Library(page) = &mut tab.view else {
+                    continue;
+                };
+                let Some((_, feed)) = feeds
+                    .iter()
+                    .find(|(folder, _)| page.disk.as_ref() == Some(folder))
+                else {
+                    continue;
+                };
+                let items = match &feed.items {
+                    Some(items) => items.clone(),
+                    None => page.items().to_vec(),
+                };
+                changed |=
+                    page.set_contents(root.clone(), feed.title.clone(), feed.path.clone(), items);
+                if feed.settled {
+                    changed |= page.set_listed();
+                }
+                if tab.label != feed.title {
+                    tab.label = feed.title.clone();
+                    tab.invalidate_size();
+                    relabelled = true;
+                }
+            }
+        }
+        if relabelled {
+            self.mark_tab_widths_stale();
+        }
+        self.disk_pages_fresh |= changed;
+        changed || relabelled
+    }
+
+    /// Ask for `folder`'s listing, unless it is already on its way or the
+    /// folder is not one this workspace can read. Nothing below the folder
+    /// is read.
+    fn request_disk_listing(&mut self, folder: &DirectoryTarget) {
+        let pending = self.directory_ui.jobs.iter().any(
+            |job| matches!(&job.ticket.kind, RequestKind::Listing(pending) if pending == folder),
+        );
+        if pending
+            || self.directory_ui.supported != Some(true)
+            || !self.directory_root_active(folder.root)
+        {
+            return;
+        }
+        let folder = folder.clone();
+        self.directory_ui
+            .work(RequestKind::Listing(folder.clone()), move |client| {
+                client
+                    .directory_roots()
+                    .entries(&folder)
+                    .map(|listing| Answer::Listing(folder, listing))
+                    .map_err(|error| error.to_string())
+            });
+    }
+
+    /// **An open page asks for its folder's listing**, as an open row in the
+    /// tree does: once, until it is known or the folder cannot be reached.
+    pub(super) fn ensure_disk_listings(&mut self) {
+        for folder in self.disk_page_targets() {
+            let known = self
+                .directory_ui
+                .listings
+                .iter()
+                .any(|(key, _)| key == &folder)
+                || self.directory_ui.unavailable.contains(&folder);
+            if !known {
+                self.request_disk_listing(&folder);
+            }
+        }
+    }
+
+    /// The listings a refresh reads again: every open row's, and every open
+    /// page's. A page over a folder that could not be read is not asked
+    /// about again on its own — each failure says so in a dialog — but when
+    /// it is shown again ([`show_disk_folder`](Self::show_disk_folder)).
+    pub(super) fn listed_targets(&self) -> Vec<DirectoryTarget> {
+        let mut targets = self.directory_ui.expanded.clone();
+        for folder in self.disk_page_targets() {
+            if !targets.contains(&folder) && !self.directory_ui.unavailable.contains(&folder) {
+                targets.push(folder);
+            }
+        }
+        targets
+    }
+
+    /// An entry was renamed or moved on disk: a page over it, or over a
+    /// folder inside it, follows it to where it now is.
+    pub(super) fn remap_disk_pages(
+        &mut self,
+        source: &DirectoryTarget,
+        destination: &DirectoryTarget,
+        subtree: bool,
+    ) {
+        let mut moved = Vec::new();
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::Library(page) = &mut tab.view
+                    && let Some(folder) = &page.disk
+                    && let Some(mapped) = koru_workspace_host::directory_roots::rename::remap(
+                        folder,
+                        source,
+                        destination,
+                        subtree,
+                    )
+                {
+                    page.disk = Some(mapped.clone());
+                    moved.push((tab.id, mapped));
+                }
+            }
+        }
+        // Back names a page by its folder: the page keeps a key for where
+        // it is now.
+        for (id, folder) in moved {
+            let place = self.disk_place(&folder);
+            for (_, group) in self.panes.iter_groups_mut() {
+                if let Some(tab) = group.tabs_mut().iter_mut().find(|tab| tab.id == id)
+                    && let TabView::Library(page) = &mut tab.view
+                {
+                    page.disk_place = Some(place);
+                }
+            }
+        }
+    }
+
+    /// **The cards' previews, each maintenance pass**: take what has been
+    /// read, ask for what the external folder in front has in view, and hand
+    /// every such page what there is. A folder coming to the front asks
+    /// again, so a file edited since shows its new first lines. Nothing here
+    /// waits.
+    pub(in crate::mainview) fn maintain_disk_previews(&mut self) -> bool {
+        let mut changed = self.disk_previews.poll();
+        let front = match &self.tabs().active_tab().view {
+            TabView::Library(page) => page
+                .disk
+                .clone()
+                .map(|folder| (folder, page.disk_in_view().to_vec())),
+            _ => None,
+        };
+        if front.as_ref().map(|(folder, _)| folder) != self.disk_front.as_ref() {
+            self.disk_front = front.as_ref().map(|(folder, _)| folder.clone());
+            self.disk_previews.refresh();
+        }
+        if let Some((_, wanted)) = front {
+            self.disk_previews.want(&wanted);
+        }
+        // Handed out when something was read, or a page has cards it was
+        // never given previews for — not on every pass.
+        if !changed && !std::mem::take(&mut self.disk_pages_fresh) {
+            return false;
+        }
+        self.disk_pages_fresh = false;
+        let previews = &self.disk_previews;
+        for (_, group) in self.panes.iter_groups_mut() {
+            for tab in group.tabs_mut().iter_mut() {
+                if let TabView::Library(page) = &mut tab.view
+                    && page.disk.is_some()
+                {
+                    changed |= page.set_previews(|id| previews.text(id));
+                    changed |= page.set_thumbnails(|id| previews.thumbnail(id));
+                }
+            }
+        }
+        changed
+    }
+}
+
+/// One entry of an attached folder as a card: a folder, or a file with what
+/// its card may show.
+fn disk_item(
+    root: DirectoryRootId,
+    entry: &koru_api_client::directory_roots::DirectoryEntry,
+) -> Item {
+    let target = DirectoryTarget {
+        root,
+        relative: entry.relative.clone(),
+    };
+    let file = entry.kind == DirectoryEntryKind::File;
+    let here = entry.locally_available;
+    let text = file && crate::panes::directory_tree::opens_as_text(&entry.name);
+    // A file not on this device is never read for a card: reading it would
+    // fetch it.
+    let preview = if !file || !here || entry.bytes == 0 {
+        DiskPreview::Icon
+    } else if text && entry.bytes <= MAX_TEXT_BYTES as u64 {
+        DiskPreview::Text
+    } else if is_picture(&entry.name) && entry.bytes <= crate::mainview::library::MAX_PICTURE_BYTES
+    {
+        DiskPreview::Picture
+    } else {
+        DiskPreview::Icon
+    };
+    Item {
+        id: disk_item_id(&target),
+        title: entry.name.clone(),
+        kind: if entry.kind == DirectoryEntryKind::Directory {
+            KIND_FOLDER
+        } else {
+            KIND_FILE
+        },
+        mime: None,
+        disk: Some(DiskItem {
+            target,
+            opens_here: here && text,
+            preview,
+            bytes: entry.bytes,
+            markdown: is_markdown(&entry.name),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

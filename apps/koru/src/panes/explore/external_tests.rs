@@ -74,17 +74,34 @@ fn an_attached_folder_is_rows_of_the_same_tree() {
     assert!(view.directory_row(view.rows[0].node).is_none());
 }
 
-/// A press does what the entry is — a folder opens and shuts, a text file
-/// opens in the tab in front — and seeds no drag and joins no selection.
+/// A press does what the entry is — a folder shows its page, its chevron
+/// alone opens and shuts it, a text file opens in the tab in front — and
+/// seeds no drag and joins no selection.
 #[test]
 fn a_press_on_an_external_row_is_the_windows_to_act_on() {
     let mut view = library();
     let a = area();
     let folder = view.row_band(a, 3);
+    let architecture = entry("architecture", 1, DirectoryEntryKind::Directory).target;
     let outcome = view.mouse_down(a, (1200.0, 800.0), folder.x + 60.0, folder.y + 4.0, false);
     assert!(matches!(
         outcome,
-        Outcome::Directory(Action::Toggle(target)) if target == entry("architecture", 1, DirectoryEntryKind::Directory).target
+        Outcome::Directory(Action::OpenFolder(target)) if target == architecture
+    ));
+    // **The chevron opens and shuts the folder and shows nothing** (the
+    // user, 2026-12-20), as a Koru folder's does.
+    let caret = view.row_parts(&view.rows[3].clone(), folder).caret;
+    assert!(caret.w > 0.0, "a folder has a chevron");
+    let outcome = view.mouse_down(
+        a,
+        (1200.0, 800.0),
+        caret.x + caret.w / 2.0,
+        caret.y + caret.h / 2.0,
+        false,
+    );
+    assert!(matches!(
+        outcome,
+        Outcome::Directory(Action::Toggle(target)) if target == architecture
     ));
     assert!(view.drag.is_none());
     assert!(view.selection.is_empty());
@@ -100,7 +117,7 @@ fn a_press_on_an_external_row_is_the_windows_to_act_on() {
     let outcome = view.mouse_double_click(a, (1200.0, 800.0), folder.x + 60.0, folder.y + 4.0);
     assert!(
         matches!(outcome, Outcome::Consumed),
-        "a folder toggled on each press already"
+        "a folder answered each press already"
     );
 }
 

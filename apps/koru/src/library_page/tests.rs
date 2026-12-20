@@ -9,6 +9,7 @@ fn item(title: &str, kind: &'static str) -> Item {
         title: title.to_owned(),
         kind,
         mime: None,
+        disk: None,
     }
 }
 
@@ -243,4 +244,112 @@ fn a_right_click_on_a_card_asks_for_its_menu() {
 
     assert!(!page.context_menu(&mut ws, 2.0, 590.0), "empty space");
     assert_eq!(page.take_request(), None);
+}
+
+fn disk_item(name: &str, kind: &'static str, opens_here: bool, preview: DiskPreview) -> Item {
+    use koru_api_client::directory_roots::{DirectoryPath, DirectoryRootId};
+    Item {
+        id: DocumentId::new(),
+        title: name.to_owned(),
+        kind,
+        mime: None,
+        disk: Some(DiskItem {
+            target: DirectoryTarget {
+                root: DirectoryRootId::from_uuid(uuid::Uuid::nil()),
+                relative: DirectoryPath::from_path(std::path::Path::new(name)),
+            },
+            opens_here,
+            preview,
+            bytes: 64,
+            markdown: name.ends_with(".md"),
+        }),
+    }
+}
+
+fn disk_page_with(items: Vec<Item>) -> LibraryPage {
+    let folder = disk_item("notes", KIND_FOLDER, false, DiskPreview::Icon)
+        .disk
+        .unwrap()
+        .target;
+    let mut page = LibraryPage::disk(folder, 0);
+    page.set_contents("Personal".into(), "notes".into(), Vec::new(), items);
+    page.set_viewport(900.0, 600.0);
+    page
+}
+
+/// **An external folder's cards open as its rows do**: a text file opens in
+/// Koru, so on the first click, like a page; anything that opens in another
+/// app waits for the double-click; a folder opens its page at once.
+#[test]
+fn an_external_folders_cards_open_as_their_rows_do() {
+    let notes = disk_item("notes.md", KIND_FILE, true, DiskPreview::Text);
+    let photo = disk_item("photo.png", KIND_FILE, false, DiskPreview::Picture);
+    let docs = disk_item("docs", KIND_FOLDER, false, DiskPreview::Icon);
+    let mut page = disk_page_with(vec![notes.clone(), photo.clone(), docs.clone()]);
+    laid_out(&mut page);
+    let mut ws = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+
+    let (x, y) = card_centre(&page, &notes);
+    assert!(page.mouse_down(&mut ws, x, y, false));
+    assert_eq!(page.take_request(), Some(Request::Open(notes)));
+
+    let (x, y) = card_centre(&page, &photo);
+    assert!(page.mouse_down(&mut ws, x, y, false));
+    assert_eq!(page.take_request(), None, "chosen, not sent out of Koru");
+    assert!(page.mouse_double_click(&ws, x, y));
+    assert_eq!(page.take_request(), Some(Request::Open(photo)));
+
+    let (x, y) = card_centre(&page, &docs);
+    assert!(page.mouse_down(&mut ws, x, y, false));
+    assert_eq!(page.take_request(), Some(Request::Open(docs)));
+}
+
+/// **Only a card with something to read is asked for**, and never of the
+/// store: an external folder's previews are made from its files, a card
+/// that shows its icon asks for nothing.
+#[test]
+fn an_external_folder_asks_for_what_its_cards_can_show() {
+    let notes = disk_item("notes.md", KIND_FILE, true, DiskPreview::Text);
+    let photo = disk_item("photo.png", KIND_FILE, false, DiskPreview::Picture);
+    let archive = disk_item("archive.zip", KIND_FILE, false, DiskPreview::Icon);
+    let docs = disk_item("docs", KIND_FOLDER, false, DiskPreview::Icon);
+    let mut page = disk_page_with(vec![notes.clone(), photo.clone(), archive, docs]);
+    let _ = page.tree(&ImageCache::new());
+    assert!(page.in_view().is_empty(), "nothing is asked of the store");
+    let wanted: Vec<(DocumentId, DiskPreview, bool)> = page
+        .disk_in_view()
+        .iter()
+        .map(|want| (want.id, want.preview, want.markdown))
+        .collect();
+    assert_eq!(
+        wanted,
+        [
+            (notes.id, DiskPreview::Text, true),
+            (photo.id, DiskPreview::Picture, false)
+        ]
+    );
+
+    // A text file's first lines are a miniature; a picture's are not.
+    let preview = |id: DocumentId| {
+        Arc::new(DocumentPreview {
+            document: koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()),
+            revision: "r1".into(),
+            modified_at: 0,
+            nodes: Vec::new(),
+        })
+    };
+    assert!(page.set_previews(|id| (id == notes.id).then(|| preview(id))));
+    assert!(!page.set_previews(|id| (id == photo.id).then(|| preview(id))));
+}
+
+/// **An external folder's page is not Home, and says nothing about being
+/// empty until its listing has arrived.**
+#[test]
+fn an_external_folder_waits_for_its_listing() {
+    let mut page = disk_page_with(Vec::new());
+    assert!(!page.is_home());
+    assert!(page.is_waiting());
+    assert!(page.set_listed(), "the listing arrived");
+    assert!(!page.set_listed(), "once");
+    assert!(LibraryPage::home().is_home());
 }

@@ -1095,6 +1095,18 @@ pub struct MainView {
     /// one's first screen as drawn, keyed by the preview revision it was
     /// drawn from.
     link_card_previews: library::LinkCardPreviews,
+    /// An external folder's cards: their first lines and thumbnails, read
+    /// off the frame thread.
+    disk_previews: library::DiskPreviews,
+    /// The external folder whose page was in front at the last maintenance
+    /// pass.
+    disk_front: Option<koru_api_client::directory_roots::DirectoryTarget>,
+    /// An external folder's page was made or given new cards since the
+    /// previews were last handed out: it has yet to be given what is known.
+    disk_pages_fresh: bool,
+    /// The external folders this window has shown a page of: what a stop in
+    /// the history names one by.
+    disk_places: Vec<koru_api_client::directory_roots::DirectoryTarget>,
     /// The card pictures already handed to the shell to load, by workspace:
     /// each is asked for once (`View::take_wanted_images`).
     library_images_asked: std::collections::HashSet<(Option<WorkspaceId>, String)>,
@@ -2290,6 +2302,10 @@ impl MainView {
             library_previews: library::LibraryPreviews::default(),
             library_front: None,
             link_card_previews: library::LinkCardPreviews::default(),
+            disk_previews: library::DiskPreviews::default(),
+            disk_front: None,
+            disk_pages_fresh: false,
+            disk_places: Vec::new(),
             library_images_asked: Default::default(),
             directory_files: directory_files::DirectoryFiles::default(),
             directory_removal: directory_removal::State::default(),
@@ -18773,7 +18789,7 @@ impl View for MainView {
                 .map(|at| (at, "view:ai_listing"))
         };
         let clocks: [Option<(Instant, &'static str)>; 48] = [
-            self.library_previews.busy().then(|| {
+            (self.library_previews.busy() || self.disk_previews.busy()).then(|| {
                 (
                     Instant::now() + Duration::from_millis(30),
                     "view:library_previews",
@@ -18975,7 +18991,8 @@ impl View for MainView {
         let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
         let preview_changed = self.maintain_explore_preview(now)
             | self.maintain_library_previews()
-            | self.maintain_link_card_previews();
+            | self.maintain_link_card_previews()
+            | self.maintain_disk_previews();
         let files_reader_changed = self.maintain_files_reader();
         self.drain_settings_requests();
         self.refresh_help();

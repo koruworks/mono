@@ -22,6 +22,9 @@ pub const EXTERNAL_FOLDER_ACCENT: &str = "blue";
 pub enum Action {
     Add,
     Toggle(DirectoryTarget),
+    /// A folder's row was pressed: show its page, and open its row. The
+    /// chevron alone is [`Toggle`](Self::Toggle).
+    OpenFolder(DirectoryTarget),
     Open(DirectoryTarget),
     /// Open in the tab in front, as a click on a page does.
     OpenHere(DirectoryTarget),
@@ -59,15 +62,16 @@ impl Tree {
 }
 
 /// What a press, Enter or a screen reader's invoke on `row` does: a folder
-/// opens or shuts, a file opens, a link — and anything inside a folder that
-/// is no longer there — opens in the system's own app.
+/// shows its page and opens its row, as a Koru folder does (the user,
+/// 2026-12-20); a file opens; a link — and anything inside a folder that is
+/// no longer there — opens in the system's own app.
 pub fn action_for(row: &Row) -> Option<Action> {
     if !row.available {
         return (row.kind != DirectoryEntryKind::Directory)
             .then(|| Action::OpenInApp(row.target.clone()));
     }
     Some(match row.kind {
-        DirectoryEntryKind::Directory => Action::Toggle(row.target.clone()),
+        DirectoryEntryKind::Directory => Action::OpenFolder(row.target.clone()),
         DirectoryEntryKind::File if opens_as_text(&row.name) => Action::Open(row.target.clone()),
         DirectoryEntryKind::File | DirectoryEntryKind::Link => {
             Action::OpenInApp(row.target.clone())

@@ -257,10 +257,10 @@ batch's counts.
 | domain crate lib.rs public modules | 129 |
 | domain crate modules excluded | 105 |
 | app crates baselined | 5 |
-| app source files | 412 |
+| app source files | 413 |
 | app files baselined | 31 |
-| app modules classified | 340 |
-| app modules excluded | 184 |
+| app modules classified | 341 |
+| app modules excluded | 185 |
 | records: app crates | 69 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -282,7 +282,7 @@ batch's counts.
 | kind: app-local | 64 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2496 |
+| symbols | 2499 |
 | symbols with typed recipes | 22 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
@@ -293,14 +293,14 @@ batch's counts.
 | disposition: boundary | 25 |
 | symbol story: available | 21 |
 | symbol story: no story yet | 444 |
-| symbol story: nonvisual | 1733 |
+| symbol story: nonvisual | 1736 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 164 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2444 |
+| A2UI: not supported | 2447 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing

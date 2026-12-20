@@ -22,12 +22,21 @@
 //! a folder, the card wears its kind's glyph. The rows are a
 //! [`CardGrid`](koru_ui::card_grid::CardGrid): only the rows in view, and an
 //! overscan, are built, between two spacers that keep the scroll honest.
+//!
+//! **An external folder is the same page** (PLAN.final rung 6; the user,
+//! 2026-12-20: "External folders should also have previews"): the folder on
+//! disk an attached folder or one inside it is, its files and folders as
+//! cards. The container feeds it from the folder's listing as it feeds a
+//! Koru folder from the manifest; an item says where it is on disk
+//! ([`Item::disk`]) and what its card may show — a text file's first lines
+//! as a page's miniature, a picture as its thumbnail, anything else its icon.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use koru_core::explore::{KIND_CANVAS, KIND_FILE, KIND_FOLDER};
+use koru_api_client::directory_roots::DirectoryTarget;
+use koru_core::explore::{KIND_CANVAS, KIND_DOCUMENT, KIND_FILE, KIND_FOLDER};
 use koru_core::schema::WorkspaceDoc;
 use koru_core::{DocumentId, NodeId};
 use koru_draw::geometry::Rect;
@@ -72,6 +81,67 @@ pub struct Item {
     /// The manifest kind token: page, canvas, file or folder.
     pub kind: &'static str,
     pub mime: Option<String>,
+    /// Where the item is on disk, for an item of an external folder; `None`
+    /// for everything the workspace itself holds.
+    pub disk: Option<DiskItem>,
+}
+
+/// An item of an external folder: a file or a folder on disk. Its
+/// [`Item::id`] is a presentation identity the container derives from the
+/// target — never a document, and never stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskItem {
+    pub target: DirectoryTarget,
+    /// A click opens it here, as it opens a page: a text file. Any other
+    /// file is chosen by a click and opened, in its app, by a double-click.
+    pub opens_here: bool,
+    /// What its card may show beyond its icon.
+    pub preview: DiskPreview,
+    /// Its size on disk, as its folder's listing said: a preview is read
+    /// again when this moves.
+    pub bytes: u64,
+    /// Its text is Markdown, so its first lines are read as such.
+    pub markdown: bool,
+}
+
+/// What an external file's card may show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskPreview {
+    /// Its icon: a folder, a file Koru cannot read, one not on this device.
+    Icon,
+    /// Its first lines, laid out as a page's miniature.
+    Text,
+    /// Its picture, as a thumbnail.
+    Picture,
+}
+
+/// A card's preview the container asks for by item: an external file's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskWant {
+    pub id: DocumentId,
+    pub target: DirectoryTarget,
+    pub preview: DiskPreview,
+    pub bytes: u64,
+    pub markdown: bool,
+}
+
+impl Item {
+    /// Whether a click opens the item where it was clicked, rather than only
+    /// choosing it.
+    fn opens_on_click(&self) -> bool {
+        match &self.disk {
+            Some(disk) => self.kind != KIND_FILE || disk.opens_here,
+            None => self.kind != KIND_FILE,
+        }
+    }
+
+    /// Whether the card draws a miniature laid out from a preview.
+    fn has_miniature(&self) -> bool {
+        match &self.disk {
+            Some(disk) => disk.preview == DiskPreview::Text,
+            None => matches!(self.kind, KIND_DOCUMENT | KIND_CANVAS),
+        }
+    }
 }
 
 /// What the page asks the container to do. It never opens anything itself.
@@ -96,6 +166,8 @@ struct Card {
     miniature: Option<Arc<miniature::Miniature>>,
     /// Its miniature's pictures the image cache has decoded.
     pictures: Vec<miniature::Picture>,
+    /// An external picture's thumbnail, once it is decoded.
+    thumbnail: Option<Arc<vello::peniko::ImageBrush>>,
 }
 
 fn card_tile(title: &str, selected: bool, glyph: char) -> PreviewTile<'_> {
@@ -126,6 +198,7 @@ impl el::Leaf for Card {
         let tile = card_tile(&self.title, self.selected, self.glyph).focused(state.focused);
         let miniature = self.miniature.clone();
         let pictures = &self.pictures;
+        let thumbnail = self.thumbnail.clone();
         tile.draw(
             scene,
             root,
@@ -136,10 +209,12 @@ impl el::Leaf for Card {
             |scene, root, area| {
                 if let Some(miniature) = &miniature {
                     miniature::paint(miniature, scene, root, area, pictures);
+                } else if let Some(thumbnail) = &thumbnail {
+                    miniature::paint_cover(scene, root, area, thumbnail);
                 }
             },
         );
-        if self.miniature.is_some() {
+        if self.miniature.is_some() || self.thumbnail.is_some() {
             return;
         }
         // The glyph over the preview area, drawn after the tile with the same
@@ -181,6 +256,16 @@ pub struct LibraryPage {
     /// The folder this page shows; `None` is **Home**, the workspace's own
     /// top level (Library PLAN.final piece 5).
     pub folder: Option<DocumentId>,
+    /// **The folder on disk this page shows**, for an external folder's
+    /// page; `folder` is `None` then, and the page is not Home
+    /// ([`is_home`](Self::is_home)).
+    pub disk: Option<DirectoryTarget>,
+    /// Where Back finds this external folder again: the container's key for
+    /// [`disk`](Self::disk), kept here so a place can be named without it.
+    pub disk_place: Option<u32>,
+    /// An external folder whose listing has not arrived: nothing is said
+    /// about its being empty until it has.
+    waiting: bool,
     /// The folder document's title root: what the tab's `root()` answers, so
     /// the container's document-tab bookkeeping holds for this tab too. Home
     /// is over no document and has none.
@@ -211,6 +296,11 @@ pub struct LibraryPage {
     grid_top: f32,
     /// The items the last layout built — what the container fetches for.
     in_view: Vec<DocumentId>,
+    /// The external files the last layout built that draw a preview.
+    disk_in_view: Vec<DiskWant>,
+    /// External pictures' thumbnails the container has handed this page,
+    /// each with the revision of the file it was made from.
+    thumbnails: HashMap<DocumentId, (String, Arc<vello::peniko::ImageBrush>)>,
 }
 
 impl LibraryPage {
@@ -225,9 +315,28 @@ impl LibraryPage {
         Self::over(None, None)
     }
 
+    /// **An external folder's page**: the folder at `target` on disk. Its
+    /// contents come when its listing does ([`set_contents`](Self::set_contents)).
+    pub fn disk(target: DirectoryTarget, place: u32) -> Self {
+        let mut page = Self::over(None, None);
+        page.disk = Some(target);
+        page.disk_place = Some(place);
+        page.waiting = true;
+        page
+    }
+
+    /// Whether this is **Home**: the workspace's own top level — no Koru
+    /// folder and no folder on disk.
+    pub fn is_home(&self) -> bool {
+        self.folder.is_none() && self.disk.is_none()
+    }
+
     fn over(folder: Option<DocumentId>, root: Option<NodeId>) -> Self {
         Self {
             folder,
+            disk: None,
+            disk_place: None,
+            waiting: false,
             root,
             title: String::new(),
             root_label: String::new(),
@@ -246,7 +355,48 @@ impl LibraryPage {
             miniatures: HashMap::new(),
             grid_top: 0.0,
             in_view: Vec::new(),
+            disk_in_view: Vec::new(),
+            thumbnails: HashMap::new(),
         }
+    }
+
+    /// **The external files the last layout built that draw a preview** —
+    /// first lines or a picture — which the container reads off the frame
+    /// thread. Never a folder, a file Koru cannot read, or one that is not
+    /// on this device.
+    pub fn disk_in_view(&self) -> &[DiskWant] {
+        &self.disk_in_view
+    }
+
+    /// Hand the page the thumbnails it has: `thumbnail_of` answers, for an
+    /// external picture, the revision it was made from and its pixels.
+    /// Answers whether a card will draw differently.
+    pub fn set_thumbnails(
+        &mut self,
+        thumbnail_of: impl Fn(DocumentId) -> Option<(String, Arc<vello::peniko::ImageBrush>)>,
+    ) -> bool {
+        let mut changed = false;
+        for item in &self.items {
+            if !item
+                .disk
+                .as_ref()
+                .is_some_and(|disk| disk.preview == DiskPreview::Picture)
+            {
+                continue;
+            }
+            let Some((revision, pixels)) = thumbnail_of(item.id) else {
+                continue;
+            };
+            let same = self
+                .thumbnails
+                .get(&item.id)
+                .is_some_and(|(had, _)| *had == revision);
+            if !same {
+                self.thumbnails.insert(item.id, (revision, pixels));
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// **The items the last layout built** — the cards in view and the
@@ -281,7 +431,7 @@ impl LibraryPage {
     ) -> bool {
         let mut changed = false;
         for item in &self.items {
-            if !matches!(item.kind, koru_core::explore::KIND_DOCUMENT | KIND_CANVAS) {
+            if !item.has_miniature() {
                 continue;
             }
             let Some(preview) = preview_of(item.id) else {
@@ -356,12 +506,22 @@ impl LibraryPage {
         true
     }
 
+    /// An external folder's listing has arrived (or it cannot be reached):
+    /// an empty page may now say it is empty. Answers whether that changed.
+    pub fn set_listed(&mut self) -> bool {
+        std::mem::take(&mut self.waiting)
+    }
+
+    #[cfg(test)]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+
     #[cfg(test)]
     pub fn title(&self) -> &str {
         &self.title
     }
 
-    #[cfg(test)]
     pub fn items(&self) -> &[Item] {
         &self.items
     }
@@ -461,7 +621,7 @@ impl LibraryPage {
         }
 
         let mut header = el::col("Library header").gap(Space::S1);
-        if self.folder.is_some() {
+        if !self.is_home() {
             header = header.child(crumbs);
         }
         let header = header.child(
@@ -481,7 +641,7 @@ impl LibraryPage {
         let mut grid = el::col("Library cards")
             .semantics(el::Role::List)
             .name(Label::LibraryContents);
-        if self.items.is_empty() {
+        if self.items.is_empty() && !self.waiting {
             grid =
                 grid.child(el::text(t(lang, Label::LibraryFolderEmpty)).role(theme::roles::HINT));
         }
@@ -494,8 +654,21 @@ impl LibraryPage {
         let built = layout.items(self.items.len());
         self.in_view = self.items[built.clone()]
             .iter()
-            .filter(|item| matches!(item.kind, koru_core::explore::KIND_DOCUMENT | KIND_CANVAS))
+            .filter(|item| item.disk.is_none() && item.has_miniature())
             .map(|item| item.id)
+            .collect();
+        self.disk_in_view = self.items[built.clone()]
+            .iter()
+            .filter_map(|item| {
+                let disk = item.disk.as_ref()?;
+                (disk.preview != DiskPreview::Icon).then(|| DiskWant {
+                    id: item.id,
+                    target: disk.target.clone(),
+                    preview: disk.preview,
+                    bytes: disk.bytes,
+                    markdown: disk.markdown,
+                })
+            })
             .collect();
         let card_w = layout.card_w;
         let items: Vec<Item> = self.items[built.clone()].to_vec();
@@ -516,6 +689,10 @@ impl LibraryPage {
                             selected: false,
                             miniature,
                             pictures,
+                            thumbnail: self
+                                .thumbnails
+                                .get(&item.id)
+                                .map(|(_, pixels)| pixels.clone()),
                         },
                     )
                     .semantic()
@@ -627,7 +804,8 @@ impl View for LibraryPage {
             // **A file is chosen by a click and opened by a double-click**:
             // it opens in another app, and a single click sending the person
             // out of Koru is the surprise the Library row never made either.
-            if self.items[i].kind == KIND_FILE {
+            // A text file on disk opens here, as its row in the tree does.
+            if !self.items[i].opens_on_click() {
                 return true;
             }
         }
@@ -668,7 +846,7 @@ impl View for LibraryPage {
         // The file a click only chose. Anything else opened on the first
         // click, and opening it again would be a second tab's worth of work.
         match self.items.iter().find(|i| Self::card_key(i) == hit) {
-            Some(item) if item.kind == KIND_FILE => {
+            Some(item) if !item.opens_on_click() => {
                 self.pending = Some(Request::Open(item.clone()));
                 true
             }

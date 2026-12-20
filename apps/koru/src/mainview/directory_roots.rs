@@ -21,6 +21,7 @@ use winit::keyboard::NamedKey;
 
 mod accessibility;
 mod generation;
+mod pages;
 use generation::{Generations, Kind as RequestKind, Ticket};
 
 fn label(key: koru_i18n::Key) -> &'static str {
@@ -705,6 +706,7 @@ impl MainView {
                 }
                 true
             }
+            Action::OpenFolder(target) => self.open_disk_folder(target),
             Action::Open(target) => self.open_directory_file(target),
             Action::OpenHere(target) => self.open_directory_file_here(target),
             Action::OpenInApp(target) => {
@@ -901,6 +903,9 @@ impl MainView {
         if self.directory_ui.refresh_requested.replace(false)
             && self.directory_ui.supported == Some(true)
         {
+            // What is on disk may have moved — the window came back, an
+            // entry was made or renamed: the cards in view are read again.
+            self.disk_previews.refresh();
             if !self
                 .directory_ui
                 .jobs
@@ -916,8 +921,9 @@ impl MainView {
                 });
             }
             // Coalesce reactivation with outstanding work. Only branches the
-            // person expanded are enumerated; never recursively scan a root.
-            let targets = self.directory_ui.expanded.clone();
+            // person expanded, and folders whose page is open, are
+            // enumerated; never recursively scan a root.
+            let targets = self.listed_targets();
             for target in targets {
                 if self.directory_ui.jobs.iter().any(|job| matches!(&job.ticket.kind, RequestKind::Listing(pending) if pending == &target)) { continue; }
                 self.directory_ui
@@ -951,6 +957,7 @@ impl MainView {
             }
             self.refresh_directory_tree();
         }
+        self.ensure_disk_listings();
         let mut answers = Vec::new();
         self.directory_ui
             .jobs
@@ -1272,16 +1279,13 @@ impl MainView {
         let path = binding.root.path.to_path_buf().unwrap_or_default();
         let relative = item.relative.to_path_buf().unwrap_or_default();
         let is_root = relative.as_os_str().is_empty();
-        let row = self
-            .explore
-            .directory_tree
-            .rows
-            .iter()
-            .find(|row| row.target == item);
+        // Its row in the tree, or — a card of a folder the tree has shut —
+        // its folder's listing.
+        let state = self.directory_entry_state(&item);
         let is_directory =
-            is_root || row.is_some_and(|row| row.kind == DirectoryEntryKind::Directory);
+            is_root || state.is_some_and(|(kind, _)| kind == DirectoryEntryKind::Directory);
         let available = binding.status == DirectoryRootStatus::Active
-            && (is_root || row.is_some_and(|row| row.available));
+            && (is_root || state.is_some_and(|(_, available)| available));
         // The path is the *Show in Explorer* row's tooltip, not a line of its
         // own; where nothing can show a folder, neither is offered.
         let items = super::context_menu::directory_entry_items(
@@ -1411,6 +1415,7 @@ impl MainView {
                     *expanded = mapped;
                 }
             }
+            self.remap_disk_pages(source, destination, subtree);
         }
         self.directory_ui.refresh_requested.set(true);
         self.refresh_directory_tree();
@@ -1484,6 +1489,8 @@ impl MainView {
             }
         }
         self.directory_rows_shown();
+        // The pages over these folders show what the same listings say.
+        self.refresh_disk_pages();
     }
 
     /// The names already in `folder`, as far as its listing is known: what a

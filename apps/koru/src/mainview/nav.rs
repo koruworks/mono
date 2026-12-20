@@ -85,6 +85,16 @@ pub(super) struct Spot {
     /// one. `doc` and `row` carry the tab's own id, as on a run stop, and
     /// `scroll` is the conversation's.
     pub chat: Option<koru_ai_ui::ChatId>,
+    /// **The external folder whose page this stop was on**, or `None` for
+    /// anything else: the window's key for the folder on disk
+    /// (`MainView::disk_place_target`), so the stop stays a small value.
+    ///
+    /// A chat's shape, for a chat's reason: the page of a folder on disk is
+    /// a place — a card in it opens a file where the page stood — but it
+    /// holds no document and no row. Without this, Back from a file a card
+    /// opened went past the grid it was opened from. `doc` and `row` carry
+    /// the tab's own id, and `scroll` is the grid's.
+    pub disk: Option<u32>,
     /// The document's root — which document this is.
     pub doc: NodeId,
     /// The row inside it the caret was on.
@@ -127,7 +137,7 @@ impl MainView {
         let utility = match &tab.view {
             TabView::Welcome(_) => Some(UtilitySpot::Welcome),
             TabView::Settings(view) => Some(UtilitySpot::Settings(view.page())),
-            TabView::Library(page) if page.folder.is_none() => Some(UtilitySpot::Home),
+            TabView::Library(page) if page.is_home() => Some(UtilitySpot::Home),
             _ => None,
         };
         if let Some(utility) = utility {
@@ -141,6 +151,7 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: None,
+                disk: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -167,6 +178,7 @@ impl MainView {
                 tasks: Some(page.target()),
                 run: None,
                 chat: None,
+                disk: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -191,6 +203,7 @@ impl MainView {
                 tasks: None,
                 run: Some(run),
                 chat: None,
+                disk: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -211,6 +224,7 @@ impl MainView {
                 tasks: Some(crate::panes::explore::rail::RailTarget::Reminders),
                 run: None,
                 chat: None,
+                disk: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -233,11 +247,35 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: Some(chat),
+                disk: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
                 selection: None,
                 scroll: view.conversation_scroll(),
+            });
+        }
+        // **An external folder's page is a place** too, named by the folder
+        // on disk: there is no document behind it.
+        if let TabView::Library(page) = &tab.view
+            && let Some(place) = page.disk_place
+        {
+            let stand_in = NodeId::from_uuid(uuid::Uuid::from_u64_pair(0, tab.id));
+            return Some(Spot {
+                utility: None,
+                profile: route.map(|route| route.0),
+                workspace: route.map(|route| route.1),
+                document: None,
+                tab: tab.id,
+                tasks: None,
+                run: None,
+                chat: None,
+                disk: Some(place),
+                doc: stand_in,
+                row: stand_in,
+                caret: 0,
+                selection: None,
+                scroll: tab.view.scroll(),
             });
         }
         let doc = tab.view.root()?;
@@ -256,6 +294,7 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: None,
+                disk: None,
                 doc,
                 row: doc,
                 caret: 0,
@@ -285,6 +324,7 @@ impl MainView {
             tasks: None,
             run: None,
             chat: None,
+            disk: None,
             doc,
             row: leaf.body().focused_id().unwrap_or(doc),
             caret,
@@ -419,6 +459,38 @@ impl MainView {
         if let Some(run) = spot.run {
             self.restoring = true;
             let opened = self.open_run_tab(run);
+            if opened {
+                self.tabs_mut().active_view().set_scroll(spot.scroll);
+            }
+            self.restoring = false;
+            return opened;
+        }
+        // **An external folder's page is answered here**: the tab the stop
+        // was made in comes to the front when it is still there, and the
+        // folder's page is shown in it — or beside it, when it now holds
+        // something it would lose.
+        if let Some(place) = spot.disk {
+            let Some(folder) = self.disk_place_target(place) else {
+                return false;
+            };
+            // A folder that was removed since, or is another workspace's:
+            // Back and Forward step over it.
+            if !self.directory_root_active(folder.root) {
+                return false;
+            }
+            self.restoring = true;
+            let found = self.panes.iter_groups().find_map(|(path, group)| {
+                group
+                    .tabs()
+                    .iter()
+                    .position(|t| t.id == spot.tab)
+                    .map(|i| (path, i))
+            });
+            if let Some((path, i)) = found {
+                self.panes.set_focus(path);
+                self.select(i);
+            }
+            let opened = self.show_disk_folder(folder);
             if opened {
                 self.tabs_mut().active_view().set_scroll(spot.scroll);
             }
@@ -588,7 +660,7 @@ impl MainView {
             self.panes.set_focus(path);
             self.select(index);
             let tab = self.tabs().active_tab();
-            if matches!(&tab.view, TabView::Library(page) if page.folder.is_none()) {
+            if matches!(&tab.view, TabView::Library(page) if page.is_home()) {
                 return true;
             }
             if tab.is_reusable() {

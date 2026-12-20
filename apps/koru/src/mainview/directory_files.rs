@@ -72,6 +72,9 @@ enum Reply {
     Page(u64, Option<Vec<u8>>),
     /// An edited page as the file's text, or `None` when it would not export.
     PageText(u64, Option<String>),
+    /// **The path names a folder, not a file**: a tab restored from the line
+    /// an external folder's page is saved as. Its listing, already read.
+    Folder(DirectoryTarget, DirectoryListing),
 }
 struct Failure {
     failure: FileFailure,
@@ -128,7 +131,7 @@ impl DirectoryFiles {
     }
 
     /// Drop everything in flight for tab `id`, whose file was replaced.
-    fn forget_tab(&mut self, id: u64) {
+    pub(super) fn forget_tab(&mut self, id: u64) {
         self.jobs.retain(|job| job.tab != id);
         self.copies.retain(|(tab, _, _)| *tab != id);
         self.adopting.retain(|(tab, _, _)| *tab != id);
@@ -266,6 +269,11 @@ impl MainView {
         self.join_directory_rename(&mut tab);
         self.directory_files.restored.push(tab.id);
         tab
+    }
+    /// Tab `id` no longer shows a file: nothing in flight for the file it
+    /// showed may reach what replaced it.
+    pub(super) fn forget_file_tab(&mut self, id: u64) {
+        self.directory_files.forget_tab(id);
     }
     pub(super) fn file_view_mut(&mut self, id: u64) -> Option<&mut NotepadView> {
         self.panes
@@ -698,6 +706,19 @@ impl MainView {
                 }
             });
         for (tab, reply) in replies {
+            // The tab was restored over a folder: it becomes the folder's
+            // page, with the listing that told us so.
+            let reply = match reply {
+                Reply::Folder(folder, listing) => {
+                    if self.file_view_mut(tab).is_some() {
+                        self.adopt_disk_listing(&folder, listing);
+                        self.become_disk_folder(tab, folder);
+                        changed = true;
+                    }
+                    continue;
+                }
+                reply => reply,
+            };
             let Some(view) = self.file_view_mut(tab) else {
                 continue;
             };
@@ -708,6 +729,8 @@ impl MainView {
                 Reply::Read(ticket, Err(error)) => {
                     changed |= view.apply_read_error(ticket, error.failure);
                 }
+                // Answered above, before the tab's view was borrowed.
+                Reply::Folder(..) => {}
                 Reply::Save(id, Ok(result)) => {
                     view.apply_saved(id, result.file.fingerprint, result.recovery_paths);
                     changed = true;
@@ -850,24 +873,33 @@ impl MainView {
                     let background =
                         matches!(ticket.intent, crate::notepad_view::ReadIntent::Check)
                             && !self.directory_files.explicit_loads.remove(&tab);
+                    let unread = ticket.baseline.is_none();
                     self.directory_files
                         .work(tab, Operation::Read(ticket), move |client| {
-                            Reply::Read(
-                                ticket,
-                                client.and_then(|client| {
-                                    if background {
-                                        client
-                                            .directory_roots()
-                                            .check_file(&target)
-                                            .map_err(Failure::public)
-                                    } else {
-                                        client
-                                            .directory_roots()
-                                            .read_file(&target)
-                                            .map_err(Failure::public)
-                                    }
-                                }),
-                            )
+                            let client = match client {
+                                Ok(client) => client,
+                                Err(failure) => return Reply::Read(ticket, Err(failure)),
+                            };
+                            let roots = client.directory_roots();
+                            let read = if background {
+                                roots.check_file(&target)
+                            } else {
+                                roots.read_file(&target)
+                            };
+                            match read {
+                                Ok(file) => Reply::Read(ticket, Ok(file)),
+                                // **A tab that has shown nothing yet, over a
+                                // path that does not read as a file**, may
+                                // be a folder whose page was open when the
+                                // window closed: its listing answers, and
+                                // only a folder has one. A file already
+                                // shown is never asked this.
+                                Err(error) if unread => match roots.entries(&target) {
+                                    Ok(listing) => Reply::Folder(target, listing),
+                                    Err(_) => Reply::Read(ticket, Err(Failure::public(error))),
+                                },
+                                Err(error) => Reply::Read(ticket, Err(Failure::public(error))),
+                            }
                         })
                 }
                 NotepadRequest::Save {

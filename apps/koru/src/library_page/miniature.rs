@@ -102,6 +102,36 @@ pub fn paint(
     scene_out.pop_layer();
 }
 
+/// Paint a picture over `area`, covering it and cropped to it, as a
+/// thumbnail does: an external picture's card.
+pub fn paint_cover(
+    scene_out: &mut Scene,
+    root: Affine,
+    area: Rect,
+    brush: &vello::peniko::ImageBrush,
+) {
+    let (iw, ih) = (brush.image.width as f32, brush.image.height as f32);
+    if area.w <= 0.0 || area.h <= 0.0 || iw <= 0.0 || ih <= 0.0 {
+        return;
+    }
+    let s = (area.w / iw).max(area.h / ih);
+    let (x, y) = (
+        area.x + (area.w - iw * s) * 0.5,
+        area.y + (area.h - ih * s) * 0.5,
+    );
+    scene_out.push_clip_layer(
+        vello::peniko::Fill::NonZero,
+        root,
+        &scene::rect(area.x, area.y, area.w, area.h),
+    );
+    scene::draw_image(
+        scene_out,
+        root * Affine::translate((x as f64, y as f64)) * Affine::scale(s as f64),
+        brush,
+    );
+    scene_out.pop_layer();
+}
+
 /// The content hash of `node`'s picture, if it is one.
 pub(super) fn picture_of(node: &PreviewNode) -> Option<&String> {
     let image = node.kind == "image"

@@ -18,7 +18,7 @@ fn file(index: usize) -> Row {
     }
 }
 
-/// A folder opens and shuts, a file opens, a link only opens outside — and
+/// A folder shows its page, a file opens, a link only opens outside — and
 /// inside a folder that has gone, only a file can still be handed to its app.
 #[test]
 fn a_press_means_what_the_entry_is() {
@@ -26,7 +26,7 @@ fn a_press_means_what_the_entry_is() {
     folder.kind = DirectoryEntryKind::Directory;
     assert_eq!(
         action_for(&folder),
-        Some(Action::Toggle(folder.target.clone()))
+        Some(Action::OpenFolder(folder.target.clone()))
     );
     assert_eq!(action_for(&file(1)), Some(Action::Open(file(1).target)));
     let mut link = file(2);
