@@ -1266,6 +1266,62 @@ pub struct Tab {
     /// When pinned, whether the strip shows the title as well as the icon.
     /// Copied from the Welcome default at pin time; the tab menu overrides it.
     pub show_title: bool,
+    /// The project worktree this tab works in, when it is an agent's chat or
+    /// a terminal started in one.
+    ///
+    /// **Beside the label, never in it.** The label is the session's or the
+    /// chat's own name and several owners rewrite it; two worktrees each
+    /// running Claude would otherwise be two tabs called *Claude*. The strip
+    /// and the tab list read [`strip_label`](Self::strip_label), which puts
+    /// the two together. Resolved from the Projects state each sync, so it is
+    /// not stored with the tab.
+    pub place: Option<TabPlace>,
+}
+
+/// Where a tab works, and the title that says so (`evernote / Claude`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabPlace {
+    /// The worktree's name, or the project's for its main checkout.
+    name: String,
+    /// The label the title was made from. A label rewritten since makes the
+    /// title stale, and a stale title is not shown.
+    label: String,
+    title: String,
+    /// The folder, for the tooltip: two worktrees can share a name across
+    /// projects, and the path is what tells them apart.
+    folder: String,
+}
+
+impl TabPlace {
+    /// Make `slot` say that the tab called `label` works in `name`, or in no
+    /// worktree at all. Returns whether the tab's title changed.
+    ///
+    /// A function of the two fields rather than a method on [`Tab`], because
+    /// its caller is holding the tab's view at the time.
+    pub fn set(slot: &mut Option<TabPlace>, label: &str, place: Option<(&str, &str)>) -> bool {
+        let place = place.filter(|(name, _)| !name.is_empty() && *name != label);
+        match (place, slot.as_ref()) {
+            (None, None) => false,
+            (Some((name, folder)), Some(place))
+                if place.name == name && place.label == label && place.folder == folder =>
+            {
+                false
+            }
+            (None, Some(_)) => {
+                *slot = None;
+                true
+            }
+            (Some((name, folder)), _) => {
+                *slot = Some(TabPlace {
+                    name: name.to_owned(),
+                    label: label.to_owned(),
+                    title: format!("{name} / {label}"),
+                    folder: folder.to_owned(),
+                });
+                true
+            }
+        }
+    }
 }
 
 /// Split a document name into the tab's icon (leading emoji) and label.
@@ -1301,6 +1357,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1388,6 +1445,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1423,6 +1481,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1442,6 +1501,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1463,6 +1523,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1491,6 +1552,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1567,6 +1629,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1586,6 +1649,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
@@ -1609,7 +1673,12 @@ impl Tab {
     pub fn tooltip(&self) -> String {
         match &self.view {
             TabView::Bot(view) => view.tab_tooltip(),
-            _ => self.label.clone(),
+            _ => match &self.place {
+                Some(place) if place.label == self.label => {
+                    format!("{}\n{}", place.title, place.folder)
+                }
+                _ => self.label.clone(),
+            },
         }
     }
 
@@ -1709,12 +1778,22 @@ impl Tab {
             home,
             pinned: None,
             show_title: false,
+            place: None,
         }
     }
 
     /// Workspace this document tab belongs to (pin home, else recorded home).
     pub fn home_workspace(&self) -> Option<koru_core::WorkspaceId> {
         self.home.or(self.pinned)
+    }
+
+    /// What the strip and the tab list call this tab: its label, led by the
+    /// worktree it works in when it has one (`evernote / Claude`).
+    pub fn strip_label(&self) -> &str {
+        match &self.place {
+            Some(place) if place.label == self.label => &place.title,
+            _ => &self.label,
+        }
     }
 
     /// Whether the strip draws an icon slot for this tab.
@@ -1867,6 +1946,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         })
     }
 
@@ -1963,6 +2043,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         })
     }
 
@@ -2016,6 +2097,7 @@ impl Tab {
             home: None,
             pinned: None,
             show_title: false,
+            place: None,
         })
     }
 
@@ -2249,6 +2331,45 @@ mod tests {
             "a Tab is {} bytes: box the arm that grew",
             std::mem::size_of::<Tab>()
         );
+    }
+
+    /// **A tab in a worktree says which.** Two worktrees each running Claude
+    /// are `evernote / Claude` and `billing / Claude`, not two tabs called
+    /// *Claude*. The label stays the session's own name: a rename since the
+    /// title was made shows the new name bare rather than the old title, and
+    /// the next sync puts the worktree back in front of it.
+    #[test]
+    fn a_tab_in_a_worktree_is_titled_with_it() {
+        let mut tab = Tab::welcome();
+        tab.label = "Claude".to_owned();
+        assert_eq!(tab.strip_label(), "Claude");
+
+        let place = Some(("evernote", "D:/work/koru-mono/.wt/evernote"));
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert_eq!(tab.strip_label(), "evernote / Claude");
+        assert_eq!(
+            tab.tooltip(),
+            "evernote / Claude\nD:/work/koru-mono/.wt/evernote"
+        );
+        // Nothing moved: the strip is not owed a remeasure.
+        assert!(!TabPlace::set(&mut tab.place, &tab.label, place));
+
+        tab.label = "Fix the importer".to_owned();
+        assert_eq!(tab.strip_label(), "Fix the importer");
+        assert_eq!(tab.tooltip(), "Fix the importer");
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert_eq!(tab.strip_label(), "evernote / Fix the importer");
+
+        // A tab named for its place does not say it twice, and one that has
+        // left the worktree drops it.
+        tab.label = "evernote".to_owned();
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert_eq!(tab.strip_label(), "evernote");
+        tab.label = "Claude".to_owned();
+        assert!(TabPlace::set(&mut tab.place, &tab.label, place));
+        assert!(TabPlace::set(&mut tab.place, &tab.label, None));
+        assert_eq!(tab.strip_label(), "Claude");
+        assert!(!TabPlace::set(&mut tab.place, &tab.label, None));
     }
 
     #[test]

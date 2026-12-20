@@ -4558,7 +4558,7 @@ impl MainView {
                     quick_switch::Entry {
                         tab: tab.id,
                         group: path.clone(),
-                        label: tab.label.clone(),
+                        label: tab.strip_label().to_owned(),
                         glyph: tab.view.icon().unwrap_or(koru_draw::icons::DOCUMENT),
                         emoji: tab.icon.clone(),
                         face: tab.view.face().map(|(face, name)| (face, name.to_owned())),
@@ -14887,6 +14887,13 @@ impl View for MainView {
         // **The releases list is on its way** from another thread, which
         // cannot ask for a frame. Each of the two sources has an 8 s timeout.
         if self.help_releases_rx.is_some() {
+            return true;
+        }
+        // **A worktree is being created.** Its page has a moving bar and a
+        // clock, and its answers come back on the code worker's thread. It
+        // stops when the creation answers, which the client's own timeout
+        // bounds.
+        if self.code.create_in_flight() {
             return true;
         }
         self.tooltip.animating(Instant::now())
