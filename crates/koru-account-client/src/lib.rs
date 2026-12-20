@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 mod cloud_plan;
+pub use cloud_plan::CloudPlanRead;
 mod diagnostics;
 mod subscription;
 pub use subscription::{CheckoutHandoffAb, CloudSubscriptionStatus, SubscriptionKind};

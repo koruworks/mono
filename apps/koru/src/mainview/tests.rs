@@ -478,9 +478,12 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
     ));
     assert_eq!(v.import_toast.as_ref().unwrap().action(), Some("Stop"));
 
-    // A separate notice (e.g. Cloud sync paused) uses `self.toast` and must
+    // A separate notice (e.g. a deleted Profile) uses `self.toast` and must
     // never overwrite or hide the active import progress bar.
-    assert!(v.show_cloud_note_limit_notice());
+    assert!(View::show_notice_open_another_profile(
+        &mut v,
+        "A Profile was deleted from Koru".into(),
+    ));
     assert!(v.toast.is_some());
     assert!(v.import_toast.is_some());
 
