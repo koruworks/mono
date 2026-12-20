@@ -500,7 +500,10 @@ fn v10_managed_and_presented_capabilities_are_explicit() {
     // terminal view never sends.
     // **v27 is Koru Code** (`code`): project-scoped Git worktree management
     // routed through the backend's off-thread two-lane worker.
-    assert_eq!(offer.versions.max, 27);
+    // **v28 is `RawCommand::PasteAttachment`**: raw terminal Ctrl+V image paste
+    // delivers an ingested attachment's rooted path into the PTY without
+    // exposing storage paths on the wire.
+    assert_eq!(offer.versions.max, 28);
     assert!(
         offer
             .capabilities
