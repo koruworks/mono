@@ -5450,6 +5450,7 @@ pub enum Key {
     UiLabOptionNone,
     UiLabOptionGlyph,
     UiLabOptionDot,
+    UiLabOptionDone,
     UiLabOptionCaret,
     UiLabOptionClear,
     UiLabOptionRemove,
@@ -6579,7 +6580,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4886] = [
+    pub const ALL: [Key; 4887] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10426,6 +10427,7 @@ impl Key {
         Key::UiLabOptionNone,
         Key::UiLabOptionGlyph,
         Key::UiLabOptionDot,
+        Key::UiLabOptionDone,
         Key::UiLabOptionCaret,
         Key::UiLabOptionClear,
         Key::UiLabOptionRemove,
@@ -29079,6 +29081,7 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::UiLabOptionNone, en: "None", es: "Ninguno", pt_br: "Nenhum", de: "Keines", fr: "Aucun", ar: "بلا", zh_hans: "无", ja: "なし" },
     Row { key: Key::UiLabOptionGlyph, en: "Glyph", es: "Glifo", pt_br: "Glifo", de: "Glyphe", fr: "Glyphe", ar: "رمز", zh_hans: "字形", ja: "グリフ" },
     Row { key: Key::UiLabOptionDot, en: "Dot", es: "Punto", pt_br: "Ponto", de: "Punkt", fr: "Point", ar: "نقطة", zh_hans: "圆点", ja: "ドット" },
+    Row { key: Key::UiLabOptionDone, en: "Done", es: "Listo", pt_br: "Concluído", de: "Fertig", fr: "Terminé", ar: "تم", zh_hans: "完成", ja: "完了" },
     Row { key: Key::UiLabOptionCaret, en: "Dropdown arrow", es: "Flecha desplegable", pt_br: "Seta suspensa", de: "Aufklapppfeil", fr: "Chevron", ar: "سهم منسدل", zh_hans: "下拉箭头", ja: "展開矢印" },
     Row { key: Key::UiLabOptionClear, en: "Clear", es: "Borrar", pt_br: "Limpar", de: "Leeren", fr: "Effacer", ar: "مسح", zh_hans: "清除", ja: "クリア" },
     Row { key: Key::UiLabOptionRemove, en: "Remove", es: "Quitar", pt_br: "Remover", de: "Entfernen", fr: "Retirer", ar: "إزالة", zh_hans: "移除", ja: "削除" },
