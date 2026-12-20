@@ -65,6 +65,7 @@ pub enum TabView {
     CodeWorktree(crate::code::worktree_view::WorktreeOverviewView),
     /// Lightweight read-only file preview opened from the Koru Code Files pane.
     CodeFile(crate::code::file_view::CodeFileView),
+    BotQueue(Box<crate::bots::queue::QueueView>),
     BotMetrics(Box<crate::bots::metrics::MetricsView>),
     /// The Settings tab — the shared `koru-settings-ui` surface, hosted.
     ///
@@ -225,6 +226,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::AiChat(a) => a.is_resizing_files_pane(),
             Self::Session(s) => s.is_resizing_files_pane(),
@@ -307,6 +309,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_)
             | Self::Home(_)
             | Self::NewTab(_) => {}
@@ -382,6 +385,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas reads its document again when its version has moved —
             // one comparison when nothing has.
@@ -422,6 +426,7 @@ impl TabView {
             Self::Settings(s) => koru_workspace_host::View::reseat(s, ws),
             Self::Home(h) => koru_workspace_host::View::reseat(h, ws),
             Self::NewTab(n) => View::reseat(n.as_mut(), ws),
+            Self::BotQueue(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::BotMetrics(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::Feedback(f) => koru_workspace_host::View::reseat(f, ws),
             Self::CodeHome(c) => koru_workspace_host::View::reseat(c, ws),
@@ -454,6 +459,7 @@ impl TabView {
             Self::NewTab(_) => Some(koru_draw::icons::PLUS),
             Self::Tasks(_) => Some(koru_draw::icons::LIST_CHECKS),
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
+            Self::BotQueue(_) => Some(koru_draw::icons::TRAY),
             Self::BotMetrics(_) => Some(koru_draw::icons::ACTIVITY),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
             Self::CodeHome(_) => Some(koru_draw::icons::CUBE),
@@ -561,6 +567,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => None,
             Self::Canvas(c) => Some(c.root()),
             Self::Leaf(l) => View::document_root(l),
@@ -597,6 +604,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
@@ -628,6 +636,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
@@ -660,6 +669,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
@@ -694,6 +704,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::Leaf(l) => l.start_image_rename(ws, id),
         }
@@ -724,6 +735,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // The canvas answers with the same name prompt, writing its root's
             // text — so F2, the tab's Rename… and Explore's all rename it.
@@ -763,6 +775,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             // The name prompt, the text dialog or the agent menu.
             Self::Canvas(c) => c.is_prompting(),
@@ -807,6 +820,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::Canvas(c) => c.is_renaming(),
             Self::Leaf(l) => l.view().overlay.trigger().is_some_and(|trigger| {
@@ -847,6 +861,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => None,
             Self::Leaf(l) => l.editing_title().then(|| View::document_root(l)).flatten(),
         }
@@ -884,6 +899,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => false,
             Self::Leaf(l) => l
                 .view()
@@ -927,6 +943,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => None,
             Self::Leaf(l) => l.take_wants_open_where(),
         }
@@ -957,6 +974,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_) => 0.0,
             Self::Leaf(l) => l.view().scroll,
         }
@@ -1002,6 +1020,7 @@ impl TabView {
             | Self::CodeHome(_)
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
+            | Self::BotQueue(_)
             | Self::BotMetrics(_)
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
@@ -1051,6 +1070,10 @@ impl TabView {
             // The caret's quiet interval — and `None` for every inactive
             // session tab, which is what keeps a hidden one costing no wake.
             Self::Session(s) => View::maintenance_deadline(s).map(|at| (at, "tab:session")),
+            Self::BotQueue(f) => {
+                koru_workspace_host::View::maintenance_deadline(f.as_ref())
+                    .map(|at| (at, "tab:bot_queue"))
+            }
             Self::BotMetrics(f) => {
                 koru_workspace_host::View::maintenance_deadline(f.as_ref())
                     .map(|at| (at, "tab:bot_metrics"))
@@ -1089,6 +1112,7 @@ impl TabView {
             Self::Bot(b) => View::maintain(b, ws, now),
             Self::Socials(a) => View::maintain(a, ws, now),
             Self::Session(s) => View::maintain(s, ws, now),
+            Self::BotQueue(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
             Self::BotMetrics(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
             Self::Feedback(f) => View::maintain(f, ws, now),
             Self::CodeHome(c) => View::maintain(c, ws, now),
@@ -2243,6 +2267,7 @@ impl Tab {
             TabView::Result(r) => View::set_viewport(r, w, h),
             TabView::RoutineNote(n) => View::set_viewport(n.as_mut(), w, h),
             TabView::Ocr(r) => View::set_viewport(r, w, h),
+            TabView::BotQueue(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
             TabView::BotMetrics(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
             TabView::Feedback(v) => View::set_viewport(v, w, h),
             TabView::CodeHome(v) => View::set_viewport(v, w, h),

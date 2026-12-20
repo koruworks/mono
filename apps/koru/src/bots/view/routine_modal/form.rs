@@ -35,6 +35,9 @@ pub(crate) struct Host {
     /// Editing an existing Routine (its timing dialog's target is set):
     /// the form saves instead of creating.
     pub editing: bool,
+    pub supported: bool,
+    pub importance: super::Importance,
+    pub save: super::Edit,
     /// **The models the Routine may run as** (Steven, 2026-11-26: "The user
     /// and the bot should be able to select the model and the effort the
     /// routine runs as"): the Bot's agent's current models, as its tab's
@@ -100,11 +103,24 @@ impl Host {
             name,
             uncertain,
             editing: false,
+            supported: false,
+            importance: Default::default(),
+            save: Default::default(),
             models: Vec::new(),
             run_model: None,
             run_effort: Effort::Default,
             cache: RefCell::default(),
         }
+    }
+
+    pub(crate) fn set_support(&mut self, supported: bool) -> bool {
+        if supported == self.supported {
+            return false;
+        }
+        self.supported = supported;
+        // A removed and later restored choice has fresh accessible ids.
+        self.instance = NEXT_INSTANCE.fetch_add(INSTANCE_STRIDE, Ordering::Relaxed);
+        true
     }
 
     /// What the Routine runs as, as chosen.
@@ -181,10 +197,14 @@ impl Host {
 
     /// The form's model and effort chips, in Tab's order.
     pub(crate) fn run_controls(&self) -> Vec<Hit> {
-        if self.models.is_empty() {
-            return Vec::new();
+        let mut controls = Vec::new();
+        if self.supported {
+            controls.extend(koru_ai_ui::importance::LEVELS.map(Hit::Importance));
         }
-        let mut controls: Vec<Hit> = (0..=self.models.len()).map(Hit::RunModel).collect();
+        if self.models.is_empty() {
+            return controls;
+        }
+        controls.extend((0..=self.models.len()).map(Hit::RunModel));
         let efforts = self.efforts();
         if !efforts.is_empty() {
             controls.extend((0..=efforts.len()).map(Hit::RunEffort));
@@ -213,7 +233,7 @@ impl Style {
     }
 }
 enum Paint {
-    Styled(String, Style),
+    Choice(Hit, bool),
     Field(Hit, Words, bool),
     Objective,
     Button(Hit, String, ActionStyle),
@@ -223,7 +243,7 @@ impl Paint {
     fn hit(&self) -> Option<Hit> {
         match self {
             Self::Field(hit, ..) | Self::Button(hit, ..) | Self::Chip(hit, ..) => Some(*hit),
-            Self::Styled(..) => None,
+            Self::Choice(hit, _) => Some(*hit),
             Self::Objective => Some(Hit::Objective),
         }
     }
@@ -255,6 +275,7 @@ pub(crate) fn control_key(hit: Hit) -> Key {
         Hit::ScheduleCustom => 17,
         Hit::RunModel(index) => 100 + (index as u128).min(299),
         Hit::RunEffort(index) => 400 + (index as u128).min(99),
+        Hit::Importance(level) => 500 + level as u128,
         _ => unreachable!("only routine form controls"),
     };
     Key::model(id, "routine-form-control")
@@ -298,7 +319,7 @@ pub(crate) fn published(
                 value,
                 enabled: !node.disabled,
                 selected: match part {
-                    Paint::Chip(_, _, selected) => Some(*selected),
+                    Paint::Choice(_, selected) | Paint::Chip(_, _, selected) => Some(*selected),
                     _ => None,
                 },
             })
@@ -316,12 +337,15 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     let mut index = 0u128;
     let gap = Space::S2.px(theme::Profile::default());
     // Words of the form's own: measured as they are painted.
-    let mut words = |paint: &mut Vec<(Key, Paint)>, value: String, style: Style| {
+    let mut words = |_paint: &mut Vec<(Key, Paint)>, value: String, style: Style| {
         index += 1;
         let key = Key::model(index, "routine-form-label");
-        let element = el::text(value.clone()).role(style.role()).wrap().id(key);
-        paint.push((key, Paint::Styled(value, style)));
-        element
+        let element = el::text(value).role(style.role()).wrap().id(key);
+        if style.dim() {
+            element.ink(theme::Ink::Secondary)
+        } else {
+            element
+        }
     };
     // A control: its key, its accessible name and role, enabled or not.
     let control = |hit: Hit, element: El, label: String| -> El {
@@ -551,6 +575,30 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     if let Some(summary) = summary.filter(|_| modal.repeat.advanced_valid) {
         tree = tree.child(words(&mut paint, summary, Style::Hint));
     }
+    if host.supported {
+        tree = tree.child(words(
+            &mut paint,
+            t(lang, Words::ImportancePrompt).into(),
+            Style::Label,
+        ));
+        for level in koru_ai_ui::importance::LEVELS {
+            let hit = Hit::Importance(level);
+            let selected = host.importance == level;
+            let (option, label) = koru_ai_ui::importance::option(
+                lang,
+                level,
+                selected,
+                modal.focused() == Some(hit),
+                modal.hover == Some(hit),
+                false,
+            );
+            tree = tree.child(control(hit, option, label));
+            paint.push((control_key(hit), Paint::Choice(hit, selected)));
+        }
+    }
+    if let Some(key) = host.save.error {
+        tree = tree.child(words(&mut paint, t(lang, key).into(), Style::Label));
+    }
     // **What it runs as** (Steven, 2026-11-26: "The user and the bot should
     // be able to select the model and the effort the routine runs as"): the
     // Bot's agent's models, then the chosen one's efforts. Absent while the
@@ -607,7 +655,7 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     let cancel = t(lang, Words::DelegateCancel).to_owned();
     let submit = t(
         lang,
-        if host.uncertain {
+        if host.uncertain || host.save.failed() {
             Words::TerminalRetry
         } else if host.editing {
             Words::BotsRoutineSave
@@ -763,8 +811,12 @@ pub(crate) fn draw(
     let form = form(engine, modal, viewport);
     let focus = modal.focused();
     let controls = modal.controls();
-    form.frame
-        .paint_host(&form.tree, canvas, root, |node, canvas, root| {
+    form.frame.paint_with_host(
+        &form.tree,
+        canvas,
+        root,
+        engine,
+        |node, canvas, root, engine| {
             let r = node.rect;
             if node.key == Some(ROOT) {
                 scene::floating_panel(
@@ -786,16 +838,7 @@ pub(crate) fn draw(
                 return;
             };
             match part {
-                Paint::Styled(value, style) => {
-                    let layout =
-                        engine.simple_layout_wrapped(value, style.role().style(), r.w.max(1.0));
-                    let ink = if style.dim() {
-                        theme::p().text_dim
-                    } else {
-                        theme::p().text
-                    };
-                    scene::draw_layout(canvas, root, &layout, r.x, r.y, Some(ink));
-                }
+                Paint::Choice(..) => {}
                 Paint::Field(hit, placeholder, invalid) => {
                     let field = match hit {
                         Hit::ScheduleName => &mut modal.schedule_name,
@@ -866,5 +909,6 @@ pub(crate) fn draw(
                     );
                 }
             }
-        });
+        },
+    );
 }
