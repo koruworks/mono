@@ -73,16 +73,10 @@ enum Selection {
     Create,
     Attach(WorkspaceId),
     Heading,
-    Remove(DirectoryRootId, u64),
-    Entry(DirectoryTarget, super::directory_mutations::EntryAction),
-    /// *Show in Explorer* (Finder on a Mac): the entry in the system's file
-    /// manager. Its path is the row's tooltip rather than a line of the menu
-    /// (the user's 2026-12-03 note).
-    Reveal(PathBuf),
 }
 
 /// The tooltip key of the menu's *Show in Explorer* row.
-const REVEAL_TIP: u64 = 0x5245_5645;
+pub(super) const REVEAL_TIP: u64 = 0x5245_5645;
 
 /// `path` as a person writes it: without the `\\?\` prefix Windows' long-path
 /// form puts in front, which the file manager does not take either.
@@ -98,7 +92,7 @@ fn shown_path(path: &Path) -> PathBuf {
 }
 
 /// The *Show in …* row's label: the file manager this platform has.
-fn reveal_label() -> &'static str {
+pub(super) fn reveal_label() -> &'static str {
     label(if cfg!(target_os = "macos") {
         koru_i18n::Key::DirectoryShowInFinder
     } else {
@@ -476,18 +470,7 @@ impl MainView {
                 .flatten();
             let changed = choosing.menu.hover != hover;
             choosing.menu.hover = hover;
-            let tip = hover.and_then(|index| {
-                let Selection::Reveal(path) = &choosing.menu.items().get(index)?.selection else {
-                    return None;
-                };
-                let row = choosing.menu.item_rect(self.viewport, index);
-                Some(TooltipContent::new(
-                    REVEAL_TIP,
-                    Rect::new(row.x, row.y - choosing.scroll, row.w, row.h),
-                    path.to_string_lossy(),
-                ))
-            });
-            self.tooltip.set_hover(tip, Instant::now()) || changed
+            changed
         } else {
             false
         }
@@ -525,9 +508,6 @@ impl MainView {
                 &choosing.enabled,
             );
             scene.pop_layer();
-            // Over the menu, which is drawn after the window's own tooltips:
-            // *Show in Explorer*'s path.
-            self.draw_tooltip(scene, root);
         }
     }
 
@@ -896,29 +876,6 @@ impl MainView {
             return;
         };
         match row.selection.clone() {
-            Selection::Reveal(path) => {
-                self.cancel_directory_launch();
-                self.tooltip.clear();
-                self.directory_ui.work(RequestKind::External, move |_| {
-                    koru_workspace_host::reveal::reveal(&path).map_err(|e| e.to_string())?;
-                    Ok(Answer::Opened)
-                });
-            }
-            Selection::Entry(target, action) => {
-                self.cancel_directory_launch();
-                self.start_directory_entry_prompt(target, action);
-            }
-            Selection::Remove(root, expected_revision) => {
-                let workspace = self.current_workspace();
-                self.cancel_directory_launch();
-                if let Some(workspace) = workspace {
-                    self.ask_pane(PaneRequest::RemoveDirectoryRoot {
-                        workspace,
-                        root,
-                        expected_revision,
-                    });
-                }
-            }
             Selection::Create => {
                 let name = choosing
                     .path
@@ -1289,6 +1246,11 @@ impl MainView {
         true
     }
 
+    /// **An external folder's menu, or an entry's inside one**: the window's
+    /// own context menu, the one a Koru folder's row opens (the user,
+    /// 2026-12-20: it "should look the same as the regular folder popover"),
+    /// over the typed target. What it offers is decided now, from the
+    /// catalog and the listing as they stand.
     pub(super) fn open_directory_entry_menu(&mut self, item: DirectoryTarget, at: (f32, f32)) {
         let root = item.root;
         if self.directory_modal_open() {
@@ -1320,70 +1282,65 @@ impl MainView {
             is_root || row.is_some_and(|row| row.kind == DirectoryEntryKind::Directory);
         let available = binding.status == DirectoryRootStatus::Active
             && (is_root || row.is_some_and(|row| row.available));
-        let full = shown_path(&path.join(relative));
-        let title = full.to_string_lossy().into_owned();
         // The path is the *Show in Explorer* row's tooltip, not a line of its
         // own; where nothing can show a folder, neither is offered.
-        let mut rows = Vec::new();
-        if koru_workspace_host::reveal::is_supported() {
-            rows.push(OptionRow {
-                name: reveal_label().into(),
-                selection: Selection::Reveal(full),
-            });
-        }
-        if is_root {
-            rows.extend([
-                OptionRow {
-                    name: label(koru_i18n::Key::DirectoryRemoveHint).into(),
-                    selection: Selection::Heading,
-                },
-                OptionRow {
-                    name: label(koru_i18n::Key::DirectoryRemove).into(),
-                    selection: Selection::Remove(root, snapshot.revision),
-                },
-            ]);
-        }
-        if available && self.directory_mutations.supported == Some(true) {
-            use super::directory_mutations::EntryAction;
-            if is_directory {
-                rows.push(OptionRow {
-                    name: label(koru_i18n::Key::DirectoryNewFile).into(),
-                    selection: Selection::Entry(item.clone(), EntryAction::NewFile),
-                });
-                rows.push(OptionRow {
-                    name: label(koru_i18n::Key::DirectoryNewFolder).into(),
-                    selection: Selection::Entry(item.clone(), EntryAction::NewFolder),
+        let items = super::context_menu::directory_entry_items(
+            koru_workspace_host::reveal::is_supported(),
+            is_root,
+            is_directory,
+            available,
+            self.directory_mutations.supported,
+        );
+        let subject = super::context_menu::MenuSubject::DirectoryEntry {
+            target: item,
+            path: shown_path(&path.join(relative)),
+            revision: snapshot.revision,
+        };
+        self.card_menu = false;
+        let mut menu = super::context_menu::ContextMenu::new(&mut self.engine, subject, at, items);
+        let enabled = self.enabled_items(&menu);
+        menu.step(&enabled, 1);
+        self.menu = Some(menu);
+    }
+
+    /// What a row of [`open_directory_entry_menu`](Self::open_directory_entry_menu)'s
+    /// menu does, for the target the menu was opened over.
+    pub(super) fn run_directory_entry_action(
+        &mut self,
+        target: DirectoryTarget,
+        path: PathBuf,
+        revision: u64,
+        action: super::context_menu::MenuAction,
+    ) -> bool {
+        use super::context_menu::MenuAction;
+        use super::directory_mutations::EntryAction;
+        match action {
+            MenuAction::DirectoryReveal => {
+                self.tooltip.clear();
+                self.reveal_on_disk(path);
+            }
+            MenuAction::DirectoryNewFile => {
+                self.start_directory_entry_prompt(target, EntryAction::NewFile)
+            }
+            MenuAction::DirectoryNewFolder => {
+                self.start_directory_entry_prompt(target, EntryAction::NewFolder)
+            }
+            MenuAction::DirectoryRename => {
+                self.start_directory_entry_prompt(target, EntryAction::Rename)
+            }
+            MenuAction::DirectoryRemove => {
+                let Some(workspace) = self.current_workspace() else {
+                    return false;
+                };
+                self.ask_pane(PaneRequest::RemoveDirectoryRoot {
+                    workspace,
+                    root: target.root,
+                    expected_revision: revision,
                 });
             }
-            if !is_root {
-                rows.push(OptionRow {
-                    name: label(koru_i18n::Key::DirectoryRenameEntry).into(),
-                    selection: Selection::Entry(item, EntryAction::Rename),
-                });
-            }
-        } else if self.directory_mutations.supported == Some(false) {
-            rows.push(OptionRow {
-                name: label(koru_i18n::Key::DirectoryMutationUnavailable).into(),
-                selection: Selection::Heading,
-            });
+            _ => return false,
         }
-        let intent = self.directory_ui.generations.begin_launch();
-        let enabled = rows.iter().map(MenuItem::selectable).collect();
-        let a11y_ids = rows
-            .iter()
-            .map(|_| self.directory_ui.generations.presentation_id())
-            .collect();
-        let mut menu = Menu::new(&mut self.engine, at, rows);
-        menu.hover = menu.items().iter().position(MenuItem::selectable);
-        self.directory_ui.chooser = Some(Choosing {
-            title,
-            intent,
-            path,
-            menu,
-            enabled,
-            a11y_ids,
-            scroll: 0.,
-        });
+        true
     }
 
     pub(super) fn directory_context_key(

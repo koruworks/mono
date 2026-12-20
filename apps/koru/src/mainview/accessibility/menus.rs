@@ -404,6 +404,16 @@ impl MainView {
                 if let Some(on) = checked {
                     node = node.with_toggled(on);
                 }
+                // The line above an external folder's removal, which says
+                // its files stay, is no control: a reader hears it as what
+                // the removal is described by.
+                if *action == context_menu::MenuAction::DirectoryRemove {
+                    node = node.with_description(
+                        context_menu::MenuAction::DirectoryRemoveHint
+                            .label()
+                            .to_string(),
+                    );
+                }
                 index += 1;
                 node
             })

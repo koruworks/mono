@@ -37,35 +37,56 @@ fn root_menu_is_keyboard_accessible_and_emits_only_typed_removal() {
     }
     assert!(view.explore.reveal_directory(view.explore_area(), &item));
     assert!(view.directory_context_key(&Key::Named(NamedKey::F10), None, koru_keys::SHIFT));
-    let chooser = view.directory_ui.chooser.as_ref().unwrap();
+    use crate::mainview::context_menu::{MenuAction, MenuSubject};
+    // **The window's own context menu**, the one a Koru folder's row opens,
+    // and no modal of the directory's own (the user, 2026-12-20).
+    assert!(!view.directory_modal_open());
+    let menu = view.menu.as_ref().expect("the entry's menu");
+    let MenuSubject::DirectoryEntry {
+        target, revision, ..
+    } = menu.subject.clone()
+    else {
+        panic!("an external folder's menu");
+    };
+    assert_eq!((target, revision), (item.clone(), 7));
     // *Show in Explorer* first, with no line for the path: the path is its
-    // tooltip (the user's 2026-12-03 note).
-    assert!(matches!(
-        chooser.menu.items()[0].selection,
-        Selection::Reveal(_)
-    ));
+    // tooltip (the user's 2026-12-03 note). Removal is last, below a
+    // hairline, under the line that says the files stay.
+    let mut expected = Vec::new();
+    if koru_workspace_host::reveal::is_supported() {
+        expected.push(MenuAction::DirectoryReveal);
+    }
+    expected.extend([
+        MenuAction::Divider,
+        MenuAction::DirectoryRemoveHint,
+        MenuAction::DirectoryRemove,
+    ]);
+    if expected.first() == Some(&MenuAction::Divider) {
+        expected.remove(0);
+    }
+    assert_eq!(menu.items(), expected.as_slice());
     assert!(
-        chooser
-            .menu
-            .items()
+        menu.items()
             .iter()
-            .all(|row| !row.name.contains(std::path::MAIN_SEPARATOR))
+            .all(|row| !row.label().contains(std::path::MAIN_SEPARATOR))
     );
-    assert!(
-        matches!(chooser.menu.items()[2].selection, Selection::Remove(id, 7) if id == root.root.id)
-    );
+    // The keyboard never lands on a note.
+    let enabled = view.enabled_items(view.menu.as_ref().unwrap());
+    let hint = expected
+        .iter()
+        .position(|row| *row == MenuAction::DirectoryRemoveHint)
+        .unwrap();
+    assert!(!enabled[hint]);
     assert!(view.directory_ui.jobs.is_empty());
-    view.directory_modal_key(&Key::Named(NamedKey::ArrowDown));
-    view.directory_modal_key(&Key::Named(NamedKey::Enter));
+    let subject = view.menu.take().unwrap().subject.clone();
+    assert!(view.run_menu_action_for_test(subject, MenuAction::DirectoryRemove));
     assert!(
         matches!(view.pane_requests.pop_back(), Some(PaneRequest::RemoveDirectoryRoot { root: id, expected_revision: 7, .. }) if id == root.root.id)
     );
-    assert!(!view.directory_modal_open());
 }
 
 #[test]
 fn create_actions_require_mutation_capability_and_reuse_the_name_prompt() {
-    use super::super::directory_mutations::EntryAction;
     let (mut view, _) = crate::mainview::harness::container();
     let mut root = state();
     root.root.workspace = store_id(view.current_workspace().unwrap());
@@ -76,32 +97,31 @@ fn create_actions_require_mutation_capability_and_reuse_the_name_prompt() {
     });
     view.refresh_directory_tree();
     view.directory_mutations.supported = Some(false);
+    use crate::mainview::context_menu::MenuAction;
     view.open_directory_entry_menu(item.clone(), (1., 1.));
-    assert!(
-        !view
-            .directory_ui
-            .chooser
-            .as_ref()
-            .unwrap()
-            .menu
-            .items()
-            .iter()
-            .any(|row| matches!(row.selection, Selection::Entry(..)))
-    );
-    view.cancel_directory_launch();
-    view.directory_mutations.supported = Some(true);
-    view.open_directory_entry_menu(item.clone(), (1., 1.));
-    let index = view
-        .directory_ui
-        .chooser
-        .as_ref()
-        .unwrap()
-        .menu
+    let creating = [
+        MenuAction::DirectoryNewFile,
+        MenuAction::DirectoryNewFolder,
+        MenuAction::DirectoryRename,
+    ];
+    let menu = view.menu.take().expect("the folder's menu");
+    assert!(!menu.items().iter().any(|row| creating.contains(row)));
+    // Why nothing can be made here is a line of the menu, never a row to take.
+    let note = menu
         .items()
         .iter()
-        .position(|row| matches!(row.selection, Selection::Entry(_, EntryAction::NewFile)))
-        .unwrap();
-    view.apply_directory_selection(index);
+        .position(|row| *row == MenuAction::DirectoryMutationUnavailable)
+        .expect("the reason is said");
+    assert!(!view.enabled_items(&menu)[note]);
+    view.directory_mutations.supported = Some(true);
+    view.open_directory_entry_menu(item.clone(), (1., 1.));
+    let menu = view.menu.take().expect("the folder's menu");
+    // An attached folder is not renamed from here; a file or a folder is
+    // made in it.
+    assert!(menu.items().contains(&MenuAction::DirectoryNewFile));
+    assert!(menu.items().contains(&MenuAction::DirectoryNewFolder));
+    assert!(!menu.items().contains(&MenuAction::DirectoryRename));
+    assert!(view.run_menu_action_for_test(menu.subject.clone(), MenuAction::DirectoryNewFile));
     assert_eq!(
         view.new_document.as_ref().unwrap().purpose(),
         super::super::new_document::Purpose::DirectoryFile
@@ -187,15 +207,42 @@ fn root_menu_assistive_action_uses_the_same_choice_and_retires_after_selection()
         accesskit::Action::ShowContextMenu,
         None
     ));
-    let shell = crate::mainview::accessibility::Shell {
-        window,
-        view: slot,
-        viewport: view.viewport,
-        lang: koru_i18n::Lang::En,
-    };
-    let action = view.directory_modal_semantics(&shell).unwrap().children[2].occurrence;
+    // The window's own menu answers, published the way every context menu
+    // is: a menu item per row a person can take.
+    fn flatten(
+        node: &koru_workspace_host::accessibility::SemanticNode,
+        out: &mut Vec<koru_workspace_host::accessibility::SemanticNode>,
+    ) {
+        out.push(node.clone());
+        for child in &node.children {
+            flatten(child, out);
+        }
+    }
+    let mut published = Vec::new();
+    for node in koru_workspace_host::View::semantics(
+        &view,
+        slot,
+        koru_workspace_host::accessibility::Scope::Whole,
+    ) {
+        flatten(&node, &mut published);
+    }
+    let remove = label(koru_i18n::Key::DirectoryRemove);
+    let action = published
+        .iter()
+        .find(|node| {
+            node.role == accesskit::Role::MenuItem && node.label.as_deref() == Some(remove)
+        })
+        .expect("the removal is a menu item");
+    // The line that says the files stay is read with the removal, never
+    // offered as a control of its own.
+    let hint = label(koru_i18n::Key::DirectoryRemoveHint);
+    assert_eq!(action.description.as_deref(), Some(hint));
+    let action = action.occurrence;
+    assert!(!published.iter().any(|node| {
+        node.role == accesskit::Role::MenuItem && node.label.as_deref() == Some(hint)
+    }));
     assert!(view.accessibility_action(&mut workspace.ws, action, accesskit::Action::Click, None));
-    assert!(!view.directory_modal_open());
+    assert!(view.menu.is_none());
     assert!(!view.accessibility_action(&mut workspace.ws, action, accesskit::Action::Click, None));
     assert!(matches!(
         view.pane_requests.pop_back(),

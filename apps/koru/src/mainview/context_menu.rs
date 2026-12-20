@@ -223,6 +223,17 @@ pub enum MenuSubject {
     File {
         tab: u64,
     },
+    /// **An external folder, or an entry inside one** (the user, 2026-12-20:
+    /// its menu "should look the same as the regular folder popover"). The
+    /// typed target, never a row index: the tree is a listing another
+    /// process rewrites. `path` is the entry on disk, which *Show in
+    /// Explorer* reveals and wears as its tooltip; `revision` is the catalog
+    /// revision a removal is checked against.
+    DirectoryEntry {
+        target: koru_api_client::directory_roots::DirectoryTarget,
+        path: std::path::PathBuf,
+        revision: u64,
+    },
 }
 
 /// Koru's social account exposed by Help. Its brand name is not translated.
@@ -268,6 +279,17 @@ pub enum MenuAction {
     LibraryAddDocument,
     LibraryAddFolder,
     LibraryAddExternalFolder,
+    /// An external folder's own rows ([`MenuSubject::DirectoryEntry`]): make
+    /// a file or a folder in it, rename it, show it in the system's file
+    /// manager, and — an attached folder only — take it off the workspace.
+    /// The two notes are lines to read, never chosen.
+    DirectoryNewFile,
+    DirectoryNewFolder,
+    DirectoryRename,
+    DirectoryReveal,
+    DirectoryRemoveHint,
+    DirectoryRemove,
+    DirectoryMutationUnavailable,
     /// Parent of the Import list in the Files menu.
     ImportAs,
     /// One registered import format's row, carrying the format's stable id.
@@ -1219,6 +1241,26 @@ impl MenuAction {
                 crate::format::lang(),
                 koru_i18n::Key::LibraryAddExternalFolder,
             ),
+            MenuAction::DirectoryNewFile => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryNewFile)
+            }
+            MenuAction::DirectoryNewFolder => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryNewFolder)
+            }
+            MenuAction::DirectoryRename => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRenameEntry)
+            }
+            MenuAction::DirectoryReveal => super::directory_roots::reveal_label(),
+            MenuAction::DirectoryRemoveHint => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRemoveHint)
+            }
+            MenuAction::DirectoryRemove => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryRemove)
+            }
+            MenuAction::DirectoryMutationUnavailable => koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::DirectoryMutationUnavailable,
+            ),
             MenuAction::NewShell => "Shell",
             MenuAction::NewAgent => "Agents",
             MenuAction::ManageAgents => {
@@ -1797,6 +1839,8 @@ impl MenuAction {
             MenuAction::LibraryAddFolder => Some(koru_draw::icons::FOLDER),
             MenuAction::LibraryAddDocument => Some(koru_draw::icons::DOCUMENT),
             MenuAction::LibraryAddExternalFolder => Some(koru_draw::icons::FOLDER),
+            MenuAction::DirectoryReveal => Some(koru_draw::icons::FOLDER),
+            MenuAction::DirectoryRemove => Some(koru_draw::icons::LINK_SIMPLE_BREAK),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
@@ -1958,6 +2002,8 @@ impl MenuAction {
                 | MenuAction::HeaderZoom
                 | MenuAction::HeaderTheme
                 | MenuAction::HeaderBranch
+                | MenuAction::DirectoryRemoveHint
+                | MenuAction::DirectoryMutationUnavailable
         )
     }
 
@@ -2783,6 +2829,45 @@ pub fn session_items() -> Vec<MenuAction> {
         MenuAction::SessionMoveToProject,
         MenuAction::SessionTerminate,
     ]
+}
+
+/// **An external folder's menu, or an entry's inside one**, in the regular
+/// folder menu's order: where it is, its name, what can be made in it, then
+/// — below a hairline, an attached folder only — taking it off the workspace
+/// with the line that says its files stay.
+///
+/// `mutations` is whether this connection can create and rename on disk:
+/// `Some(false)` says so in a line of its own, `None` (not yet known) offers
+/// nothing and says nothing.
+pub fn directory_entry_items(
+    reveal: bool,
+    root: bool,
+    directory: bool,
+    available: bool,
+    mutations: Option<bool>,
+) -> Vec<MenuAction> {
+    let mut items = Vec::new();
+    if reveal {
+        items.push(MenuAction::DirectoryReveal);
+    }
+    if available && mutations == Some(true) {
+        if !root {
+            items.push(MenuAction::DirectoryRename);
+        }
+        if directory {
+            items.extend([MenuAction::DirectoryNewFile, MenuAction::DirectoryNewFolder]);
+        }
+    } else if mutations == Some(false) {
+        items.push(MenuAction::DirectoryMutationUnavailable);
+    }
+    if root {
+        items.extend([
+            MenuAction::Divider,
+            MenuAction::DirectoryRemoveHint,
+            MenuAction::DirectoryRemove,
+        ]);
+    }
+    items
 }
 
 /// The Library `+`: a document, a folder and an external folder, then the one

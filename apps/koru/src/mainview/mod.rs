@@ -5221,6 +5221,9 @@ impl MainView {
             },
             MenuSubject::RailOverflow => matches!(action, MenuAction::RailView { mode, .. }
                 if self.explore.view_projection(self.rail_area().h).folded.contains(&mode)),
+            // Every row the menu was built with can be taken; its two notes
+            // are lines to read.
+            MenuSubject::DirectoryEntry { .. } => action.selectable(),
             MenuSubject::NewTab => match action {
                 // A profile row reflects the off-thread presence probe: a
                 // shell whose executable is not on this machine is dimmed
@@ -5748,6 +5751,11 @@ impl MainView {
                 }
                 _ => false,
             },
+            MenuSubject::DirectoryEntry {
+                target,
+                path,
+                revision,
+            } => self.run_directory_entry_action(target, path, revision, action),
             MenuSubject::NewTab => match action {
                 MenuAction::LibraryAddFolder => self.new_folder(),
                 MenuAction::LibraryAddDocument => self.new_document_here(),
@@ -22795,6 +22803,21 @@ impl MainView {
                     TooltipContent::new(MENU_CONTROL_TIP + c as u64, anchor, label)
                         .with_optional_shortcut(chord),
                 )
+            });
+            // *Show in Explorer* wears the entry's path as its tooltip rather
+            // than as a line of the menu (the user's 2026-12-03 note).
+            let tip = tip.or_else(|| {
+                let MenuSubject::DirectoryEntry { path, .. } = &menu.subject else {
+                    return None;
+                };
+                let row = new?;
+                (menu.items().get(row) == Some(&MenuAction::DirectoryReveal)).then(|| {
+                    TooltipContent::new(
+                        directory_roots::REVEAL_TIP,
+                        menu.item_rect(self.viewport, row),
+                        path.to_string_lossy(),
+                    )
+                })
             });
             let row = new;
             // Also what takes the `⋯` button's own chip down as the pointer
